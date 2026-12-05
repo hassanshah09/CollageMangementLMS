@@ -415,11 +415,73 @@ export interface LockedModuleItem {
 export const LOCKED_MODULES: LockedModuleItem[] = [
   {
     id: 'homework',
-    title: 'Daily Diary & Homework',
+    title: 'Daily Diary & Homework Tracker',
     subtitle: 'Class tasks & parent homework notices',
     audience: 'all',
-    description:
-      'Daily homework diary entries shared with students and parents will be added in the upcoming release.',
+    description: 'Assign daily homework tasks, track digital submission status, and send instant parent notifications.',
+  },
+  {
+    id: 'library',
+    title: 'Library & Book Circulation',
+    subtitle: 'ISBN tracking, issue/return & fines',
+    audience: 'all',
+    description: 'Manage school library inventory, issue books to students and teachers with barcode scanning and auto fine calculation.',
+  },
+  {
+    id: 'transport',
+    title: 'School Transport & Bus GPS',
+    subtitle: 'Bus routes, pickup points & live tracking',
+    audience: 'all',
+    description: 'Assign students to specific van/bus routes, track vehicle stops, and notify parents on arrival.',
+  },
+  {
+    id: 'report_cards',
+    title: 'Term Report Cards & GPA',
+    subtitle: 'Exam grading, transcripts & PDF cards',
+    audience: 'all',
+    description: 'Compile term marks across subjects, compute GPA / percentage, and generate professional PDF report cards.',
+  },
+  {
+    id: 'hostel',
+    title: 'Hostel & Dorm Management',
+    subtitle: 'Room allocation, mess bills & warden logs',
+    audience: 'all',
+    description: 'Manage hostel room check-ins, bed occupancy, mess charges, and student out-pass permissions.',
+  },
+  {
+    id: 'inventory',
+    title: 'School Assets & Store Inventory',
+    subtitle: 'Lab equipment, stationery & purchase orders',
+    audience: 'all',
+    description: 'Track school stock items, lab apparatus, furniture, and supplier purchase orders with low-stock alerts.',
+  },
+  {
+    id: 'payroll',
+    title: 'Staff Payroll & Tax Deductions',
+    subtitle: 'Salary slips, allowances & loan advances',
+    audience: 'all',
+    description: 'Automate monthly staff salary calculations based on attendance, advances, bonuses, and tax deductions with PDF slips.',
+  },
+  {
+    id: 'online_classes',
+    title: 'Virtual Zoom / Teams Classroom',
+    subtitle: 'Live video lecture links & recorded sessions',
+    audience: 'all',
+    description: 'Integrate online video conference links directly into student & teacher timetables for remote schooling.',
+  },
+  {
+    id: 'sms_whatsapp',
+    title: 'Automated SMS & WhatsApp Gateway',
+    subtitle: 'Instant alerts for absent, fee & exam notices',
+    audience: 'all',
+    description: 'Bulk SMS and WhatsApp broadcast integration for automated attendance alerts and fee due reminders.',
+  },
+  {
+    id: 'alumni',
+    title: 'Alumni Network & Pass-Out Directory',
+    subtitle: 'Graduate records, events & donations',
+    audience: 'all',
+    description: 'Maintain database of graduated alumni students, career achievements, and school fundraising campaigns.',
   },
 ];
 
