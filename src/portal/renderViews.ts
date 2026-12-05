@@ -1701,23 +1701,33 @@ export function renderLoginScreen(state: PortalState): string {
           : ''
       }
 
-      <main class="flex-1 flex items-center justify-center p-4 sm:p-6">
-        <div class="w-full max-w-[440px] card-surface overflow-hidden">
-          <div class="h-1.5 bg-gradient-to-r from-[#0a2463] via-[#13368a] to-amber-400"></div>
-          <div class="p-6 sm:p-8 space-y-6">
-            <div class="space-y-1.5">
-              <div class="inline-flex items-center gap-2 text-xs font-semibold text-[#0a2463] dark:text-amber-400">
-                ${icon('lock', 'w-3.5 h-3.5')}
-                <span>${otp ? '2-Step Email Verification' : 'Portal Sign In'}</span>
+      <main class="flex-1 relative overflow-hidden flex items-center justify-center p-4 sm:p-8 bg-gradient-to-br from-slate-100 via-slate-200/60 to-slate-300/40 dark:from-slate-950 dark:via-[#061633] dark:to-[#040a17] text-slate-900 dark:text-white">
+        <!-- Rich Ambient Glowing Orbs (Visible mostly in dark mode or soft on light) -->
+        <div class="absolute -top-40 -left-40 w-[500px] h-[500px] rounded-full bg-blue-500/10 dark:bg-blue-600/30 blur-[120px] animate-pulse pointer-events-none"></div>
+        <div class="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-[600px] h-[600px] rounded-full bg-indigo-500/10 dark:bg-indigo-600/20 blur-[150px] animate-pulse pointer-events-none" style="animation-duration: 6s;"></div>
+        <div class="absolute -bottom-40 -right-40 w-[500px] h-[500px] rounded-full bg-amber-500/10 dark:bg-amber-500/20 blur-[120px] animate-pulse pointer-events-none" style="animation-duration: 4s;"></div>
+        <div class="absolute inset-0 opacity-10 dark:opacity-15 bg-[radial-gradient(#3b82f6_1px,transparent_1px)] [background-size:28px_28px] pointer-events-none"></div>
+
+        <div class="relative z-10 w-full max-w-[460px] rounded-3xl bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-2xl border border-white/20 dark:border-slate-800 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.7)] overflow-hidden transition-all duration-300 text-slate-900 dark:text-white">
+          <div class="h-2 bg-gradient-to-r from-[#0a2463] via-[#13368a] to-amber-400"></div>
+          <div class="p-8 sm:p-10 space-y-7">
+            <div class="text-center space-y-3">
+              <div class="w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-1 mx-auto shadow-xl border-2 border-amber-400/80 flex items-center justify-center">
+                <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
               </div>
-              <h1 class="font-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">${title}</h1>
-              <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                ${
-                  otp
-                    ? `Enter the 6-digit OTP sent to ${esc(otp.maskedEmail)} and set your custom Admin password.`
-                    : 'Admins sign in with their registered Email; Teachers and Students sign in with their School ID.'
-                }
-              </p>
+              <div class="space-y-1">
+                <span class="px-3 py-1 rounded-full bg-amber-400/15 text-amber-800 dark:text-amber-300 font-display font-bold text-[11px] uppercase tracking-widest inline-block border border-amber-400/30">
+                  ${otp ? '2-Step Verification' : isAdminRoute ? 'Principal & Admin Portal' : 'Campus Management Suite'}
+                </span>
+                <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">${title}</h1>
+                <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-sm mx-auto leading-relaxed">
+                  ${
+                    otp
+                      ? `Enter the 6-digit verification code sent to ${esc(otp.maskedEmail)} to secure your portal.`
+                      : 'Sign in with your School ID or Admin Email to access daily attendance, fees, and courses.'
+                  }
+                </p>
+              </div>
             </div>
 
             ${
@@ -2778,6 +2788,25 @@ function renderAdminContent(state: PortalState): string {
     return `
       ${renderDatePickerBar(state)}
       ${renderPasswordResetRequestsCard(state)}
+
+      ${
+        state.currentUser.schoolExpiresAt
+          ? `<div class="p-3.5 rounded-2xl bg-gradient-to-r from-[#0a2463] via-[#13368a] to-[#0a2463] text-white border border-amber-400/50 flex flex-wrap items-center justify-between gap-3 text-xs shadow-md">
+              <div class="flex items-center gap-2.5">
+                <span class="w-8 h-8 rounded-xl bg-amber-400 text-[#071947] font-bold flex items-center justify-center shrink-0">
+                  ${icon('calendar', 'w-4 h-4')}
+                </span>
+                <div>
+                  <span class="font-display font-bold text-amber-300">Active Portal Subscription Valid Until: ${esc(state.currentUser.schoolExpiresAt.slice(0, 10))}</span>
+                  <span class="hidden sm:inline text-slate-200 ml-2">· Full access active for attendance, fees, courses &amp; timetable.</span>
+                </div>
+              </div>
+              <span class="px-3 py-1 rounded-lg bg-white/10 border border-amber-300/40 font-mono text-xs font-bold text-amber-300 tabular-nums">
+                Expires: ${esc(state.currentUser.schoolExpiresAt.slice(0, 10))}
+              </span>
+            </div>`
+          : ''
+      }
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
