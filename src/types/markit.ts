@@ -16,19 +16,21 @@ export interface GradeCatalogEntry {
 }
 
 export const GRADE_CATALOG: GradeCatalogEntry[] = [
-  { index: 0, name: 'Nursery', code: 'NUR', rangeStart: 1, rangeEnd: 100, nextGrade: 'Class 1' },
-  { index: 1, name: 'Class 1', code: 'C1', rangeStart: 101, rangeEnd: 200, nextGrade: 'Class 2' },
-  { index: 2, name: 'Class 2', code: 'C2', rangeStart: 201, rangeEnd: 300, nextGrade: 'Class 3' },
-  { index: 3, name: 'Class 3', code: 'C3', rangeStart: 301, rangeEnd: 400, nextGrade: 'Class 4' },
-  { index: 4, name: 'Class 4', code: 'C4', rangeStart: 401, rangeEnd: 500, nextGrade: 'Class 5' },
-  { index: 5, name: 'Class 5', code: 'C5', rangeStart: 501, rangeEnd: 600, nextGrade: 'Class 6' },
-  { index: 6, name: 'Class 6', code: 'C6', rangeStart: 601, rangeEnd: 700, nextGrade: 'Class 7' },
-  { index: 7, name: 'Class 7', code: 'C7', rangeStart: 701, rangeEnd: 800, nextGrade: 'Class 8' },
-  { index: 8, name: 'Class 8', code: 'C8', rangeStart: 801, rangeEnd: 900, nextGrade: 'Class 9' },
-  { index: 9, name: 'Class 9', code: 'C9', rangeStart: 901, rangeEnd: 1000, nextGrade: 'Class 10' },
-  { index: 10, name: 'Class 10', code: 'C10', rangeStart: 1001, rangeEnd: 1100, nextGrade: 'Class 11' },
-  { index: 11, name: 'Class 11', code: 'C11', rangeStart: 1101, rangeEnd: 1200, nextGrade: 'Class 12' },
-  { index: 12, name: 'Class 12', code: 'C12', rangeStart: 1201, rangeEnd: 1300, nextGrade: null },
+  { index: 0, name: 'PG', code: 'PG', rangeStart: 1, rangeEnd: 50, nextGrade: 'Nursery' },
+  { index: 1, name: 'Nursery', code: 'NUR', rangeStart: 51, rangeEnd: 120, nextGrade: 'Prep' },
+  { index: 2, name: 'Prep', code: 'PREP', rangeStart: 121, rangeEnd: 200, nextGrade: 'Class 1' },
+  { index: 3, name: 'Class 1', code: 'C1', rangeStart: 201, rangeEnd: 300, nextGrade: 'Class 2' },
+  { index: 4, name: 'Class 2', code: 'C2', rangeStart: 301, rangeEnd: 400, nextGrade: 'Class 3' },
+  { index: 5, name: 'Class 3', code: 'C3', rangeStart: 401, rangeEnd: 500, nextGrade: 'Class 4' },
+  { index: 6, name: 'Class 4', code: 'C4', rangeStart: 501, rangeEnd: 600, nextGrade: 'Class 5' },
+  { index: 7, name: 'Class 5', code: 'C5', rangeStart: 601, rangeEnd: 700, nextGrade: 'Class 6' },
+  { index: 8, name: 'Class 6', code: 'C6', rangeStart: 701, rangeEnd: 800, nextGrade: 'Class 7' },
+  { index: 9, name: 'Class 7', code: 'C7', rangeStart: 801, rangeEnd: 900, nextGrade: 'Class 8' },
+  { index: 10, name: 'Class 8', code: 'C8', rangeStart: 901, rangeEnd: 1000, nextGrade: 'Class 9' },
+  { index: 11, name: 'Class 9', code: 'C9', rangeStart: 1001, rangeEnd: 1100, nextGrade: 'Class 10' },
+  { index: 12, name: 'Class 10', code: 'C10', rangeStart: 1101, rangeEnd: 1200, nextGrade: 'Class 11' },
+  { index: 13, name: 'Class 11', code: 'C11', rangeStart: 1201, rangeEnd: 1300, nextGrade: 'Class 12' },
+  { index: 14, name: 'Class 12', code: 'C12', rangeStart: 1301, rangeEnd: 1400, nextGrade: null },
 ];
 
 export const PLATFORM_LAUNCH_DATE = '2027-03-02';
