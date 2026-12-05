@@ -14,6 +14,7 @@ import {
   DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
+  DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   deriveSchoolPrefix,
   FEATURE_ONBOARDING_VERSION,
   FeeChallan,
@@ -41,7 +42,9 @@ import {
   SubjectClass,
   SuperAdminOverviewPayload,
   TeacherAllocation,
+  TeacherAttendanceRecord,
   TeacherCourseUploadStat,
+  TeacherSubstitution,
   ThemeMode,
   TimetableSlot,
   UserLeaveQuota,
@@ -94,6 +97,11 @@ export interface PortalState {
   selectedDate: string;
   selectedYear: number;
   annualLeaveLimit: number;
+  teacherAnnualLeaveLimit: number;
+  teacherLeaveQuota: UserLeaveQuota | null;
+  teacherAttendance: TeacherAttendanceRecord[];
+  teacherSubstitutions: TeacherSubstitution[];
+  freePoolTeacherIds: string[];
   availableDates: string[];
   dailyTrend: DailyTrendPoint[];
   classes: ClassSection[];
@@ -1979,17 +1987,12 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
   if (role === 'admin') {
     return [
       { id: 'overview', label: 'Dashboard', shortLabel: 'Home', iconName: 'overview' },
-      { id: 'registry', label: "Today's Attendance", shortLabel: 'Today', iconName: 'classes' },
+      { id: 'registry', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
+      { id: 'courses', label: 'Courses & Subjects', shortLabel: 'Courses', iconName: 'subjects' },
       { id: 'fees', label: 'Fees & Challans', shortLabel: 'Fees', iconName: 'receipt' },
-      { id: 'courses', label: 'Courses & Syllabus', shortLabel: 'Courses', iconName: 'subjects' },
-      { id: 'announcements', label: 'Announcements', shortLabel: 'Alerts', iconName: 'bell-ring' },
-      { id: 'analytics', label: 'Yearly Attendance', shortLabel: 'Yearly', iconName: 'chart' },
-      { id: 'reports', label: 'Leaves & Settings', shortLabel: 'Leaves', iconName: 'audit' },
+      { id: 'incharges', label: 'Teachers & Timetable', shortLabel: 'Faculty', iconName: 'roster' },
       { id: 'directory', label: 'Users & Passwords', shortLabel: 'Users', iconName: 'directory' },
-      { id: 'incharges', label: 'Class Teachers', shortLabel: 'Teachers', iconName: 'roster' },
-      { id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' },
-      { id: 'modules', label: 'More Features', shortLabel: 'More', iconName: 'grid' },
-      { id: 'profile', label: 'My Profile & Logo', shortLabel: 'Profile', iconName: 'profile' },
+      { id: 'reports', label: 'Leaves & Settings', shortLabel: 'Admin', iconName: 'audit' },
     ];
   }
   if (role === 'teacher') {
@@ -2139,6 +2142,16 @@ export function renderAppShell(state: PortalState): string {
       : role === 'teacher'
       ? state.teacherTab
       : state.studentTab;
+  const resolvedNavActive =
+    role === 'admin'
+      ? activeTab === 'analytics'
+        ? 'registry'
+        : activeTab === 'subjects'
+        ? 'incharges'
+        : activeTab === 'announcements' || activeTab === 'modules' || activeTab === 'profile'
+        ? 'reports'
+        : activeTab
+      : activeTab;
   const unreadCount = state.notifications.filter((n) => !n.read).length;
   const displayName = state.currentUser.nickname || state.currentUser.name;
   const rawSchoolName =
@@ -2196,7 +2209,7 @@ export function renderAppShell(state: PortalState): string {
         <nav class="space-y-1">
           ${navItems
             .map((item) => {
-              const active = item.id === activeTab;
+              const active = item.id === resolvedNavActive;
               return `
                 <button
                   type="button"
@@ -2256,7 +2269,7 @@ export function renderAppShell(state: PortalState): string {
         <nav class="flex flex-col gap-1 w-full items-center">
           ${navItems
             .map((item) => {
-              const active = item.id === activeTab;
+              const active = item.id === resolvedNavActive;
               return `
                 <button
                   type="button"
@@ -2298,7 +2311,7 @@ export function renderAppShell(state: PortalState): string {
     <nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#091d4a] border-t border-white/10 px-1 grid ${mobileGridClass} items-center">
       ${mobileBarItems
         .map((item) => {
-          const active = item.id === activeTab;
+          const active = item.id === resolvedNavActive;
           return `
             <button
               type="button"
@@ -2548,26 +2561,51 @@ function renderPasswordResetRequestsCard(state: PortalState): string {
   `;
 }
 
-function renderLeaveReviewCard(leaves: StudentLeaveRequest[], heading: string): string {
+function parseHHMMToMinutes(hhmm?: string): number {
+  if (!hhmm) return -1;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+  if (!m) return -1;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isFinite(h) || !Number.isFinite(min)) return -1;
+  return h * 60 + min;
+}
+
+function getCurrentMinutesOfDay(): { totalMins: number; labelHHMM: string } {
+  const now = new Date();
+  const h = now.getHours();
+  const m = now.getMinutes();
+  return {
+    totalMins: h * 60 + m,
+    labelHHMM: `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`,
+  };
+}
+
+function renderLeaveReviewCard(
+  leaves: StudentLeaveRequest[],
+  heading: string,
+  emptyLabel = 'No leave requests yet.'
+): string {
   const pendingLeaves = leaves.filter((l) => l.status === 'Pending');
   const reviewedLeaves = leaves.filter((l) => l.status !== 'Pending').slice(0, 20);
   const allOrdered = [...pendingLeaves, ...reviewedLeaves];
   if (allOrdered.length === 0) {
     return `
       <div class="card-surface p-6 text-center text-xs text-slate-500">
-        No student leave requests yet.
+        ${esc(emptyLabel)}
       </div>
     `;
   }
   return `
     <div class="card-surface p-5 space-y-3">
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(heading)} (${pendingLeaves.length} waiting)</h3>
-        <span class="text-[11px] text-slate-500 dark:text-slate-400">Accepting a leave marks the student as Leave (L), not Present</span>
+        <span class="text-[11px] text-slate-500 dark:text-slate-400">Accepting automatically marks attendance as Leave (L) for requested days</span>
       </div>
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         ${allOrdered
           .map((r) => {
+            const isTeacherLeave = r.applicantRole === 'teacher';
             const quotaLabel = r.annualLimit
               ? `Yearly leaves used: ${r.annualUsedAfter ?? 0} / ${r.annualLimit}`
               : '';
@@ -2575,7 +2613,14 @@ function renderLeaveReviewCard(leaves: StudentLeaveRequest[], heading: string): 
           <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700 flex flex-col justify-between gap-3">
             <div class="min-w-0 text-xs space-y-1">
               <div class="flex items-center justify-between gap-2">
-                <p class="font-bold text-slate-900 dark:text-white truncate">${esc(r.studentName)} (${esc(r.studentId)})</p>
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                    isTeacherLeave
+                      ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                      : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200'
+                  }">${isTeacherLeave ? 'Teacher' : 'Student'}</span>
+                  <p class="font-bold text-slate-900 dark:text-white truncate">${esc(r.studentName)} (${esc(r.studentId)})</p>
+                </div>
                 <span class="px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
                   r.status === 'Approved'
                     ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
@@ -2586,13 +2631,18 @@ function renderLeaveReviewCard(leaves: StudentLeaveRequest[], heading: string): 
               </div>
               <p class="text-slate-600 dark:text-slate-300 font-medium">${esc(r.gradeSection)} · ${esc(r.type)} · ${esc(r.fromDate)}${r.toDate !== r.fromDate ? ` → ${esc(r.toDate)}` : ''} (${r.days} day${r.days > 1 ? 's' : ''})</p>
               <p class="text-slate-600 dark:text-slate-300">${esc(r.reason)}</p>
+              ${
+                r.coverTeacherName
+                  ? `<p class="text-[11px] font-semibold text-amber-700 dark:text-amber-300">Substitute Cover: ${esc(r.coverTeacherName)} (${esc(r.coverTeacherId)})</p>`
+                  : ''
+              }
               ${quotaLabel ? `<p class="text-[11px] font-mono text-slate-500 dark:text-slate-400">${esc(quotaLabel)}</p>` : ''}
-              ${r.status === 'Approved' ? `<p class="text-[11px] font-semibold text-amber-700 dark:text-amber-400">Attendance automatically marked as Leave (L)</p>` : ''}
+              ${r.status === 'Approved' ? `<p class="text-[11px] font-semibold text-amber-700 dark:text-amber-400">${isTeacherLeave ? 'Teacher Attendance marked as Leave' : 'Attendance automatically marked as Leave (L)'}</p>` : ''}
             </div>
             ${
               r.status === 'Pending'
                 ? `<div class="flex items-center gap-2 pt-1">
-                    <button type="button" data-approve-leave="${esc(r.id)}" class="flex-1 h-9 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer">Accept &amp; Mark Leave (L)</button>
+                    <button type="button" data-approve-leave="${esc(r.id)}" class="flex-1 h-9 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold cursor-pointer">Accept &amp; Mark Leave</button>
                     <button type="button" data-reject-leave="${esc(r.id)}" class="h-9 px-3.5 rounded-lg border border-red-300 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-semibold cursor-pointer">Reject</button>
                   </div>`
                 : `<p class="text-[11px] text-slate-400">Reviewed ${r.reviewedBy ? `by ${esc(r.reviewedBy)}` : ''}</p>`
@@ -2601,6 +2651,113 @@ function renderLeaveReviewCard(leaves: StudentLeaveRequest[], heading: string): 
         `;
           })
           .join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
+  const teachers = state.directory.filter((u) => u.role === 'teacher' && u.isActive !== false);
+  const attMap = new Map<string, TeacherAttendanceRecord>();
+  for (const r of state.teacherAttendance || []) {
+    attMap.set(r.teacherId.toLowerCase(), r);
+  }
+  const activeSubs = (state.teacherSubstitutions || []).filter((s) => s.status === 'active');
+  const presentCount = teachers.filter((t) => attMap.get(t.id.toLowerCase())?.status === 'Present').length;
+  const lateCount = teachers.filter((t) => attMap.get(t.id.toLowerCase())?.status === 'Late').length;
+  const leaveCount = teachers.filter((t) => attMap.get(t.id.toLowerCase())?.status === 'Leave').length;
+
+  return `
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div class="lg:col-span-7 card-surface p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Faculty Attendance &amp; Late Notifications (${esc(state.selectedDate)})</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Marking a teacher Late sends instant Late Teacher alert. Marking Present auto-ends active substitution.</p>
+          </div>
+          <div class="flex items-center gap-1.5 text-[11px] font-bold">
+            <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">${presentCount} Present</span>
+            <span class="px-2 py-0.5 rounded bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300">${lateCount} Late</span>
+            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">${leaveCount} Leave</span>
+          </div>
+        </div>
+        ${
+          teachers.length === 0
+            ? `<p class="text-xs text-slate-500 py-3">No active teachers found in school directory.</p>`
+            : `<div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto pr-1">
+                ${teachers
+                  .map((t) => {
+                    const rec = attMap.get(t.id.toLowerCase());
+                    const statusText = rec?.status || 'Unmarked';
+                    const subCovering = activeSubs.find(
+                      (s) => s.permanentTeacherId.toLowerCase() === t.id.toLowerCase()
+                    );
+                    const badgeCls =
+                      statusText === 'Present'
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                        : statusText === 'Late'
+                        ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                        : statusText === 'Leave'
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                        : statusText === 'Absent'
+                        ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                        : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
+                    return `
+                  <div class="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <p class="font-semibold text-slate-900 dark:text-white truncate">${esc(t.name)} <span class="font-mono text-[11px] text-slate-500">(${esc(t.id)})</span></p>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}">${esc(statusText)}${rec?.checkInTime ? ` · ${esc(rec.checkInTime)}` : ''}</span>
+                      </div>
+                      ${
+                        subCovering
+                          ? `<p class="text-[11px] text-amber-700 dark:text-amber-300 font-medium mt-0.5">Covered by ${esc(subCovering.substituteTeacherName)} until ${esc(subCovering.endDate)}</p>`
+                          : rec?.note
+                          ? `<p class="text-[11px] text-slate-500 truncate mt-0.5">${esc(rec.note)}</p>`
+                          : ''
+                      }
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Present" class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer">Present</button>
+                      <button type="button" data-admin-late-alert="${esc(t.id)}" class="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Mark Late &amp; Send Push Notification">
+                        ${icon('bell-ring', 'w-3 h-3')}
+                        <span>Late Alert</span>
+                      </button>
+                      <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Absent" class="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-[11px] font-semibold cursor-pointer">Absent</button>
+                    </div>
+                  </div>`;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+
+      <div class="lg:col-span-5 card-surface p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Active Class Substitutions (${activeSubs.length})</h3>
+          <span class="text-[11px] text-slate-500">Auto-ends on check-in</span>
+        </div>
+        ${
+          activeSubs.length === 0
+            ? `<p class="text-xs text-slate-500 py-3">No active teacher substitutions right now.</p>`
+            : `<div class="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                ${activeSubs
+                  .map(
+                    (s) => `
+                  <div class="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-1.5 text-xs">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <p class="font-bold text-slate-900 dark:text-white truncate">${esc(s.gradeLabel || 'Class')} · ${s.durationDays}d</p>
+                        <p class="text-[11px] text-slate-700 dark:text-slate-200"><strong>${esc(s.substituteTeacherName)}</strong> covering for <strong>${esc(s.permanentTeacherName)}</strong></p>
+                      </div>
+                      <button type="button" data-end-substitution="${esc(s.id)}" class="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold text-amber-900 dark:text-amber-200 shrink-0 cursor-pointer">End</button>
+                    </div>
+                    <p class="text-[11px] font-mono text-slate-500">${esc(s.startDate)} → ${esc(s.endDate)}${s.reason ? ` · ${esc(s.reason)}` : ''}</p>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+        }
       </div>
     </div>
   `;
@@ -2728,20 +2885,46 @@ function renderAdminContent(state: PortalState): string {
                 </div>`
               : `<div class="divide-y divide-slate-100 dark:divide-slate-800">
                   ${pending
-                    .map(
-                      (c) => `
-                    <div class="py-3 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
-                      <div class="min-w-0">
-                        <p class="text-sm font-semibold text-slate-900 dark:text-white truncate">${esc(c.gradeLabel)} · Daily Attendance</p>
-                        <p class="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">Class Teacher: ${esc(c.teacherName)} (${esc(c.teacherId)}) · ${c.totalStudents} students</p>
+                    .map((c) => {
+                      const teachers = state.directory.filter((u) => u.role === 'teacher' && u.isActive !== false);
+                      const freeSet = new Set((state.freePoolTeacherIds || []).map((id) => id.toLowerCase()));
+                      const unassigned = !c.teacherId || c.teacherName === 'Unassigned';
+                      return `
+                    <div class="py-3 first:pt-0 last:pb-0 space-y-2">
+                      <div class="flex items-center justify-between gap-3">
+                        <div class="min-w-0">
+                          <div class="flex items-center gap-2 flex-wrap">
+                            <p class="text-sm font-semibold text-slate-900 dark:text-white truncate">${esc(c.gradeLabel)} · Daily Attendance</p>
+                            ${unassigned ? `<span class="px-2 py-0.5 rounded-md bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300 text-[10px] font-bold">Unassigned</span>` : ''}
+                          </div>
+                          <p class="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">Class Teacher: ${esc(c.teacherName)}${c.teacherId ? ` (${esc(c.teacherId)})` : ''} · ${c.totalStudents} students</p>
+                        </div>
+                        ${
+                          !unassigned
+                            ? `<button data-nudge-class="${esc(c.id)}" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0a2463] hover:text-[#0a2463] dark:hover:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer">
+                                <span class="text-amber-600 dark:text-amber-400">${icon('bell-ring', 'w-3.5 h-3.5')}</span>
+                                <span>Remind</span>
+                              </button>`
+                            : ''
+                        }
                       </div>
-                      <button data-nudge-class="${esc(c.id)}" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0a2463] hover:text-[#0a2463] dark:hover:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer">
-                        <span class="text-amber-600 dark:text-amber-400">${icon('bell-ring', 'w-3.5 h-3.5')}</span>
-                        <span>Remind</span>
-                      </button>
+                      <div class="flex items-center gap-2">
+                        <select id="inline-incharge-${esc(c.code)}" class="flex-1 h-9 px-2.5 rounded-xl border ${unassigned ? 'border-amber-400 bg-amber-50/40 dark:bg-amber-950/20' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'} text-xs text-slate-900 dark:text-white">
+                          <option value="">-- Choose Class Teacher --</option>
+                          ${teachers
+                            .map((t) => {
+                              const isFree = freeSet.has(t.id.toLowerCase());
+                              return `<option value="${esc(t.id)}" ${t.id.toLowerCase() === (c.teacherId || '').toLowerCase() ? 'selected' : ''}>${esc(t.name)} (${esc(t.id)})${isFree ? ' [Free Pool]' : ''}</option>`;
+                            })
+                            .join('')}
+                        </select>
+                        <button type="button" data-inline-assign-incharge="${esc(c.code)}" class="h-9 px-3.5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold shrink-0 cursor-pointer">
+                          ${unassigned ? 'Assign' : 'Update'}
+                        </button>
+                      </div>
                     </div>
-                  `
-                    )
+                  `;
+                    })
                     .join('')}
                 </div>`
           }
@@ -2774,6 +2957,8 @@ function renderAdminContent(state: PortalState): string {
           }
         </div>
       </div>
+
+      ${renderAdminTeacherAttendanceAndSubs(state)}
     `;
   }
 
@@ -2828,6 +3013,11 @@ function renderAdminContent(state: PortalState): string {
     const wheelRate = selectedClassObj ? selectedClassObj.attendanceRate : ya.overallRate;
 
     return `
+      <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
+        <button type="button" data-nav-tab="registry" class="h-9 px-4 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Today's Roll Call</button>
+        <button type="button" data-nav-tab="analytics" class="h-9 px-4 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Yearly Attendance Analytics</button>
+      </div>
+
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Yearly Attendance Records (${ya.year})</h2>
@@ -3118,7 +3308,26 @@ function renderAdminContent(state: PortalState): string {
         })
       : [];
 
+    const activeTeachersList = state.directory.filter((u) => u.role === 'teacher' && u.isActive !== false);
+    const freePoolSet = new Set((state.freePoolTeacherIds || []).map((id) => id.toLowerCase()));
+    const unassignedCount = state.classes.filter((c) => !c.teacherId || c.teacherName === 'Unassigned').length;
+
     return `
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
+          <button type="button" data-nav-tab="registry" class="h-9 px-4 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Today's Roll Call</button>
+          <button type="button" data-nav-tab="analytics" class="h-9 px-4 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Yearly Attendance Analytics</button>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" data-action="auto-assign-faculty" ${state.busyAction === 'auto-assign-faculty' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('roster', 'w-4 h-4')}
+            <span>${busyBtnContent(state, 'auto-assign-faculty', `Auto-Assign Unassigned (${unassignedCount}) &amp; Subjects`)}</span>
+          </button>
+          <button type="button" data-nav-tab="incharges" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer">
+            Free Pool (${freePoolSet.size})
+          </button>
+        </div>
+      </div>
       ${renderDatePickerBar(state)}
 
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
@@ -3330,9 +3539,14 @@ function renderAdminContent(state: PortalState): string {
                   const ratePct = total > 0 ? Math.round((p / total) * 100) : 0;
                   const isMarked = c.status === 'marked';
                   const isInspecting = state.inspectingClassId === c.id;
+                  const isUnassigned = !c.teacherId || c.teacherName === 'Unassigned';
                   return `
                     <div class="card-surface p-5 flex flex-col justify-between gap-4 ${
-                      isInspecting ? 'ring-2 ring-[#0a2463]/30 dark:ring-amber-400/35' : ''
+                      isInspecting
+                        ? 'ring-2 ring-[#0a2463]/30 dark:ring-amber-400/35'
+                        : isUnassigned
+                        ? 'border-amber-400/80 dark:border-amber-600/70'
+                        : ''
                     }">
                       <div class="space-y-3">
                         <div class="flex items-start justify-between gap-3">
@@ -3343,16 +3557,37 @@ function renderAdminContent(state: PortalState): string {
                           <span class="inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap shrink-0 ${
                             isMarked
                               ? 'text-emerald-700 dark:text-emerald-400'
+                              : isUnassigned
+                              ? 'text-red-700 dark:text-red-400'
                               : 'text-amber-700 dark:text-amber-400'
                           }">
-                            ${icon(isMarked ? 'check-circle' : 'schedule', 'w-3.5 h-3.5')}
-                            <span>${isMarked ? 'Done' : 'Waiting'}</span>
+                            ${icon(isMarked ? 'check-circle' : isUnassigned ? 'alert' : 'schedule', 'w-3.5 h-3.5')}
+                            <span>${isMarked ? 'Done' : isUnassigned ? 'Unassigned' : 'Waiting'}</span>
                           </span>
                         </div>
 
                         <div class="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
                           <span class="truncate font-medium">${esc(c.teacherName)}</span>
-                          <span class="font-mono text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">${esc(c.teacherCode || c.teacherId)}</span>
+                          <span class="font-mono text-[11px] text-slate-400 dark:text-slate-500 shrink-0 tabular-nums">${esc(c.teacherCode || c.teacherId || 'UNASSIGNED')}</span>
+                        </div>
+
+                        <div class="flex items-center gap-1.5">
+                          <select id="inline-incharge-${esc(c.code)}" class="flex-1 min-w-0 h-8 px-2 rounded-lg border ${
+                            isUnassigned
+                              ? 'border-amber-400 bg-amber-50/50 dark:bg-amber-950/25'
+                              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'
+                          } text-[11px] text-slate-900 dark:text-white">
+                            <option value="">-- Assign Teacher --</option>
+                            ${activeTeachersList
+                              .map((t) => {
+                                const isFree = freePoolSet.has(t.id.toLowerCase());
+                                return `<option value="${esc(t.id)}" ${t.id.toLowerCase() === (c.teacherId || '').toLowerCase() ? 'selected' : ''}>${esc(t.name)} (${esc(t.id)})${isFree ? ' [Free]' : ''}</option>`;
+                              })
+                              .join('')}
+                          </select>
+                          <button type="button" data-inline-assign-incharge="${esc(c.code)}" class="h-8 px-2.5 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[11px] font-semibold shrink-0 cursor-pointer">
+                            ${isUnassigned ? 'Assign' : 'Save'}
+                          </button>
                         </div>
 
                         <div class="grid grid-cols-4 gap-2 pt-3 border-t border-slate-100 dark:border-slate-800 text-center">
@@ -3397,7 +3632,7 @@ function renderAdminContent(state: PortalState): string {
                           ${icon('chevron-right', 'w-3.5 h-3.5')}
                         </button>
                         ${
-                          !isMarked
+                          !isMarked && !isUnassigned
                             ? `<button type="button" data-nudge-class="${esc(c.id)}" title="Send reminder to ${esc(c.teacherName)}" class="h-10 px-3 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-950/70 text-amber-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer">
                                 ${icon('send', 'w-3.5 h-3.5')}
                                 <span>Remind</span>
@@ -3418,6 +3653,13 @@ function renderAdminContent(state: PortalState): string {
     const anns = state.announcements || [];
     const schoolLogo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
     return `
+      <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
+        <button type="button" data-nav-tab="reports" class="h-9 px-3.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Leaves &amp; Backup</button>
+        <button type="button" data-nav-tab="announcements" class="h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Announcements</button>
+        <button type="button" data-nav-tab="profile" class="h-9 px-3.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Profile &amp; Logo</button>
+        <button type="button" data-nav-tab="modules" class="h-9 px-3.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">More Features</button>
+      </div>
+
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">School Announcements &amp; Broadcasts</h2>
@@ -3571,6 +3813,10 @@ function renderAdminContent(state: PortalState): string {
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Assign classes &amp; subjects to teachers, review uploaded PDFs/Links, and monitor daily teacher uploads.</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
+          <button type="button" data-action="auto-assign-faculty" ${state.busyAction === 'auto-assign-faculty' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('roster', 'w-4 h-4')}
+            <span>${busyBtnContent(state, 'auto-assign-faculty', 'Auto-Assign Subjects (Periods - 1)')}</span>
+          </button>
           <label class="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Activity Date:</label>
           <input
             type="date"
@@ -3709,9 +3955,16 @@ function renderAdminContent(state: PortalState): string {
             <input name="room" placeholder="Assigned Class" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
           </div>
           <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-bold text-slate-800 dark:text-slate-200">Student Access Scope (${esc(assignClass)})</span>
-              <span class="text-[10px] text-slate-500">Leave unchecked = All ${classStudents.length} students</span>
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-xs font-bold text-slate-800 dark:text-slate-200">Student Access Scope (${esc(assignClass)} · ${classStudents.length})</span>
+              ${
+                classStudents.length > 0
+                  ? `<div class="flex items-center gap-1.5">
+                      <button type="button" data-course-toggle-all="check" class="px-2.5 py-1 rounded-lg bg-[#0a2463] text-white text-[10px] font-semibold cursor-pointer">Select All</button>
+                      <button type="button" data-course-toggle-all="uncheck" class="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 text-[10px] font-semibold cursor-pointer">Clear</button>
+                    </div>`
+                  : `<span class="text-[10px] text-slate-500">Auto-enrolled when added</span>`
+              }
             </div>
             ${
               classStudents.length === 0
@@ -3721,7 +3974,7 @@ function renderAdminContent(state: PortalState): string {
                       .map(
                         (st) => `
                       <label class="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] cursor-pointer">
-                        <input type="checkbox" name="targetStudentIds" value="${esc(st.id)}" class="rounded border-slate-300 text-[#0a2463]" />
+                        <input type="checkbox" name="targetStudentIds" value="${esc(st.id)}" checked class="rounded border-slate-300 text-[#0a2463]" />
                         <span class="truncate text-slate-800 dark:text-slate-200">${esc(st.name)} <span class="font-mono text-slate-400">(${esc(st.id)})</span></span>
                       </label>`
                       )
@@ -3821,11 +4074,16 @@ function renderAdminContent(state: PortalState): string {
                                 ${m.materialType === 'link' ? 'Web Link' : m.pdfAccessMode === 'open_only' ? 'PDF · Open Only' : 'PDF · View & Download'}
                               </span>
                               <span class="text-[11px] font-mono text-slate-500">${esc(m.uploadDateKey)}</span>
+                              ${
+                                m.isSubstitution && m.substituteForTeacherName
+                                  ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Substitution · For ${esc(m.substituteForTeacherName)}</span>`
+                                  : ''
+                              }
                             </div>
                             <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
                             ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
                             ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
-                            <p class="text-[11px] text-slate-500">Uploaded by <strong>${esc(m.teacherName)}</strong> (${esc(m.teacherId)})${m.createdAt ? ` · ${esc(m.createdAt)}` : ''}${m.pdfFileName ? ` · ${esc(m.pdfFileName)} (${formatCourseBytes(m.pdfSizeBytes)})` : ''}</p>
+                            <p class="text-[11px] text-slate-500">Uploaded by <strong>${esc(m.teacherName)}</strong> (${esc(m.teacherId)})${m.isSubstitution && m.substituteForTeacherName ? ` · <span class="text-amber-700 dark:text-amber-300 font-semibold">Substituting for ${esc(m.substituteForTeacherName)}</span>` : ''}${m.createdAt ? ` · ${esc(m.createdAt)}` : ''}${m.pdfFileName ? ` · ${esc(m.pdfFileName)} (${formatCourseBytes(m.pdfSizeBytes)})` : ''}</p>
                           </div>
                           <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                             ${
@@ -4202,10 +4460,59 @@ function renderAdminContent(state: PortalState): string {
       (u) => u.role === 'student' && u.isActive !== false && u.className === state.sectionGradeFilter
     );
 
+    const freePoolSet = new Set((state.freePoolTeacherIds || []).map((id) => id.toLowerCase()));
+    const distinctNonBreakPeriods = new Set(
+      (state.timetableSlots || []).filter((s) => !s.isBreak).map((s) => s.startTime)
+    ).size || 6;
+    const maxPerTeacher = Math.max(1, distinctNonBreakPeriods - 1);
+
     return `
-      <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Class Teachers &amp; Sections (1 Teacher = 1 Class)</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Each Class Teacher holds strictly one class section for daily attendance. Swap teachers anytime or enable up to 3 sections (A, B, C — max 100 each).</p>
+      <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
+        <button type="button" data-nav-tab="incharges" class="h-9 px-4 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Class Teachers &amp; Free Pool</button>
+        <button type="button" data-nav-tab="subjects" class="h-9 px-4 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Timetable &amp; Subjects</button>
+      </div>
+
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Class Teachers, Auto-Shifting &amp; Free Pool</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">1 Teacher = 1 Class Teacher · Smart shifting caps each active teacher at ${maxPerTeacher} of ${distinctNonBreakPeriods} periods/day (1+ free period daily, excluding Break).</p>
+        </div>
+        <button type="button" data-action="auto-assign-faculty" ${state.busyAction === 'auto-assign-faculty' ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-2 shrink-0 cursor-pointer">
+          ${icon('roster', 'w-4 h-4')}
+          <span>${busyBtnContent(state, 'auto-assign-faculty', '1-Click Auto-Assign Teachers &amp; Subjects')}</span>
+        </button>
+      </div>
+
+      <div class="card-surface p-5 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Free / Reserve Teachers Pool (${freePoolSet.size} Reserved · ${teachers.length - freePoolSet.size} Active Rotation)</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Mark 1–2 teachers as Free/Reserve so auto-assignment skips them and keeps them available for substitution cover.</p>
+          </div>
+        </div>
+        ${
+          teachers.length === 0
+            ? `<p class="text-xs text-slate-500">No teachers added yet. Add teachers in Users &amp; Passwords — they will auto-assign immediately.</p>`
+            : `<div class="flex flex-wrap gap-2">
+                ${teachers
+                  .map((t) => {
+                    const isFree = freePoolSet.has(t.id.toLowerCase());
+                    return `
+                  <button type="button" data-toggle-free-teacher="${esc(t.id)}" data-next-free="${isFree ? 'false' : 'true'}" class="h-9 px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
+                      isFree
+                        ? 'bg-amber-400/20 border-amber-400 text-amber-900 dark:text-amber-200'
+                        : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-[#0a2463]'
+                    }">
+                    <span class="w-2 h-2 rounded-full ${isFree ? 'bg-amber-500' : 'bg-emerald-500'}"></span>
+                    <span>${esc(t.name)} (${esc(t.id)})</span>
+                    <span class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                      isFree ? 'bg-amber-400 text-[#071947]' : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                    }">${isFree ? 'Free Pool' : 'Active'}</span>
+                  </button>`;
+                  })
+                  .join('')}
+              </div>`
+        }
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -4317,9 +4624,20 @@ function renderAdminContent(state: PortalState): string {
       .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
     return `
-      <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Pakistani School Timetable &amp; Subjects</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Standard 08:00 AM morning schedule (10:40–11:20 Break · Class 8 Period 6 = 1 Hour). Edit any period or add subjects below.</p>
+      <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
+        <button type="button" data-nav-tab="incharges" class="h-9 px-4 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Class Teachers &amp; Free Pool</button>
+        <button type="button" data-nav-tab="subjects" class="h-9 px-4 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Timetable &amp; Subjects</button>
+      </div>
+
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Pakistani School Timetable &amp; Subjects</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Standard 08:00 AM morning schedule (10:40–11:20 Break · Class 8 Period 6 = 1 Hour). Edit any period or click Auto-Assign Shifting.</p>
+        </div>
+        <button type="button" data-action="auto-assign-faculty" ${state.busyAction === 'auto-assign-faculty' ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-2 shrink-0 cursor-pointer">
+          ${icon('roster', 'w-4 h-4')}
+          <span>${busyBtnContent(state, 'auto-assign-faculty', 'Auto-Assign Shifting (Periods - 1)')}</span>
+        </button>
       </div>
 
       <div class="card-surface p-5 space-y-4">
@@ -4759,12 +5077,21 @@ function renderAdminContent(state: PortalState): string {
     `;
   }
 
+  const adminSettingsSubBar = (activeSub: AdminTab) => `
+    <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
+      <button type="button" data-nav-tab="reports" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'reports' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Leaves &amp; Backup</button>
+      <button type="button" data-nav-tab="announcements" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'announcements' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Announcements</button>
+      <button type="button" data-nav-tab="profile" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'profile' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Profile &amp; Logo</button>
+      <button type="button" data-nav-tab="modules" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'modules' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">More Features</button>
+    </div>
+  `;
+
   if (state.adminTab === 'modules') {
-    return renderLockedModulesGrid();
+    return `${adminSettingsSubBar('modules')}${renderLockedModulesGrid()}`;
   }
 
   if (state.adminTab === 'profile') {
-    return renderPasswordProfile(state);
+    return `${adminSettingsSubBar('profile')}${renderPasswordProfile(state)}`;
   }
 
   // 'reports' tab: Leaves (Accept/Reject + Annual Limit Setting) + Password Resets + Activity Feed
@@ -4773,6 +5100,7 @@ function renderAdminContent(state: PortalState): string {
   const leaveCount = state.auditEvents.filter((e) => e.category === 'leave').length;
 
   return `
+    ${adminSettingsSubBar('reports')}
     ${renderPasswordResetRequestsCard(state)}
 
     <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -4804,18 +5132,41 @@ function renderAdminContent(state: PortalState): string {
       </button>
     </div>
 
-    <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-      <div>
-        <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Yearly Student Leave Limit</h3>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Maximum leave days each student can submit per year</p>
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Yearly Student Leave Limit</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Maximum leave days each student can submit per year</p>
+        </div>
+        <form id="leave-policy-form" class="flex items-center gap-2 shrink-0">
+          <input name="annualLeaveLimit" type="number" min="1" max="60" value="${state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT}" class="w-24 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono font-bold" />
+          <button type="submit" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">Save Limit</button>
+        </form>
       </div>
-      <form id="leave-policy-form" class="flex items-center gap-2 shrink-0">
-        <input name="annualLeaveLimit" type="number" min="1" max="60" value="${state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT}" class="w-24 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono font-bold" />
-        <button type="submit" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">Save Limit</button>
-      </form>
+
+      <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Yearly Teacher Leave Limit</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Maximum annual leave days allowed per teacher</p>
+        </div>
+        <form id="teacher-leave-policy-form" class="flex items-center gap-2 shrink-0">
+          <input name="teacherAnnualLeaveLimit" type="number" min="1" max="90" value="${state.teacherAnnualLeaveLimit || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT}" class="w-24 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono font-bold" />
+          <button type="submit" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">Save Limit</button>
+        </form>
+      </div>
     </div>
 
-    ${renderLeaveReviewCard(state.leaveRequests, 'Student Leave Requests')}
+    ${renderLeaveReviewCard(
+      state.leaveRequests.filter((l) => l.applicantRole === 'teacher'),
+      'Teacher Leave Requests',
+      'No teacher leave requests yet.'
+    )}
+
+    ${renderLeaveReviewCard(
+      state.leaveRequests.filter((l) => l.applicantRole !== 'teacher'),
+      'Student Leave Requests',
+      'No student leave requests yet.'
+    )}
 
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div>
@@ -5033,7 +5384,7 @@ function renderTeacherContent(state: PortalState): string {
                           sc.targetStudentIds && sc.targetStudentIds.length > 0
                             ? `${sc.targetStudentIds.length} Assigned Student(s)`
                             : `All ${sc.className} Students`;
-                        return `<option value="${esc(sc.id)}" ${sc.id === selectedSubjectId ? 'selected' : ''}>${esc(sc.className)} — ${esc(sc.subjectName)} (${esc(targetLabel)})</option>`;
+                        return `<option value="${esc(sc.id)}" ${sc.id === selectedSubjectId ? 'selected' : ''}>${esc(sc.className)} — ${esc(sc.subjectName)}${sc.isSubstitution && sc.substituteForTeacherName ? ` [Sub for ${esc(sc.substituteForTeacherName)}]` : ''} (${esc(targetLabel)})</option>`;
                       })
                       .join('')}
                   </select>
@@ -5134,7 +5485,7 @@ function renderTeacherContent(state: PortalState): string {
 
               <div class="lg:col-span-7 space-y-4">
                 <div class="card-surface p-5 space-y-3">
-                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">My Assigned Classes &amp; Subjects</h3>
+                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">My Assigned &amp; Substituted Subjects</h3>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     ${mySubjects
                       .map((sc) => {
@@ -5144,6 +5495,8 @@ function renderTeacherContent(state: PortalState): string {
                       <button type="button" data-pick-teacher-subject="${esc(sc.id)}" class="p-3 rounded-xl border text-left transition-colors cursor-pointer ${
                         activePick
                           ? 'bg-blue-50/70 dark:bg-blue-950/30 border-[#0a2463] dark:border-amber-400'
+                          : sc.isSubstitution
+                          ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700'
                           : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                       }">
                         <div class="flex items-center justify-between gap-2">
@@ -5151,6 +5504,13 @@ function renderTeacherContent(state: PortalState): string {
                           <span class="text-[11px] font-mono text-slate-500">${count} uploaded</span>
                         </div>
                         <p class="font-display text-sm font-bold text-slate-900 dark:text-white mt-1.5">${esc(sc.subjectName)}</p>
+                        ${
+                          sc.isSubstitution && sc.substituteForTeacherName
+                            ? `<p class="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5">Today's Substitution · For ${esc(sc.substituteForTeacherName)} (Until ${esc(sc.substitutionEndDate || '')})</p>`
+                            : sc.substituteTeacherName
+                            ? `<p class="text-[10px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5">Covered by ${esc(sc.substituteTeacherName)}</p>`
+                            : ''
+                        }
                         <p class="text-[11px] text-slate-500 mt-0.5">${sc.targetStudentIds?.length ? `${sc.targetStudentIds.length} Assigned Student(s)` : `${sc.enrolledCount} Class Students`}</p>
                       </button>`;
                       })
@@ -5160,7 +5520,7 @@ function renderTeacherContent(state: PortalState): string {
 
                 <div class="card-surface p-5 space-y-3">
                   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">My Uploaded Course Materials (${myMaterials.length})</h3>
+                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Uploaded Course Materials (${myMaterials.length})</h3>
                     <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
                       <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All My Subjects</option>
                       ${mySubjects
@@ -5194,12 +5554,17 @@ function renderTeacherContent(state: PortalState): string {
                                     }">
                                       ${m.materialType === 'link' ? 'Web Link' : m.pdfAccessMode === 'open_only' ? 'PDF · Open Only' : 'PDF · View & Download'}
                                     </span>
+                                    ${
+                                      m.isSubstitution && m.substituteForTeacherName
+                                        ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Substitution · By ${esc(m.teacherName)} (For ${esc(m.substituteForTeacherName)})</span>`
+                                        : ''
+                                    }
                                     <span class="text-[11px] font-mono text-slate-500">${esc(m.uploadDateKey)}</span>
                                   </div>
                                   <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
                                   ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
                                   ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
-                                  ${m.pdfFileName ? `<p class="text-[11px] text-slate-500">${esc(m.pdfFileName)} (${formatCourseBytes(m.pdfSizeBytes)})</p>` : ''}
+                                  <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Sub for ${esc(m.substituteForTeacherName)})` : ''}${m.pdfFileName ? ` · ${esc(m.pdfFileName)} (${formatCourseBytes(m.pdfSizeBytes)})` : ''}</p>
                                 </div>
                                 <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                                   ${
@@ -5237,12 +5602,121 @@ function renderTeacherContent(state: PortalState): string {
   }
 
   if (state.teacherTab === 'leaves') {
+    const myLeaves = state.leaveRequests.filter(
+      (l) =>
+        l.applicantRole === 'teacher' &&
+        l.studentId.toLowerCase() === state.currentUser.id.toLowerCase()
+    );
+    const studentLeavesToReview = state.leaveRequests.filter((l) => l.applicantRole !== 'teacher');
+    const quota = state.teacherLeaveQuota;
+    const used = quota?.usedDays ?? 0;
+    const limit = quota?.limit ?? state.teacherAnnualLeaveLimit ?? DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT;
+    const remaining = Math.max(0, limit - used);
+    const limitReached = remaining <= 0;
+    const todayKey = getTodayDateKey();
+    const tomorrowKey = addDaysToDateKey(todayKey, 1);
+    const colleagues = state.directory.filter(
+      (u) =>
+        u.role === 'teacher' &&
+        u.isActive !== false &&
+        u.id.toLowerCase() !== state.currentUser.id.toLowerCase()
+    );
+
     return `
-      <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Student Leave Requests</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Accepting a leave marks that student as Leave (L) for the requested day(s)</p>
+      <div class="card-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-base font-bold text-slate-900 dark:text-white">My Teacher Annual Leave Quota (${quota?.year || new Date().getFullYear()})</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Apply for leave (same workflow as students) and optionally hand over your class to a substitute teacher.</p>
+        </div>
+        <div class="text-left sm:text-right shrink-0">
+          <span class="font-display text-xl font-bold tabular-nums ${limitReached ? 'text-red-600' : 'text-[#0a2463] dark:text-amber-400'}">${used} / ${limit} Used</span>
+          <p class="text-xs font-medium ${limitReached ? 'text-red-600' : 'text-emerald-700 dark:text-emerald-400'}">${remaining} leave day(s) left</p>
+        </div>
       </div>
-      ${renderLeaveReviewCard(state.leaveRequests, 'Leave Requests for Your Class')}
+
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <form id="teacher-leave-form" class="lg:col-span-6 card-surface p-5 space-y-3.5">
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-2">
+              <span class="text-[#0a2463] dark:text-amber-400">${icon('leave', 'w-4 h-4')}</span>
+              <h3 class="font-display text-base font-bold">Apply for Teacher Leave</h3>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" data-teacher-leave-preset="${esc(todayKey)}" class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-[11px] font-semibold cursor-pointer">Today</button>
+              <button type="button" data-teacher-leave-preset="${esc(tomorrowKey)}" class="h-8 px-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-[11px] font-semibold cursor-pointer">Next Day</button>
+            </div>
+          </div>
+          ${
+            limitReached
+              ? `<div class="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200">You have reached your yearly teacher leave limit (${limit} days). Contact Admin.</div>`
+              : ''
+          }
+          <select name="type" ${limitReached ? 'disabled' : ''} class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+            <option value="Sick">Sick Leave</option>
+            <option value="Family">Family Emergency</option>
+            <option value="Other">Other</option>
+          </select>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[10px] font-semibold text-slate-500 mb-1">From Date *</label>
+              <input name="fromDate" type="date" min="${esc(todayKey)}" value="${esc(todayKey)}" ${limitReached ? 'disabled' : ''} required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-semibold text-slate-500 mb-1">To Date *</label>
+              <input name="toDate" type="date" min="${esc(todayKey)}" value="${esc(todayKey)}" ${limitReached ? 'disabled' : ''} required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-[10px] font-semibold text-slate-500 mb-1">Assign Substitute Teacher for These Days (Optional)</label>
+            <select name="coverTeacherId" ${limitReached ? 'disabled' : ''} class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+              <option value="">No Substitute (Assign Later)</option>
+              ${colleagues
+                .map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${esc(c.id)})</option>`)
+                .join('')}
+            </select>
+          </div>
+          <textarea name="reason" rows="2" ${limitReached ? 'disabled' : ''} required placeholder="Write reason for leave..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"></textarea>
+          <button type="submit" ${limitReached ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer">
+            ${busyBtnContent(state, 'teacher-leave', 'Submit Teacher Leave to Admin')}
+          </button>
+        </form>
+
+        <div class="lg:col-span-6 card-surface p-5 space-y-3">
+          <h3 class="font-display text-base font-bold">My Leave History (${myLeaves.length})</h3>
+          <div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-80 overflow-y-auto">
+            ${
+              myLeaves.length === 0
+                ? `<p class="text-xs text-slate-500 py-4">No teacher leave requests sent yet.</p>`
+                : myLeaves
+                    .map(
+                      (r) => `
+                  <div class="py-3 flex items-center justify-between gap-3 text-xs">
+                    <div class="min-w-0">
+                      <p class="font-semibold text-slate-900 dark:text-white">${esc(r.type)} · ${esc(r.fromDate)}${r.toDate !== r.fromDate ? ` → ${esc(r.toDate)}` : ''} (${r.days}d)</p>
+                      <p class="text-slate-500 truncate mt-0.5">${esc(r.reason)}</p>
+                      ${r.coverTeacherName ? `<p class="text-[11px] text-amber-700 dark:text-amber-300 font-medium mt-0.5">Substitute Cover: ${esc(r.coverTeacherName)}</p>` : ''}
+                    </div>
+                    <span class="font-semibold shrink-0 ${
+                      r.status === 'Approved'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : r.status === 'Rejected'
+                        ? 'text-red-700 dark:text-red-400'
+                        : 'text-amber-700 dark:text-amber-400'
+                    }">${r.status === 'Approved' ? 'Accepted' : r.status === 'Rejected' ? 'Rejected' : 'Waiting Admin'}</span>
+                  </div>
+                `
+                    )
+                    .join('')
+            }
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h2 class="font-display text-lg font-bold text-slate-900 dark:text-white">Student Leave Requests</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Accepting a student leave marks that student as Leave (L) for the requested day(s)</p>
+      </div>
+      ${renderLeaveReviewCard(studentLeavesToReview, 'Leave Requests for Your Class', 'No student leave requests yet.')}
     `;
   }
 
@@ -5253,7 +5727,7 @@ function renderTeacherContent(state: PortalState): string {
     return `
       <div>
         <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">My Teaching Timetable &amp; Subjects (${state.subjectClasses.length})</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Pakistani schedule periods &amp; subject classes assigned by Admin (separate from your single attendance class)</p>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Includes your permanent periods plus any active temporary substitutions</p>
       </div>
       ${
         mySlots.length > 0
@@ -5263,13 +5737,24 @@ function renderTeacherContent(state: PortalState): string {
                 ${mySlots
                   .map(
                     (sl) => `
-                  <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+                  <div class="p-3 rounded-xl border ${
+                    sl.isSubstitution
+                      ? 'bg-amber-50/75 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700'
+                      : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
+                  } text-xs space-y-1">
                     <div class="flex items-center justify-between gap-2">
                       <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(sl.className)} · P${sl.periodNumber}</span>
                       <span class="font-mono text-[11px] font-semibold text-slate-500">${esc(sl.startTime)}–${esc(sl.endTime)} (${sl.durationMinutes}m)</span>
                     </div>
                     <p class="font-bold text-sm text-slate-900 dark:text-white">${esc(sl.subjectName)}</p>
                     <p class="text-[11px] text-slate-500">${esc(sl.room)}</p>
+                    ${
+                      sl.isSubstitution && sl.substituteForTeacherName
+                        ? `<p class="text-[10px] font-bold text-amber-800 dark:text-amber-300">Substitution · Covering for ${esc(sl.substituteForTeacherName)}</p>`
+                        : sl.substituteTeacherName
+                        ? `<p class="text-[10px] font-semibold text-amber-700 dark:text-amber-300">Covered by ${esc(sl.substituteTeacherName)}</p>`
+                        : ''
+                    }
                   </div>`
                   )
                   .join('')}
@@ -5291,6 +5776,13 @@ function renderTeacherContent(state: PortalState): string {
                 </div>
                 <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(sc.subjectName)}</h3>
                 <p class="text-xs text-slate-500 dark:text-slate-400">${esc(sc.schedule)} · ${esc(sc.room)}</p>
+                ${
+                  sc.isSubstitution && sc.substituteForTeacherName
+                    ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 text-[10px] font-bold">Today's Substitution · For ${esc(sc.substituteForTeacherName)} (Until ${esc(sc.substitutionEndDate || '')})</span>`
+                    : sc.substituteTeacherName
+                    ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 text-[10px] font-bold">Covered by ${esc(sc.substituteTeacherName)}</span>`
+                    : ''
+                }
               </div>
             `
                 )
@@ -5375,18 +5867,158 @@ function renderTeacherContent(state: PortalState): string {
     return renderPasswordProfile(state);
   }
 
-  const myClasses = state.classes.filter((c) => c.teacherId.toLowerCase() === state.currentUser.id.toLowerCase()).slice(0, 1);
-  const pendingLeaves = state.leaveRequests.filter((l) => l.status === 'Pending').length;
+  // TEACHER HOME ('today'):
+  // 1. Time-aware current / next period module pinned right at top
+  // 2. Teacher Self-Attendance (Present/Late -> Admin; sending Present/Late auto-ends active substitution)
+  // 3. Roll call classes (permanent + substituted)
+  // 4. Class Substitution & Handover manager
+  const myIdLower = state.currentUser.id.toLowerCase();
+  const myClasses = state.classes;
+  const pendingLeaves = state.leaveRequests.filter(
+    (l) => l.applicantRole !== 'teacher' && l.status === 'Pending'
+  ).length;
+  const todayKey = getTodayDateKey();
+  const mySelfAtt = (state.teacherAttendance || []).find(
+    (r) => r.teacherId.toLowerCase() === myIdLower
+  );
+  const activeSubs = (state.teacherSubstitutions || []).filter((s) => s.status === 'active');
+  const myOutgoingSubs = activeSubs.filter((s) => s.permanentTeacherId.toLowerCase() === myIdLower);
+  const myIncomingSubs = activeSubs.filter((s) => s.substituteTeacherId.toLowerCase() === myIdLower);
+  const colleagueTeachers = state.directory.filter(
+    (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() !== myIdLower
+  );
+
+  // Determine current active or next upcoming timetable slot based on current time
+  const { totalMins: nowMins, labelHHMM } = getCurrentMinutesOfDay();
+  const orderedPeriods = (state.timetableSlots || [])
+    .filter((s) => !s.isBreak)
+    .slice()
+    .sort((a, b) => parseHHMMToMinutes(a.startTime) - parseHHMMToMinutes(b.startTime));
+  const runningSlot = orderedPeriods.find((sl) => {
+    const st = parseHHMMToMinutes(sl.startTime);
+    const en = parseHHMMToMinutes(sl.endTime);
+    return st >= 0 && en > st && nowMins >= st && nowMins < en;
+  });
+  const upcomingSlot =
+    runningSlot ||
+    orderedPeriods.find((sl) => parseHHMMToMinutes(sl.startTime) > nowMins) ||
+    orderedPeriods[0];
+  const featuredSlot = runningSlot || upcomingSlot;
+  const featuredSubjectMatch = featuredSlot
+    ? (state.subjectClasses || []).find(
+        (sc) =>
+          sc.className === featuredSlot.className &&
+          sc.subjectName.toLowerCase() === featuredSlot.subjectName.toLowerCase()
+      )
+    : undefined;
+  const featuredRollCallClass = featuredSlot
+    ? myClasses.find((c) => c.gradeLabel === featuredSlot.className)
+    : undefined;
+
   return `
+    ${
+      featuredSlot
+        ? `<div class="card-surface p-5 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white border border-amber-400/50 shadow-lg space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="px-2.5 py-0.5 rounded-full ${runningSlot ? 'bg-emerald-400 text-[#071947]' : 'bg-amber-400 text-[#071947]'} text-[10px] font-extrabold uppercase tracking-wider">
+                    ${runningSlot ? `Live Period Now · ${esc(labelHHMM)}` : `Next Scheduled Period · ${esc(labelHHMM)}`}
+                  </span>
+                  <span class="font-mono text-xs font-bold text-amber-300">${esc(featuredSlot.startTime)}–${esc(featuredSlot.endTime)} · Period ${featuredSlot.periodNumber}</span>
+                  ${
+                    featuredSlot.isSubstitution && featuredSlot.substituteForTeacherName
+                      ? `<span class="px-2 py-0.5 rounded bg-white/20 text-amber-200 text-[10px] font-bold">Today's Substitution · For ${esc(featuredSlot.substituteForTeacherName)}</span>`
+                      : ''
+                  }
+                </div>
+                <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white">${esc(featuredSlot.className)} — ${esc(featuredSlot.subjectName)}</h2>
+                <p class="text-xs text-slate-200">${esc(featuredSlot.room)} · ${featuredSlot.isSubstitution && featuredSlot.substituteTeacherName ? `Taught by ${esc(featuredSlot.substituteTeacherName)} (Sub for ${esc(featuredSlot.substituteForTeacherName)})` : `Teacher: ${esc(featuredSlot.teacherName || state.currentUser.name)}`}</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                ${
+                  featuredSubjectMatch
+                    ? `<button type="button" data-jump-upload-subject="${esc(featuredSubjectMatch.id)}" class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
+                        ${icon('upload', 'w-4 h-4')}
+                        <span>Upload Course Now</span>
+                      </button>`
+                    : `<button type="button" data-nav-tab="courses" class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
+                        ${icon('upload', 'w-4 h-4')}
+                        <span>Open Courses</span>
+                      </button>`
+                }
+                ${
+                  featuredRollCallClass
+                    ? `<button type="button" data-open-class="${esc(featuredRollCallClass.id)}" class="h-10 px-4 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                        ${icon('classes', 'w-4 h-4 text-amber-300')}
+                        <span>Roll Call</span>
+                      </button>`
+                    : ''
+                }
+              </div>
+            </div>
+            ${
+              orderedPeriods.length > 1
+                ? `<div class="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-white/15">
+                    ${orderedPeriods
+                      .map((p) => {
+                        const isLive = runningSlot?.id === p.id;
+                        return `<span class="px-2.5 py-1 rounded-lg text-[10px] font-semibold shrink-0 ${
+                          isLive
+                            ? 'bg-emerald-400 text-[#071947] font-extrabold'
+                            : 'bg-white/10 text-slate-200'
+                        }">${esc(p.startTime)} ${esc(p.className)} (${esc(p.subjectName)})${p.isSubstitution ? ' [Sub]' : ''}</span>`;
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
+          </div>`
+        : ''
+    }
+
+    <div class="card-surface p-5 space-y-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">My Teacher Attendance (Send to Admin)</h3>
+            <span class="px-2.5 py-0.5 rounded-md text-[11px] font-bold ${
+              mySelfAtt?.status === 'Present'
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                : mySelfAtt?.status === 'Late'
+                ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                : mySelfAtt?.status === 'Leave'
+                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+            }">
+              ${mySelfAtt ? `${esc(mySelfAtt.status)}${mySelfAtt.checkInTime ? ` · ${esc(mySelfAtt.checkInTime)}` : ''}` : 'Not Sent Today'}
+            </span>
+          </div>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Send your daily attendance to Admin. If you had assigned a substitute, sending Present/Late automatically ends the substitution.
+          </p>
+        </div>
+        <div class="flex items-center gap-2 flex-wrap shrink-0">
+          <input id="teacher-self-att-note" placeholder="Optional note..." class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-40 sm:w-44" />
+          <button type="button" data-teacher-self-att="Present" ${state.busyAction === 'teacher-self-att' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
+            ${busyBtnContent(state, 'teacher-self-att', 'Mark Present &amp; Send')}
+          </button>
+          <button type="button" data-teacher-self-att="Late" ${state.busyAction === 'teacher-self-att' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold cursor-pointer">
+            Mark Late &amp; Alert
+          </button>
+        </div>
+      </div>
+    </div>
+
     ${renderDatePickerBar(state)}
     <div class="flex items-center justify-between gap-3 flex-wrap">
       <div>
         <h2 class="font-display text-xl font-bold">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · Daily Roll Call (${myClasses.length})</h2>
-        <p class="text-xs text-slate-500 mt-0.5">As Class Teacher, you take daily attendance for your single assigned class only</p>
+        <p class="text-xs text-slate-500 mt-0.5">Includes your assigned attendance class plus any active substituted classes you are covering today</p>
       </div>
       ${
         pendingLeaves > 0
-          ? `<button type="button" data-nav-tab="leaves" class="h-9 px-3.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 text-xs font-semibold cursor-pointer">${pendingLeaves} Leave Request(s) Waiting</button>`
+          ? `<button type="button" data-nav-tab="leaves" class="h-9 px-3.5 rounded-xl bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 text-xs font-semibold cursor-pointer">${pendingLeaves} Student Leave(s) Waiting</button>`
           : ''
       }
     </div>
@@ -5397,11 +6029,18 @@ function renderTeacherContent(state: PortalState): string {
           : myClasses
               .map(
                 (c) => `
-            <div class="card-surface p-5 space-y-4">
+            <div class="card-surface p-5 space-y-4 ${c.isSubstitutionClass ? 'border-amber-300 dark:border-amber-700 bg-amber-50/30 dark:bg-amber-950/15' : ''}">
               <div class="flex items-start justify-between gap-2">
-                <div class="min-w-0">
+                <div class="min-w-0 space-y-1">
+                  ${
+                    c.isSubstitutionClass && c.substituteForTeacherName
+                      ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Today's Substitution (${c.substitutionDays || 1}d · Until ${esc(c.substitutionEndDate || '')}) · Covering for ${esc(c.substituteForTeacherName)}</span>`
+                      : c.substitutedToTeacherName
+                      ? `<span class="inline-block px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-900 dark:text-sky-200 text-[10px] font-bold">Substituted to ${esc(c.substitutedToTeacherName)} · Permanent Rights Active</span>`
+                      : ''
+                  }
                   <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(c.gradeLabel)} · Daily Attendance</h3>
-                  <p class="text-xs text-slate-500 mt-0.5">${esc(c.room)} · ${esc(c.timeRange)} · ${c.totalStudents} students</p>
+                  <p class="text-xs text-slate-500">${esc(c.room)} · ${esc(c.timeRange)} · ${c.totalStudents} students</p>
                 </div>
                 <span class="inline-flex items-center gap-1 text-xs font-semibold shrink-0 ${
                   c.status === 'marked' ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
@@ -5419,6 +6058,76 @@ function renderTeacherContent(state: PortalState): string {
               )
               .join('')
       }
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <form id="teacher-substitution-form" class="lg:col-span-6 card-surface p-5 space-y-3">
+        <div>
+          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Assign Class to Substitute Teacher</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Hand over your class &amp; courses to another teacher for 1 or more days. You retain visibility and can upload courses or end it anytime by sending your attendance.</p>
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Select Substitute Teacher *</label>
+          <select name="substituteTeacherId" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+            ${
+              colleagueTeachers.length === 0
+                ? `<option value="">No other active teachers found</option>`
+                : colleagueTeachers
+                    .map((t) => `<option value="${esc(t.id)}">${esc(t.name)} (${esc(t.id)})</option>`)
+                    .join('')
+            }
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Start Date *</label>
+            <input name="startDate" type="date" min="${esc(todayKey)}" value="${esc(todayKey)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">How Many Days? *</label>
+            <input name="durationDays" type="number" min="1" max="30" value="1" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold" />
+          </div>
+        </div>
+        <input name="reason" placeholder="Reason / instructions for substitute (e.g. Personal leave today)" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+        <button type="submit" ${colleagueTeachers.length === 0 || state.busyAction === 'create-sub' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer">
+          ${busyBtnContent(state, 'create-sub', 'Assign Substitute Teacher')}
+        </button>
+      </form>
+
+      <div class="lg:col-span-6 card-surface p-5 space-y-3">
+        <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Active Substitutions (${activeSubs.length})</h3>
+        ${
+          activeSubs.length === 0
+            ? `<p class="text-xs text-slate-500 py-3">No active substitutions involving your classes right now.</p>`
+            : `<div class="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                ${myOutgoingSubs
+                  .map(
+                    (s) => `
+                  <div class="p-3.5 rounded-xl bg-sky-50/70 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800 space-y-2 text-xs">
+                    <div class="flex items-start justify-between gap-2">
+                      <div>
+                        <span class="px-2 py-0.5 rounded bg-sky-700 text-white text-[10px] font-bold">Your Class Handed Over · ${s.durationDays}d</span>
+                        <p class="font-bold text-slate-900 dark:text-white mt-1">${esc(s.gradeLabel || 'Class')} → Sub: ${esc(s.substituteTeacherName)}</p>
+                        <p class="text-[11px] font-mono text-slate-500">${esc(s.startDate)} → ${esc(s.endDate)}</p>
+                      </div>
+                      <button type="button" data-end-substitution="${esc(s.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[11px] font-semibold shrink-0 cursor-pointer">Resume Class</button>
+                    </div>
+                  </div>`
+                  )
+                  .join('')}
+                ${myIncomingSubs
+                  .map(
+                    (s) => `
+                  <div class="p-3.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-1 text-xs">
+                    <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Covering Today (${s.durationDays}d)</span>
+                    <p class="font-bold text-slate-900 dark:text-white mt-1">${esc(s.gradeLabel || 'Class')} · Permanent Teacher: ${esc(s.permanentTeacherName)}</p>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300">Active ${esc(s.startDate)} → ${esc(s.endDate)} · Full roll call &amp; course upload access granted</p>
+                  </div>`
+                  )
+                  .join('')}
+              </div>`
+        }
+      </div>
     </div>
   `;
 }
@@ -5605,9 +6314,14 @@ function renderStudentContent(state: PortalState): string {
                       <span class="font-mono text-[11px] text-slate-500">${esc(m.uploadDateKey)}</span>
                     </div>
                     <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.title)}</h3>
+                    ${
+                      m.isSubstitution && m.substituteForTeacherName
+                        ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Today's Substitution · Uploaded by ${esc(m.teacherName)} (Covering for ${esc(m.substituteForTeacherName)})</span>`
+                        : ''
+                    }
                     ${m.chapterOrTopic ? `<p class="text-xs font-semibold text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
                     ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
-                    <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.pdfFileName ? ` · ${esc(m.pdfFileName)}${m.pdfSizeBytes ? ` (${formatCourseBytes(m.pdfSizeBytes)})` : ''}` : ''}</p>
+                    <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Substitute for ${esc(m.substituteForTeacherName)})` : ''}${m.pdfFileName ? ` · ${esc(m.pdfFileName)}${m.pdfSizeBytes ? ` (${formatCourseBytes(m.pdfSizeBytes)})` : ''}` : ''}</p>
                   </div>
 
                   <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
@@ -5778,6 +6492,8 @@ function renderStudentContent(state: PortalState): string {
                   <div class="p-3.5 rounded-xl border ${
                     slot.isBreak
                       ? 'bg-amber-50/75 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700'
+                      : slot.isSubstitution
+                      ? 'bg-amber-50/60 dark:bg-amber-950/25 border-amber-300 dark:border-amber-700'
                       : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                   } text-xs space-y-1">
                     <div class="flex items-center justify-between gap-2">
@@ -5786,6 +6502,11 @@ function renderStudentContent(state: PortalState): string {
                     </div>
                     <p class="font-display font-bold text-sm text-slate-900 dark:text-white">${esc(slot.subjectName)}</p>
                     <p class="text-[11px] text-slate-500">${slot.isBreak ? 'School Recess Time' : `${esc(slot.teacherName || slot.teacherId)} · ${esc(slot.room)}`}</p>
+                    ${
+                      !slot.isBreak && slot.isSubstitution && slot.substituteTeacherName
+                        ? `<p class="text-[10px] font-extrabold text-amber-800 dark:text-amber-300">Today's Substitution · ${esc(slot.substituteTeacherName)} (For ${esc(slot.substituteForTeacherName || '')})</p>`
+                        : ''
+                    }
                   </div>`
                   )
                   .join('')}
@@ -5813,6 +6534,11 @@ function renderStudentContent(state: PortalState): string {
                 </div>
                 <div class="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-1 text-xs">
                   <p class="font-semibold text-slate-900 dark:text-white">Teacher: ${esc(sc.teacherName)}</p>
+                  ${
+                    sc.isSubstitution && sc.substituteTeacherName
+                      ? `<p class="text-[11px] font-extrabold text-amber-700 dark:text-amber-300">Today's Substitute Teacher: ${esc(sc.substituteTeacherName)} (Covering for ${esc(sc.substituteForTeacherName || sc.teacherName)})</p>`
+                      : ''
+                  }
                   ${sc.teacherSubjectDetails ? `<p class="text-[#0a2463] dark:text-amber-300 font-medium">${esc(sc.teacherSubjectDetails)}</p>` : ''}
                   ${sc.teacherBio ? `<p class="text-slate-500 dark:text-slate-400 leading-relaxed">${esc(sc.teacherBio)}</p>` : ''}
                 </div>
@@ -5903,6 +6629,8 @@ function renderStudentContent(state: PortalState): string {
                 <div class="p-3 rounded-xl border ${
                   slot.isBreak
                     ? 'bg-amber-50/75 dark:bg-amber-950/35 border-amber-300 dark:border-amber-700'
+                    : slot.isSubstitution
+                    ? 'bg-amber-50/60 dark:bg-amber-950/25 border-amber-300 dark:border-amber-700'
                     : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                 } text-xs space-y-1">
                   <div class="flex items-center justify-between gap-2">
@@ -5911,6 +6639,11 @@ function renderStudentContent(state: PortalState): string {
                   </div>
                   <p class="font-display font-bold text-sm text-slate-900 dark:text-white truncate">${esc(slot.subjectName)}</p>
                   <p class="text-[11px] text-slate-500 truncate">${slot.isBreak ? 'School Recess Time' : `${esc(slot.teacherName || slot.teacherId || 'Faculty')} · ${esc(slot.room)}`}</p>
+                  ${
+                    !slot.isBreak && slot.isSubstitution && slot.substituteTeacherName
+                      ? `<p class="text-[10px] font-extrabold text-amber-800 dark:text-amber-300 truncate">Sub: ${esc(slot.substituteTeacherName)} (For ${esc(slot.substituteForTeacherName || '')})</p>`
+                      : ''
+                  }
                 </div>`
                 )
                 .join('')}
@@ -5936,7 +6669,7 @@ function renderStudentContent(state: PortalState): string {
           ? `<div class="flex flex-wrap gap-1.5">
               ${homeSubjects
                 .map(
-                  (sc) => `<span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-200">${esc(sc.subjectName)} <span class="text-slate-400 font-normal">· ${esc(sc.teacherName)}</span></span>`
+                  (sc) => `<span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-200">${esc(sc.subjectName)} <span class="text-slate-400 font-normal">· ${sc.isSubstitution && sc.substituteTeacherName ? `Sub: ${esc(sc.substituteTeacherName)} (For ${esc(sc.substituteForTeacherName || sc.teacherName)})` : esc(sc.teacherName)}</span></span>`
                 )
                 .join('')}
             </div>`
@@ -5966,7 +6699,12 @@ function renderStudentContent(state: PortalState): string {
                       </span>
                     </div>
                     <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
-                    <p class="text-[11px] text-slate-500">By ${esc(m.teacherName)} · ${esc(m.uploadDateKey)}</p>
+                    ${
+                      m.isSubstitution && m.substituteForTeacherName
+                        ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Today's Substitution · By ${esc(m.teacherName)} (For ${esc(m.substituteForTeacherName)})</span>`
+                        : ''
+                    }
+                    <p class="text-[11px] text-slate-500">By ${esc(m.teacherName)}${m.isSubstitution && m.substituteForTeacherName ? ` (Sub for ${esc(m.substituteForTeacherName)})` : ''} · ${esc(m.uploadDateKey)}</p>
                   </div>
                   <div class="flex flex-wrap items-center gap-2">
                     ${

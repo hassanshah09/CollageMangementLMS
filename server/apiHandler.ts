@@ -6,12 +6,14 @@ import {
   type CourseMaterialType,
   type CoursePdfAccessMode,
   DEFAULT_RELATIVE_PASSWORD,
+  type ExamStatus,
   type FeeChallanStatus,
   getTodayDateKey,
   type SchoolPlanType,
   type SchoolTenant,
   type SectionLetter,
   type StudentFeeLockNotice,
+  type TeacherAttendanceStatus,
   type UserProfile,
   type UserRole,
 } from '../src/types/markit.ts';
@@ -1511,6 +1513,44 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(result, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/admin/teachers/free-pool') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { teacherId, isFree } = await readJsonBody<{ teacherId?: string; isFree?: boolean }>(req);
+    if (!teacherId) {
+      return jsonResponse({ error: 'teacherId is required.' }, 400, cors);
+    }
+    const result = auth.store.toggleTeacherFreePool(teacherId, Boolean(isFree), auth.userRecord.id);
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'incharge:updated',
+      message: `${result.teacherId} ${result.isFree ? 'moved to Free Teachers pool' : 'returned to Active Faculty'}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/auto-assign-faculty') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const result = auth.store.autoAssignFacultyAndSubjects(auth.userRecord.id);
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'incharge:updated',
+      message: `Auto-assigned ${result.assignedInchargesCount} incharges & ${result.assignedPeriodSlotsCount} shifting periods (${result.maxLecturesPerTeacher}/${result.totalTeachingPeriods} max/teacher)`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/admin/sections') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -1659,6 +1699,126 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'timetable:updated',
       message: 'Timetable slot removed',
+    });
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/exams') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      id?: string;
+      examTitle?: string;
+      className?: string;
+      sectionCode?: string;
+      subjectName?: string;
+      examDate?: string;
+      startTime?: string;
+      endTime?: string;
+      room?: string;
+      totalMarks?: number;
+      passingMarks?: number;
+      invigilatorTeacherId?: string;
+      syllabusNote?: string;
+      status?: ExamStatus;
+      sendAlert?: boolean;
+    }>(req);
+    if (!body.examTitle || !body.className || !body.subjectName || !body.examDate) {
+      return jsonResponse(
+        { error: 'Exam title, class, subject name, and exam date (YYYY-MM-DD) are required.' },
+        400,
+        cors
+      );
+    }
+    const result = auth.store.upsertExamSchedule({
+      id: body.id,
+      examTitle: body.examTitle,
+      className: body.className,
+      sectionCode: body.sectionCode,
+      subjectName: body.subjectName,
+      examDate: body.examDate,
+      startTime: body.startTime || '09:00',
+      endTime: body.endTime || '11:00',
+      room: body.room,
+      totalMarks: body.totalMarks !== undefined ? Number(body.totalMarks) : 100,
+      passingMarks: body.passingMarks !== undefined ? Number(body.passingMarks) : undefined,
+      invigilatorTeacherId: body.invigilatorTeacherId,
+      syllabusNote: body.syllabusNote,
+      status: body.status,
+      sendAlert: body.sendAlert,
+      actorId: auth.userRecord.id,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    const shouldPush = body.sendAlert !== false && result.recipientIds.length > 0;
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'exam:scheduled',
+        message: `Exam scheduled: ${result.exam.className} · ${result.exam.subjectName} (${result.exam.examDate})`,
+      },
+      shouldPush
+        ? {
+            title: `Exam Scheduled · ${result.exam.subjectName}`,
+            body: `${result.exam.examTitle} (${result.exam.className}) on ${result.exam.examDate} · ${result.exam.startTime}–${result.exam.endTime} at ${result.exam.room}`,
+            targetUserIds: result.recipientIds,
+          }
+        : undefined
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  const sendExamAlertMatch = /^\/api\/admin\/exams\/([^/]+)\/alert$/.exec(path);
+  if (method === 'POST' && sendExamAlertMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const examId = decodeURIComponent(sendExamAlertMatch[1]);
+    const body = await readJsonBody<{ customNote?: string }>(req);
+    const result = auth.store.sendExamAlert(examId, auth.userRecord.id, body.customNote);
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 404, cors);
+    }
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'exam:alert',
+        message: `Exam alert sent for ${result.exam.className} · ${result.exam.subjectName} (${result.exam.examDate})`,
+      },
+      result.recipientIds.length > 0
+        ? {
+            title: `Exam Alert · ${result.exam.subjectName} (${result.exam.examDate})`,
+            body: `${result.exam.examTitle} (${result.exam.className}) · ${result.exam.startTime}–${result.exam.endTime} at ${result.exam.room}`,
+            targetUserIds: result.recipientIds,
+          }
+        : undefined
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  const deleteExamMatch = /^\/api\/admin\/exams\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && deleteExamMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const ok = auth.store.deleteExamSchedule(
+      decodeURIComponent(deleteExamMatch[1]),
+      auth.userRecord.id
+    );
+    if (!ok) return jsonResponse({ error: 'Exam schedule not found.' }, 404, cors);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'exam:deleted',
+      message: 'Exam schedule removed',
     });
     return jsonResponse({ ok: true }, 200, cors);
   }
@@ -2145,6 +2305,130 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ ok: true, annualLeaveLimit: saved }, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/admin/teacher-leave-policy') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { teacherAnnualLeaveLimit } = await readJsonBody<{ teacherAnnualLeaveLimit?: number }>(req);
+    const limitNum = Number(teacherAnnualLeaveLimit);
+    if (!Number.isFinite(limitNum) || limitNum < 1 || limitNum > 90) {
+      return jsonResponse({ error: 'Teacher annual leave limit must be between 1 and 90 days.' }, 400, cors);
+    }
+    const saved = auth.store.setTeacherAnnualLeaveLimit(limitNum, auth.userRecord.id);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'teacher_leave_policy:updated',
+      message: `Teacher annual leave limit updated to ${saved} days/year`,
+    });
+    return jsonResponse({ ok: true, teacherAnnualLeaveLimit: saved }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/teacher-attendance') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { teacherId, dateKey, status, note, checkInTime } = await readJsonBody<{
+      teacherId?: string;
+      dateKey?: string;
+      status?: TeacherAttendanceStatus;
+      note?: string;
+      checkInTime?: string;
+    }>(req);
+    if (!teacherId || !status || !['Present', 'Late', 'Leave', 'Absent'].includes(status)) {
+      return jsonResponse(
+        { error: 'teacherId and valid status (Present, Late, Leave, Absent) are required.' },
+        400,
+        cors
+      );
+    }
+    const result = auth.store.markTeacherAttendance({
+      teacherId,
+      dateKey,
+      status,
+      note,
+      checkInTime,
+      markedBy: 'admin',
+      actorId: auth.userRecord.id,
+      actorName: auth.userRecord.name,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    const notifyIds = Array.from(
+      new Set([
+        ...result.lateNotificationTargetIds,
+        ...result.endedSubstitutions.map((s) => s.substituteTeacherId),
+      ])
+    );
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: status === 'Late' ? 'teacher:late' : 'teacher:attendance',
+        message: `${result.record.teacherName} marked ${status} for ${result.record.dateKey}${result.endedSubstitutions.length > 0 ? ' (active substitution ended)' : ''}`,
+      },
+      status === 'Late'
+        ? {
+            title: `Late Teacher Alert · ${result.record.teacherName}`,
+            body: `${result.record.teacherName} was marked Late at ${result.record.checkInTime}. Please report immediately.`,
+            targetRole: 'admin',
+            targetUserIds: [result.record.teacherId],
+          }
+        : notifyIds.length > 0
+        ? {
+            title: `Substitution Completed · ${result.record.teacherName}`,
+            body: `${result.record.teacherName} marked ${status}. Temporary substitution completed.`,
+            targetUserIds: notifyIds,
+          }
+        : undefined
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/teacher-late-alert') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { teacherId, dateKey, note } = await readJsonBody<{
+      teacherId?: string;
+      dateKey?: string;
+      note?: string;
+    }>(req);
+    if (!teacherId) {
+      return jsonResponse({ error: 'teacherId is required.' }, 400, cors);
+    }
+    const result = auth.store.sendTeacherLateAlert({
+      teacherId,
+      dateKey,
+      note,
+      actorId: auth.userRecord.id,
+      actorName: auth.userRecord.name,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'teacher:late_alert',
+        message: `Late Teacher notification sent to ${result.record.teacherName}`,
+      },
+      {
+        title: `Late Teacher Alert · ${result.record.teacherName}`,
+        body: result.record.note || 'You have been marked Late by Admin. Please check in and update your class.',
+        targetRole: 'admin',
+        targetUserIds: [result.record.teacherId],
+      }
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
   if (method === 'GET' && path === '/api/admin/db-backup') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -2200,23 +2484,24 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'Leave request not found' }, 404, cors);
     }
     const rejectionNote = rejectReason?.trim() || 'Annual leave limit or policy restriction';
+    const roleLabel = updated.applicantRole === 'teacher' ? 'Teacher ' : '';
     broadcastForSchool(
       auth.tenant.id,
       auth.store,
       {
         kind: 'leave:updated',
-        message: `${updated.studentName} leave ${status === 'Approved' ? 'Accepted (Marked as Leave · L)' : status}`,
+        message: `${updated.studentName} ${roleLabel}leave ${status === 'Approved' ? 'Accepted (Marked as Leave · L)' : status}`,
       },
       {
         title:
           status === 'Approved'
-            ? 'Leave Accepted'
+            ? `${roleLabel}Leave Accepted`
             : status === 'Rejected'
-            ? 'Leave Declined'
-            : `Leave ${status}`,
+            ? `${roleLabel}Leave Declined`
+            : `${roleLabel}Leave ${status}`,
         body:
           status === 'Approved'
-            ? `Your ${updated.type} leave (${updated.fromDate}${updated.toDate && updated.toDate !== updated.fromDate ? ` to ${updated.toDate}` : ''}) was Accepted and marked as Leave (L).`
+            ? `Your ${updated.type} leave (${updated.fromDate}${updated.toDate && updated.toDate !== updated.fromDate ? ` to ${updated.toDate}` : ''}) was Accepted and marked as Leave.`
             : status === 'Rejected'
             ? `Your ${updated.type} leave (${updated.fromDate}) was Declined. Reason: ${rejectionNote}`
             : `Your ${updated.type} leave (${updated.fromDate}) was marked ${status}.`,
@@ -2430,6 +2715,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!result) {
       return jsonResponse({ error: 'Class not found.' }, 404, cors);
     }
+    const extraTargetIds =
+      result.cls.teacherId &&
+      result.cls.teacherId.toLowerCase() !== auth.userRecord.id.toLowerCase()
+        ? [result.cls.teacherId]
+        : undefined;
     broadcastForSchool(
       auth.tenant.id,
       auth.store,
@@ -2441,6 +2731,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         title: result.adminNotification.title,
         body: result.adminNotification.message,
         targetRole: 'admin',
+        targetUserIds: extraTargetIds,
       }
     );
     return jsonResponse(
@@ -2448,6 +2739,199 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         classSection: result.cls,
         dateKey: result.dateKey,
         notification: result.adminNotification,
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/teacher/self-attendance') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const { teacherId, dateKey, status, note, checkInTime } = await readJsonBody<{
+      teacherId?: string;
+      dateKey?: string;
+      status?: TeacherAttendanceStatus;
+      note?: string;
+      checkInTime?: string;
+    }>(req);
+    const resolvedTeacherId =
+      auth.userRecord.role === 'admin' && teacherId ? teacherId : auth.userRecord.id;
+    const safeStatus: TeacherAttendanceStatus =
+      status && ['Present', 'Late', 'Leave'].includes(status) ? status : 'Present';
+    const result = auth.store.markTeacherAttendance({
+      teacherId: resolvedTeacherId,
+      dateKey,
+      status: safeStatus,
+      note,
+      checkInTime,
+      markedBy: 'self',
+      actorId: auth.userRecord.id,
+      actorName: auth.userRecord.name,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    const subTargets = result.endedSubstitutions.map((s) => s.substituteTeacherId);
+    const targetUserIds = Array.from(new Set([...result.lateNotificationTargetIds, ...subTargets]));
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: safeStatus === 'Late' ? 'teacher:late' : 'teacher:self_attendance',
+        message: `${result.record.teacherName} sent attendance (${safeStatus}) to Admin${result.endedSubstitutions.length > 0 ? ` · ${result.endedSubstitutions.length} substitution(s) completed` : ''}`,
+      },
+      {
+        title:
+          safeStatus === 'Late'
+            ? `Late Teacher Alert · ${result.record.teacherName}`
+            : `Teacher Attendance · ${result.record.teacherName}`,
+        body:
+          safeStatus === 'Late'
+            ? `${result.record.teacherName} checked in Late at ${result.record.checkInTime}${result.endedSubstitutions.length > 0 ? ' (substitution ended)' : ''}.`
+            : `${result.record.teacherName} marked ${safeStatus} at ${result.record.checkInTime}${result.endedSubstitutions.length > 0 ? ' & resumed class (substitution ended)' : ''}.`,
+        targetRole: 'admin',
+        targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+      }
+    );
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/teacher/substitutions') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const { permanentTeacherId, substituteTeacherId, startDate, durationDays, reason } =
+      await readJsonBody<{
+        permanentTeacherId?: string;
+        substituteTeacherId?: string;
+        startDate?: string;
+        durationDays?: number;
+        reason?: string;
+      }>(req);
+    const resolvedPermId =
+      auth.userRecord.role === 'admin' && permanentTeacherId
+        ? permanentTeacherId
+        : auth.userRecord.id;
+    if (!substituteTeacherId) {
+      return jsonResponse({ error: 'Please select a Substitute Teacher.' }, 400, cors);
+    }
+    const result = auth.store.createTeacherSubstitution({
+      permanentTeacherId: resolvedPermId,
+      substituteTeacherId,
+      startDate,
+      durationDays,
+      reason,
+      actorId: auth.userRecord.id,
+      actorName: auth.userRecord.name,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'substitution:created',
+        message: `${result.substitution.permanentTeacherName} assigned ${result.substitution.gradeLabel || 'class'} to ${result.substitution.substituteTeacherName} (${result.substitution.durationDays}d)`,
+      },
+      {
+        title: `Class Substitution · ${result.substitution.gradeLabel || 'Assigned'}`,
+        body: `${result.substitution.substituteTeacherName} will cover for ${result.substitution.permanentTeacherName} (${result.substitution.startDate} → ${result.substitution.endDate}).`,
+        targetRole: 'admin',
+        targetUserIds: result.recipientIds,
+      }
+    );
+    return jsonResponse({ substitution: result.substitution }, 200, cors);
+  }
+
+  const subEndMatch = method === 'POST' && /^\/api\/teacher\/substitutions\/([^/]+)\/end$/.exec(path);
+  if (subEndMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const subId = decodeURIComponent(subEndMatch[1]);
+    const result = auth.store.endTeacherSubstitution(
+      subId,
+      auth.userRecord.id,
+      auth.userRecord.name,
+      auth.userRecord.role === 'admin'
+    );
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'substitution:ended',
+        message: `${result.substitution.permanentTeacherName} resumed ${result.substitution.gradeLabel || 'class'} (substitution completed)`,
+      },
+      {
+        title: `Substitution Completed · ${result.substitution.gradeLabel || 'Class'}`,
+        body: `${result.substitution.permanentTeacherName} resumed class. Temporary handover ended.`,
+        targetRole: 'admin',
+        targetUserIds: [result.substitution.substituteTeacherId],
+      }
+    );
+    return jsonResponse({ substitution: result.substitution }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/teacher/leaves') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const { type, fromDate, toDate, days, reason, coverTeacherId } = await readJsonBody<{
+      type?: 'Sick' | 'Family' | 'Other';
+      fromDate?: string;
+      toDate?: string;
+      days?: number;
+      reason?: string;
+      coverTeacherId?: string;
+    }>(req);
+    if (!type || !fromDate || !toDate || !reason) {
+      return jsonResponse({ error: 'Leave type, dates, and reason are required.' }, 400, cors);
+    }
+    const result = auth.store.submitTeacherLeave(auth.userRecord, {
+      type,
+      fromDate,
+      toDate,
+      days,
+      reason,
+      coverTeacherId,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    const targetUserIds = result.substitution ? [result.substitution.substituteTeacherId] : undefined;
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: 'teacher_leave:submitted',
+        message: `Teacher leave request from ${auth.userRecord.name}${result.substitution ? ` (Sub: ${result.substitution.substituteTeacherName})` : ''}`,
+      },
+      {
+        title: `Teacher Leave · ${auth.userRecord.name}`,
+        body: `${auth.userRecord.name} applied for ${type} leave (${result.leaveRequest.days}d: ${fromDate} → ${result.leaveRequest.toDate}).${result.substitution ? ` Substitute: ${result.substitution.substituteTeacherName}.` : ''}`,
+        targetRole: 'admin',
+        targetUserIds,
+      }
+    );
+    return jsonResponse(
+      {
+        leaveRequest: result.leaveRequest,
+        quota: result.quota,
+        substitution: result.substitution,
       },
       200,
       cors

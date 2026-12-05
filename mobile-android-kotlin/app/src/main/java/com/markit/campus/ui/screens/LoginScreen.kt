@@ -33,7 +33,6 @@ fun LoginScreen(
     onSubmitForgotPassword: (String, String?) -> Unit,
     onCheckForgotStatus: (String) -> Unit,
     onClearForgotStatus: () -> Unit,
-    onUpdateServerUrl: (String) -> Unit,
     onToggleTheme: () -> Unit
 ) {
     var userId by remember { mutableStateOf("") }
@@ -42,11 +41,9 @@ fun LoginScreen(
     var newCustomPwd by remember { mutableStateOf("") }
     var confirmCustomPwd by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
-    var showServerDialog by remember { mutableStateOf(false) }
     var showForgotDialog by remember { mutableStateOf(false) }
     var forgotId by remember { mutableStateOf("") }
     var forgotReason by remember { mutableStateOf("") }
-    var serverInput by remember(ui.serverUrl) { mutableStateOf(ui.serverUrl) }
     val otpChallenge = ui.adminOtpChallenge
 
     Box(
@@ -93,16 +90,11 @@ fun LoginScreen(
                     }
                 }
 
-                Row {
-                    IconButton(onClick = { showServerDialog = true }) {
-                        Icon(Icons.Rounded.SettingsEthernet, contentDescription = "Server Address")
-                    }
-                    IconButton(onClick = onToggleTheme) {
-                        Icon(
-                            imageVector = if (ui.darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                            contentDescription = "Toggle Theme"
-                        )
-                    }
+                IconButton(onClick = onToggleTheme) {
+                    Icon(
+                        imageVector = if (ui.darkTheme) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                        contentDescription = "Toggle Theme"
+                    )
                 }
             }
 
@@ -335,40 +327,4 @@ fun LoginScreen(
         )
     }
 
-    if (showServerDialog) {
-        AlertDialog(
-            onDismissRequest = { showServerDialog = false },
-            title = { Text("Server Address") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Choose Shared Cloud Server or enter your local PC/LAN address for phone testing.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = serverInput.contains("workers.dev"),
-                            onClick = { serverInput = com.markit.campus.BuildConfig.MARKIT_BASE_URL },
-                            label = { Text("Live Cloud") }
-                        )
-                    }
-                    OutlinedTextField(
-                        value = serverInput,
-                        onValueChange = { serverInput = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    onUpdateServerUrl(serverInput)
-                    showServerDialog = false
-                }) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showServerDialog = false }) { Text("Cancel") }
-            }
-        )
-    }
 }

@@ -15,8 +15,11 @@ import {
   type CoursePdfAccessMode,
   type DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
+  DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
   deriveSchoolPrefix,
+  type ExamScheduleItem,
+  type ExamStatus,
   type FeeChallan,
   type FeeChallanStatus,
   formatSchoolUserId,
@@ -38,7 +41,10 @@ import {
   type StudentYearSummary,
   type SubjectClass,
   type TeacherAllocation,
+  type TeacherAttendanceRecord,
+  type TeacherAttendanceStatus,
   type TeacherCourseUploadStat,
+  type TeacherSubstitution,
   type TimetableSlot,
   type UserLeaveQuota,
   type UserNotification,
@@ -152,6 +158,11 @@ export interface StoreState {
   pushSubscriptions?: PushSubscriptionRecord[];
   vapidKeys?: VapidKeyPair;
   annualLeaveLimit: number;
+  teacherAnnualLeaveLimit?: number;
+  teacherAttendanceByDate?: Record<string, Record<string, TeacherAttendanceRecord>>;
+  teacherSubstitutions?: TeacherSubstitution[];
+  freePoolTeacherIds?: string[];
+  examSchedules?: ExamScheduleItem[];
   broadcastSentAt: string | null;
   bulkPasswordOverrides?: BulkPasswordOverrides;
   migratedAcademy123?: boolean;
@@ -932,6 +943,11 @@ function createEmptyStore(
     deviceBindings: {},
     pushSubscriptions: [],
     annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
+    teacherAnnualLeaveLimit: DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+    teacherAttendanceByDate: {},
+    teacherSubstitutions: [],
+    freePoolTeacherIds: [],
+    examSchedules: [],
     broadcastSentAt: null,
     migratedAcademy123: true,
   };
@@ -999,6 +1015,11 @@ function createDefaultStore(
     deviceBindings: {},
     pushSubscriptions: [],
     annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
+    teacherAnnualLeaveLimit: DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+    teacherAttendanceByDate: {},
+    teacherSubstitutions: [],
+    freePoolTeacherIds: [],
+    examSchedules: [],
     broadcastSentAt: null,
     migratedAcademy123: true,
   };
@@ -1165,6 +1186,21 @@ export class MarkItStore {
               typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
                 ? parsed.annualLeaveLimit
                 : DEFAULT_ANNUAL_LEAVE_LIMIT,
+            teacherAnnualLeaveLimit:
+              typeof parsed.teacherAnnualLeaveLimit === 'number' && parsed.teacherAnnualLeaveLimit >= 1
+                ? parsed.teacherAnnualLeaveLimit
+                : DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+            teacherAttendanceByDate:
+              parsed.teacherAttendanceByDate && typeof parsed.teacherAttendanceByDate === 'object'
+                ? parsed.teacherAttendanceByDate
+                : {},
+            teacherSubstitutions: Array.isArray(parsed.teacherSubstitutions)
+              ? parsed.teacherSubstitutions
+              : [],
+            freePoolTeacherIds: Array.isArray(parsed.freePoolTeacherIds)
+              ? parsed.freePoolTeacherIds
+              : [],
+            examSchedules: Array.isArray(parsed.examSchedules) ? parsed.examSchedules : [],
             broadcastSentAt: parsed.broadcastSentAt ?? null,
             bulkPasswordOverrides:
               parsed.bulkPasswordOverrides && typeof parsed.bulkPasswordOverrides === 'object'
@@ -1459,6 +1495,17 @@ export class MarkItStore {
         typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
           ? parsed.annualLeaveLimit
           : DEFAULT_ANNUAL_LEAVE_LIMIT,
+      teacherAnnualLeaveLimit:
+        typeof parsed.teacherAnnualLeaveLimit === 'number' && parsed.teacherAnnualLeaveLimit >= 1
+          ? parsed.teacherAnnualLeaveLimit
+          : DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+      teacherAttendanceByDate:
+        parsed.teacherAttendanceByDate && typeof parsed.teacherAttendanceByDate === 'object'
+          ? parsed.teacherAttendanceByDate
+          : {},
+      teacherSubstitutions: Array.isArray(parsed.teacherSubstitutions)
+        ? parsed.teacherSubstitutions
+        : [],
       broadcastSentAt: parsed.broadcastSentAt ?? null,
       migratedAcademy123: true,
     };
@@ -1843,6 +1890,7 @@ export class MarkItStore {
     const lowerId = studentId.toLowerCase();
     return this.state.leaveRequests.find(
       (lr) =>
+        lr.applicantRole !== 'teacher' &&
         lr.studentId.toLowerCase() === lowerId &&
         lr.status === 'Approved' &&
         dKey >= lr.fromDate &&
@@ -1858,6 +1906,38 @@ export class MarkItStore {
 
     const relevant = this.state.leaveRequests.filter(
       (lr) =>
+        lr.applicantRole !== 'teacher' &&
+        lr.studentId.toLowerCase() === lowerId &&
+        (lr.fromDate.startsWith(yearStr) || lr.toDate.startsWith(yearStr))
+    );
+
+    const approvedCount = relevant.filter((l) => l.status === 'Approved' || l.status === 'Acknowledged').length;
+    const pendingCount = relevant.filter((l) => l.status === 'Pending').length;
+    const rejectedCount = relevant.filter((l) => l.status === 'Rejected').length;
+    const usedDays = relevant
+      .filter((l) => l.status !== 'Rejected')
+      .reduce((acc, l) => acc + (Number(l.days) || 1), 0);
+
+    return {
+      year,
+      limit,
+      usedDays,
+      remainingDays: Math.max(0, limit - usedDays),
+      approvedCount,
+      pendingCount,
+      rejectedCount,
+    };
+  }
+
+  public getTeacherLeaveQuota(teacherId: string, yearInput?: number): UserLeaveQuota {
+    const year = yearInput || new Date().getFullYear();
+    const limit = this.state.teacherAnnualLeaveLimit || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT;
+    const lowerId = teacherId.toLowerCase();
+    const yearStr = String(year);
+
+    const relevant = this.state.leaveRequests.filter(
+      (lr) =>
+        lr.applicantRole === 'teacher' &&
         lr.studentId.toLowerCase() === lowerId &&
         (lr.fromDate.startsWith(yearStr) || lr.toDate.startsWith(yearStr))
     );
@@ -1886,11 +1966,27 @@ export class MarkItStore {
     this.addAudit({
       category: 'leave',
       badgeLabel: 'Leave Limit Updated',
-      title: `Yearly Leave Limit set to ${safeLimit} days`,
+      title: `Yearly Student Leave Limit set to ${safeLimit} days`,
       target: 'All Students',
       actor: `Admin (${actorId})`,
       changeSummary: `Maximum ${safeLimit} leave days allowed per student per year`,
-      reason: 'Annual leave policy updated by Admin',
+      reason: 'Annual student leave policy updated by Admin',
+    });
+    this.save();
+    return safeLimit;
+  }
+
+  public setTeacherAnnualLeaveLimit(limit: number, actorId: string) {
+    const safeLimit = Math.max(1, Math.min(90, Math.round(limit)));
+    this.state.teacherAnnualLeaveLimit = safeLimit;
+    this.addAudit({
+      category: 'leave',
+      badgeLabel: 'Teacher Leave Limit',
+      title: `Yearly Teacher Leave Limit set to ${safeLimit} days`,
+      target: 'All Teachers',
+      actor: `Admin (${actorId})`,
+      changeSummary: `Maximum ${safeLimit} leave days allowed per teacher per year`,
+      reason: 'Annual teacher leave policy updated by Admin',
     });
     this.save();
     return safeLimit;
@@ -2369,6 +2465,58 @@ export class MarkItStore {
     const allCourses = (this.state.courseMaterials || []).map((m) =>
       this.toPublicCourseMaterial(m)
     );
+    const activeSubsForDate = this.getActiveSubstitutionsForDate(selectedDate);
+    const subByPermLower = new Map(
+      activeSubsForDate.map((s) => [s.permanentTeacherId.toLowerCase(), s])
+    );
+    const teacherAttendanceToday = this.getTeacherAttendanceForDate(selectedDate);
+    const allSubstitutions = (this.state.teacherSubstitutions || []).slice(0, 100);
+
+    const annotateSlotWithSub = (slot: TimetableSlot): TimetableSlot => {
+      if (slot.isBreak || !slot.teacherId) return slot;
+      const sub = subByPermLower.get(slot.teacherId.toLowerCase());
+      if (!sub) return slot;
+      return {
+        ...slot,
+        isSubstitution: true,
+        substituteForTeacherId: sub.permanentTeacherId,
+        substituteForTeacherName: sub.permanentTeacherName,
+        substituteTeacherId: sub.substituteTeacherId,
+        substituteTeacherName: sub.substituteTeacherName,
+        substitutionEndDate: sub.endDate,
+      };
+    };
+
+    const annotateSubjectWithSub = (sc: SubjectClass): SubjectClass => {
+      const sub = subByPermLower.get(sc.teacherId.toLowerCase());
+      if (!sub) return sc;
+      return {
+        ...sc,
+        isSubstitution: true,
+        substituteForTeacherId: sub.permanentTeacherId,
+        substituteForTeacherName: sub.permanentTeacherName,
+        substituteTeacherId: sub.substituteTeacherId,
+        substituteTeacherName: sub.substituteTeacherName,
+        substitutionEndDate: sub.endDate,
+        substitutionDays: sub.durationDays,
+      };
+    };
+
+    const annotateClassWithSub = (cls: ClassSection, isSubstituteViewer = false): ClassSection => {
+      const sub = cls.teacherId ? subByPermLower.get(cls.teacherId.toLowerCase()) : undefined;
+      if (!sub) return cls;
+      return {
+        ...cls,
+        isSubstitutionClass: isSubstituteViewer,
+        substituteForTeacherId: sub.permanentTeacherId,
+        substituteForTeacherName: sub.permanentTeacherName,
+        substitutedToTeacherId: sub.substituteTeacherId,
+        substitutedToTeacherName: sub.substituteTeacherName,
+        substitutionEndDate: sub.endDate,
+        substitutionDays: sub.durationDays,
+        substitutionId: sub.id,
+      };
+    };
 
     if (user.role === 'admin') {
       return {
@@ -2376,16 +2524,24 @@ export class MarkItStore {
         availableDates,
         dailyTrend,
         annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
+        teacherAnnualLeaveLimit:
+          this.state.teacherAnnualLeaveLimit || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
         yearAnalytics: options?.includeYearAnalytics === false ? null : this.getYearAnalytics(yearInput),
-        classes: dayClasses,
+        classes: dayClasses.map((c) => annotateClassWithSub(c, false)),
         classIncharges: this.computeClassIncharges(indexMaps),
         enabledSections: allSections,
-        timetableSlots: allTimetable,
+        timetableSlots: allTimetable.map(annotateSlotWithSub),
+        teacherAttendance: teacherAttendanceToday,
+        teacherSubstitutions: allSubstitutions,
+        freePoolTeacherIds: this.state.freePoolTeacherIds || [],
+        examSchedules: [...(this.state.examSchedules || [])].sort((a, b) =>
+          `${a.examDate} ${a.startTime}`.localeCompare(`${b.examDate} ${b.startTime}`)
+        ),
         bankAccounts: this.getBankAccounts(false),
         feeChallans: allChallans,
         schoolLogo: this.state.schoolLogo,
         platformLaunchDate: PLATFORM_LAUNCH_DATE,
-        subjectClasses: this.computeEnrichedSubjectClasses(undefined, indexMaps),
+        subjectClasses: this.computeEnrichedSubjectClasses(undefined, indexMaps).map(annotateSubjectWithSub),
         courseMaterials: allCourses,
         courseTeacherStats: this.computeTeacherCourseStats(selectedDate),
         teacherAllocations: this.state.teacherAllocations,
@@ -2403,35 +2559,93 @@ export class MarkItStore {
     }
 
     if (user.role === 'teacher') {
-      // Strictly at most 1 attendance class for this teacher
-      const visibleClasses = dayClasses
-        .filter((c) => c.teacherId.toLowerCase() === user.id.toLowerCase())
-        .slice(0, 1);
+      const uidLower = user.id.toLowerCase();
+      const coveringSubs = activeSubsForDate.filter(
+        (s) => s.substituteTeacherId.toLowerCase() === uidLower
+      );
+      const coveringPermIds = new Set(
+        coveringSubs.map((s) => s.permanentTeacherId.toLowerCase())
+      );
+
+      // Teacher retains access to their own attendance class AND gains substituted classes
+      const ownClasses = dayClasses
+        .filter((c) => c.teacherId.toLowerCase() === uidLower)
+        .slice(0, 1)
+        .map((c) => annotateClassWithSub(c, false));
+      const subClasses = dayClasses
+        .filter(
+          (c) =>
+            c.teacherId &&
+            coveringPermIds.has(c.teacherId.toLowerCase()) &&
+            !ownClasses.some((o) => o.id === c.id)
+        )
+        .map((c) => annotateClassWithSub(c, true));
+      const visibleClasses = [...ownClasses, ...subClasses];
+
       const myGrades = new Set(visibleClasses.map((c) => c.gradeLabel));
-      const teacherLeaves = enrichedLeaves.filter(
-        (l) => myGrades.size === 0 || myGrades.has(l.gradeSection)
-      );
+      const teacherLeaves = enrichedLeaves.filter((l) => {
+        if (l.applicantRole === 'teacher') {
+          return l.studentId.toLowerCase() === uidLower;
+        }
+        return myGrades.size === 0 || myGrades.has(l.gradeSection);
+      });
+
       const mySubjectClasses = this.computeEnrichedSubjectClasses(
-        (sc) => sc.teacherId.toLowerCase() === user.id.toLowerCase(),
+        (sc) => {
+          const tidLower = sc.teacherId.toLowerCase();
+          return tidLower === uidLower || coveringPermIds.has(tidLower);
+        },
         indexMaps
-      );
+      ).map(annotateSubjectWithSub);
+
       const mySubjectIds = new Set(mySubjectClasses.map((s) => s.id));
       const myCourseMaterials = allCourses.filter(
         (m) =>
-          m.teacherId.toLowerCase() === user.id.toLowerCase() ||
+          m.teacherId.toLowerCase() === uidLower ||
+          (m.substituteForTeacherId && m.substituteForTeacherId.toLowerCase() === uidLower) ||
           mySubjectIds.has(m.subjectClassId)
       );
-      const myTimetable = allTimetable.filter(
-        (slot) => slot.isBreak || slot.teacherId.toLowerCase() === user.id.toLowerCase()
-      );
+      const myTimetable = allTimetable
+        .filter(
+          (slot) =>
+            slot.isBreak ||
+            slot.teacherId.toLowerCase() === uidLower ||
+            coveringPermIds.has(slot.teacherId.toLowerCase())
+        )
+        .map(annotateSlotWithSub);
+
       const alloc = this.state.teacherAllocations.find(
-        (t) => t.teacherId.toLowerCase() === user.id.toLowerCase()
+        (t) => t.teacherId.toLowerCase() === uidLower
       );
+      const mySubstitutions = allSubstitutions.filter(
+        (s) =>
+          s.permanentTeacherId.toLowerCase() === uidLower ||
+          s.substituteTeacherId.toLowerCase() === uidLower
+      );
+      const myTeacherAtt = teacherAttendanceToday.filter(
+        (rec) => rec.teacherId.toLowerCase() === uidLower
+      );
+      const teacherYear = parseInt(selectedDate.slice(0, 4), 10) || new Date().getFullYear();
+
       return {
         selectedDate,
         availableDates,
         dailyTrend: [],
         annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
+        teacherAnnualLeaveLimit:
+          this.state.teacherAnnualLeaveLimit || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+        teacherLeaveQuota: this.getTeacherLeaveQuota(user.id, teacherYear),
+        teacherAttendance: myTeacherAtt,
+        teacherSubstitutions: mySubstitutions,
+        examSchedules: (this.state.examSchedules || [])
+          .filter(
+            (ex) =>
+              ex.className === 'ALL' ||
+              (ex.invigilatorTeacherId && ex.invigilatorTeacherId.toLowerCase() === uidLower) ||
+              mySubjectClasses.some((s) => s.className.toLowerCase() === ex.className.toLowerCase()) ||
+              ownClasses.some((c) => c.gradeLabel.toLowerCase() === ex.className.toLowerCase())
+          )
+          .sort((a, b) => `${a.examDate} ${a.startTime}`.localeCompare(`${b.examDate} ${b.startTime}`)),
         classes: visibleClasses,
         classIncharges: this.computeClassIncharges(indexMaps),
         enabledSections: allSections,
@@ -2452,14 +2666,14 @@ export class MarkItStore {
         notifications: baseNotifications,
         announcements: visibleAnnouncements,
         directory: this.state.users
-          .filter((u) => u.role === 'student' && u.isActive !== false)
+          .filter((u) => (u.role === 'student' || u.role === 'teacher') && u.isActive !== false)
           .map((u) => this.toPublicUser(u, false)),
       };
     }
 
     // Student role: own section attendance + class timetable + school active banks + student fee challans + class courses
     const myLeaveRequests = enrichedLeaves.filter(
-      (l) => l.studentId.toLowerCase() === user.id.toLowerCase()
+      (l) => l.applicantRole !== 'teacher' && l.studentId.toLowerCase() === user.id.toLowerCase()
     );
     const myClasses = dayClasses.filter(
       (c) =>
@@ -2476,7 +2690,7 @@ export class MarkItStore {
           sc.targetStudentIds.length === 0 ||
           sc.targetStudentIds.some((id) => id.toLowerCase() === studentIdLower)),
       indexMaps
-    );
+    ).map(annotateSubjectWithSub);
     const myCourseMaterials = allCourses.filter(
       (m) =>
         m.className.trim().toLowerCase() === studentClassLower &&
@@ -2492,13 +2706,14 @@ export class MarkItStore {
       classTimetable.some(
         (slot) => !slot.isBreak && (slot.sectionCode || '').trim().toLowerCase() === studentSectionLower
       );
-    const myTimetable = hasExactSectionPeriod
+    const myTimetable = (hasExactSectionPeriod
       ? classTimetable.filter(
           (slot) =>
             slot.isBreak ||
             (slot.sectionCode || '').trim().toLowerCase() === studentSectionLower
         )
-      : classTimetable;
+      : classTimetable
+    ).map(annotateSlotWithSub);
     const myChallans = allChallans.filter(
       (ch) => ch.studentId.toLowerCase() === user.id.toLowerCase()
     );
@@ -2509,14 +2724,23 @@ export class MarkItStore {
       availableDates,
       dailyTrend: [],
       annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
+      teacherAnnualLeaveLimit:
+        this.state.teacherAnnualLeaveLimit || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
       studentRecentDays,
       studentSubjects,
       studentYearSummary,
       studentLeaveQuota,
-      classes: myClasses,
+      classes: myClasses.map((c) => annotateClassWithSub(c, false)),
       classIncharges: [],
       enabledSections: allSections.filter((s) => s.gradeName === user.className && s.active),
       timetableSlots: myTimetable,
+      teacherAttendance: [],
+      teacherSubstitutions: activeSubsForDate.filter(
+        (s) => (s.gradeLabel || '').trim().toLowerCase() === studentClassLower
+      ),
+      examSchedules: (this.state.examSchedules || [])
+        .filter((ex) => ex.className === 'ALL' || ex.className.trim().toLowerCase() === studentClassLower)
+        .sort((a, b) => `${a.examDate} ${a.startTime}`.localeCompare(`${b.examDate} ${b.startTime}`)),
       bankAccounts: this.getBankAccounts(true),
       feeChallans: myChallans,
       schoolLogo: this.state.schoolLogo,
@@ -2775,6 +2999,387 @@ export class MarkItStore {
     this.state.notifications = this.state.notifications.slice(0, 500);
     this.save();
     return { ok: true as const, clsA, clsB };
+  }
+
+  private getFreePoolSetLower(): Set<string> {
+    return new Set(
+      (this.state.freePoolTeacherIds || []).map((id) => id.trim().toLowerCase()).filter(Boolean)
+    );
+  }
+
+  private syncClassInchargeToAllDates(codeLower: string, teacher: StoredUserRecord | null) {
+    const apply = (list: ClassSection[]) => {
+      for (const cls of list) {
+        if (cls.code.toLowerCase() === codeLower) {
+          if (teacher) {
+            cls.teacherId = teacher.id;
+            cls.teacherName = teacher.name;
+            cls.teacherCode = `FAC-${teacher.id.replace(/\D/g, '') || '01'}`;
+            cls.newlyAssigned = true;
+          } else {
+            cls.teacherId = '';
+            cls.teacherName = 'Unassigned';
+            cls.teacherCode = 'UNASSIGNED';
+          }
+        } else if (teacher && cls.teacherId.toLowerCase() === teacher.id.toLowerCase()) {
+          cls.teacherId = '';
+          cls.teacherName = 'Unassigned';
+          cls.teacherCode = 'UNASSIGNED';
+        }
+      }
+    };
+    apply(this.state.classes);
+    Object.values(this.state.attendanceByDate).forEach(apply);
+    if (Array.isArray(this.state.enabledSections)) {
+      for (const cfg of this.state.enabledSections) {
+        if (cfg.code.toLowerCase() === codeLower) {
+          cfg.teacherId = teacher ? teacher.id : '';
+          cfg.teacherName = teacher ? teacher.name : 'Unassigned';
+        } else if (teacher && cfg.teacherId.toLowerCase() === teacher.id.toLowerCase()) {
+          cfg.teacherId = '';
+          cfg.teacherName = 'Unassigned';
+        }
+      }
+    }
+    this.enforceOneTeacherOneClassInvariant();
+  }
+
+  private autoAssignNewTeacherToOpenSlot(teacherId: string, actorId: string) {
+    const freeSet = this.getFreePoolSetLower();
+    if (freeSet.has(teacherId.toLowerCase())) return;
+    const teacher = this.state.users.find(
+      (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() === teacherId.toLowerCase()
+    );
+    if (!teacher) return;
+
+    const alreadyHoldsClass = this.state.classes.some(
+      (c) => c.teacherId.toLowerCase() === teacher.id.toLowerCase()
+    );
+    if (!alreadyHoldsClass) {
+      const openWithStudents = this.state.classes.find(
+        (c) => (!c.teacherId || c.teacherName === 'Unassigned') && c.totalStudents > 0
+      );
+      const anyOpen =
+        openWithStudents ||
+        this.state.classes.find((c) => !c.teacherId || c.teacherName === 'Unassigned');
+      if (anyOpen) {
+        this.syncClassInchargeToAllDates(anyOpen.code.toLowerCase(), teacher);
+      }
+    }
+
+    if (!Array.isArray(this.state.timetableSlots) || this.state.timetableSlots.length === 0) {
+      this.state.timetableSlots = makeInitialTimetableSlots();
+    }
+    const activeTeacherIds = new Set(
+      this.state.users
+        .filter((u) => u.role === 'teacher' && u.isActive !== false && !freeSet.has(u.id.toLowerCase()))
+        .map((u) => u.id.toLowerCase())
+    );
+    const nonBreakSlots = this.state.timetableSlots.filter((s) => !s.isBreak);
+    const distinctStartTimes = Array.from(new Set(nonBreakSlots.map((s) => s.startTime))).sort();
+    const maxLectures = Math.max(1, distinctStartTimes.length - 1);
+
+    const busyTimes = new Set<string>();
+    let currentLectures = 0;
+    for (const s of nonBreakSlots) {
+      if (s.teacherId && s.teacherId.toLowerCase() === teacher.id.toLowerCase()) {
+        currentLectures++;
+        busyTimes.add(s.startTime);
+      }
+    }
+    if (currentLectures < maxLectures) {
+      const prioritizedSlots = [...nonBreakSlots].sort((a, b) => {
+        const aOpen = !a.teacherId || !activeTeacherIds.has(a.teacherId.toLowerCase()) ? 0 : 1;
+        const bOpen = !b.teacherId || !activeTeacherIds.has(b.teacherId.toLowerCase()) ? 0 : 1;
+        if (aOpen !== bOpen) return aOpen - bOpen;
+        const aStu =
+          this.state.classes.find((c) => c.gradeLabel === a.className)?.totalStudents || 0;
+        const bStu =
+          this.state.classes.find((c) => c.gradeLabel === b.className)?.totalStudents || 0;
+        return bStu - aStu;
+      });
+      for (const s of prioritizedSlots) {
+        if (currentLectures >= maxLectures) break;
+        const isOrphan = !s.teacherId || !activeTeacherIds.has(s.teacherId.toLowerCase());
+        if (!isOrphan) continue;
+        if (busyTimes.has(s.startTime)) continue;
+        s.teacherId = teacher.id;
+        s.teacherName = teacher.name;
+        busyTimes.add(s.startTime);
+        currentLectures++;
+      }
+      this.rebuildSubjectClassesPreservingTargets();
+    }
+    void actorId;
+  }
+
+  private rebuildSubjectClassesPreservingTargets() {
+    const existingTargetsById = new Map<string, string[] | undefined>();
+    const existingTargetsByKey = new Map<string, string[] | undefined>();
+    for (const sc of this.state.subjectClasses) {
+      if (sc.targetStudentIds && sc.targetStudentIds.length > 0) {
+        existingTargetsById.set(sc.id, sc.targetStudentIds);
+        existingTargetsByKey.set(
+          `${sc.className.toLowerCase()}::${sc.subjectName.toLowerCase()}`,
+          sc.targetStudentIds
+        );
+      }
+    }
+    const derived = deriveSubjectClassesFromTimetable(this.state.timetableSlots || []);
+    const derivedKeys = new Set(
+      derived.map((d) => `${d.className.toLowerCase()}::${d.subjectName.toLowerCase()}`)
+    );
+    const customExtras = this.state.subjectClasses.filter(
+      (sc) => !derivedKeys.has(`${sc.className.toLowerCase()}::${sc.subjectName.toLowerCase()}`)
+    );
+    this.state.subjectClasses = [
+      ...derived.map((d) => ({
+        ...d,
+        targetStudentIds:
+          existingTargetsById.get(d.id) ||
+          existingTargetsByKey.get(`${d.className.toLowerCase()}::${d.subjectName.toLowerCase()}`),
+      })),
+      ...customExtras,
+    ];
+  }
+
+  public toggleTeacherFreePool(teacherId: string, isFree: boolean, actorId: string) {
+    const teacher = this.state.users.find(
+      (u) => u.role === 'teacher' && u.id.toLowerCase() === teacherId.trim().toLowerCase()
+    );
+    if (!teacher) return { error: 'Teacher not found.' };
+    if (!Array.isArray(this.state.freePoolTeacherIds)) {
+      this.state.freePoolTeacherIds = [];
+    }
+    const tidLower = teacher.id.toLowerCase();
+    this.state.freePoolTeacherIds = this.state.freePoolTeacherIds.filter(
+      (id) => id.toLowerCase() !== tidLower
+    );
+
+    if (isFree) {
+      this.state.freePoolTeacherIds.push(teacher.id);
+      const clearTeacher = (list: ClassSection[]) => {
+        for (const cls of list) {
+          if (cls.teacherId.toLowerCase() === tidLower) {
+            cls.teacherId = '';
+            cls.teacherName = 'Unassigned';
+            cls.teacherCode = 'UNASSIGNED';
+          }
+        }
+      };
+      clearTeacher(this.state.classes);
+      Object.values(this.state.attendanceByDate).forEach(clearTeacher);
+      if (Array.isArray(this.state.enabledSections)) {
+        for (const cfg of this.state.enabledSections) {
+          if (cfg.teacherId.toLowerCase() === tidLower) {
+            cfg.teacherId = '';
+            cfg.teacherName = 'Unassigned';
+          }
+        }
+      }
+      if (Array.isArray(this.state.timetableSlots)) {
+        for (const slot of this.state.timetableSlots) {
+          if (!slot.isBreak && slot.teacherId.toLowerCase() === tidLower) {
+            slot.teacherId = '';
+            slot.teacherName = 'Unassigned';
+          }
+        }
+        this.rebuildSubjectClassesPreservingTargets();
+      }
+      this.enforceOneTeacherOneClassInvariant();
+    } else {
+      this.autoAssignNewTeacherToOpenSlot(teacher.id, actorId);
+    }
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: isFree ? 'Free Teacher Pool' : 'Active Faculty',
+      title: `${teacher.name} (${teacher.id})`,
+      target: isFree ? 'Reserved in Free Pool' : 'Returned to Active Rotation',
+      actor: `Admin (${actorId})`,
+      changeSummary: isFree
+        ? 'Teacher kept free/unscheduled for reserve & substitution cover'
+        : 'Teacher activated and eligible for class & subject shifting',
+      reason: 'Free teacher pool updated by Admin',
+    });
+    this.save();
+    return {
+      ok: true as const,
+      teacherId: teacher.id,
+      isFree,
+      freePoolTeacherIds: this.state.freePoolTeacherIds,
+    };
+  }
+
+  public autoAssignFacultyAndSubjects(actorId: string) {
+    const freeSet = this.getFreePoolSetLower();
+    const allTeachers = this.state.users.filter(
+      (u) => u.role === 'teacher' && u.isActive !== false
+    );
+    const activeTeachers = allTeachers.filter((t) => !freeSet.has(t.id.toLowerCase()));
+    if (activeTeachers.length === 0) {
+      return {
+        error:
+          'No active teachers available outside the Free Teachers pool. Create teachers or activate someone from the Free pool first.',
+      };
+    }
+
+    // 1) Auto-assign Class Teachers (strictly 1 Teacher = 1 Class)
+    const activeIdsLower = new Set(activeTeachers.map((t) => t.id.toLowerCase()));
+    // First remove any invalid or free-pool teachers from incharges
+    const cleanInvalidIncharges = (list: ClassSection[]) => {
+      for (const cls of list) {
+        if (cls.teacherId && !activeIdsLower.has(cls.teacherId.toLowerCase())) {
+          cls.teacherId = '';
+          cls.teacherName = 'Unassigned';
+          cls.teacherCode = 'UNASSIGNED';
+        }
+      }
+    };
+    cleanInvalidIncharges(this.state.classes);
+    Object.values(this.state.attendanceByDate).forEach(cleanInvalidIncharges);
+    if (Array.isArray(this.state.enabledSections)) {
+      for (const cfg of this.state.enabledSections) {
+        if (cfg.teacherId && !activeIdsLower.has(cfg.teacherId.toLowerCase())) {
+          cfg.teacherId = '';
+          cfg.teacherName = 'Unassigned';
+        }
+      }
+    }
+    this.enforceOneTeacherOneClassInvariant();
+
+    const heldTeachers = new Set(
+      this.state.classes.map((c) => c.teacherId.toLowerCase()).filter(Boolean)
+    );
+    const availableForClass = activeTeachers.filter((t) => !heldTeachers.has(t.id.toLowerCase()));
+    const openClassesSorted = this.state.classes
+      .filter((c) => !c.teacherId || c.teacherName === 'Unassigned')
+      .sort((a, b) => {
+        const aHas = a.totalStudents > 0 ? 0 : 1;
+        const bHas = b.totalStudents > 0 ? 0 : 1;
+        if (aHas !== bHas) return aHas - bHas;
+        return 0;
+      });
+
+    let assignedInchargesCount = 0;
+    for (let i = 0; i < openClassesSorted.length && i < availableForClass.length; i++) {
+      const cls = openClassesSorted[i];
+      const t = availableForClass[i];
+      this.syncClassInchargeToAllDates(cls.code.toLowerCase(), t);
+      assignedInchargesCount++;
+    }
+
+    // 2) Smart Period-Wise Subject Shifting (Total Teaching Periods - 1 per teacher, Break excluded)
+    if (!Array.isArray(this.state.timetableSlots) || this.state.timetableSlots.length === 0) {
+      this.state.timetableSlots = makeInitialTimetableSlots();
+    }
+
+    const teachingSlots = this.state.timetableSlots.filter((s) => !s.isBreak);
+    const distinctStartTimes = Array.from(new Set(teachingSlots.map((s) => s.startTime))).sort();
+    const totalTeachingPeriods = distinctStartTimes.length;
+    const maxLecturesPerTeacher = Math.max(1, totalTeachingPeriods - 1);
+
+    const periodIndexByStart = new Map(distinctStartTimes.map((st, idx) => [st, idx]));
+    const classStudentCountMap = new Map(
+      this.state.classes.map((c) => [c.gradeLabel.toLowerCase(), c.totalStudents])
+    );
+    const orderedGrades = [...GRADE_CATALOG].sort((a, b) => {
+      const aStu = classStudentCountMap.get(a.name.toLowerCase()) || 0;
+      const bStu = classStudentCountMap.get(b.name.toLowerCase()) || 0;
+      if ((aStu > 0) !== (bStu > 0)) return aStu > 0 ? -1 : 1;
+      return a.index - b.index;
+    });
+    const gradeOrderMap = new Map(orderedGrades.map((g, idx) => [g.name.toLowerCase(), idx]));
+
+    const teacherPeriodBusy = new Map<string, Set<string>>();
+    const teacherLectureCount = new Map<string, number>();
+    for (const t of activeTeachers) {
+      teacherPeriodBusy.set(t.id.toLowerCase(), new Set());
+      teacherLectureCount.set(t.id.toLowerCase(), 0);
+    }
+
+    // Sort teaching slots period-by-period, prioritizing classes with students first
+    const sortedSlots = [...teachingSlots].sort((a, b) => {
+      const timeCmp = a.startTime.localeCompare(b.startTime);
+      if (timeCmp !== 0) return timeCmp;
+      return (
+        (gradeOrderMap.get(a.className.toLowerCase()) ?? 99) -
+        (gradeOrderMap.get(b.className.toLowerCase()) ?? 99)
+      );
+    });
+
+    let assignedPeriodSlotsCount = 0;
+    const nTeachers = activeTeachers.length;
+
+    for (const slot of sortedSlots) {
+      const pIdx = periodIndexByStart.get(slot.startTime) ?? 0;
+      const cIdx = gradeOrderMap.get(slot.className.toLowerCase()) ?? 0;
+      let chosen: StoredUserRecord | null = null;
+
+      // Rotate across active teachers with least lectures first and shifting offset (cIdx + pIdx)
+      for (let offset = 0; offset < nTeachers; offset++) {
+        const candidate = activeTeachers[(cIdx + pIdx + offset) % nTeachers];
+        const key = candidate.id.toLowerCase();
+        const busy = teacherPeriodBusy.get(key)!;
+        const count = teacherLectureCount.get(key) || 0;
+        if (busy.has(slot.startTime)) continue;
+        if (count >= maxLecturesPerTeacher) continue;
+        chosen = candidate;
+        break;
+      }
+
+      if (chosen) {
+        const key = chosen.id.toLowerCase();
+        slot.teacherId = chosen.id;
+        slot.teacherName = chosen.name;
+        teacherPeriodBusy.get(key)!.add(slot.startTime);
+        teacherLectureCount.set(key, (teacherLectureCount.get(key) || 0) + 1);
+        assignedPeriodSlotsCount++;
+      } else {
+        slot.teacherId = '';
+        slot.teacherName = 'Unassigned';
+      }
+    }
+
+    this.state.timetableSlots.sort((a, b) => a.startTime.localeCompare(b.startTime));
+    this.rebuildSubjectClassesPreservingTargets();
+
+    const nowTime = formatNowTime();
+    for (const t of activeTeachers) {
+      const lecCount = teacherLectureCount.get(t.id.toLowerCase()) || 0;
+      const held = this.state.classes.find((c) => c.teacherId.toLowerCase() === t.id.toLowerCase());
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-AUTO-${t.id}`,
+        targetUserId: t.id,
+        type: 'system',
+        title: `Schedule Updated (${lecCount}/${totalTeachingPeriods} Periods)`,
+        message: `Auto-assigned ${lecCount} shifting lecture(s) (1+ free period daily${held ? ` · Class Teacher: ${held.sectionLabel}` : ''}).`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+    this.state.notifications = this.state.notifications.slice(0, 500);
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Auto-Assigned Faculty',
+      title: `Smart Shifting (${maxLecturesPerTeacher}/${totalTeachingPeriods} Periods/Teacher)`,
+      target: `${activeTeachers.length} Active · ${freeSet.size} Free Reserve`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Assigned ${assignedInchargesCount} new class incharges & ${assignedPeriodSlotsCount} conflict-free shifting subject periods (excluding Break).`,
+      reason: '1-click smart faculty & subject auto-assignment by Admin',
+    });
+    this.save();
+
+    return {
+      ok: true as const,
+      assignedInchargesCount,
+      assignedPeriodSlotsCount,
+      activeTeachersCount: activeTeachers.length,
+      freeTeachersCount: freeSet.size,
+      totalTeachingPeriods,
+      maxLecturesPerTeacher,
+    };
   }
 
   public toggleClassSection(
@@ -3134,8 +3739,16 @@ export class MarkItStore {
     if (!sc) {
       return { error: 'Assigned subject course not found. Ask Admin to assign the subject first.' };
     }
-    if (!params.isAdmin && sc.teacherId.toLowerCase() !== params.actorId.toLowerCase()) {
-      return { error: 'You can only upload course content for subjects assigned to you by Admin.' };
+    const uploadDateKey = params.uploadDateKey
+      ? this.sanitizeDateKey(params.uploadDateKey)
+      : getTodayDateKey();
+    const isPermanentOwner = sc.teacherId.toLowerCase() === params.actorId.toLowerCase();
+    const activeSub = !params.isAdmin && !isPermanentOwner
+      ? this.findActiveSubstitutionBetween(sc.teacherId, params.actorId, uploadDateKey)
+      : undefined;
+
+    if (!params.isAdmin && !isPermanentOwner && !activeSub) {
+      return { error: 'You can only upload course content for subjects assigned to you or currently substituted to you.' };
     }
     const cleanTitle = (params.title || '').trim();
     if (cleanTitle.length < 2) {
@@ -3172,10 +3785,16 @@ export class MarkItStore {
           : Math.round((rawPdf.length * 3) / 4);
     }
 
-    const teacherUser = this.state.users.find(
+    const permTeacher = this.state.users.find(
       (u) => u.id.toLowerCase() === sc.teacherId.toLowerCase()
     );
-    const teacherName = teacherUser?.name || sc.teacherId;
+    const actorUser = this.state.users.find(
+      (u) => u.id.toLowerCase() === params.actorId.toLowerCase()
+    );
+    const effectiveTeacherId = activeSub ? actorUser?.id || params.actorId : sc.teacherId;
+    const teacherName = activeSub
+      ? actorUser?.name || params.actorId
+      : permTeacher?.name || sc.teacherId;
     const accessMode: CoursePdfAccessMode =
       params.pdfAccessMode === 'open_only' ? 'open_only' : 'open_and_download';
 
@@ -3200,9 +3819,6 @@ export class MarkItStore {
         ? sc.targetStudentIds
         : undefined;
 
-    const uploadDateKey = params.uploadDateKey
-      ? this.sanitizeDateKey(params.uploadDateKey)
-      : getTodayDateKey();
     const nowTime = formatNowTime();
 
     const stored: StoredCourseMaterial = {
@@ -3211,7 +3827,7 @@ export class MarkItStore {
       className: sc.className,
       sectionCode: sc.sectionCode,
       subjectName: sc.subjectName,
-      teacherId: sc.teacherId,
+      teacherId: effectiveTeacherId,
       teacherName,
       title: cleanTitle,
       chapterOrTopic: params.chapterOrTopic?.trim() || undefined,
@@ -3227,6 +3843,9 @@ export class MarkItStore {
       uploadDateKey,
       createdAt: `${nowTime} · ${uploadDateKey}`,
       createdAtMs: Date.now(),
+      isSubstitution: Boolean(activeSub),
+      substituteForTeacherId: activeSub?.permanentTeacherId,
+      substituteForTeacherName: activeSub?.permanentTeacherName,
     };
 
     if (!Array.isArray(this.state.courseMaterials)) {
@@ -3245,24 +3864,45 @@ export class MarkItStore {
     );
 
     const recipientStudentIds = matchingStudents.map((s) => s.id);
+    const subTag = activeSub
+      ? ` (Substitution today for ${activeSub.permanentTeacherName})`
+      : '';
 
     this.state.notifications.unshift({
       id: `NTF-${Date.now()}-CRS-ADM`,
       targetUserId: 'admin',
       type: 'system',
-      title: `Course Uploaded · ${sc.className} (${sc.subjectName})`,
-      message: `${teacherName} uploaded "${cleanTitle}" (${materialType === 'pdf' ? 'PDF' : 'Link'}) on ${uploadDateKey}.`,
+      title: activeSub
+        ? `Sub Course Uploaded · ${sc.className} (${sc.subjectName})`
+        : `Course Uploaded · ${sc.className} (${sc.subjectName})`,
+      message: `${teacherName}${subTag} uploaded "${cleanTitle}" (${materialType === 'pdf' ? 'PDF' : 'Link'}) on ${uploadDateKey}.`,
       createdAt: `${nowTime} · Today`,
       read: false,
     });
+
+    if (activeSub) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-CRS-PERM`,
+        targetUserId: activeSub.permanentTeacherId,
+        type: 'system',
+        title: `Substitute Uploaded Course · ${sc.className}`,
+        message: `${teacherName} (your substitute) uploaded "${cleanTitle}" in ${sc.subjectName} for ${uploadDateKey}.`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
 
     for (const st of matchingStudents) {
       this.state.notifications.unshift({
         id: `NTF-${Date.now()}-CRS-${st.id}`,
         targetUserId: st.id,
         type: 'system',
-        title: `New ${sc.subjectName} Course Material`,
-        message: `${teacherName} uploaded "${cleanTitle}" for ${sc.className}. Open Courses & Syllabus to view.`,
+        title: activeSub
+          ? `Substitution Course · ${sc.subjectName}`
+          : `New ${sc.subjectName} Course Material`,
+        message: activeSub
+          ? `Today's substitute teacher ${teacherName} (for ${activeSub.permanentTeacherName}) uploaded "${cleanTitle}" for ${sc.className}.`
+          : `${teacherName} uploaded "${cleanTitle}" for ${sc.className}. Open Courses & Syllabus to view.`,
         createdAt: `${nowTime} · Today`,
         read: false,
       });
@@ -3270,10 +3910,10 @@ export class MarkItStore {
 
     this.addAudit({
       category: 'roster',
-      badgeLabel: materialType === 'pdf' ? 'Course PDF' : 'Course Link',
+      badgeLabel: activeSub ? 'Sub Course Upload' : materialType === 'pdf' ? 'Course PDF' : 'Course Link',
       title: `${sc.className} · ${sc.subjectName}`,
       target: cleanTitle,
-      actor: `${params.isAdmin ? 'Admin' : teacherName} (${params.actorId})`,
+      actor: `${params.isAdmin ? 'Admin' : teacherName}${subTag} (${params.actorId})`,
       changeSummary: `Uploaded ${materialType === 'pdf' ? `PDF (${accessMode === 'open_only' ? 'Open Only' : 'View & Download'})` : 'Link'} for ${recipientStudentIds.length} students`,
       reason: `Daily course upload (${uploadDateKey})`,
     });
@@ -3295,7 +3935,9 @@ export class MarkItStore {
     const idx = list.findIndex((m) => m.id === materialId);
     if (idx === -1) return { error: 'Course material not found.' };
     const m = list[idx];
-    if (!isAdmin && m.teacherId.toLowerCase() !== actorId.toLowerCase()) {
+    const isPermOwner =
+      m.substituteForTeacherId && m.substituteForTeacherId.toLowerCase() === actorId.toLowerCase();
+    if (!isAdmin && m.teacherId.toLowerCase() !== actorId.toLowerCase() && !isPermOwner) {
       return { error: 'You can only delete your own uploaded course materials.' };
     }
     list.splice(idx, 1);
@@ -3339,9 +3981,14 @@ export class MarkItStore {
         };
       }
     } else if (user.role === 'teacher') {
-      const isOwner = m.teacherId.toLowerCase() === user.id.toLowerCase();
+      const isOwner =
+        m.teacherId.toLowerCase() === user.id.toLowerCase() ||
+        (m.substituteForTeacherId && m.substituteForTeacherId.toLowerCase() === user.id.toLowerCase());
       const teachesSubject = this.state.subjectClasses.some(
-        (sc) => sc.id === m.subjectClassId && sc.teacherId.toLowerCase() === user.id.toLowerCase()
+        (sc) =>
+          sc.id === m.subjectClassId &&
+          (sc.teacherId.toLowerCase() === user.id.toLowerCase() ||
+            Boolean(this.findActiveSubstitutionBetween(sc.teacherId, user.id, getTodayDateKey())))
       );
       if (!isOwner && !teachesSubject) {
         return { error: 'Access denied to this course PDF.', status: 403 };
@@ -3472,6 +4119,9 @@ export class MarkItStore {
     this.state.users.push(created);
     this.syncClassRosterForGrade(created.className);
     this.syncTeacherAllocationEntry(created);
+    if (created.role === 'teacher') {
+      this.autoAssignNewTeacherToOpenSlot(created.id, params.actorId);
+    }
     this.addAudit({
       category: 'roster',
       badgeLabel: 'New Active User',
@@ -3553,6 +4203,7 @@ export class MarkItStore {
       this.state.users.push(record);
       if (record.role === 'teacher') {
         this.syncTeacherAllocationEntry(record);
+        this.autoAssignNewTeacherToOpenSlot(record.id, params.actorId);
       }
       createdUsers.push(this.toPublicUser(record, true));
     }
@@ -4230,23 +4881,38 @@ export class MarkItStore {
     let autoMarkedCount = 0;
     if (status === 'Approved') {
       const coveredDates = enumerateDateRange(lr.fromDate, lr.toDate, 31);
-      for (const dKey of coveredDates) {
-        const dayClasses = this.getClassesForDate(dKey);
-        const cls =
-          dayClasses.find((c) => c.students.some((s) => s.id.toLowerCase() === lr.studentId.toLowerCase())) ||
-          dayClasses.find((c) => c.gradeLabel === lr.gradeSection);
-        if (!cls) continue;
-        const stu = cls.students.find((s) => s.id.toLowerCase() === lr.studentId.toLowerCase());
-        if (stu) {
-          // Accepted Leave MUST be marked as 'L' (Leave), NOT Present!
-          stu.status = 'L';
-          stu.remark = 'Approved Leave';
-          stu.leaveReason = lr.reason;
-          autoMarkedCount++;
+      if (lr.applicantRole === 'teacher') {
+        for (const dKey of coveredDates) {
+          this.markTeacherAttendance({
+            teacherId: lr.studentId,
+            dateKey: dKey,
+            status: 'Leave',
+            note: lr.reason,
+            markedBy: 'leave',
+            actorId,
+            actorName,
+            skipSave: true,
+          });
         }
-      }
-      if (autoMarkedCount > 0) {
-        lr.autoMarkedPresent = false;
+      } else {
+        for (const dKey of coveredDates) {
+          const dayClasses = this.getClassesForDate(dKey);
+          const cls =
+            dayClasses.find((c) => c.students.some((s) => s.id.toLowerCase() === lr.studentId.toLowerCase())) ||
+            dayClasses.find((c) => c.gradeLabel === lr.gradeSection);
+          if (!cls) continue;
+          const stu = cls.students.find((s) => s.id.toLowerCase() === lr.studentId.toLowerCase());
+          if (stu) {
+            // Accepted Leave MUST be marked as 'L' (Leave), NOT Present!
+            stu.status = 'L';
+            stu.remark = 'Approved Leave';
+            stu.leaveReason = lr.reason;
+            autoMarkedCount++;
+          }
+        }
+        if (autoMarkedCount > 0) {
+          lr.autoMarkedPresent = false;
+        }
       }
     }
 
@@ -4255,7 +4921,7 @@ export class MarkItStore {
     this.addAudit({
       category: 'leave',
       badgeLabel: status === 'Approved' ? 'Leave Accepted (L)' : status === 'Rejected' ? 'Leave Rejected' : `Leave ${status}`,
-      title: `Leave ${status} · ${lr.studentName}`,
+      title: `${lr.applicantRole === 'teacher' ? 'Teacher ' : ''}Leave ${status} · ${lr.studentName}`,
       target: `${lr.studentName} (${lr.studentId} · ${lr.gradeSection})`,
       actor: `${actorName} (${actorId})`,
       changeSummary:
@@ -4275,7 +4941,7 @@ export class MarkItStore {
       title: status === 'Approved' ? 'Leave Accepted (Marked as Leave)' : status === 'Rejected' ? 'Leave Declined' : `Leave ${status}`,
       message:
         status === 'Approved'
-          ? `Your ${lr.type} leave (${lr.fromDate}) was Accepted and your attendance is marked as Leave (L).`
+          ? `Your ${lr.type} leave (${lr.fromDate}${lr.toDate !== lr.fromDate ? ` → ${lr.toDate}` : ''}) was Accepted and marked as Leave (L).`
           : status === 'Rejected'
           ? `Your ${lr.type} leave (${lr.fromDate}) was Declined. Reason: ${rejectionNote}`
           : `Your ${lr.type} leave (${lr.fromDate}) was marked ${status}.`,
@@ -4285,6 +4951,500 @@ export class MarkItStore {
     this.state.notifications = this.state.notifications.slice(0, 500);
     this.save();
     return lr;
+  }
+
+  public getActiveSubstitutionsForDate(dateKeyInput?: string): TeacherSubstitution[] {
+    const key = this.sanitizeDateKey(dateKeyInput);
+    return (this.state.teacherSubstitutions || []).filter(
+      (s) => s.status === 'active' && key >= s.startDate && key <= s.endDate
+    );
+  }
+
+  public findActiveSubstitutionBetween(
+    permanentTeacherId: string,
+    substituteTeacherId: string,
+    dateKeyInput?: string
+  ): TeacherSubstitution | undefined {
+    const permLower = permanentTeacherId.toLowerCase();
+    const subLower = substituteTeacherId.toLowerCase();
+    return this.getActiveSubstitutionsForDate(dateKeyInput).find(
+      (s) =>
+        s.permanentTeacherId.toLowerCase() === permLower &&
+        s.substituteTeacherId.toLowerCase() === subLower
+    );
+  }
+
+  public getTeacherAttendanceForDate(dateKeyInput?: string): TeacherAttendanceRecord[] {
+    const key = this.sanitizeDateKey(dateKeyInput);
+    const map = this.state.teacherAttendanceByDate?.[key] || {};
+    const teachers = this.state.users.filter((u) => u.role === 'teacher' && u.isActive !== false);
+    const list: TeacherAttendanceRecord[] = [];
+    for (const t of teachers) {
+      const existing = map[t.id.toLowerCase()];
+      if (existing) {
+        list.push(existing);
+      }
+    }
+    return list;
+  }
+
+  public markTeacherAttendance(params: {
+    teacherId: string;
+    dateKey?: string;
+    status: TeacherAttendanceStatus;
+    note?: string;
+    checkInTime?: string;
+    markedBy: 'self' | 'admin' | 'leave';
+    actorId: string;
+    actorName: string;
+    skipSave?: boolean;
+  }): {
+    record: TeacherAttendanceRecord;
+    endedSubstitutions: TeacherSubstitution[];
+    lateNotificationTargetIds: string[];
+  } | { error: string } {
+    const teacher = this.state.users.find(
+      (u) => u.role === 'teacher' && u.id.toLowerCase() === params.teacherId.trim().toLowerCase()
+    );
+    if (!teacher) {
+      return { error: 'Teacher account not found.' };
+    }
+    const key = this.sanitizeDateKey(params.dateKey);
+    const nowTime = params.checkInTime?.trim() || formatNowTime();
+    const isLate = params.status === 'Late';
+
+    if (!this.state.teacherAttendanceByDate) {
+      this.state.teacherAttendanceByDate = {};
+    }
+    if (!this.state.teacherAttendanceByDate[key]) {
+      this.state.teacherAttendanceByDate[key] = {};
+    }
+
+    const record: TeacherAttendanceRecord = {
+      id: `TATT-${key}-${teacher.id}`,
+      teacherId: teacher.id,
+      teacherName: teacher.name,
+      teacherInitials: initialsOf(teacher.name),
+      dateKey: key,
+      status: params.status,
+      checkInTime: nowTime,
+      isLate,
+      lateNotified: isLate,
+      note: params.note?.trim() || undefined,
+      markedBy: params.markedBy,
+      markedAt: `${nowTime} · ${key}`,
+      markedAtMs: Date.now(),
+    };
+    this.state.teacherAttendanceByDate[key][teacher.id.toLowerCase()] = record;
+
+    const lateNotificationTargetIds: string[] = [];
+    if (isLate) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-TLATE-ADM-${teacher.id}`,
+        targetUserId: 'admin',
+        type: 'attendance',
+        title: `Late Teacher Alert · ${teacher.name}`,
+        message: `${teacher.name} (${teacher.id}) marked Late for ${key} at ${nowTime}${record.note ? ` · Note: ${record.note}` : ''}.`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-TLATE-${teacher.id}`,
+        targetUserId: teacher.id,
+        type: 'attendance',
+        title: `Late Arrival Logged · ${key}`,
+        message: `Your attendance for ${key} was recorded as Late (${nowTime}). Admin has been notified.`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+      lateNotificationTargetIds.push('admin', teacher.id);
+    } else if (params.markedBy === 'self') {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-TATT-ADM-${teacher.id}`,
+        targetUserId: 'admin',
+        type: 'attendance',
+        title: `Teacher Attendance · ${teacher.name}`,
+        message: `${teacher.name} (${teacher.id}) sent attendance to Admin: ${params.status} at ${nowTime} (${key}).`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+
+    // When Permanent Teacher submits Present or Late attendance to Admin, automatically end their active substitutions!
+    const endedSubstitutions: TeacherSubstitution[] = [];
+    if (params.status === 'Present' || params.status === 'Late') {
+      const subs = this.state.teacherSubstitutions || [];
+      for (const sub of subs) {
+        if (
+          sub.status === 'active' &&
+          sub.permanentTeacherId.toLowerCase() === teacher.id.toLowerCase() &&
+          key >= sub.startDate &&
+          key <= sub.endDate
+        ) {
+          sub.status = 'completed';
+          sub.endedAt = `${nowTime} · ${key}`;
+          sub.endedReason = `Permanent teacher (${teacher.name}) sent attendance to Admin`;
+          endedSubstitutions.push(sub);
+
+          this.state.notifications.unshift({
+            id: `NTF-${Date.now()}-SUBEND-${sub.substituteTeacherId}`,
+            targetUserId: sub.substituteTeacherId,
+            type: 'system',
+            title: `Substitution Ended · ${teacher.name} Back on Duty`,
+            message: `${teacher.name} submitted attendance to Admin for ${key}. Your temporary substitution for ${sub.gradeLabel || 'class'} has ended automatically.`,
+            createdAt: `${nowTime} · Today`,
+            read: false,
+          });
+          this.state.notifications.unshift({
+            id: `NTF-${Date.now()}-SUBEND-ADM`,
+            targetUserId: 'admin',
+            type: 'system',
+            title: `Substitution Auto-Ended · ${teacher.name}`,
+            message: `${teacher.name} marked ${params.status} to Admin. Substitution by ${sub.substituteTeacherName} completed.`,
+            createdAt: `${nowTime} · Today`,
+            read: false,
+          });
+        }
+      }
+    }
+
+    this.addAudit({
+      category: 'attendance' === 'attendance' ? 'edit' : 'edit',
+      badgeLabel: isLate ? 'Teacher Late' : `Teacher ${params.status}`,
+      secondaryBadge: key,
+      title: `Teacher Attendance · ${teacher.name}`,
+      target: `${teacher.name} (${teacher.id})`,
+      actor: `${params.actorName} (${params.actorId})`,
+      changeSummary: `${params.status} at ${nowTime}${endedSubstitutions.length > 0 ? ` · Ended ${endedSubstitutions.length} substitution(s)` : ''}`,
+      reason: record.note || (params.markedBy === 'self' ? 'Teacher self check-in sent to Admin' : `Marked by ${params.markedBy}`),
+    });
+
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    if (!params.skipSave) {
+      this.save();
+    }
+    return { record, endedSubstitutions, lateNotificationTargetIds };
+  }
+
+  public sendTeacherLateAlert(params: {
+    teacherId: string;
+    dateKey?: string;
+    actorId: string;
+    actorName: string;
+    note?: string;
+  }) {
+    return this.markTeacherAttendance({
+      teacherId: params.teacherId,
+      dateKey: params.dateKey,
+      status: 'Late',
+      note: params.note || 'Marked Late — please report to class and submit attendance immediately',
+      markedBy: 'admin',
+      actorId: params.actorId,
+      actorName: params.actorName,
+    });
+  }
+
+  public createTeacherSubstitution(params: {
+    permanentTeacherId: string;
+    substituteTeacherId: string;
+    startDate?: string;
+    durationDays?: number;
+    reason?: string;
+    actorId: string;
+    actorName: string;
+  }): { substitution: TeacherSubstitution; recipientIds: string[] } | { error: string } {
+    const perm = this.state.users.find(
+      (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() === params.permanentTeacherId.trim().toLowerCase()
+    );
+    const sub = this.state.users.find(
+      (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() === params.substituteTeacherId.trim().toLowerCase()
+    );
+    if (!perm || !sub) {
+      return { error: 'Both Permanent Teacher and Substitute Teacher must be valid active teachers.' };
+    }
+    if (perm.id.toLowerCase() === sub.id.toLowerCase()) {
+      return { error: 'Please select a different teacher to act as your substitute.' };
+    }
+
+    const todayKey = getTodayDateKey();
+    const startDate =
+      params.startDate && params.startDate >= todayKey
+        ? this.sanitizeDateKey(params.startDate)
+        : todayKey;
+    const durationDays = Math.max(1, Math.min(30, Math.round(Number(params.durationDays) || 1)));
+    const endDate = addDaysToDateKey(startDate, durationDays - 1);
+
+    const permCls = this.state.classes.find(
+      (c) => c.teacherId.toLowerCase() === perm.id.toLowerCase()
+    );
+    const permSubjects = this.state.subjectClasses.filter(
+      (sc) => sc.teacherId.toLowerCase() === perm.id.toLowerCase()
+    );
+
+    if (!Array.isArray(this.state.teacherSubstitutions)) {
+      this.state.teacherSubstitutions = [];
+    }
+
+    // Complete/replace any previous overlapping active substitution for this permanent teacher
+    for (const prev of this.state.teacherSubstitutions) {
+      if (
+        prev.status === 'active' &&
+        prev.permanentTeacherId.toLowerCase() === perm.id.toLowerCase()
+      ) {
+        prev.status = 'cancelled';
+        prev.endedAt = `${formatNowTime()} · ${todayKey}`;
+        prev.endedReason = `Replaced by new substitution to ${sub.name}`;
+      }
+    }
+
+    const nowTime = formatNowTime();
+    const item: TeacherSubstitution = {
+      id: `SUBT-${Date.now().toString(36).toUpperCase()}`,
+      permanentTeacherId: perm.id,
+      permanentTeacherName: perm.name,
+      substituteTeacherId: sub.id,
+      substituteTeacherName: sub.name,
+      classId: permCls?.id,
+      classCode: permCls?.code,
+      gradeLabel: permCls?.gradeLabel || permSubjects[0]?.className || 'Assigned Classes',
+      subjectClassIds: permSubjects.map((s) => s.id),
+      subjectNames: Array.from(new Set(permSubjects.map((s) => s.subjectName))),
+      startDate,
+      endDate,
+      durationDays,
+      reason: params.reason?.trim() || 'Teacher unavailable / on leave',
+      status: 'active',
+      createdAt: `${nowTime} · ${startDate}`,
+      createdAtMs: Date.now(),
+    };
+
+    this.state.teacherSubstitutions.unshift(item);
+
+    const classDesc = item.gradeLabel || 'Class';
+    const subjDesc = item.subjectNames.length > 0 ? item.subjectNames.join(', ') : 'Daily Attendance & Courses';
+
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-SUBT-SUB`,
+      targetUserId: sub.id,
+      type: 'system',
+      title: `Substitution Assigned (${durationDays}d) · ${classDesc}`,
+      message: `${perm.name} assigned ${classDesc} (${subjDesc}) to you from ${startDate} to ${endDate}. Full attendance & course upload access active.`,
+      createdAt: `${nowTime} · Today`,
+      read: false,
+    });
+
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-SUBT-ADM`,
+      targetUserId: 'admin',
+      type: 'system',
+      title: `Class Substitution · ${perm.name} → ${sub.name}`,
+      message: `${sub.name} is substituting for ${perm.name} (${classDesc}) for ${durationDays} day(s): ${startDate} → ${endDate}.`,
+      createdAt: `${nowTime} · Today`,
+      read: false,
+    });
+
+    const classStudents = this.state.users.filter(
+      (u) =>
+        u.role === 'student' &&
+        u.isActive !== false &&
+        (u.className === item.gradeLabel ||
+          permSubjects.some((sc) => sc.className === u.className))
+    );
+    for (const st of classStudents) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-SUBT-STU-${st.id}`,
+        targetUserId: st.id,
+        type: 'system',
+        title: `Today's Substitute Teacher · ${sub.name}`,
+        message: `${sub.name} is taking ${classDesc} as substitute for ${perm.name} (${startDate} → ${endDate}).`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: `Substitution (${durationDays}d)`,
+      secondaryBadge: startDate,
+      title: `${perm.name} → ${sub.name}`,
+      target: `${classDesc} · ${subjDesc}`,
+      actor: `${params.actorName} (${params.actorId})`,
+      changeSummary: `Substituted ${durationDays} day(s): ${startDate} → ${endDate}`,
+      reason: item.reason || 'Temporary class handover',
+    });
+
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return {
+      substitution: item,
+      recipientIds: [sub.id, 'admin', ...classStudents.map((s) => s.id)],
+    };
+  }
+
+  public endTeacherSubstitution(
+    subId: string,
+    actorId: string,
+    actorName: string,
+    isAdmin: boolean
+  ): { substitution: TeacherSubstitution } | { error: string } {
+    const sub = (this.state.teacherSubstitutions || []).find((s) => s.id === subId);
+    if (!sub) {
+      return { error: 'Substitution record not found.' };
+    }
+    if (
+      !isAdmin &&
+      sub.permanentTeacherId.toLowerCase() !== actorId.toLowerCase()
+    ) {
+      return { error: 'Only the permanent teacher or Admin can end this substitution.' };
+    }
+    if (sub.status !== 'active') {
+      return { substitution: sub };
+    }
+    const nowTime = formatNowTime();
+    const todayKey = getTodayDateKey();
+    sub.status = 'completed';
+    sub.endedAt = `${nowTime} · ${todayKey}`;
+    sub.endedReason = isAdmin
+      ? `Ended by Admin (${actorName})`
+      : `Permanent teacher (${actorName}) resumed class`;
+
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-SUBENDM-${sub.substituteTeacherId}`,
+      targetUserId: sub.substituteTeacherId,
+      type: 'system',
+      title: `Substitution Completed · ${sub.gradeLabel || 'Class'}`,
+      message: `${sub.permanentTeacherName} resumed ${sub.gradeLabel || 'class'}. Your substitution access is complete.`,
+      createdAt: `${nowTime} · Today`,
+      read: false,
+    });
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Substitution Ended',
+      title: `${sub.permanentTeacherName} resumed class`,
+      target: `${sub.gradeLabel || 'Class'} (Sub: ${sub.substituteTeacherName})`,
+      actor: `${actorName} (${actorId})`,
+      changeSummary: 'Substitution closed & normal assignment active',
+      reason: sub.endedReason,
+    });
+
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return { substitution: sub };
+  }
+
+  public submitTeacherLeave(
+    teacher: StoredUserRecord,
+    req: {
+      type: 'Sick' | 'Family' | 'Other';
+      fromDate: string;
+      toDate: string;
+      days?: number;
+      reason: string;
+      coverTeacherId?: string;
+    }
+  ): {
+    leaveRequest: StudentLeaveRequest;
+    quota: UserLeaveQuota;
+    substitution?: TeacherSubstitution;
+  } | { error: string } {
+    const todayKey = getTodayDateKey();
+    if (!req.fromDate || req.fromDate < todayKey) {
+      return {
+        error: 'Teacher leave requests can only be submitted for Today or future dates.',
+      };
+    }
+    const safeToDate = !req.toDate || req.toDate < req.fromDate ? req.fromDate : req.toDate;
+    const datesCovered = enumerateDateRange(req.fromDate, safeToDate);
+    const computedDays = Math.max(1, datesCovered.length);
+    const year = parseInt(req.fromDate.slice(0, 4), 10) || new Date().getFullYear();
+    const quota = this.getTeacherLeaveQuota(teacher.id, year);
+
+    if (quota.usedDays + computedDays > quota.limit) {
+      return {
+        error: `Yearly teacher leave limit reached! You have used ${quota.usedDays} of ${quota.limit} leaves in ${year} (${quota.remainingDays} remaining).`,
+      };
+    }
+
+    let substitution: TeacherSubstitution | undefined;
+    let coverTeacherName: string | undefined;
+    if (req.coverTeacherId && req.coverTeacherId.trim()) {
+      const subRes = this.createTeacherSubstitution({
+        permanentTeacherId: teacher.id,
+        substituteTeacherId: req.coverTeacherId.trim(),
+        startDate: req.fromDate,
+        durationDays: computedDays,
+        reason: `${req.type} Leave: ${req.reason}`,
+        actorId: teacher.id,
+        actorName: teacher.name,
+      });
+      if ('error' in subRes) {
+        return { error: subRes.error };
+      }
+      substitution = subRes.substitution;
+      coverTeacherName = substitution.substituteTeacherName;
+    }
+
+    const permCls = this.state.classes.find(
+      (c) => c.teacherId.toLowerCase() === teacher.id.toLowerCase()
+    );
+    const tomorrowKey = addDaysToDateKey(todayKey, 1);
+    const dayTag =
+      req.fromDate === todayKey
+        ? 'Present Day'
+        : req.fromDate === tomorrowKey
+        ? 'Next Day'
+        : req.fromDate;
+
+    const item: StudentLeaveRequest = {
+      id: `TLR-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+      applicantRole: 'teacher',
+      studentId: teacher.id,
+      studentName: teacher.name || teacher.id,
+      gradeSection: permCls ? `${permCls.gradeLabel} (Teacher)` : `${teacher.subject || 'Faculty'} (Teacher)`,
+      type: req.type,
+      fromDate: req.fromDate,
+      toDate: safeToDate,
+      days: computedDays,
+      reason: req.reason,
+      submittedAt: `${dayTag}, ${formatNowTime()}`,
+      status: 'Pending',
+      annualUsedAfter: quota.usedDays + computedDays,
+      annualLimit: quota.limit,
+      coverTeacherId: substitution?.substituteTeacherId,
+      coverTeacherName,
+    };
+
+    this.state.leaveRequests = [item, ...this.state.leaveRequests];
+
+    this.addAudit({
+      category: 'leave',
+      badgeLabel: 'Teacher Leave',
+      secondaryBadge: `${computedDays}d · ${dayTag}`,
+      title: 'Teacher Leave Request',
+      target: `${teacher.name} (${teacher.id})`,
+      actor: `${teacher.name} (Teacher)`,
+      changeSummary: `${req.type} Leave (${req.fromDate} · ${computedDays}d)${coverTeacherName ? ` · Sub: ${coverTeacherName}` : ''}`,
+      reason: req.reason,
+    });
+
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-TLR`,
+      targetUserId: 'admin',
+      type: 'leave',
+      title: `Teacher Leave · ${teacher.name}`,
+      message: `${teacher.name} (${teacher.id}) requested ${req.type} leave for ${req.fromDate}${safeToDate !== req.fromDate ? ` → ${safeToDate}` : ''} (${computedDays}d).${coverTeacherName ? ` Substitute: ${coverTeacherName}.` : ''}`,
+      createdAt: `${formatNowTime()} · Today`,
+      read: false,
+    });
+
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return {
+      leaveRequest: item,
+      quota: this.getTeacherLeaveQuota(teacher.id, year),
+      substitution,
+    };
   }
 
   public acknowledgeAudit(id: string) {
@@ -4910,6 +6070,224 @@ export class MarkItStore {
     });
     this.save();
     return true;
+  }
+
+  public upsertExamSchedule(params: {
+    id?: string;
+    examTitle: string;
+    className: string;
+    sectionCode?: string;
+    subjectName: string;
+    examDate: string;
+    startTime: string;
+    endTime: string;
+    room?: string;
+    totalMarks?: number;
+    passingMarks?: number;
+    invigilatorTeacherId?: string;
+    syllabusNote?: string;
+    status?: ExamStatus;
+    sendAlert?: boolean;
+    actorId: string;
+  }): { exam: ExamScheduleItem; recipientIds: string[] } | { error: string } {
+    const cleanTitle = params.examTitle.trim();
+    const cleanSubject = params.subjectName.trim();
+    const cleanDate = params.examDate.trim();
+    if (!cleanTitle || !cleanSubject || !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      return { error: 'Exam title, subject name, and valid exam date (YYYY-MM-DD) are required.' };
+    }
+    const isAllClasses = params.className.trim().toUpperCase() === 'ALL';
+    const grade = isAllClasses
+      ? null
+      : GRADE_CATALOG.find(
+          (g) =>
+            g.name.toLowerCase() === params.className.trim().toLowerCase() ||
+            g.code.toLowerCase() === params.className.trim().toLowerCase()
+        );
+    if (!isAllClasses && !grade) {
+      return { error: 'Please select a valid class (Nursery – Class 12 or All Classes).' };
+    }
+    const resolvedClassName = isAllClasses ? 'ALL' : grade!.name;
+    const invigilator = params.invigilatorTeacherId
+      ? this.state.users.find(
+          (u) =>
+            u.role === 'teacher' &&
+            u.id.toLowerCase() === params.invigilatorTeacherId!.trim().toLowerCase()
+        )
+      : undefined;
+
+    if (!Array.isArray(this.state.examSchedules)) {
+      this.state.examSchedules = [];
+    }
+
+    const totalMarks = Math.max(10, Number(params.totalMarks) || 100);
+    const passingMarks = Math.min(totalMarks, Math.max(1, Number(params.passingMarks) || Math.round(totalMarks * 0.4)));
+    const startTime = params.startTime.trim() || '09:00';
+    const endTime = params.endTime.trim() || '11:00';
+    const room = params.room?.trim() || (grade ? `Room ${101 + grade.index}` : 'Main Exam Hall');
+    const status: ExamStatus =
+      params.status && ['Scheduled', 'Completed', 'Cancelled'].includes(params.status)
+        ? params.status
+        : 'Scheduled';
+    const nowTime = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+
+    let exam = params.id ? this.state.examSchedules.find((e) => e.id === params.id) : undefined;
+    if (exam) {
+      exam.examTitle = cleanTitle;
+      exam.className = resolvedClassName;
+      exam.sectionCode = params.sectionCode?.trim() || undefined;
+      exam.subjectName = cleanSubject;
+      exam.examDate = cleanDate;
+      exam.startTime = startTime;
+      exam.endTime = endTime;
+      exam.room = room;
+      exam.totalMarks = totalMarks;
+      exam.passingMarks = passingMarks;
+      exam.invigilatorTeacherId = invigilator?.id;
+      exam.invigilatorTeacherName = invigilator?.name;
+      exam.syllabusNote = params.syllabusNote?.trim() || undefined;
+      exam.status = status;
+      if (params.sendAlert !== false) {
+        exam.lastAlertSentAt = `${nowTime} · ${getTodayDateKey()}`;
+      }
+    } else {
+      exam = {
+        id: `EXM-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`,
+        examTitle: cleanTitle,
+        className: resolvedClassName,
+        sectionCode: params.sectionCode?.trim() || undefined,
+        subjectName: cleanSubject,
+        examDate: cleanDate,
+        startTime,
+        endTime,
+        room,
+        totalMarks,
+        passingMarks,
+        invigilatorTeacherId: invigilator?.id,
+        invigilatorTeacherName: invigilator?.name,
+        syllabusNote: params.syllabusNote?.trim() || undefined,
+        status,
+        lastAlertSentAt: params.sendAlert !== false ? `${nowTime} · ${getTodayDateKey()}` : undefined,
+        createdBy: params.actorId,
+        createdAt: `${nowTime} · ${getTodayDateKey()}`,
+        createdAtMs: Date.now(),
+      };
+      this.state.examSchedules.unshift(exam);
+    }
+
+    this.state.examSchedules.sort((a, b) =>
+      `${a.examDate} ${a.startTime}`.localeCompare(`${b.examDate} ${b.startTime}`)
+    );
+
+    const recipientIds: string[] = [];
+    for (const u of this.state.users) {
+      if (u.isActive === false) continue;
+      if (u.role === 'student' && (resolvedClassName === 'ALL' || u.className.toLowerCase() === resolvedClassName.toLowerCase())) {
+        recipientIds.push(u.id);
+      }
+    }
+    if (invigilator) {
+      recipientIds.push(invigilator.id);
+    }
+    const uniqueRecipients = Array.from(new Set(recipientIds));
+
+    if (params.sendAlert !== false) {
+      for (const uid of uniqueRecipients) {
+        this.state.notifications.unshift({
+          id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          targetUserId: uid,
+          type: 'system',
+          title: `Exam Scheduled · ${exam.subjectName}`,
+          message: `${exam.examTitle} (${exam.className}) on ${exam.examDate} (${exam.startTime}–${exam.endTime}) in ${exam.room}.${exam.syllabusNote ? ` Syllabus: ${exam.syllabusNote}` : ''}`,
+          createdAt: `${nowTime} · Today`,
+          read: false,
+        });
+      }
+      this.state.notifications = this.state.notifications.slice(0, 500);
+    }
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Exam Scheduled',
+      title: `${exam.className} · ${exam.subjectName}`,
+      target: `${exam.examTitle} (${exam.examDate} · ${exam.startTime})`,
+      actor: `Admin (${params.actorId})`,
+      changeSummary: `Scheduled in ${exam.room} (${exam.totalMarks} marks)${exam.invigilatorTeacherName ? ` · Invigilator: ${exam.invigilatorTeacherName}` : ''}`,
+      reason: 'Exam date sheet updated by Admin',
+    });
+
+    this.save();
+    return { exam, recipientIds: uniqueRecipients };
+  }
+
+  public deleteExamSchedule(examId: string, actorId: string): boolean {
+    if (!Array.isArray(this.state.examSchedules)) return false;
+    const idx = this.state.examSchedules.findIndex((e) => e.id === examId);
+    if (idx === -1) return false;
+    const [removed] = this.state.examSchedules.splice(idx, 1);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Exam Removed',
+      title: `Removed ${removed.subjectName} Exam`,
+      target: `${removed.className} (${removed.examDate})`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Deleted from ${removed.examTitle}`,
+      reason: 'Exam schedule removed by Admin',
+    });
+    this.save();
+    return true;
+  }
+
+  public sendExamAlert(
+    examId: string,
+    actorId: string,
+    customNote?: string
+  ): { exam: ExamScheduleItem; recipientIds: string[] } | { error: string } {
+    const exam = (this.state.examSchedules || []).find((e) => e.id === examId);
+    if (!exam) return { error: 'Exam schedule not found.' };
+    const nowTime = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    exam.lastAlertSentAt = `${nowTime} · ${getTodayDateKey()}`;
+
+    const recipientIds: string[] = [];
+    for (const u of this.state.users) {
+      if (u.isActive === false) continue;
+      if (u.role === 'student' && (exam.className === 'ALL' || u.className.toLowerCase() === exam.className.toLowerCase())) {
+        recipientIds.push(u.id);
+      }
+    }
+    if (exam.invigilatorTeacherId) {
+      recipientIds.push(exam.invigilatorTeacherId);
+    }
+    const uniqueRecipients = Array.from(new Set(recipientIds));
+    const noteText = customNote?.trim()
+      ? ` ${customNote.trim()}`
+      : exam.syllabusNote
+      ? ` Syllabus: ${exam.syllabusNote}`
+      : '';
+
+    for (const uid of uniqueRecipients) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        targetUserId: uid,
+        type: 'system',
+        title: `Exam Alert · ${exam.subjectName} (${exam.examDate})`,
+        message: `Reminder: ${exam.examTitle} (${exam.className}) from ${exam.startTime} to ${exam.endTime} at ${exam.room}.${noteText}`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Exam Alert Sent',
+      title: `${exam.subjectName} (${exam.className})`,
+      target: `${uniqueRecipients.length} recipients notified`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Exam date sheet alert sent for ${exam.examDate}`,
+      reason: 'Exam reminder dispatched by Admin',
+    });
+    this.save();
+    return { exam, recipientIds: uniqueRecipients };
   }
 
   public upsertBankAccount(params: {
@@ -5599,6 +6977,10 @@ export class MarkItStore {
     this.state.subjectClasses = [];
     this.state.courseMaterials = [];
     this.state.leaveRequests = [];
+    this.state.teacherAttendanceByDate = {};
+    this.state.teacherSubstitutions = [];
+    this.state.freePoolTeacherIds = [];
+    this.state.examSchedules = [];
     this.state.auditEvents = [];
     this.state.watchlist = [];
     this.state.notifications = [];

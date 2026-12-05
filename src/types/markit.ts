@@ -62,6 +62,52 @@ export interface TimetableSlot {
   endTime: string; // '08:40'
   durationMinutes: number; // 40, or 60 for Class 8 special period
   room: string;
+  isSubstitution?: boolean;
+  substituteForTeacherId?: string;
+  substituteForTeacherName?: string;
+  substituteTeacherId?: string;
+  substituteTeacherName?: string;
+  substitutionEndDate?: string;
+}
+
+export type TeacherAttendanceStatus = 'Present' | 'Late' | 'Leave' | 'Absent';
+
+export interface TeacherAttendanceRecord {
+  id: string;
+  teacherId: string;
+  teacherName: string;
+  teacherInitials: string;
+  dateKey: string;
+  status: TeacherAttendanceStatus;
+  checkInTime?: string;
+  isLate: boolean;
+  lateNotified?: boolean;
+  note?: string;
+  markedBy: 'self' | 'admin' | 'leave';
+  markedAt: string;
+  markedAtMs: number;
+}
+
+export interface TeacherSubstitution {
+  id: string;
+  permanentTeacherId: string;
+  permanentTeacherName: string;
+  substituteTeacherId: string;
+  substituteTeacherName: string;
+  classId?: string;
+  classCode?: string;
+  gradeLabel?: string;
+  subjectClassIds: string[];
+  subjectNames: string[];
+  startDate: string;
+  endDate: string;
+  durationDays: number;
+  reason?: string;
+  status: 'active' | 'completed' | 'cancelled';
+  createdAt: string;
+  createdAtMs: number;
+  endedAt?: string;
+  endedReason?: string;
 }
 
 export type BankProvider = 'easypaisa' | 'jazzcash' | 'ubl' | 'meezan' | 'nbp' | 'other';
@@ -272,6 +318,13 @@ export interface SubjectClass {
   room: string;
   enrolledCount: number;
   targetStudentIds?: string[];
+  isSubstitution?: boolean;
+  substituteForTeacherId?: string;
+  substituteForTeacherName?: string;
+  substituteTeacherId?: string;
+  substituteTeacherName?: string;
+  substitutionEndDate?: string;
+  substitutionDays?: number;
 }
 
 export type CourseMaterialType = 'pdf' | 'link';
@@ -298,6 +351,9 @@ export interface CourseMaterial {
   uploadDateKey: string;
   createdAt: string;
   createdAtMs: number;
+  isSubstitution?: boolean;
+  substituteForTeacherId?: string;
+  substituteForTeacherName?: string;
 }
 
 export interface TeacherCourseUploadStat {
@@ -311,6 +367,30 @@ export interface TeacherCourseUploadStat {
   linksOnSelectedDate: number;
   totalUploads: number;
   lastUploadAt?: string;
+}
+
+export type ExamStatus = 'Scheduled' | 'Completed' | 'Cancelled';
+
+export interface ExamScheduleItem {
+  id: string;
+  examTitle: string;
+  className: string; // e.g. 'Nursery', 'Class 1'..'Class 12', or 'ALL'
+  sectionCode?: string;
+  subjectName: string;
+  examDate: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  room: string;
+  totalMarks: number;
+  passingMarks: number;
+  invigilatorTeacherId?: string;
+  invigilatorTeacherName?: string;
+  syllabusNote?: string;
+  status: ExamStatus;
+  lastAlertSentAt?: string;
+  createdBy: string;
+  createdAt: string;
+  createdAtMs: number;
 }
 
 export interface ClassInchargeAssignment {
@@ -331,14 +411,6 @@ export interface LockedModuleItem {
 }
 
 export const LOCKED_MODULES: LockedModuleItem[] = [
-  {
-    id: 'exams',
-    title: 'Exams & Report Cards',
-    subtitle: 'Test marks, grade sheets & term results',
-    audience: 'all',
-    description:
-      'Exam date sheets, mark entry, and printable term report cards are scheduled for the 2nd March 2027 milestone.',
-  },
   {
     id: 'homework',
     title: 'Daily Diary & Homework',
@@ -448,6 +520,14 @@ export interface ClassSection {
   newlyAssigned?: boolean;
   lateCount: number;
   students: StudentRosterItem[];
+  isSubstitutionClass?: boolean;
+  substituteForTeacherId?: string;
+  substituteForTeacherName?: string;
+  substitutedToTeacherId?: string;
+  substitutedToTeacherName?: string;
+  substitutionEndDate?: string;
+  substitutionDays?: number;
+  substitutionId?: string;
 }
 
 export interface DailyTrendPoint {
@@ -506,6 +586,7 @@ export interface StudentSubjectStat {
 }
 
 export const DEFAULT_ANNUAL_LEAVE_LIMIT = 12;
+export const DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT = 12;
 
 export type LeaveRequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Acknowledged';
 
@@ -521,6 +602,7 @@ export interface UserLeaveQuota {
 
 export interface StudentLeaveRequest {
   id: string;
+  applicantRole?: 'student' | 'teacher';
   studentId: string;
   studentName: string;
   gradeSection: string;
@@ -537,6 +619,8 @@ export interface StudentLeaveRequest {
   autoMarkedPresent?: boolean;
   annualUsedAfter?: number;
   annualLimit?: number;
+  coverTeacherId?: string;
+  coverTeacherName?: string;
 }
 
 export interface MonthlyCatalogPoint {

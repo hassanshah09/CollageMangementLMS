@@ -120,6 +120,8 @@ data class ProvisionedUser(
     val guardianContact: String? = null,
     val hasPassword: Boolean = false,
     val isActive: Boolean? = true,
+    val feePortalLocked: Boolean? = false,
+    val feeLockReason: String? = null,
     val assignedPassword: String? = null,
     val previousIds: List<String> = emptyList(),
     val promotedAt: String? = null
@@ -181,7 +183,177 @@ data class SubjectClass(
     val teacherSubjectDetails: String? = null,
     val schedule: String = "",
     val room: String = "",
-    val enrolledCount: Int = 0
+    val enrolledCount: Int = 0,
+    val targetStudentIds: List<String>? = null,
+    val isSubstitution: Boolean = false,
+    val substituteForTeacherId: String? = null,
+    val substituteForTeacherName: String? = null,
+    val substituteTeacherId: String? = null,
+    val substituteTeacherName: String? = null,
+    val substitutionEndDate: String? = null,
+    val substitutionDays: Int? = null
+)
+
+data class ClassSectionConfig(
+    val code: String = "",
+    val gradeCode: String = "",
+    val gradeName: String = "",
+    val sectionLetter: String = "A",
+    val label: String = "",
+    val maxCapacity: Int = 100,
+    val active: Boolean = true,
+    val teacherId: String = "",
+    val teacherName: String? = null,
+    val enrolledCount: Int? = 0
+)
+
+data class TimetableSlot(
+    val id: String = "",
+    val className: String = "",
+    val sectionCode: String = "",
+    val periodNumber: Int = 1,
+    val isBreak: Boolean = false,
+    val subjectName: String = "",
+    val teacherId: String = "",
+    val teacherName: String? = null,
+    val startTime: String = "",
+    val endTime: String = "",
+    val durationMinutes: Int = 40,
+    val room: String = "",
+    val isSubstitution: Boolean = false,
+    val substituteForTeacherId: String? = null,
+    val substituteForTeacherName: String? = null,
+    val substituteTeacherId: String? = null,
+    val substituteTeacherName: String? = null,
+    val substitutionEndDate: String? = null
+)
+
+data class CourseMaterial(
+    val id: String = "",
+    val subjectClassId: String = "",
+    val className: String = "",
+    val sectionCode: String = "",
+    val subjectName: String = "",
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val title: String = "",
+    val chapterOrTopic: String? = null,
+    val description: String? = null,
+    val materialType: String = "pdf", // "pdf" | "link"
+    val externalUrl: String? = null,
+    val hasPdf: Boolean = false,
+    val pdfFileName: String? = null,
+    val pdfSizeBytes: Long? = null,
+    val pdfAccessMode: String = "open_and_download", // "open_only" | "open_and_download"
+    val targetStudentIds: List<String>? = null,
+    val uploadDateKey: String = "",
+    val createdAt: String = "",
+    val createdAtMs: Long = 0L,
+    val isSubstitution: Boolean = false,
+    val substituteForTeacherId: String? = null,
+    val substituteForTeacherName: String? = null
+)
+
+data class TeacherCourseUploadStat(
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val teacherInitials: String = "MK",
+    val assignedSubjectsCount: Int = 0,
+    val assignedClasses: List<String> = emptyList(),
+    val uploadsOnSelectedDate: Int = 0,
+    val pdfsOnSelectedDate: Int = 0,
+    val linksOnSelectedDate: Int = 0,
+    val totalUploads: Int = 0,
+    val lastUploadAt: String? = null
+)
+
+data class SchoolBankAccount(
+    val id: String = "",
+    val provider: String = "easypaisa", // easypaisa | jazzcash | ubl | meezan | nbp | other
+    val bankName: String = "",
+    val accountTitle: String = "",
+    val accountNumber: String = "",
+    val iban: String? = null,
+    val branchCode: String? = null,
+    val isActive: Boolean = true
+)
+
+data class FeeChallan(
+    val id: String = "",
+    val challanNo: String = "",
+    val studentId: String = "",
+    val studentName: String = "",
+    val guardianName: String = "",
+    val className: String = "",
+    val sectionCode: String = "",
+    val title: String = "",
+    val monthLabel: String = "",
+    val issueDate: String = "",
+    val dueDate: String = "",
+    val tuitionFee: Double = 0.0,
+    val examFee: Double = 0.0,
+    val otherFee: Double = 0.0,
+    val lateFine: Double = 0.0,
+    val fixedLateFine: Double? = null,
+    val dailyFineRate: Double? = null,
+    val graceDays: Int? = null,
+    val daysLate: Int? = null,
+    val accumulatedLateFine: Double? = null,
+    val baseAmount: Double = 0.0,
+    val scholarshipPercent: Double = 0.0,
+    val scholarshipAmount: Double = 0.0,
+    val scholarshipReason: String? = null,
+    val netAmount: Double = 0.0,
+    val status: String = "Unpaid", // Unpaid | PendingVerification | Paid | Overdue
+    val autoLockOnOverdue: Boolean = true,
+    val paidAt: String? = null,
+    val paymentBankProvider: String? = null,
+    val paymentBankName: String? = null,
+    val paymentReference: String? = null,
+    val paymentDate: String? = null,
+    val paidAmount: Double? = null,
+    val verifiedBy: String? = null,
+    val verifiedAt: String? = null,
+    val rejectionReason: String? = null,
+    val createdAt: String = ""
+)
+
+data class TeacherAttendanceRecord(
+    val id: String = "",
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val teacherInitials: String = "MK",
+    val dateKey: String = "",
+    val status: String = "Present", // Present | Late | Leave | Absent
+    val checkInTime: String? = null,
+    val isLate: Boolean = false,
+    val lateNotified: Boolean? = false,
+    val note: String? = null,
+    val markedBy: String = "self",
+    val markedAt: String = "",
+    val markedAtMs: Long = 0L
+)
+
+data class TeacherSubstitution(
+    val id: String = "",
+    val permanentTeacherId: String = "",
+    val permanentTeacherName: String = "",
+    val substituteTeacherId: String = "",
+    val substituteTeacherName: String = "",
+    val classId: String? = null,
+    val classCode: String? = null,
+    val gradeLabel: String? = null,
+    val subjectClassIds: List<String> = emptyList(),
+    val subjectNames: List<String> = emptyList(),
+    val startDate: String = "",
+    val endDate: String = "",
+    val durationDays: Int = 1,
+    val reason: String? = null,
+    val status: String = "active", // active | completed | cancelled
+    val createdAt: String = "",
+    val createdAtMs: Long = 0L,
+    val endedAt: String? = null,
+    val endedReason: String? = null
 )
 
 data class ClassInchargeAssignment(
@@ -319,7 +491,15 @@ data class ClassSection(
     val overdueMinutes: Int? = null,
     val newlyAssigned: Boolean = false,
     val lateCount: Int = 0,
-    val students: List<StudentRosterItem> = emptyList()
+    val students: List<StudentRosterItem> = emptyList(),
+    val isSubstitutionClass: Boolean = false,
+    val substituteForTeacherId: String? = null,
+    val substituteForTeacherName: String? = null,
+    val substitutedToTeacherId: String? = null,
+    val substitutedToTeacherName: String? = null,
+    val substitutionEndDate: String? = null,
+    val substitutionDays: Int? = null,
+    val substitutionId: String? = null
 )
 
 data class DailyTrendPoint(
@@ -354,6 +534,7 @@ data class StudentSubjectStat(
 
 data class StudentLeaveRequest(
     val id: String,
+    val applicantRole: String? = "student",
     val studentId: String,
     val studentName: String,
     val gradeSection: String,
@@ -369,7 +550,9 @@ data class StudentLeaveRequest(
     val reviewedAt: String? = null,
     val autoMarkedPresent: Boolean? = null,
     val annualUsedAfter: Int? = null,
-    val annualLimit: Int? = null
+    val annualLimit: Int? = null,
+    val coverTeacherId: String? = null,
+    val coverTeacherName: String? = null
 )
 
 data class TeacherAllocation(
@@ -457,10 +640,20 @@ data class WorkspacePayload(
     val availableDates: List<String> = emptyList(),
     val dailyTrend: List<DailyTrendPoint> = emptyList(),
     val annualLeaveLimit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val teacherAnnualLeaveLimit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
     val yearAnalytics: YearAnalyticsPayload? = null,
     val classes: List<ClassSection> = emptyList(),
     val classIncharges: List<ClassInchargeAssignment> = emptyList(),
+    val enabledSections: List<ClassSectionConfig> = emptyList(),
+    val timetableSlots: List<TimetableSlot> = emptyList(),
     val subjectClasses: List<SubjectClass> = emptyList(),
+    val courseMaterials: List<CourseMaterial> = emptyList(),
+    val courseTeacherStats: List<TeacherCourseUploadStat> = emptyList(),
+    val bankAccounts: List<SchoolBankAccount> = emptyList(),
+    val feeChallans: List<FeeChallan> = emptyList(),
+    val teacherAttendance: List<TeacherAttendanceRecord> = emptyList(),
+    val teacherSubstitutions: List<TeacherSubstitution> = emptyList(),
+    val freePoolTeacherIds: List<String> = emptyList(),
     val leaveRequests: List<StudentLeaveRequest> = emptyList(),
     val passwordResetRequests: List<PasswordResetRequest> = emptyList(),
     val teacherAllocations: List<TeacherAllocation> = emptyList(),
@@ -473,6 +666,7 @@ data class WorkspacePayload(
     val studentSubjects: List<StudentSubjectStat> = emptyList(),
     val studentYearSummary: StudentYearSummary? = null,
     val studentLeaveQuota: UserLeaveQuota? = null,
+    val teacherLeaveQuota: UserLeaveQuota? = null,
     val broadcastSentAt: String? = null,
     val superAdminOverview: SuperAdminOverview? = null
 )

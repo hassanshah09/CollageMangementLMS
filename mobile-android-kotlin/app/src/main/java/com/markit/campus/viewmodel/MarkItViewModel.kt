@@ -1,12 +1,24 @@
 package com.markit.campus.viewmodel
 
 import android.app.Application
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -32,8 +44,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.LocalDate
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -69,11 +83,21 @@ data class MarkItUiState(
     val availableDates: List<String> = listOf(todayDateKey()),
     val dailyTrend: List<DailyTrendPoint> = emptyList(),
     val annualLeaveLimit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
+    val teacherAnnualLeaveLimit: Int = DEFAULT_ANNUAL_LEAVE_LIMIT,
     val yearAnalytics: YearAnalyticsPayload? = null,
     val currentUser: UserProfile = UserProfile(),
     val classes: List<ClassSection> = emptyList(),
     val classIncharges: List<ClassInchargeAssignment> = emptyList(),
+    val enabledSections: List<ClassSectionConfig> = emptyList(),
+    val timetableSlots: List<TimetableSlot> = emptyList(),
     val subjectClasses: List<SubjectClass> = emptyList(),
+    val courseMaterials: List<CourseMaterial> = emptyList(),
+    val courseTeacherStats: List<TeacherCourseUploadStat> = emptyList(),
+    val bankAccounts: List<SchoolBankAccount> = emptyList(),
+    val feeChallans: List<FeeChallan> = emptyList(),
+    val teacherAttendance: List<TeacherAttendanceRecord> = emptyList(),
+    val teacherSubstitutions: List<TeacherSubstitution> = emptyList(),
+    val freePoolTeacherIds: List<String> = emptyList(),
     val leaveRequests: List<StudentLeaveRequest> = emptyList(),
     val passwordResetRequests: List<PasswordResetRequest> = emptyList(),
     val teacherAllocations: List<TeacherAllocation> = emptyList(),
@@ -87,6 +111,7 @@ data class MarkItUiState(
     val studentSubjects: List<StudentSubjectStat> = emptyList(),
     val studentYearSummary: StudentYearSummary? = null,
     val studentLeaveQuota: UserLeaveQuota? = null,
+    val teacherLeaveQuota: UserLeaveQuota? = null,
     val activeTeacherClassId: String? = null,
     val teacherReviewStage: Boolean = false,
     val latestIssuedCredential: IssuedCredential? = null,
@@ -221,11 +246,21 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 availableDates = s.availableDates,
                 dailyTrend = s.dailyTrend,
                 annualLeaveLimit = s.annualLeaveLimit,
+                teacherAnnualLeaveLimit = s.teacherAnnualLeaveLimit,
                 yearAnalytics = s.yearAnalytics,
                 user = s.currentUser,
                 classes = s.classes,
                 classIncharges = s.classIncharges,
+                enabledSections = s.enabledSections,
+                timetableSlots = s.timetableSlots,
                 subjectClasses = s.subjectClasses,
+                courseMaterials = s.courseMaterials,
+                courseTeacherStats = s.courseTeacherStats,
+                bankAccounts = s.bankAccounts,
+                feeChallans = s.feeChallans,
+                teacherAttendance = s.teacherAttendance,
+                teacherSubstitutions = s.teacherSubstitutions,
+                freePoolTeacherIds = s.freePoolTeacherIds,
                 leaveRequests = s.leaveRequests,
                 passwordResetRequests = s.passwordResetRequests,
                 teacherAllocations = s.teacherAllocations,
@@ -238,6 +273,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 studentSubjects = s.studentSubjects,
                 studentYearSummary = s.studentYearSummary,
                 studentLeaveQuota = s.studentLeaveQuota,
+                teacherLeaveQuota = s.teacherLeaveQuota,
                 superAdminOverview = s.superAdminOverview
             )
         )
@@ -603,11 +639,21 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 availableDates = p.availableDates.ifEmpty { listOf(p.selectedDate) },
                 dailyTrend = p.dailyTrend,
                 annualLeaveLimit = p.annualLeaveLimit,
+                teacherAnnualLeaveLimit = p.teacherAnnualLeaveLimit,
                 yearAnalytics = p.yearAnalytics,
                 currentUser = p.user,
                 classes = p.classes,
                 classIncharges = p.classIncharges,
+                enabledSections = p.enabledSections,
+                timetableSlots = p.timetableSlots,
                 subjectClasses = p.subjectClasses,
+                courseMaterials = p.courseMaterials,
+                courseTeacherStats = p.courseTeacherStats,
+                bankAccounts = p.bankAccounts,
+                feeChallans = p.feeChallans,
+                teacherAttendance = p.teacherAttendance,
+                teacherSubstitutions = p.teacherSubstitutions,
+                freePoolTeacherIds = p.freePoolTeacherIds,
                 leaveRequests = p.leaveRequests,
                 passwordResetRequests = p.passwordResetRequests,
                 teacherAllocations = p.teacherAllocations,
@@ -620,6 +666,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 studentSubjects = p.studentSubjects,
                 studentYearSummary = p.studentYearSummary,
                 studentLeaveQuota = p.studentLeaveQuota,
+                teacherLeaveQuota = p.teacherLeaveQuota,
                 superAdminOverview = p.superAdminOverview ?: it.superAdminOverview
             )
         }
@@ -837,10 +884,11 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         subjectName: String,
         teacherId: String,
         schedule: String?,
-        room: String?
+        room: String?,
+        targetStudentIds: List<String>? = null
     ) {
         viewModelScope.launch {
-            val res = apiClient.createSubjectClass(className, subjectName, teacherId, schedule, room)
+            val res = apiClient.createSubjectClass(className, subjectName, teacherId, schedule, room, targetStudentIds)
             _ui.update {
                 it.copy(
                     toastMessage = if (res.isSuccess) {
@@ -872,11 +920,716 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
             val res = apiClient.setAnnualLeaveLimit(limit)
             _ui.update {
                 it.copy(
-                    toastMessage = if (res.isSuccess) "Yearly leave limit set to ${res.getOrThrow()} days/year"
+                    toastMessage = if (res.isSuccess) "Student yearly leave limit set to ${res.getOrThrow()} days/year"
                     else res.exceptionOrNull()?.message ?: "Update failed"
                 )
             }
             if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun setTeacherAnnualLeaveLimit(limit: Int) {
+        viewModelScope.launch {
+            val res = apiClient.setTeacherAnnualLeaveLimit(limit)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) "Teacher yearly leave limit set to ${res.getOrThrow()} days/year"
+                    else res.exceptionOrNull()?.message ?: "Update failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun toggleTeacherFreePool(teacherId: String, isFree: Boolean) {
+        viewModelScope.launch {
+            val res = apiClient.toggleTeacherFreePool(teacherId, isFree)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) {
+                        if (isFree) "Teacher moved to Free / Reserve Pool" else "Teacher returned to Active Faculty"
+                    } else res.exceptionOrNull()?.message ?: "Update failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun autoAssignFaculty() {
+        viewModelScope.launch {
+            val res = apiClient.autoAssignFaculty()
+            _ui.update {
+                it.copy(toastMessage = res.getOrNull() ?: res.exceptionOrNull()?.message ?: "Auto-assign failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun toggleClassSection(gradeCode: String, sectionLetter: String, active: Boolean) {
+        viewModelScope.launch {
+            val res = apiClient.toggleClassSection(gradeCode, sectionLetter, active)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) "Section updated" else res.exceptionOrNull()?.message ?: "Section update failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    // Courses Actions
+    fun uploadCourseMaterial(
+        subjectClassId: String,
+        title: String,
+        chapterOrTopic: String?,
+        description: String?,
+        materialType: String,
+        externalUrl: String?,
+        pdfDataUrl: String?,
+        pdfFileName: String?,
+        pdfSizeBytes: Long?,
+        pdfAccessMode: String,
+        targetStudentIds: List<String>? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.uploadCourseMaterial(
+                subjectClassId = subjectClassId,
+                title = title,
+                chapterOrTopic = chapterOrTopic,
+                description = description,
+                materialType = materialType,
+                externalUrl = externalUrl,
+                pdfDataUrl = pdfDataUrl,
+                pdfFileName = pdfFileName,
+                pdfSizeBytes = pdfSizeBytes,
+                pdfAccessMode = pdfAccessMode,
+                targetStudentIds = targetStudentIds
+            )
+            if (res.isSuccess) {
+                _ui.update { it.copy(toastMessage = "Course uploaded & synced with students and Admin!") }
+                refreshWorkspace()
+                onSuccess()
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Upload failed") }
+            }
+        }
+    }
+
+    fun deleteCourseMaterial(materialId: String) {
+        viewModelScope.launch {
+            val res = apiClient.deleteCourseMaterial(materialId)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Course material deleted" else res.exceptionOrNull()?.message ?: "Delete failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun openCourseLink(context: Context, rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) {
+            _ui.update { it.copy(toastMessage = "No URL attached") }
+            return
+        }
+        val safeUrl = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) trimmed else "https://$trimmed"
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+        }.onFailure {
+            _ui.update { state -> state.copy(toastMessage = "Could not open link: ${it.message}") }
+        }
+    }
+
+    fun openOrDownloadCoursePdf(context: Context, material: CourseMaterial, download: Boolean) {
+        if (download && material.pdfAccessMode == "open_only" && _ui.value.currentUser.role == UserRole.student) {
+            _ui.update { it.copy(toastMessage = "This PDF is set to Open Only by your teacher.") }
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(toastMessage = if (download) "Downloading PDF..." else "Opening PDF...") }
+            val res = apiClient.downloadCoursePdfBytes(material.id, download)
+            if (res.isSuccess) {
+                val bytes = res.getOrThrow()
+                val rawName = material.pdfFileName?.takeIf { it.isNotBlank() }
+                    ?: "${material.subjectName}_${material.title}.pdf"
+                val cleanName = rawName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val finalName = if (cleanName.endsWith(".pdf", true)) cleanName else "$cleanName.pdf"
+                saveOrOpenBinaryFile(
+                    context = context,
+                    fileName = finalName,
+                    mimeType = "application/pdf",
+                    bytes = bytes,
+                    saveToDownloads = download,
+                    openDirectly = !download
+                )
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not load PDF") }
+            }
+        }
+    }
+
+    // Timetable Actions
+    fun upsertTimetableSlot(
+        id: String? = null,
+        className: String,
+        sectionCode: String? = null,
+        periodNumber: Int,
+        isBreak: Boolean,
+        subjectName: String,
+        teacherId: String?,
+        startTime: String,
+        endTime: String,
+        room: String?
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.upsertTimetableSlot(id, className, sectionCode, periodNumber, isBreak, subjectName, teacherId, startTime, endTime, room)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Timetable period saved" else res.exceptionOrNull()?.message ?: "Timetable update failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun deleteTimetableSlot(slotId: String) {
+        viewModelScope.launch {
+            val res = apiClient.deleteTimetableSlot(slotId)
+            if (res.isSuccess) refreshWorkspace()
+            else _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not remove period") }
+        }
+    }
+
+    // Fees & Banking Actions + Real PDF & PNG Voucher Generators
+    fun upsertBankAccount(
+        provider: String,
+        bankName: String,
+        accountTitle: String,
+        accountNumber: String,
+        iban: String? = null,
+        branchCode: String? = null
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.upsertBankAccount(provider, bankName, accountTitle, accountNumber, iban, branchCode)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Bank account saved" else res.exceptionOrNull()?.message ?: "Could not save bank")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun deleteBankAccount(bankId: String) {
+        viewModelScope.launch {
+            val res = apiClient.deleteBankAccount(bankId)
+            if (res.isSuccess) refreshWorkspace()
+            else _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not remove bank") }
+        }
+    }
+
+    fun launchFees(
+        scope: String,
+        className: String? = null,
+        studentId: String? = null,
+        title: String,
+        monthLabel: String,
+        issueDate: String,
+        dueDate: String,
+        tuitionFee: Double,
+        examFee: Double = 0.0,
+        otherFee: Double = 0.0,
+        lateFine: Double = 0.0,
+        dailyFineRate: Double = 50.0,
+        graceDays: Int = 5,
+        autoLockOnOverdue: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.launchFees(
+                scope = scope,
+                className = className,
+                studentId = studentId,
+                title = title,
+                monthLabel = monthLabel,
+                issueDate = issueDate,
+                dueDate = dueDate,
+                tuitionFee = tuitionFee,
+                examFee = examFee,
+                otherFee = otherFee,
+                lateFine = lateFine,
+                dailyFineRate = dailyFineRate,
+                graceDays = graceDays,
+                autoLockOnOverdue = autoLockOnOverdue
+            )
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) "Launched ${res.getOrThrow()} fee challan(s)!"
+                    else res.exceptionOrNull()?.message ?: "Fee launch failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun applyScholarshipToChallan(challanId: String, percent: Double, reason: String?) {
+        viewModelScope.launch {
+            val res = apiClient.updateFeeChallan(challanId, scholarshipPercent = percent, scholarshipReason = reason)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Scholarship updated ($percent%)" else res.exceptionOrNull()?.message ?: "Update failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun verifyFeeProof(challanId: String, action: String, rejectionReason: String? = null) {
+        viewModelScope.launch {
+            val res = apiClient.verifyFeeProof(challanId, action, rejectionReason)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) {
+                        if (action == "verify") "Fee verified & marked Paid!" else "TRX receipt rejected"
+                    } else res.exceptionOrNull()?.message ?: "Action failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun setClassFeeLock(className: String, locked: Boolean, reason: String? = null) {
+        viewModelScope.launch {
+            val res = apiClient.setClassFeeLock(className, locked, reason)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) {
+                        "$className portals ${if (locked) "locked" else "unlocked"} (${res.getOrThrow()} students)"
+                    } else res.exceptionOrNull()?.message ?: "Lock action failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun submitStudentFeeProof(
+        challanId: String,
+        bankProvider: String,
+        paymentReference: String,
+        paidAmount: Double? = null
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.submitStudentFeeProof(challanId, bankProvider, paymentReference, paidAmount, todayDateKey())
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) "Payment TRX proof submitted for Principal verification!"
+                    else res.exceptionOrNull()?.message ?: "Could not submit TRX proof"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    // Teacher Attendance, Substitutions & Teacher Leave Actions
+    fun markTeacherSelfAttendance(status: String, note: String? = null) {
+        val dateKey = _ui.value.selectedDate
+        viewModelScope.launch {
+            val res = apiClient.markTeacherSelfAttendance(status, dateKey, note)
+            _ui.update {
+                it.copy(
+                    toastMessage = if (res.isSuccess) {
+                        val ended = res.getOrThrow()
+                        if (ended > 0) "Marked $status & ended $ended active substitution(s)!"
+                        else "Your attendance marked $status for $dateKey"
+                    } else res.exceptionOrNull()?.message ?: "Attendance check-in failed"
+                )
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun adminMarkTeacherAttendance(teacherId: String, status: String, note: String? = null) {
+        val dateKey = _ui.value.selectedDate
+        viewModelScope.launch {
+            val res = apiClient.adminMarkTeacherAttendance(teacherId, status, dateKey, note)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Teacher marked $status" else res.exceptionOrNull()?.message ?: "Failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun sendTeacherLateAlert(teacherId: String, note: String? = null) {
+        val dateKey = _ui.value.selectedDate
+        viewModelScope.launch {
+            val res = apiClient.sendTeacherLateAlert(teacherId, dateKey, note)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Late teacher notification sent!" else res.exceptionOrNull()?.message ?: "Alert failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun createTeacherSubstitution(
+        permanentTeacherId: String? = null,
+        substituteTeacherId: String,
+        durationDays: Int,
+        reason: String? = null
+    ) {
+        val startDate = _ui.value.selectedDate
+        viewModelScope.launch {
+            val res = apiClient.createTeacherSubstitution(permanentTeacherId, substituteTeacherId, startDate, durationDays, reason)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Substitute teacher assigned ($durationDays day(s))!" else res.exceptionOrNull()?.message ?: "Substitution failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun endTeacherSubstitution(subId: String) {
+        viewModelScope.launch {
+            val res = apiClient.endTeacherSubstitution(subId)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Substitution completed & permanent class resumed!" else res.exceptionOrNull()?.message ?: "Could not end substitution")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun submitTeacherLeave(
+        type: String,
+        fromDate: String,
+        toDate: String,
+        days: Int,
+        reason: String,
+        coverTeacherId: String? = null
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.submitTeacherLeave(type, fromDate, toDate, days, reason, coverTeacherId)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Teacher leave request sent to Admin!" else res.exceptionOrNull()?.message ?: "Leave request failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
+        }
+    }
+
+    fun downloadFeeChallanPng(context: Context, challan: FeeChallan) {
+        viewModelScope.launch {
+            runCatching {
+                val bmp = renderFeeVoucherBitmap(challan)
+                val out = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                bmp.recycle()
+                val safeNo = challan.challanNo.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                saveOrOpenBinaryFile(
+                    context = context,
+                    fileName = "${safeNo}_Fee_Voucher.png",
+                    mimeType = "image/png",
+                    bytes = out.toByteArray(),
+                    saveToDownloads = true,
+                    openDirectly = false
+                )
+            }.onFailure {
+                _ui.update { st -> st.copy(toastMessage = "PNG voucher error: ${it.message}") }
+            }
+        }
+    }
+
+    fun downloadFeeChallanPdf(context: Context, challan: FeeChallan) {
+        viewModelScope.launch {
+            runCatching {
+                val bmp = renderFeeVoucherBitmap(challan)
+                val doc = PdfDocument()
+                val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
+                val page = doc.startPage(pageInfo)
+                page.canvas.drawBitmap(bmp, null, Rect(0, 0, 595, 842), Paint(Paint.FILTER_BITMAP_FLAG))
+                doc.finishPage(page)
+                bmp.recycle()
+                val out = ByteArrayOutputStream()
+                doc.writeTo(out)
+                doc.close()
+                val safeNo = challan.challanNo.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                saveOrOpenBinaryFile(
+                    context = context,
+                    fileName = "${safeNo}_Fee_Voucher.pdf",
+                    mimeType = "application/pdf",
+                    bytes = out.toByteArray(),
+                    saveToDownloads = true,
+                    openDirectly = false
+                )
+            }.onFailure {
+                _ui.update { st -> st.copy(toastMessage = "PDF voucher error: ${it.message}") }
+            }
+        }
+    }
+
+    private fun renderFeeVoucherBitmap(challan: FeeChallan): Bitmap {
+        val w = 1080
+        val h = 1528
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val schoolTitle = _ui.value.currentUser.schoolName?.takeIf { it.isNotBlank() } ?: "MarkIt School Portal"
+
+        // White background + dark navy outer border
+        c.drawColor(android.graphics.Color.WHITE)
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#091D4A")
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+        }
+        c.drawRect(18f, 18f, (w - 18).toFloat(), (h - 18).toFloat(), borderPaint)
+
+        // Navy Header
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#0A2463")
+            style = Paint.Style.FILL
+        }
+        c.drawRect(18f, 18f, (w - 18).toFloat(), 210f, headerPaint)
+
+        val goldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#F59E0B")
+            style = Paint.Style.FILL
+        }
+        c.drawRect(18f, 206f, (w - 18).toFloat(), 216f, goldPaint)
+
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 36f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val subGoldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#FDE68A")
+            textSize = 20f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val subLightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#CBD5E1")
+            textSize = 22f
+        }
+
+        c.drawText("OFFICIAL STUDENT FEE CHALLAN", 48f, 68f, subGoldPaint)
+        c.drawText(schoolTitle, 48f, 120f, titlePaint)
+        c.drawText("${challan.title} · Month: ${challan.monthLabel}", 48f, 165f, subLightPaint)
+
+        // Challan No & Status Badge right-aligned
+        val rightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#FEF08A")
+            textSize = 26f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+        c.drawText(challan.challanNo, w - 48f, 75f, rightPaint)
+
+        val badgeColor = when (challan.status) {
+            "Paid" -> android.graphics.Color.parseColor("#065F46")
+            "PendingVerification" -> android.graphics.Color.parseColor("#075985")
+            else -> android.graphics.Color.parseColor("#991B1B")
+        }
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = badgeColor }
+        c.drawRoundRect(RectF(w - 290f, 100f, w - 48f, 152f), 12f, 12f, badgePaint)
+        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 20f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        c.drawText(challan.status.uppercase(Locale.US), w - 169f, 134f, badgeTextPaint)
+
+        // Student Details Box
+        val boxBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.parseColor("#F8FAFC") }
+        val boxBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        c.drawRoundRect(RectF(44f, 244f, w - 44f, 450f), 16f, 16f, boxBg)
+        c.drawRoundRect(RectF(44f, 244f, w - 44f, 450f), 16f, 16f, boxBorder)
+
+        val lblPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#64748B")
+            textSize = 18f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val valPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#0F172A")
+            textSize = 24f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val redValPaint = Paint(valPaint).apply { color = android.graphics.Color.parseColor("#B91C1C") }
+
+        c.drawText("STUDENT NAME", 70f, 286f, lblPaint)
+        c.drawText("STUDENT ID", 460f, 286f, lblPaint)
+        c.drawText("CLASS", 760f, 286f, lblPaint)
+        c.drawText(challan.studentName, 70f, 318f, valPaint)
+        c.drawText(challan.studentId, 460f, 318f, valPaint)
+        c.drawText("${challan.className} · ${challan.sectionCode}", 760f, 318f, valPaint)
+
+        c.drawText("GUARDIAN", 70f, 376f, lblPaint)
+        c.drawText("ISSUE DATE", 460f, 376f, lblPaint)
+        c.drawText("DUE DATE", 760f, 376f, lblPaint)
+        c.drawText(challan.guardianName.ifBlank { "Parent / Guardian" }, 70f, 408f, valPaint)
+        c.drawText(challan.issueDate, 460f, 408f, valPaint)
+        c.drawText(challan.dueDate, 760f, 408f, redValPaint)
+
+        // Fee Particulars Header
+        var y = 490f
+        c.drawRoundRect(RectF(44f, y, w - 44f, y + 54f), 10f, 10f, headerPaint)
+        val thLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 21f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val thRight = Paint(thLeft).apply { textAlign = Paint.Align.RIGHT }
+        c.drawText("FEE PARTICULARS", 70f, y + 35f, thLeft)
+        c.drawText("AMOUNT (PKR)", w - 70f, y + 35f, thRight)
+        y += 58f
+
+        val rows = mutableListOf("Monthly Tuition Fee" to "Rs. ${challan.tuitionFee.toInt()}")
+        if (challan.examFee > 0) rows.add("Examination & Assessment Fee" to "Rs. ${challan.examFee.toInt()}")
+        if (challan.otherFee > 0) rows.add("Other Charges" to "Rs. ${challan.otherFee.toInt()}")
+        if (challan.lateFine > 0) rows.add("Late Fine (${challan.daysLate ?: 0}d overdue)" to "Rs. ${challan.lateFine.toInt()}")
+        if (challan.scholarshipPercent > 0) {
+            rows.add(
+                "Scholarship Discount (${challan.scholarshipPercent.toInt()}%${challan.scholarshipReason?.let { " - $it" } ?: ""})" to
+                    "- Rs. ${challan.scholarshipAmount.toInt()}"
+            )
+        }
+
+        val rowText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#1E293B")
+            textSize = 23f
+        }
+        val rowAmt = Paint(rowText).apply {
+            textAlign = Paint.Align.RIGHT
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        rows.forEachIndexed { idx, (label, amt) ->
+            val rBg = Paint().apply {
+                color = if (idx % 2 == 0) android.graphics.Color.WHITE else android.graphics.Color.parseColor("#F8FAFC")
+            }
+            c.drawRect(44f, y, w - 44f, y + 54f, rBg)
+            c.drawRect(44f, y, w - 44f, y + 54f, boxBorder)
+            c.drawText(label, 70f, y + 35f, rowText)
+            c.drawText(amt, w - 70f, y + 35f, rowAmt)
+            y += 54f
+        }
+
+        // Net Payable Box
+        y += 18f
+        val netPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.parseColor("#0A2463") }
+        c.drawRoundRect(RectF(44f, y, w - 44f, y + 74f), 14f, 14f, netPaint)
+        val netLabel = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#FDE68A")
+            textSize = 26f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val netVal = Paint(netLabel).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 32f
+            textAlign = Paint.Align.RIGHT
+        }
+        c.drawText("NET PAYABLE AMOUNT", 70f, y + 48f, netLabel)
+        c.drawText("PKR ${challan.netAmount.toInt()}", w - 70f, y + 50f, netVal)
+        y += 105f
+
+        // Payment Reference / Bank Details
+        val activeBanks = _ui.value.bankAccounts.filter { it.isActive }
+        if (activeBanks.isNotEmpty()) {
+            c.drawText("AUTHORIZED PAYMENT CHANNELS", 48f, y, lblPaint)
+            y += 16f
+            activeBanks.take(4).forEach { bank ->
+                c.drawRoundRect(RectF(44f, y, w - 44f, y + 64f), 12f, 12f, boxBg)
+                c.drawRoundRect(RectF(44f, y, w - 44f, y + 64f), 12f, 12f, boxBorder)
+                val bTitle = Paint(valPaint).apply { textSize = 21f }
+                val bSub = Paint(rowText).apply {
+                    textSize = 19f
+                    color = android.graphics.Color.parseColor("#475569")
+                }
+                c.drawText("${bank.bankName} · ${bank.accountTitle}", 66f, y + 28f, bTitle)
+                c.drawText("A/C: ${bank.accountNumber}${bank.iban?.let { " · IBAN: $it" } ?: ""}", 66f, y + 53f, bSub)
+                y += 74f
+            }
+        }
+
+        if (!challan.paymentReference.isNullOrBlank()) {
+            y += 10f
+            c.drawText(
+                "Submitted TRX: ${challan.paymentReference} (${challan.paymentBankName ?: challan.paymentBankProvider ?: ""})",
+                48f,
+                y,
+                rowText
+            )
+        }
+
+        // Footer
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#64748B")
+            textSize = 18f
+            textAlign = Paint.Align.CENTER
+        }
+        c.drawText(
+            "Generated by $schoolTitle · System Verified Challan · Keep receipt after payment",
+            w / 2f,
+            h - 46f,
+            footerPaint
+        )
+        return bmp
+    }
+
+    private fun saveOrOpenBinaryFile(
+        context: Context,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+        saveToDownloads: Boolean,
+        openDirectly: Boolean
+    ) {
+        runCatching {
+            val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val cacheFile = File(exportDir, fileName)
+            cacheFile.writeBytes(bytes)
+
+            var savedDownloads = false
+            if (saveToDownloads && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                runCatching {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MarkIt")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val resolver = context.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        values.clear()
+                        values.put(MediaStore.Downloads.IS_PENDING, 0)
+                        resolver.update(uri, values, null, null)
+                        savedDownloads = true
+                    }
+                }
+            }
+
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                cacheFile
+            )
+            if (openDirectly) {
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(viewIntent)
+            } else {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = mimeType
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, fileName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val title = if (savedDownloads) "Saved to Downloads/MarkIt · Share or Open" else "Save / Share $fileName"
+                context.startActivity(Intent.createChooser(shareIntent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                if (savedDownloads) {
+                    _ui.update { it.copy(toastMessage = "Saved to Downloads/MarkIt/$fileName") }
+                }
+            }
+        }.onFailure {
+            _ui.update { state -> state.copy(toastMessage = "File action failed: ${it.message}") }
         }
     }
 

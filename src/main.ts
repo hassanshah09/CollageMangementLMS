@@ -6,6 +6,7 @@ import {
   CourseMaterialType,
   CoursePdfAccessMode,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
+  DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   FEATURE_ONBOARDING_VERSION,
   formatSchoolUserId,
   getTodayDateKey,
@@ -144,6 +145,11 @@ const state: PortalState = {
   selectedDate: getTodayDateKey(),
   selectedYear: new Date().getFullYear(),
   annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
+  teacherAnnualLeaveLimit: DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+  teacherLeaveQuota: null,
+  teacherAttendance: [],
+  teacherSubstitutions: [],
+  freePoolTeacherIds: [],
   availableDates: [getTodayDateKey()],
   dailyTrend: [],
   classes: [],
@@ -516,6 +522,13 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   if (w.availableDates) state.availableDates = w.availableDates;
   if (w.dailyTrend) state.dailyTrend = w.dailyTrend;
   if (typeof w.annualLeaveLimit === 'number') state.annualLeaveLimit = w.annualLeaveLimit;
+  if (typeof w.teacherAnnualLeaveLimit === 'number') {
+    state.teacherAnnualLeaveLimit = w.teacherAnnualLeaveLimit;
+  }
+  state.teacherLeaveQuota = w.teacherLeaveQuota || null;
+  state.teacherAttendance = w.teacherAttendance || [];
+  state.teacherSubstitutions = w.teacherSubstitutions || [];
+  state.freePoolTeacherIds = w.freePoolTeacherIds || [];
   state.classes = w.classes || [];
   state.classIncharges = w.classIncharges || [];
   state.subjectClasses = w.subjectClasses || [];
@@ -592,6 +605,10 @@ async function callOrQueueMutation(
           availableDates: state.availableDates,
           dailyTrend: state.dailyTrend,
           annualLeaveLimit: state.annualLeaveLimit,
+          teacherAnnualLeaveLimit: state.teacherAnnualLeaveLimit,
+          teacherLeaveQuota: state.teacherLeaveQuota,
+          teacherAttendance: state.teacherAttendance,
+          teacherSubstitutions: state.teacherSubstitutions,
           classes: state.classes,
           classIncharges: state.classIncharges,
           subjectClasses: state.subjectClasses,
@@ -639,6 +656,10 @@ async function callOrQueueMutation(
           availableDates: state.availableDates,
           dailyTrend: state.dailyTrend,
           annualLeaveLimit: state.annualLeaveLimit,
+          teacherAnnualLeaveLimit: state.teacherAnnualLeaveLimit,
+          teacherLeaveQuota: state.teacherLeaveQuota,
+          teacherAttendance: state.teacherAttendance,
+          teacherSubstitutions: state.teacherSubstitutions,
           classes: state.classes,
           classIncharges: state.classIncharges,
           subjectClasses: state.subjectClasses,
@@ -863,11 +884,18 @@ function connectWs() {
           void reloadWorkspace();
         }
         if (msg.pushAlert && state.isAuthenticated) {
-          const roleOk = !msg.pushAlert.targetRole || msg.pushAlert.targetRole === state.currentUser.role;
-          const userOk =
-            !msg.pushAlert.targetUserIds?.length ||
-            msg.pushAlert.targetUserIds.some((id) => id.toLowerCase() === state.currentUser.id.toLowerCase());
-          if (roleOk && userOk) {
+          const hasRoleTarget = Boolean(msg.pushAlert.targetRole);
+          const hasUserTargets = Boolean(msg.pushAlert.targetUserIds?.length);
+          const roleMatch =
+            hasRoleTarget && msg.pushAlert.targetRole === state.currentUser.role;
+          const userMatch =
+            hasUserTargets &&
+            msg.pushAlert.targetUserIds!.some(
+              (id) => id.toLowerCase() === state.currentUser.id.toLowerCase()
+            );
+          const shouldAlert =
+            (!hasRoleTarget && !hasUserTargets) || roleMatch || userMatch;
+          if (shouldAlert) {
             void triggerDeviceNotification(msg.pushAlert.title, msg.pushAlert.body, msg.pushAlert.tag);
             showToast(`${msg.pushAlert.title}: ${msg.pushAlert.body}`);
           }
@@ -1512,6 +1540,22 @@ function bindEvents() {
       showToast(`Annual leave limit saved: ${res.data.annualLeaveLimit} days/year`);
     } else {
       showToast(res.data?.error || 'Invalid leave limit');
+    }
+  });
+
+  document.getElementById('teacher-leave-policy-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const limit = Number(fd.get('teacherAnnualLeaveLimit') || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT);
+    const res = await api('/api/admin/teacher-leave-policy', {
+      method: 'POST',
+      body: JSON.stringify({ teacherAnnualLeaveLimit: limit }),
+    });
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Teacher annual leave limit saved: ${res.data.teacherAnnualLeaveLimit} days/year`);
+    } else {
+      showToast(res.data?.error || 'Invalid teacher leave limit');
     }
   });
 
@@ -2316,6 +2360,83 @@ function bindEvents() {
       } else {
         showToast(res.data?.error || 'Could not update Class Teacher');
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-inline-assign-incharge]').forEach((el) => {
+    el.onclick = async () => {
+      const sectionCode = el.dataset.inlineAssignIncharge!;
+      const sel = document.getElementById(`inline-incharge-${sectionCode}`) as HTMLSelectElement | null;
+      const teacherId = sel?.value || '';
+      if (!teacherId) {
+        showToast('Please select a teacher first');
+        return;
+      }
+      const res = await api('/api/admin/incharge', {
+        method: 'POST',
+        body: JSON.stringify({ sectionCode, gradeCode: sectionCode, teacherId }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Class Teacher assigned for ${res.data.section?.sectionLabel || sectionCode}`);
+      } else {
+        showToast(res.data?.error || 'Could not assign Class Teacher');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-free-teacher]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.toggleFreeTeacher!;
+      const isFree = el.dataset.nextFree === 'true';
+      const res = await api('/api/admin/teachers/free-pool', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, isFree }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(
+          isFree
+            ? `${teacherId} moved to Free / Reserve Teachers pool`
+            : `${teacherId} returned to Active Rotation & auto-assigned`
+        );
+      } else {
+        showToast(res.data?.error || 'Could not update Free Pool');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="auto-assign-faculty"]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.busyAction === 'auto-assign-faculty') return;
+      state.busyAction = 'auto-assign-faculty';
+      render();
+      const res = await api('/api/admin/auto-assign-faculty', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(
+          `Auto-assigned ${res.data.assignedInchargesCount || 0} class(es) & ${res.data.assignedPeriodSlotsCount || 0} shifting periods (max ${res.data.maxLecturesPerTeacher}/${res.data.totalTeachingPeriods} per teacher)`
+        );
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not auto-assign teachers & subjects');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-course-toggle-all]').forEach((el) => {
+    el.onclick = () => {
+      const checkAll = el.dataset.courseToggleAll === 'check';
+      const form = document.getElementById('admin-assign-course-form');
+      form
+        ?.querySelectorAll<HTMLInputElement>('input[name="targetStudentIds"]')
+        .forEach((cb) => {
+          cb.checked = checkAll;
+        });
     };
   });
 
@@ -3725,10 +3846,12 @@ function bindEvents() {
     const teacherId = String(fd.get('teacherId') || '').trim();
     const schedule = String(fd.get('schedule') || '').trim() || undefined;
     const room = String(fd.get('room') || '').trim() || undefined;
-    const targetStudentIds = fd
-      .getAll('targetStudentIds')
-      .map((v) => String(v).trim())
-      .filter(Boolean);
+    const allCheckboxes = Array.from(
+      form.querySelectorAll<HTMLInputElement>('input[name="targetStudentIds"]')
+    );
+    const checkedIds = allCheckboxes.filter((cb) => cb.checked).map((cb) => cb.value.trim()).filter(Boolean);
+    const allChecked = allCheckboxes.length === 0 || checkedIds.length === allCheckboxes.length;
+    const targetStudentIds = allChecked ? [] : checkedIds;
 
     if (!subjectName || !teacherId) {
       showToast('Please enter Subject Name and choose a Teacher');
@@ -3752,9 +3875,9 @@ function bindEvents() {
     if (res.ok) {
       await reloadWorkspace();
       showToast(
-        targetStudentIds.length > 0
-          ? `Course assigned to ${targetStudentIds.length} student(s) in ${className}`
-          : `Course assigned to all students in ${className}`
+        allChecked
+          ? `Course assigned to all students in ${className}`
+          : `Course assigned to ${targetStudentIds.length} selected student(s) in ${className}`
       );
     } else {
       render();
@@ -3896,6 +4019,165 @@ function bindEvents() {
         showToast(res.data?.error || 'Could not remove course material');
       }
     };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-jump-upload-subject]').forEach((el) => {
+    el.onclick = () => {
+      const subjectId = el.dataset.jumpUploadSubject || '';
+      state.teacherTab = 'courses';
+      if (subjectId) state.courseSelectedSubjectId = subjectId;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-teacher-self-att]').forEach((el) => {
+    el.onclick = async () => {
+      const status = (el.dataset.teacherSelfAtt || 'Present') as 'Present' | 'Late' | 'Leave';
+      const noteInput = document.getElementById('teacher-self-att-note') as HTMLInputElement | null;
+      const note = noteInput?.value?.trim() || undefined;
+      state.busyAction = 'teacher-self-att';
+      render();
+      const res = await api('/api/teacher/self-attendance', {
+        method: 'POST',
+        body: JSON.stringify({ dateKey: getTodayDateKey(), status, note }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        const endedCount = Array.isArray(res.data?.endedSubstitutions) ? res.data.endedSubstitutions.length : 0;
+        showToast(
+          status === 'Late'
+            ? 'Late attendance logged & Admin notified!'
+            : endedCount > 0
+            ? 'Attendance sent to Admin — active substitution completed!'
+            : 'Teacher attendance sent to Admin!'
+        );
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not send teacher attendance');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-admin-teacher-att]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.adminTeacherAtt;
+      const status = el.dataset.attStatus;
+      if (!teacherId || !status) return;
+      const res = await api('/api/admin/teacher-attendance', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, dateKey: state.selectedDate, status }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Teacher attendance saved: ${status}`);
+      } else {
+        showToast(res.data?.error || 'Could not update teacher attendance');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-admin-late-alert]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.adminLateAlert;
+      if (!teacherId) return;
+      const res = await api('/api/admin/teacher-late-alert', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, dateKey: state.selectedDate }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Late Teacher alert sent to teacher & logged!');
+      } else {
+        showToast(res.data?.error || 'Could not send Late Teacher alert');
+      }
+    };
+  });
+
+  document.getElementById('teacher-substitution-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-sub') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const substituteTeacherId = String(fd.get('substituteTeacherId') || '').trim();
+    const startDate = String(fd.get('startDate') || getTodayDateKey()).trim();
+    const durationDays = Number(fd.get('durationDays') || 1);
+    const reason = String(fd.get('reason') || '').trim() || undefined;
+    if (!substituteTeacherId) {
+      showToast('Please select a Substitute Teacher');
+      return;
+    }
+    state.busyAction = 'create-sub';
+    render();
+    const res = await api('/api/teacher/substitutions', {
+      method: 'POST',
+      body: JSON.stringify({ substituteTeacherId, startDate, durationDays, reason }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Class assigned to substitute for ${durationDays} day(s)`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not create substitution');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-end-substitution]').forEach((el) => {
+    el.onclick = async () => {
+      const subId = el.dataset.endSubstitution;
+      if (!subId) return;
+      const res = await api(`/api/teacher/substitutions/${encodeURIComponent(subId)}/end`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Substitution ended — regular class resumed');
+      } else {
+        showToast(res.data?.error || 'Could not end substitution');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-teacher-leave-preset]').forEach((el) => {
+    el.onclick = () => {
+      const dateStr = el.dataset.teacherLeavePreset;
+      if (!dateStr) return;
+      const form = document.getElementById('teacher-leave-form') as HTMLFormElement | null;
+      const fromInput = form?.querySelector<HTMLInputElement>('input[name="fromDate"]');
+      const toInput = form?.querySelector<HTMLInputElement>('input[name="toDate"]');
+      if (fromInput) fromInput.value = dateStr;
+      if (toInput) toInput.value = dateStr;
+    };
+  });
+
+  document.getElementById('teacher-leave-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'teacher-leave') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const type = String(fd.get('type') || 'Sick') as 'Sick' | 'Family' | 'Other';
+    const fromDate = String(fd.get('fromDate') || getTodayDateKey());
+    const toDate = String(fd.get('toDate') || fromDate);
+    const reason = String(fd.get('reason') || '').trim();
+    const coverTeacherId = String(fd.get('coverTeacherId') || '').trim() || undefined;
+    state.busyAction = 'teacher-leave';
+    render();
+    const res = await api('/api/teacher/leaves', {
+      method: 'POST',
+      body: JSON.stringify({ type, fromDate, toDate, reason, coverTeacherId }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(
+        coverTeacherId
+          ? 'Teacher leave submitted & substitute teacher assigned!'
+          : 'Teacher leave request sent to Admin!'
+      );
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not submit teacher leave');
+    }
   });
 }
 

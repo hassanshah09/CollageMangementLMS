@@ -382,16 +382,18 @@ class MarkItApiClient(
         subjectName: String,
         teacherId: String,
         schedule: String? = null,
-        room: String? = null
+        room: String? = null,
+        targetStudentIds: List<String>? = null
     ): Result<SubjectClass> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = mutableMapOf(
+            val payload = mutableMapOf<String, Any?>(
                 "className" to className,
                 "subjectName" to subjectName,
                 "teacherId" to teacherId
             )
             if (!schedule.isNullOrBlank()) payload["schedule"] = schedule
             if (!room.isNullOrBlank()) payload["room"] = room
+            if (targetStudentIds != null) payload["targetStudentIds"] = targetStudentIds
             val req = authedBuilder("/api/admin/subjects")
                 .post(gson.toJson(payload).toRequestBody(jsonMedia))
                 .build()
@@ -424,6 +426,472 @@ class MarkItApiClient(
                 if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not update leave limit"))
                 val obj = gson.fromJson(text, JsonObject::class.java)
                 obj.get("annualLeaveLimit")?.asInt ?: limit
+            }
+        }
+    }
+
+    suspend fun setTeacherAnnualLeaveLimit(limit: Int): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/admin/teacher-leave-policy")
+                .post(gson.toJson(mapOf("teacherAnnualLeaveLimit" to limit)).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not update teacher leave limit"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                obj.get("teacherAnnualLeaveLimit")?.asInt ?: limit
+            }
+        }
+    }
+
+    suspend fun toggleTeacherFreePool(teacherId: String, isFree: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mapOf("teacherId" to teacherId, "isFree" to isFree)
+                val req = authedBuilder("/api/admin/teachers/free-pool")
+                    .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not update Free Pool"))
+                }
+            }
+        }
+
+    suspend fun autoAssignFaculty(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = authedBuilder("/api/admin/auto-assign-faculty")
+                .post("{}".toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Auto-assign failed"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                val incharges = obj.get("assignedInchargesCount")?.asInt ?: 0
+                val periods = obj.get("assignedPeriodSlotsCount")?.asInt ?: 0
+                val maxLec = obj.get("maxLecturesPerTeacher")?.asInt ?: 0
+                val totalP = obj.get("totalTeachingPeriods")?.asInt ?: 0
+                "Assigned $incharges class teachers & $periods periods (max $maxLec/$totalP lectures per teacher)"
+            }
+        }
+    }
+
+    suspend fun toggleClassSection(gradeCode: String, sectionLetter: String, active: Boolean): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mapOf("gradeCode" to gradeCode, "sectionLetter" to sectionLetter, "active" to active)
+                val req = authedBuilder("/api/admin/sections")
+                    .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not update section"))
+                }
+            }
+        }
+
+    suspend fun uploadCourseMaterial(
+        subjectClassId: String,
+        title: String,
+        chapterOrTopic: String?,
+        description: String?,
+        materialType: String,
+        externalUrl: String?,
+        pdfDataUrl: String?,
+        pdfFileName: String?,
+        pdfSizeBytes: Long?,
+        pdfAccessMode: String,
+        targetStudentIds: List<String>? = null
+    ): Result<CourseMaterial> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "subjectClassId" to subjectClassId,
+                "title" to title,
+                "materialType" to materialType,
+                "pdfAccessMode" to pdfAccessMode
+            )
+            if (!chapterOrTopic.isNullOrBlank()) payload["chapterOrTopic"] = chapterOrTopic
+            if (!description.isNullOrBlank()) payload["description"] = description
+            if (!externalUrl.isNullOrBlank()) payload["externalUrl"] = externalUrl
+            if (!pdfDataUrl.isNullOrBlank()) payload["pdfDataUrl"] = pdfDataUrl
+            if (!pdfFileName.isNullOrBlank()) payload["pdfFileName"] = pdfFileName
+            if (pdfSizeBytes != null && pdfSizeBytes > 0L) payload["pdfSizeBytes"] = pdfSizeBytes
+            if (targetStudentIds != null) payload["targetStudentIds"] = targetStudentIds
+            val req = authedBuilder("/api/courses")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Course upload failed"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                gson.fromJson(obj.get("item"), CourseMaterial::class.java)
+            }
+        }
+    }
+
+    suspend fun deleteCourseMaterial(materialId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(materialId, "UTF-8")
+            val req = authedBuilder("/api/courses/$enc").delete().build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not delete course material"))
+            }
+        }
+    }
+
+    suspend fun downloadCoursePdfBytes(materialId: String, download: Boolean): Result<ByteArray> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val enc = URLEncoder.encode(materialId, "UTF-8")
+                val q = if (download) "?download=1" else ""
+                val req = authedBuilder("/api/courses/$enc/file$q").get().build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val errTxt = resp.body?.string() ?: ""
+                        throw IllegalStateException(extractError(errTxt, "Unable to fetch PDF (${resp.code})"))
+                    }
+                    resp.body?.bytes() ?: throw IllegalStateException("Empty PDF response")
+                }
+            }
+        }
+
+    suspend fun upsertTimetableSlot(
+        id: String? = null,
+        className: String,
+        sectionCode: String? = null,
+        periodNumber: Int,
+        isBreak: Boolean,
+        subjectName: String,
+        teacherId: String?,
+        startTime: String,
+        endTime: String,
+        room: String?
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "className" to className,
+                "periodNumber" to periodNumber,
+                "isBreak" to isBreak,
+                "subjectName" to subjectName,
+                "startTime" to startTime,
+                "endTime" to endTime
+            )
+            if (!id.isNullOrBlank()) payload["id"] = id
+            if (!sectionCode.isNullOrBlank()) payload["sectionCode"] = sectionCode
+            if (!teacherId.isNullOrBlank()) payload["teacherId"] = teacherId
+            if (!room.isNullOrBlank()) payload["room"] = room
+            val req = authedBuilder("/api/admin/timetable")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not save timetable slot"))
+            }
+        }
+    }
+
+    suspend fun deleteTimetableSlot(slotId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(slotId, "UTF-8")
+            val req = authedBuilder("/api/admin/timetable/$enc").delete().build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not delete timetable slot"))
+            }
+        }
+    }
+
+    suspend fun upsertBankAccount(
+        provider: String,
+        bankName: String,
+        accountTitle: String,
+        accountNumber: String,
+        iban: String? = null,
+        branchCode: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "provider" to provider,
+                "bankName" to bankName,
+                "accountTitle" to accountTitle,
+                "accountNumber" to accountNumber,
+                "isActive" to true
+            )
+            if (!iban.isNullOrBlank()) payload["iban"] = iban
+            if (!branchCode.isNullOrBlank()) payload["branchCode"] = branchCode
+            val req = authedBuilder("/api/admin/banks")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not save bank account"))
+            }
+        }
+    }
+
+    suspend fun deleteBankAccount(bankId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(bankId, "UTF-8")
+            val req = authedBuilder("/api/admin/banks/$enc").delete().build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not remove bank account"))
+            }
+        }
+    }
+
+    suspend fun launchFees(
+        scope: String,
+        className: String? = null,
+        studentId: String? = null,
+        title: String,
+        monthLabel: String,
+        issueDate: String,
+        dueDate: String,
+        tuitionFee: Double,
+        examFee: Double = 0.0,
+        otherFee: Double = 0.0,
+        lateFine: Double = 0.0,
+        dailyFineRate: Double = 50.0,
+        graceDays: Int = 5,
+        autoLockOnOverdue: Boolean = true
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "scope" to scope,
+                "title" to title,
+                "monthLabel" to monthLabel,
+                "issueDate" to issueDate,
+                "dueDate" to dueDate,
+                "tuitionFee" to tuitionFee,
+                "examFee" to examFee,
+                "otherFee" to otherFee,
+                "lateFine" to lateFine,
+                "dailyFineRate" to dailyFineRate,
+                "graceDays" to graceDays,
+                "autoLockOnOverdue" to autoLockOnOverdue
+            )
+            if (!className.isNullOrBlank()) payload["className"] = className
+            if (!studentId.isNullOrBlank()) payload["studentId"] = studentId
+            val req = authedBuilder("/api/admin/fees/launch")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not launch fee challans"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                obj.get("createdCount")?.asInt ?: 0
+            }
+        }
+    }
+
+    suspend fun updateFeeChallan(
+        challanId: String,
+        scholarshipPercent: Double? = null,
+        scholarshipReason: String? = null,
+        status: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>()
+            if (scholarshipPercent != null) payload["scholarshipPercent"] = scholarshipPercent
+            if (scholarshipReason != null) payload["scholarshipReason"] = scholarshipReason
+            if (!status.isNullOrBlank()) payload["status"] = status
+            val enc = URLEncoder.encode(challanId, "UTF-8")
+            val req = authedBuilder("/api/admin/fees/$enc")
+                .patch(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not update fee challan"))
+            }
+        }
+    }
+
+    suspend fun verifyFeeProof(
+        challanId: String,
+        action: String,
+        rejectionReason: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>("action" to action)
+            if (!rejectionReason.isNullOrBlank()) payload["rejectionReason"] = rejectionReason
+            val enc = URLEncoder.encode(challanId, "UTF-8")
+            val req = authedBuilder("/api/admin/fees/$enc/verify-proof")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not process TRX proof"))
+            }
+        }
+    }
+
+    suspend fun setClassFeeLock(className: String, locked: Boolean, reason: String? = null): Result<Int> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = mutableMapOf<String, Any?>("className" to className, "locked" to locked)
+                if (!reason.isNullOrBlank()) payload["reason"] = reason
+                val req = authedBuilder("/api/admin/fees/class-lock")
+                    .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string() ?: "{}"
+                    if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not update class lock"))
+                    val obj = gson.fromJson(text, JsonObject::class.java)
+                    obj.get("affectedCount")?.asInt ?: 0
+                }
+            }
+        }
+
+    suspend fun submitStudentFeeProof(
+        challanId: String,
+        bankProvider: String,
+        paymentReference: String,
+        paidAmount: Double? = null,
+        paymentDate: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "bankProvider" to bankProvider,
+                "paymentReference" to paymentReference
+            )
+            if (paidAmount != null && paidAmount > 0.0) payload["paidAmount"] = paidAmount
+            if (!paymentDate.isNullOrBlank()) payload["paymentDate"] = paymentDate
+            val enc = URLEncoder.encode(challanId, "UTF-8")
+            val req = authedBuilder("/api/student/fees/$enc/submit-proof")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not submit payment proof"))
+            }
+        }
+    }
+
+    suspend fun markTeacherSelfAttendance(
+        status: String,
+        dateKey: String,
+        note: String? = null
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>("status" to status, "dateKey" to dateKey)
+            if (!note.isNullOrBlank()) payload["note"] = note
+            val req = authedBuilder("/api/teacher/self-attendance")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Teacher attendance failed"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                val ended = obj.getAsJsonArray("endedSubstitutions")
+                ended?.size() ?: 0
+            }
+        }
+    }
+
+    suspend fun adminMarkTeacherAttendance(
+        teacherId: String,
+        status: String,
+        dateKey: String,
+        note: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "teacherId" to teacherId,
+                "status" to status,
+                "dateKey" to dateKey
+            )
+            if (!note.isNullOrBlank()) payload["note"] = note
+            val req = authedBuilder("/api/admin/teacher-attendance")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not mark teacher attendance"))
+            }
+        }
+    }
+
+    suspend fun sendTeacherLateAlert(
+        teacherId: String,
+        dateKey: String,
+        note: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>("teacherId" to teacherId, "dateKey" to dateKey)
+            if (!note.isNullOrBlank()) payload["note"] = note
+            val req = authedBuilder("/api/admin/teacher-late-alert")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not send late alert"))
+            }
+        }
+    }
+
+    suspend fun createTeacherSubstitution(
+        permanentTeacherId: String? = null,
+        substituteTeacherId: String,
+        startDate: String,
+        durationDays: Int,
+        reason: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "substituteTeacherId" to substituteTeacherId,
+                "startDate" to startDate,
+                "durationDays" to durationDays
+            )
+            if (!permanentTeacherId.isNullOrBlank()) payload["permanentTeacherId"] = permanentTeacherId
+            if (!reason.isNullOrBlank()) payload["reason"] = reason
+            val req = authedBuilder("/api/teacher/substitutions")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not assign substitute"))
+            }
+        }
+    }
+
+    suspend fun endTeacherSubstitution(subId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(subId, "UTF-8")
+            val req = authedBuilder("/api/teacher/substitutions/$enc/end")
+                .post("{}".toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not end substitution"))
+            }
+        }
+    }
+
+    suspend fun submitTeacherLeave(
+        type: String,
+        fromDate: String,
+        toDate: String,
+        days: Int,
+        reason: String,
+        coverTeacherId: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "type" to type,
+                "fromDate" to fromDate,
+                "toDate" to toDate,
+                "days" to days,
+                "reason" to reason
+            )
+            if (!coverTeacherId.isNullOrBlank()) payload["coverTeacherId"] = coverTeacherId
+            val req = authedBuilder("/api/teacher/leaves")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not apply for teacher leave"))
             }
         }
     }
