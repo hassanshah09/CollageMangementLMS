@@ -359,6 +359,45 @@ export interface CourseMaterial {
   isSubstitution?: boolean;
   substituteForTeacherId?: string;
   substituteForTeacherName?: string;
+  isAssignment?: boolean;
+  assignmentDeadline?: string;
+  allowLateSubmissions?: boolean;
+  latePenaltyPercent?: number;
+  maxMarks?: number;
+  submissions?: AssignmentSubmission[];
+}
+
+export interface AssignmentSubmission {
+  id: string;
+  assignmentId: string;
+  studentId: string;
+  studentName: string;
+  submittedAt: string;
+  fileUrl?: string;
+  fileName?: string;
+  submissionText?: string;
+  marksObtained?: number;
+  totalMarks?: number;
+  isLate?: boolean;
+  penaltyApplied?: number;
+  status: 'Submitted' | 'Graded' | 'Rejected';
+}
+
+export type ExamType = 'Daily Test' | '1st Term' | '2nd Term' | '3rd Term' | 'Mid Papers' | 'Final Exam';
+
+export interface ExamResultRecord {
+  id: string;
+  className: string;
+  sectionCode: string;
+  subjectName: string;
+  examType: ExamType;
+  teacherId: string;
+  teacherName: string;
+  dateKey: string;
+  maxMarks: number;
+  scores: Record<string, number>;
+  status: 'Draft' | 'FinalizedByIncharge' | 'ApprovedByAdmin';
+  createdAt: string;
 }
 
 export interface TeacherCourseUploadStat {
