@@ -208,15 +208,17 @@ export class MarkItMultiTenantManager {
             purgedLegacyAdmin: parsedReg.purgedLegacyAdmin,
           };
 
+          const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
+          const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'HassanShah@9';
           let registryChanged = false;
           if (
             this.registry.superAdmin.id.toLowerCase() === 'hassan' ||
-            this.registry.superAdmin.id !== 'Hassan@9'
+            this.registry.superAdmin.id !== envAdminId
           ) {
             this.registry.superAdmin = {
-              id: 'Hassan@9',
+              id: envAdminId,
               name: 'Hassan Shah',
-              passwordHash: hashPassword('HassanShah@9'),
+              passwordHash: hashPassword(envAdminPassword),
             };
             registryChanged = true;
           }
@@ -244,12 +246,14 @@ export class MarkItMultiTenantManager {
       }
     }
 
-    // Clean multi-tenant boot: Only Super Admin (Hassan@9 / HassanShah@9) exists initially.
-    const superAdminHash = hashPassword('HassanShah@9');
+    // Clean multi-tenant boot: Only Super Admin exists initially.
+    const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
+    const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'HassanShah@9';
+    const superAdminHash = hashPassword(envAdminPassword);
     this.registry = {
       version: 2,
       superAdmin: {
-        id: 'Hassan@9',
+        id: envAdminId,
         name: 'Hassan Shah',
         passwordHash: superAdminHash,
       },
@@ -1144,6 +1148,7 @@ export class MarkItMultiTenantManager {
       name: cleanName,
       principalName: cleanPrincipal,
       adminId: cleanAdminId,
+      adminPasswordVisible: cleanPassword,
       adminEmail: cleanEmail,
       adminPhone: cleanPhone,
       adminEmailVerified: true,
@@ -1390,6 +1395,9 @@ export class MarkItMultiTenantManager {
       if (updatedAdmin) {
         tenant.adminId = updatedAdmin.id;
         tenant.principalName = updatedAdmin.name;
+        if (updates.adminPassword && updates.adminPassword.trim().length >= 4) {
+          tenant.adminPasswordVisible = updates.adminPassword.trim();
+        }
       }
     }
 

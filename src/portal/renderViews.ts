@@ -7550,7 +7550,7 @@ function renderSuperAdminContent(state: PortalState): string {
                     <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${status.tone === 'active' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'}">${status.tone === 'active' ? 'Active' : 'Expired / Locked'}</span>
                   </div>
                   <p class="text-xs text-slate-600 dark:text-slate-300">
-                    Principal: <strong>${esc(school.principalName)}</strong> · Admin ID: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span>${school.adminEmail ? ` · Email: <span class="font-mono text-slate-500">${esc(school.adminEmail)}</span>` : ''}
+                    Principal: <strong>${esc(school.principalName)}</strong> · Admin Username: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span> · Password: <span class="font-mono font-bold bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-slate-800 dark:text-amber-300">${esc(school.adminPasswordVisible || '********')}</span>${school.adminEmail ? ` · Email: <span class="font-mono text-slate-500">${esc(school.adminEmail)}</span>` : ''}
                     ${school.adminPhone ? ` · WhatsApp: <strong class="text-emerald-700 dark:text-emerald-400 font-mono">${esc(school.adminPhone)}</strong>` : ''}
                   </p>
                   <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs pt-0.5">
@@ -7666,10 +7666,20 @@ function renderEditSchoolModal(state: PortalState): string {
               <input name="code" value="${esc(s.code)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal Name</label>
               <input name="principalName" value="${esc(s.principalName)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Username (ID)</label>
+              <input name="adminId" value="${esc(s.adminId)}" required minlength="3" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Password</label>
+              <input name="adminPassword" type="text" minlength="4" value="${esc(s.adminPasswordVisible || '')}" placeholder="Admin password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Email (optional)</label>
@@ -7680,11 +7690,6 @@ function renderEditSchoolModal(state: PortalState): string {
               <input name="adminPhone" value="${esc(s.adminPhone || '')}" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">New Admin Password (optional)</label>
-              <input name="adminPassword" type="text" minlength="4" placeholder="Leave blank to keep current" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-            </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Reset Plan Duration</label>
               <select name="planType" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">

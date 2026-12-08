@@ -211,6 +211,7 @@ export interface SchoolTenant {
   name: string;
   principalName: string;
   adminId: string;
+  adminPasswordVisible?: string;
   adminEmail?: string;
   adminPhone?: string;
   adminEmailVerified?: boolean;
