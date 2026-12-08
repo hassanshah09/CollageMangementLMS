@@ -32,6 +32,7 @@ import {
   OfflineQueuedAction,
   PortalState,
   renderAppShell,
+  renderDemoSandboxPage,
   renderLoginScreen,
   renderSplashScreen,
   StudentTab,
@@ -1024,6 +1025,8 @@ function render() {
     ? renderSplashScreen(state)
     : state.isAuthenticated
     ? renderAppShell(state)
+    : state.routePath === '/demo' || window.location.pathname.toLowerCase() === '/demo'
+    ? renderDemoSandboxPage(state)
     : renderLoginScreen(state);
 
   root.innerHTML =

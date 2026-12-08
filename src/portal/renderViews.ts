@@ -1998,37 +1998,11 @@ export function renderLoginScreen(state: PortalState): string {
           </div>
         </div>
 
-        <div class="w-full rounded-2xl bg-white/90 dark:bg-[#0f172a]/90 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800 shadow-xl p-5 space-y-3.5 text-slate-900 dark:text-white">
-          <div class="flex items-start justify-between gap-2">
-            <div>
-              <h2 class="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-                <span>Live Interactive Demo Sandbox</span>
-              </h2>
-              <p class="text-[11px] text-slate-600 dark:text-slate-300 mt-1 leading-relaxed">
-                Explore instantly with zero ID or password across all 15 classes (480 Pakistani sample students, 16 teachers, timetable &amp; fees). Runs purely in temporary browser memory — completely isolated from real school data and clears automatically on exit or refresh.
-              </p>
-            </div>
-            <span class="px-2 py-0.5 rounded-md bg-amber-400/20 border border-amber-400/40 text-amber-800 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wide shrink-0 whitespace-nowrap">No DB Link</span>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <button type="button" data-demo-login="admin" class="h-11 px-3 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
-              ${icon('shield', 'w-3.5 h-3.5 text-amber-400 shrink-0')}
-              <span>Principal</span>
-            </button>
-            <button type="button" data-demo-login="teacher" class="h-11 px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
-              ${icon('roster', 'w-3.5 h-3.5 text-amber-300 shrink-0')}
-              <span>Teacher</span>
-            </button>
-            <button type="button" data-demo-login="student" class="h-11 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
-              ${icon('graduation', 'w-3.5 h-3.5 shrink-0')}
-              <span>Student</span>
-            </button>
-          </div>
-          <p class="text-[10px] text-slate-500 dark:text-slate-400 text-center">
-            Demo Admin password changes are locked · Forgot-password requests stay strictly inside Demo Principal Inbox.
-          </p>
+        <div class="text-center pt-2">
+          <a href="/demo" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/80 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-semibold text-[#0a2463] dark:text-amber-400 shadow-sm transition-colors cursor-pointer">
+            ${icon('overview', 'w-4 h-4')}
+            <span>Explore Live Interactive Demo Sandbox (/demo)</span>
+          </a>
         </div>
         </div>
       </main>
@@ -7896,6 +7870,82 @@ function renderCoursePdfViewerModal(state: PortalState): string {
             If the PDF preview is blank on mobile, tap <strong>Fullscreen</strong> above to open it cleanly.
           </p>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderDemoSandboxPage(state: PortalState): string {
+  return `
+    <div class="min-h-screen bg-gradient-to-br from-slate-900 via-[#071947] to-[#0a2463] text-slate-100 flex flex-col items-center justify-center p-4 sm:p-6 selection:bg-amber-400 selection:text-slate-900">
+      <div class="w-full max-w-xl space-y-6 animate-enter">
+        <div class="text-center space-y-2">
+          <a href="/" class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-400 text-[#071947] shadow-xl mb-1 hover:scale-105 transition-transform cursor-pointer">
+            ${icon('overview', 'w-7 h-7')}
+          </a>
+          <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">Live Interactive Demo Sandbox</h1>
+          <p class="text-xs sm:text-sm text-slate-300 max-w-md mx-auto leading-relaxed">
+            Test and explore MarkIt Campus LMS instantly across all 15 grades, 480 Pakistani student profiles, 16 faculty teachers, timetables, and fee structures in temporary browser memory.
+          </p>
+        </div>
+
+        <div class="card-surface p-6 sm:p-8 space-y-5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800 shadow-2xl rounded-2xl text-slate-900 dark:text-white">
+          <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-4">
+            <div>
+              <h2 class="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0 animate-pulse"></span>
+                <span>Select Demo Persona</span>
+              </h2>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Zero ID or password required · 100% isolated sandbox memory</p>
+            </div>
+            <span class="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-800 dark:text-amber-300 text-[11px] font-bold uppercase tracking-wide">Sandbox Active</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <button type="button" data-demo-login="admin" class="h-14 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold flex flex-col items-center justify-center gap-1 transition-transform hover:scale-[1.02] cursor-pointer shadow-md">
+              <div class="flex items-center gap-1.5">
+                ${icon('shield', 'w-4 h-4 text-amber-400 shrink-0')}
+                <span>Demo Principal</span>
+              </div>
+              <span class="text-[10px] opacity-75 font-normal">Full School Control</span>
+            </button>
+            <button type="button" data-demo-login="teacher" class="h-14 px-4 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex flex-col items-center justify-center gap-1 transition-transform hover:scale-[1.02] cursor-pointer shadow-md">
+              <div class="flex items-center gap-1.5">
+                ${icon('roster', 'w-4 h-4 text-amber-300 shrink-0')}
+                <span>Demo Teacher</span>
+              </div>
+              <span class="text-[10px] opacity-75 font-normal">Attendance &amp; Lessons</span>
+            </button>
+            <button type="button" data-demo-login="student" class="h-14 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold flex flex-col items-center justify-center gap-1 transition-transform hover:scale-[1.02] cursor-pointer shadow-md">
+              <div class="flex items-center gap-1.5">
+                ${icon('graduation', 'w-4 h-4 shrink-0')}
+                <span>Demo Student</span>
+              </div>
+              <span class="text-[10px] opacity-75 font-normal">Challans &amp; Grades</span>
+            </button>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5">
+            <p class="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+              ${icon('overview', 'w-3.5 h-3.5 text-[#0a2463] dark:text-amber-400')}
+              <span>Sandbox Isolation Guarantee</span>
+            </p>
+            <p class="leading-relaxed">
+              Nothing you do in this sandbox touches real production databases or cloud storage. Admin password changes are locked and forgot-password requests stay inside the Sandbox Principal Inbox.
+            </p>
+          </div>
+
+          <div class="pt-2 text-center">
+            <a href="/" class="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0a2463] dark:text-amber-400 hover:underline cursor-pointer">
+              ${icon('arrow-left', 'w-3.5 h-3.5')}
+              <span>Return to Main Login Portal</span>
+            </a>
+          </div>
+        </div>
+
+        <p class="text-center text-[11px] text-slate-400">
+          MarkIt Campus LMS · Secure Multi-Tenant Cloud Platform
+        </p>
       </div>
     </div>
   `;
