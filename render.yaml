@@ -6,9 +6,15 @@ services:
     buildCommand: npm install && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
+    disk:
+      name: markit-data
+      mountPath: /var/data/markit
+      sizeGB: 5
     envVars:
       - key: NODE_ENV
         value: production
+      - key: MARKIT_DATA_DIR
+        value: /var/data/markit
       - key: ADMIN_PASSCODE
         sync: false
       - key: ALLOWED_ORIGINS

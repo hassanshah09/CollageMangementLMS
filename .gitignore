@@ -3,10 +3,13 @@ build/
 dist/
 coverage/
 .wrangler/
-data/markit-store.json
+data/*.json
+data/*.bak
+data/*.tmp*
 public/assets/aistudio/
 .DS_Store
 *.log
 .env*
 !.env.example
+
 

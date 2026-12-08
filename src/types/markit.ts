@@ -329,7 +329,7 @@ export interface SubjectClass {
   substitutionDays?: number;
 }
 
-export type CourseMaterialType = 'pdf' | 'link';
+export type CourseMaterialType = 'pdf' | 'link' | 'notes' | 'ppt' | 'doc';
 export type CoursePdfAccessMode = 'open_only' | 'open_and_download';
 
 export interface CourseMaterial {
@@ -343,11 +343,13 @@ export interface CourseMaterial {
   title: string;
   chapterOrTopic?: string;
   description?: string;
+  textContent?: string;
   materialType: CourseMaterialType;
   externalUrl?: string;
   hasPdf: boolean;
   pdfFileName?: string;
   pdfSizeBytes?: number;
+  attachmentMimeType?: string;
   pdfAccessMode: CoursePdfAccessMode;
   targetStudentIds?: string[];
   uploadDateKey: string;
@@ -421,6 +423,34 @@ export const LOCKED_MODULES: LockedModuleItem[] = [
     description: 'Assign daily homework tasks, track digital submission status, and send instant parent notifications.',
   },
   {
+    id: 'report_cards',
+    title: 'Term Report Cards & GPA',
+    subtitle: 'Exam grading, transcripts & PDF cards',
+    audience: 'all',
+    description: 'Compile term marks across subjects, compute GPA / percentage, and generate official PDF report cards.',
+  },
+  {
+    id: 'ai_admin_copilot',
+    title: 'AI Principal Copilot & Automation',
+    subtitle: 'Automated timetable insights, fee & attendance alerts',
+    audience: 'admin',
+    description: 'Automate school operations: detect attendance anomalies, draft parent notices, and balance teacher workloads.',
+  },
+  {
+    id: 'ai_teacher_assistant',
+    title: 'AI Teacher Lesson & Quiz Assistant',
+    subtitle: 'Generate lesson plans, worksheets & rubrics',
+    audience: 'teacher',
+    description: 'Draft chapter summaries, class quizzes, and differentiated exercises tailored to your assigned subjects.',
+  },
+  {
+    id: 'ai_student_tutor',
+    title: 'AI Student Study Buddy',
+    subtitle: 'Concept explanations, revision help & practice quizzes',
+    audience: 'student',
+    description: 'Ask subject questions, get step-by-step explanations, and revise upcoming exam topics interactively.',
+  },
+  {
     id: 'library',
     title: 'Library & Book Circulation',
     subtitle: 'ISBN tracking, issue/return & fines',
@@ -435,36 +465,15 @@ export const LOCKED_MODULES: LockedModuleItem[] = [
     description: 'Assign students to specific van/bus routes, track vehicle stops, and notify parents on arrival.',
   },
   {
-    id: 'report_cards',
-    title: 'Term Report Cards & GPA',
-    subtitle: 'Exam grading, transcripts & PDF cards',
-    audience: 'all',
-    description: 'Compile term marks across subjects, compute GPA / percentage, and generate professional PDF report cards.',
-  },
-  {
-    id: 'hostel',
-    title: 'Hostel & Dorm Management',
-    subtitle: 'Room allocation, mess bills & warden logs',
-    audience: 'all',
-    description: 'Manage hostel room check-ins, bed occupancy, mess charges, and student out-pass permissions.',
-  },
-  {
-    id: 'inventory',
-    title: 'School Assets & Store Inventory',
-    subtitle: 'Lab equipment, stationery & purchase orders',
-    audience: 'all',
-    description: 'Track school stock items, lab apparatus, furniture, and supplier purchase orders with low-stock alerts.',
-  },
-  {
     id: 'payroll',
     title: 'Staff Payroll & Tax Deductions',
     subtitle: 'Salary slips, allowances & loan advances',
-    audience: 'all',
+    audience: 'admin',
     description: 'Automate monthly staff salary calculations based on attendance, advances, bonuses, and tax deductions with PDF slips.',
   },
   {
     id: 'online_classes',
-    title: 'Virtual Zoom / Teams Classroom',
+    title: 'Virtual Live Classroom',
     subtitle: 'Live video lecture links & recorded sessions',
     audience: 'all',
     description: 'Integrate online video conference links directly into student & teacher timetables for remote schooling.',
@@ -473,15 +482,8 @@ export const LOCKED_MODULES: LockedModuleItem[] = [
     id: 'sms_whatsapp',
     title: 'Automated SMS & WhatsApp Gateway',
     subtitle: 'Instant alerts for absent, fee & exam notices',
-    audience: 'all',
+    audience: 'admin',
     description: 'Bulk SMS and WhatsApp broadcast integration for automated attendance alerts and fee due reminders.',
-  },
-  {
-    id: 'alumni',
-    title: 'Alumni Network & Pass-Out Directory',
-    subtitle: 'Graduate records, events & donations',
-    audience: 'all',
-    description: 'Maintain database of graduated alumni students, career achievements, and school fundraising campaigns.',
   },
 ];
 

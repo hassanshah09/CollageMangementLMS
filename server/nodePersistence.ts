@@ -2,44 +2,127 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { StorePersistence } from './store.ts';
 
-export function createNodePersistence(
-  filePath = path.resolve(process.cwd(), 'data', 'markit-store.json')
-): StorePersistence {
-  const dir = path.dirname(filePath);
+function resolveDataDirectory(customPath?: string): string {
+  if (customPath) return path.dirname(customPath);
+  const envDir = (process.env.MARKIT_DATA_DIR || process.env.DATA_DIR || '').trim();
+  if (envDir) {
+    return path.resolve(envDir);
+  }
+  return path.resolve(process.cwd(), 'data');
+}
+
+function migrateInitialDataIfNeeded(targetDir: string) {
+  const legacyDir = path.resolve(process.cwd(), 'data');
+  if (path.resolve(targetDir) === legacyDir) return;
+  if (!fs.existsSync(legacyDir)) return;
+  try {
+    const existingTargetFiles = fs.existsSync(targetDir) ? fs.readdirSync(targetDir) : [];
+    const hasRegistryInTarget = existingTargetFiles.some((f) => f === 'kv_mt_registry.json');
+    if (hasRegistryInTarget) return;
+
+    fs.mkdirSync(targetDir, { recursive: true });
+    for (const entry of fs.readdirSync(legacyDir)) {
+      if (!entry.endsWith('.json')) continue;
+      const src = path.join(legacyDir, entry);
+      const dst = path.join(targetDir, entry);
+      if (!fs.existsSync(dst) && fs.statSync(src).isFile()) {
+        fs.copyFileSync(src, dst);
+      }
+    }
+  } catch {
+    // Non-fatal: continue cleanly with targetDir
+  }
+}
+
+function writeAtomicWithBackup(targetPath: string, content: string) {
+  const dir = path.dirname(targetPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${targetPath}.tmp.${process.pid}`;
+  const bakPath = `${targetPath}.bak`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  if (fs.existsSync(targetPath)) {
+    try {
+      fs.copyFileSync(targetPath, bakPath);
+    } catch {
+      // ignore backup copy warning
+    }
+  }
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function readWithBackupFallback(targetPath: string): string | null {
+  const bakPath = `${targetPath}.bak`;
+  if (fs.existsSync(targetPath)) {
+    try {
+      const raw = fs.readFileSync(targetPath, 'utf8');
+      if (raw && raw.trim().length > 0) return raw;
+    } catch {
+      // fall through to backup recovery
+    }
+  }
+  if (fs.existsSync(bakPath)) {
+    try {
+      const bakRaw = fs.readFileSync(bakPath, 'utf8');
+      if (bakRaw && bakRaw.trim().length > 0) return bakRaw;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export function getActivePersistenceDir(customFilePath?: string): string {
+  return resolveDataDirectory(customFilePath);
+}
+
+export function createNodePersistence(customFilePath?: string): StorePersistence {
+  const dir = resolveDataDirectory(customFilePath);
+  const filePath = customFilePath || path.join(dir, 'markit-store.json');
+  let migrated = false;
+
   const ensureDir = () => {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
+    if (!migrated) {
+      migrated = true;
+      migrateInitialDataIfNeeded(dir);
+    }
   };
+
   const keyFile = (key: string) => {
     const safe = key.replace(/[^a-zA-Z0-9._-]/g, '_');
     return path.join(dir, `kv_${safe}.json`);
   };
+
   return {
     loadRaw() {
       ensureDir();
-      if (!fs.existsSync(filePath)) return null;
-      return fs.readFileSync(filePath, 'utf8');
+      return readWithBackupFallback(filePath);
     },
     saveRaw(json: string) {
       ensureDir();
-      fs.writeFileSync(filePath, json, 'utf8');
+      writeAtomicWithBackup(filePath, json);
     },
     loadKey(key: string) {
       ensureDir();
-      const target = keyFile(key);
-      if (!fs.existsSync(target)) return null;
-      return fs.readFileSync(target, 'utf8');
+      return readWithBackupFallback(keyFile(key));
     },
     saveKey(key: string, json: string) {
       ensureDir();
-      fs.writeFileSync(keyFile(key), json, 'utf8');
+      writeAtomicWithBackup(keyFile(key), json);
     },
     deleteKey(key: string) {
       ensureDir();
       const target = keyFile(key);
       if (fs.existsSync(target)) {
         fs.unlinkSync(target);
+      }
+      const bak = `${target}.bak`;
+      if (fs.existsSync(bak)) {
+        fs.unlinkSync(bak);
       }
     },
   };

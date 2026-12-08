@@ -545,7 +545,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (result.kind === 'superadmin') {
       manager.saveSession({
         token,
-        userId: 'Hassan',
+        userId: manager.getSuperAdminUserRecord().id,
         role: 'superadmin',
         schoolId: SUPERADMIN_SCHOOL_ID,
         dateKey: resolvedDate,
@@ -903,6 +903,30 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ ok: true, email: sent, emailLog: sent }, 200, cors);
   }
 
+  if (method === 'GET' && path === '/api/superadmin/backup') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    return jsonResponse(manager.exportPlatformBackup(), 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/restore') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const payload = await readJsonBody<{
+      registry?: { schools?: any[]; emailLogs?: any[] };
+      schoolSnapshots?: Record<string, unknown>;
+    }>(req);
+    const res = manager.restorePlatformBackup(payload);
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    return jsonResponse({ ok: true, ...res, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
   // ==================== SCHOOL ACCOUNT / PROFILE ROUTES ====================
   if (method === 'POST' && path === '/api/auth/change-password') {
     const auth = authenticateRequest(req, manager, cors);
@@ -1230,7 +1254,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         cors
       );
     }
-    if (id && id.trim().toLowerCase() === 'hassan') {
+    if (id && ['hassan', 'hassan@9'].includes(id.trim().toLowerCase())) {
       return jsonResponse({ error: 'That User ID is reserved.' }, 400, cors);
     }
     const stats = auth.store.getStats();
@@ -1312,6 +1336,70 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       message: `${result.user.id} reset to Blank / Inactive`,
     });
     return jsonResponse(result, 200, cors);
+  }
+
+  const toggleUserActiveMatch = /^\/api\/admin\/users\/([^/]+)\/toggle-active$/.exec(path);
+  if (method === 'POST' && toggleUserActiveMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const targetId = decodeURIComponent(toggleUserActiveMatch[1]);
+    const body = await readJsonBody<{ isActive?: boolean }>(req);
+    const result = auth.store.toggleUserActive(targetId, auth.userRecord.id, body.isActive);
+    if (!result) {
+      return jsonResponse({ error: 'User ID not found.' }, 404, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'directory:updated',
+      message: `${result.user.id} ${result.user.isActive ? 'verified active' : 'set inactive'}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  const deleteSingleUserMatch = /^\/api\/admin\/users\/([^/]+)$/.exec(path);
+  const deleteSingleUserPostMatch = /^\/api\/admin\/users\/([^/]+)\/delete$/.exec(path);
+  if ((method === 'DELETE' && deleteSingleUserMatch) || (method === 'POST' && deleteSingleUserPostMatch)) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const targetId = decodeURIComponent((deleteSingleUserMatch || deleteSingleUserPostMatch)![1]);
+    const res = auth.store.deleteSingleUser(targetId, auth.userRecord.id);
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    manager.evictSingleSchoolUserSessions(auth.tenant.id, targetId);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'directory:updated',
+      message: `Removed account ${targetId}`,
+    });
+    return jsonResponse({ ok: true, ...res }, 200, cors);
+  }
+
+  const purgeClassMatch = /^\/api\/admin\/classes\/([^/]+)\/purge$/.exec(path);
+  if (method === 'POST' && (path === '/api/admin/classes/purge' || purgeClassMatch)) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{ className?: string }>(req);
+    const className = purgeClassMatch ? decodeURIComponent(purgeClassMatch[1]) : body.className;
+    if (!className || !className.trim()) {
+      return jsonResponse({ error: 'Class name is required.' }, 400, cors);
+    }
+    const res = auth.store.purgeClassStudents(className, auth.userRecord.id);
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'directory:updated',
+      message: `Cleared ${res.removedCount} students in ${res.className}`,
+    });
+    return jsonResponse({ ok: true, ...res }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/admin/passwords/bulk') {
@@ -2174,11 +2262,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       title?: string;
       chapterOrTopic?: string;
       description?: string;
+      textContent?: string;
       materialType?: CourseMaterialType;
       externalUrl?: string;
       pdfDataUrl?: string;
       pdfFileName?: string;
       pdfSizeBytes?: number;
+      attachmentMimeType?: string;
       pdfAccessMode?: CoursePdfAccessMode;
       targetStudentIds?: string[];
       uploadDateKey?: string;
@@ -2188,6 +2278,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'Subject assignment and material title are required.' }, 400, cors);
     }
 
+    const materialType: CourseMaterialType =
+      body.materialType && ['pdf', 'link', 'notes', 'ppt', 'doc'].includes(body.materialType)
+        ? body.materialType
+        : 'pdf';
+
     const result = auth.store.uploadCourseMaterial({
       subjectClassId: body.subjectClassId,
       actorId: auth.userRecord.id,
@@ -2195,11 +2290,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       title: body.title,
       chapterOrTopic: body.chapterOrTopic,
       description: body.description,
-      materialType: body.materialType === 'link' ? 'link' : 'pdf',
+      textContent: body.textContent,
+      materialType,
       externalUrl: body.externalUrl,
       pdfDataUrl: body.pdfDataUrl,
       pdfFileName: body.pdfFileName,
       pdfSizeBytes: body.pdfSizeBytes,
+      attachmentMimeType: body.attachmentMimeType,
       pdfAccessMode: body.pdfAccessMode === 'open_only' ? 'open_only' : 'open_and_download',
       targetStudentIds: body.targetStudentIds,
       uploadDateKey: body.uploadDateKey,
@@ -2244,7 +2341,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return new Response(new Uint8Array(fileRes.buffer), {
       status: 200,
       headers: {
-        'Content-Type': 'application/pdf',
+        'Content-Type': fileRes.mimeType || 'application/pdf',
         'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`,
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'private, max-age=300',
@@ -3136,26 +3233,28 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(manager.getDeviceNotifications(deviceId, userId), 200, cors);
   }
 
-  if (method === 'POST' && path === '/api/student/complete-first-login') {
+    if (method === 'POST' && (path === '/api/student/complete-first-login' || path === '/api/auth/first-login-setup')) {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['student'], cors);
+    const roleErr = requireRole(auth.userRecord, ['student', 'teacher'], cors);
     if (roleErr) return roleErr;
-    const { nickname, newPassword, confirmPassword } = await readJsonBody<{
+    const { nickname, fullName, newPassword, confirmPassword } = await readJsonBody<{
       nickname?: string;
+      fullName?: string;
       newPassword?: string;
       confirmPassword?: string;
     }>(req);
     if (!nickname || !newPassword) {
-      return jsonResponse({ error: 'Nickname and new password are required.' }, 400, cors);
+      return jsonResponse({ error: 'Name / nickname and new password are required.' }, 400, cors);
     }
     if (confirmPassword !== undefined && newPassword.trim() !== confirmPassword.trim()) {
       return jsonResponse({ error: 'New password and confirm password must match.' }, 400, cors);
     }
-    const res = auth.store.completeStudentFirstLogin({
+    const res = auth.store.completeUserFirstLoginSetup({
       userId: auth.userRecord.id,
       nickname,
+      fullName,
       newPassword,
     });
     if ('error' in res) {
@@ -3163,7 +3262,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     }
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'profile:updated',
-      message: `${res.user.id} completed first-login nickname & password setup`,
+      message: `${res.user.id} completed first-login name & password setup`,
     });
     return jsonResponse(
       {

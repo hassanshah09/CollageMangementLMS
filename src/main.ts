@@ -44,6 +44,14 @@ import {
   autoSyncActiveWorkspaceToFirestore,
   syncWorkspaceSnapshotToFirestore,
 } from './services/firestoreSync';
+import {
+  DemoRoleChoice,
+  getDemoCourseMaterialBlob,
+  handleDemoApiRequest,
+  resetDemoSandbox,
+  startDemoRole,
+  switchDemoRole,
+} from './demo/demoSandbox';
 
 const EMPTY_PROFILE: UserProfile = {
   id: '',
@@ -134,6 +142,7 @@ const state: PortalState = {
   theme: (localStorage.getItem('markit_theme_mode') as 'light' | 'dark') || 'light',
   routePath: window.location.pathname.toLowerCase(),
   isAuthenticated: false,
+  isDemoMode: false,
   adminSetupRequired: false,
   forceLoginMode: false,
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -215,6 +224,10 @@ const state: PortalState = {
   gradeFilter: 'Nursery',
   subjectGradeFilter: 'All',
   dirSearch: '',
+  dirFormTab: 'bulk',
+  dirPageSize: 200,
+  subjAssignTeacherId: '',
+  subjAssignClass: 'Nursery',
   classStatusFilter: 'all',
   registryClassSearch: '',
   inspectingClassId: null,
@@ -258,6 +271,7 @@ const state: PortalState = {
   courseAssignClass: 'Nursery',
   courseSelectedSubjectId: '',
   courseDraftType: 'pdf',
+  courseDraftTextContent: '',
   courseDraftPdfAccessMode: 'open_and_download',
   courseDraftPdfDataUrl: '',
   courseDraftPdfName: '',
@@ -266,6 +280,7 @@ const state: PortalState = {
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
+let courseDraftMimeType = '';
 let ws: WebSocket | null = null;
 let devicePollTimer: number | null = null;
 let lastRenderedAuth = false;
@@ -384,7 +399,7 @@ function handleAccountResetForced(reason?: string) {
 }
 
 function maybeOpenPostLoginOnboarding(userId: string) {
-  if (!userId) return;
+  if (state.isDemoMode || !userId) return;
   const key = `markit_onboard_${FEATURE_ONBOARDING_VERSION}_${userId.toLowerCase()}`;
   if (localStorage.getItem(key) !== '1') {
     state.postLoginOnboardingOpen = true;
@@ -393,7 +408,7 @@ function maybeOpenPostLoginOnboarding(userId: string) {
 }
 
 function markPostLoginOnboardingDone() {
-  if (state.currentUser?.id) {
+  if (!state.isDemoMode && state.currentUser?.id) {
     const key = `markit_onboard_${FEATURE_ONBOARDING_VERSION}_${state.currentUser.id.toLowerCase()}`;
     localStorage.setItem(key, '1');
   }
@@ -431,6 +446,7 @@ async function resizeImageToDataUrl(file: File, maxDim = 260): Promise<string> {
 }
 
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
+  if (state.isDemoMode) return;
   try {
     localStorage.setItem(
       `${STORAGE_CACHED_WS_PREFIX}${payload.user.id.toLowerCase()}`,
@@ -455,21 +471,30 @@ function loadCachedWorkspaceForRememberedUser(): { user: UserProfile; workspace:
 }
 
 async function api(path: string, opts: RequestInit = {}) {
+  if (state.isDemoMode) {
+    return handleDemoApiRequest(path, opts);
+  }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((opts.headers as Record<string, string>) || {}),
   };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
   try {
-    const resp = await fetch(buildApiUrl(path), { ...opts, headers });
-    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    let resp = await fetch(buildApiUrl(path), { ...opts, headers });
+    let contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json') && getConfiguredApiBaseUrl()) {
+      localStorage.removeItem(STORAGE_API_BASE_KEY);
+      state.apiBaseUrl = '';
+      resp = await fetch(path, { ...opts, headers });
+      contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    }
     if (!contentType.includes('application/json')) {
       state.backendUnreachable = true;
       return {
         ok: false,
         status: resp.status,
         data: {
-          error: `Backend API returned HTTP ${resp.status || 500} instead of JSON. Ensure Cloudflare Workers + MARKIT_DO is deployed, or click "Server" above.`,
+          error: `Backend API returned HTTP ${resp.status || 500} instead of JSON.`,
         },
         networkError: false,
       };
@@ -560,17 +585,19 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
     state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
   }
-  cacheWorkspaceLocally(payload);
-  if (payload.user.role === 'admin' && state.isOnline) {
-    autoSyncActiveWorkspaceToFirestore({
-      dateKey: state.selectedDate,
-      classes: state.classes,
-      leaveRequests: state.leaveRequests,
-      auditLogs: state.auditEvents,
-      teacherAllocations: state.teacherAllocations,
-      passwordResetRequests: state.passwordResetRequests,
-      notifications: state.notifications,
-    });
+  if (!state.isDemoMode) {
+    cacheWorkspaceLocally(payload);
+    if (payload.user.role === 'admin' && state.isOnline) {
+      autoSyncActiveWorkspaceToFirestore({
+        dateKey: state.selectedDate,
+        classes: state.classes,
+        leaveRequests: state.leaveRequests,
+        auditLogs: state.auditEvents,
+        teacherAllocations: state.teacherAllocations,
+        passwordResetRequests: state.passwordResetRequests,
+        notifications: state.notifications,
+      });
+    }
   }
 }
 
@@ -695,7 +722,7 @@ async function callOrQueueMutation(
 }
 
 async function flushOfflineQueue() {
-  if (state.isSyncingOffline || state.offlineQueue.length === 0) return;
+  if (state.isDemoMode || state.isSyncingOffline || state.offlineQueue.length === 0) return;
   if (!navigator.onLine || !authToken) return;
 
   state.isSyncingOffline = true;
@@ -741,6 +768,7 @@ async function flushOfflineQueue() {
 }
 
 async function bindActiveDeviceUser(userId: string) {
+  if (state.isDemoMode) return;
   localStorage.setItem(STORAGE_ACTIVE_USER_KEY, userId);
   await syncDeviceUserToServiceWorker(state.deviceId, userId, getConfiguredApiBaseUrl());
   const desktopBridge = (window as unknown as {
@@ -809,7 +837,7 @@ function setupFirstOpenNotificationPermissionPrompt() {
 }
 
 async function pollDeviceNotifications() {
-  if (!state.isAuthenticated || !state.currentUser.id || !state.isOnline) return;
+  if (state.isDemoMode || !state.isAuthenticated || !state.currentUser.id || !state.isOnline) return;
   const activeId = state.currentUser.id;
   const res = await api(
     `/api/device/notifications?deviceId=${encodeURIComponent(state.deviceId)}&userId=${encodeURIComponent(activeId)}`
@@ -827,7 +855,7 @@ async function pollDeviceNotifications() {
 }
 
 function connectWs() {
-  if (!authToken || !state.isOnline || state.backendUnreachable) return;
+  if (state.isDemoMode || !authToken || !state.isOnline || state.backendUnreachable) return;
   if (ws) {
     ws.close();
     ws = null;
@@ -909,14 +937,14 @@ function connectWs() {
 }
 
 async function reloadWorkspace() {
-  if (!authToken) return;
+  if (!state.isDemoMode && !authToken) return;
   const res = await api(
     `/api/workspace?dateKey=${encodeURIComponent(state.selectedDate)}&year=${state.selectedYear}`
   );
   if (res.ok && res.data?.workspace) {
     applyWorkspace(res.data);
     render();
-  } else if (res.status === 401) {
+  } else if (!state.isDemoMode && res.status === 401) {
     authToken = null;
     localStorage.removeItem(STORAGE_TOKEN_KEY);
     localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
@@ -924,7 +952,7 @@ async function reloadWorkspace() {
     state.currentUser = EMPTY_PROFILE;
     void clearDeviceUserInServiceWorker();
     render();
-  } else if (res.networkError) {
+  } else if (!state.isDemoMode && res.networkError) {
     const cached = loadCachedWorkspaceForRememberedUser();
     if (cached) {
       applyWorkspace(cached);
@@ -1038,17 +1066,39 @@ function render() {
 }
 
 async function handleSignOut() {
-  const tokenToRevoke = authToken;
+  const wasDemo = state.isDemoMode;
+  const tokenToRevoke = wasDemo ? null : authToken;
+  if (wasDemo) {
+    resetDemoSandbox();
+  }
   ws?.close();
   ws = null;
   authToken = null;
+  courseDraftMimeType = '';
   alertedNotifIds.clear();
-  localStorage.removeItem(STORAGE_TOKEN_KEY);
-  localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  if (!wasDemo) {
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  }
   state.isAuthenticated = false;
+  state.isDemoMode = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.announcements = [];
+  state.classes = [];
+  state.directory = [];
+  state.subjectClasses = [];
+  state.timetableSlots = [];
+  state.feeChallans = [];
+  state.bankAccounts = [];
+  state.leaveRequests = [];
+  state.passwordResetRequests = [];
+  state.auditEvents = [];
+  state.watchlist = [];
+  state.teacherAllocations = [];
+  state.teacherAttendance = [];
+  state.teacherSubstitutions = [];
+  state.freePoolTeacherIds = [];
   state.adminOtpChallenge = null;
   state.announcementDraftImageUrl = '';
   state.mobileDrawerOpen = false;
@@ -1073,11 +1123,14 @@ async function handleSignOut() {
   state.editingSchool = null;
   state.showLoginPassword = false;
   state.forceLoginMode = false;
+  state.forgotModalOpen = false;
+  state.forgotStatusText = null;
   state.courseMaterials = [];
   state.courseTeacherStats = [];
   state.courseClassFilter = 'All';
   state.courseTeacherFilter = 'All';
   state.courseSelectedSubjectId = '';
+  state.courseDraftTextContent = '';
   state.courseDraftPdfDataUrl = '';
   state.courseDraftPdfName = '';
   state.courseDraftPdfSize = 0;
@@ -1085,29 +1138,31 @@ async function handleSignOut() {
     URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
   }
   state.courseViewingMaterial = null;
-  await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
-  await clearDeviceUserInServiceWorker();
-  const desktopBridge = (window as unknown as {
-    markitDesktop?: { clearDeviceNotifications?: () => Promise<void> };
-  }).markitDesktop;
-  void desktopBridge?.clearDeviceNotifications?.();
-  if (tokenToRevoke && navigator.onLine) {
-    fetch(buildApiUrl('/api/device/unregister'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${tokenToRevoke}`,
-      },
-      body: JSON.stringify({ deviceId: state.deviceId }),
-    }).catch(() => undefined);
-    fetch(buildApiUrl('/api/auth/logout'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${tokenToRevoke}`,
-      },
-      body: JSON.stringify({ deviceId: state.deviceId }),
-    }).catch(() => undefined);
+  if (!wasDemo) {
+    await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
+    await clearDeviceUserInServiceWorker();
+    const desktopBridge = (window as unknown as {
+      markitDesktop?: { clearDeviceNotifications?: () => Promise<void> };
+    }).markitDesktop;
+    void desktopBridge?.clearDeviceNotifications?.();
+    if (tokenToRevoke && navigator.onLine) {
+      fetch(buildApiUrl('/api/device/unregister'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenToRevoke}`,
+        },
+        body: JSON.stringify({ deviceId: state.deviceId }),
+      }).catch(() => undefined);
+      fetch(buildApiUrl('/api/auth/logout'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenToRevoke}`,
+        },
+        body: JSON.stringify({ deviceId: state.deviceId }),
+      }).catch(() => undefined);
+    }
   }
   render();
 }
@@ -1258,7 +1313,7 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('student-first-login-form')?.addEventListener('submit', async (e) => {
+  document.getElementById('first-login-setup-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'student-first-login') return;
     const fd = new FormData(e.target as HTMLFormElement);
@@ -1266,7 +1321,7 @@ function bindEvents() {
     const newPassword = String(fd.get('newPassword') || '').trim();
     const confirmPassword = String(fd.get('confirmPassword') || '').trim();
     if (nickname.length < 2) {
-      showToast('Please enter a valid nickname (at least 2 characters)');
+      showToast('Please enter your display name (at least 2 characters)');
       return;
     }
     if (newPassword.length < 6) {
@@ -1279,15 +1334,15 @@ function bindEvents() {
     }
     state.busyAction = 'student-first-login';
     render();
-    const res = await api('/api/student/complete-first-login', {
+    const res = await api('/api/auth/first-login-setup', {
       method: 'POST',
-      body: JSON.stringify({ nickname, newPassword, confirmPassword }),
+      body: JSON.stringify({ nickname, name: nickname, newPassword, confirmPassword }),
     });
     state.busyAction = null;
     if (res.ok && res.data?.user && res.data?.workspace) {
       applyWorkspace({ user: res.data.user, workspace: res.data.workspace });
       render();
-      showToast('Profile activated! Nickname & password synced with Admin.');
+      showToast('Account verified! Name & private password saved.');
     } else {
       render();
       showToast(res.data?.error || 'Could not save setup');
@@ -2299,6 +2354,7 @@ function bindEvents() {
         state.courseDraftPdfDataUrl = '';
         state.courseDraftPdfName = '';
         state.courseDraftPdfSize = 0;
+        courseDraftMimeType = '';
         render();
       };
     } else if (act === 'close-course-pdf-modal') {
@@ -2309,7 +2365,222 @@ function bindEvents() {
         state.courseViewingMaterial = null;
         render();
       };
+    } else if (act === 'reset-demo') {
+      el.onclick = () => {
+        if (!state.isDemoMode) return;
+        const role = (
+          state.currentUser.role === 'admin' || state.currentUser.role === 'teacher'
+            ? state.currentUser.role
+            : 'student'
+        ) as DemoRoleChoice;
+        state.activeClassId = null;
+        state.teacherReviewStage = false;
+        state.forgotModalOpen = false;
+        state.forgotStatusText = null;
+        const payload = startDemoRole(role);
+        applyWorkspace(payload);
+        render();
+        showToast('Demo sandbox reset cleanly to default Pakistani school snapshot.');
+      };
+    } else if (act === 'exit-demo') {
+      el.onclick = () => {
+        void handleSignOut();
+      };
+    } else if (act === 'dir-show-more') {
+      el.onclick = () => {
+        state.dirPageSize = (state.dirPageSize || 200) + 200;
+        render();
+      };
+    } else if (act === 'dir-show-all') {
+      el.onclick = () => {
+        state.dirPageSize = 99999;
+        render();
+      };
+    } else if (act === 'subj-assign-teacher') {
+      el.onchange = () => {
+        state.subjAssignTeacherId = (el as HTMLSelectElement).value || '';
+        render();
+      };
+    } else if (act === 'subj-assign-class') {
+      el.onchange = () => {
+        state.subjAssignClass = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'superadmin-export-backup') {
+      el.onclick = async () => {
+        if (state.busyAction === 'sa-backup') return;
+        state.busyAction = 'sa-backup';
+        render();
+        try {
+          const res = await api('/api/superadmin/backup');
+          if (!res.ok) {
+            showToast(res.data?.error || 'Could not export platform backup');
+            return;
+          }
+          const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `markit-platform-backup-${getTodayDateKey()}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Full platform multi-school backup (.json) downloaded!');
+        } finally {
+          state.busyAction = null;
+          render();
+        }
+      };
+    } else if (act === 'superadmin-restore-input') {
+      el.onchange = async () => {
+        const inputEl = el as HTMLInputElement;
+        const file = inputEl.files?.[0];
+        if (!file) return;
+        state.busyAction = 'sa-restore';
+        render();
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const res = await api('/api/superadmin/restore', {
+            method: 'POST',
+            body: JSON.stringify(parsed),
+          });
+          if (res.ok) {
+            await reloadSuperAdminOverview();
+            showToast(`Platform backup restored (${res.data?.schoolsCount || 0} schools live)`);
+          } else {
+            showToast(res.data?.error || 'Could not restore platform backup');
+          }
+        } catch {
+          showToast('Invalid JSON platform backup file');
+        } finally {
+          inputEl.value = '';
+          state.busyAction = null;
+          render();
+        }
+      };
     }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-demo-login]').forEach((el) => {
+    el.onclick = () => {
+      const role = (el.dataset.demoLogin || 'admin') as DemoRoleChoice;
+      ws?.close();
+      ws = null;
+      authToken = null;
+      state.isDemoMode = true;
+      state.loginError = null;
+      state.schoolLockNotice = null;
+      state.feeLockNotice = null;
+      state.forgotModalOpen = false;
+      state.forgotStatusText = null;
+      state.activeClassId = null;
+      state.teacherReviewStage = false;
+      state.adminTab = 'overview';
+      state.teacherTab = 'today';
+      state.studentTab = 'today';
+      const payload = startDemoRole(role);
+      applyWorkspace(payload);
+      render();
+      showToast(`Entered Zero-DB Demo Mode as ${payload.user.name} (${role.toUpperCase()}).`);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-demo-switch-role]').forEach((el) => {
+    el.onclick = () => {
+      if (!state.isDemoMode) return;
+      const role = (el.dataset.demoSwitchRole || 'admin') as DemoRoleChoice;
+      state.activeClassId = null;
+      state.teacherReviewStage = false;
+      state.mobileDrawerOpen = false;
+      state.notifPanelOpen = false;
+      const payload = switchDemoRole(role);
+      applyWorkspace(payload);
+      render();
+      showToast(`Switched Demo view to ${payload.user.name}`);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-dir-form-tab]').forEach((el) => {
+    el.onclick = () => {
+      const tab = el.dataset.dirFormTab;
+      if (tab === 'bulk' || tab === 'single' || tab === 'passwords') {
+        state.dirFormTab = tab;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-user-active]').forEach((el) => {
+    el.onclick = async () => {
+      const userId = el.dataset.toggleUserActive;
+      if (!userId) return;
+      const res = await api(`/api/admin/users/${encodeURIComponent(userId)}/toggle-active`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        const nowActive = Boolean(res.data?.user?.isActive ?? res.data?.isActive);
+        showToast(`${userId} marked ${nowActive ? 'Verified Active' : 'Pending Verification'}`);
+      } else {
+        showToast(res.data?.error || 'Could not update verification status');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-user]').forEach((el) => {
+    el.onclick = async () => {
+      const userId = el.dataset.deleteUser;
+      if (!userId) return;
+      const res = await api(`/api/admin/users/${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`User ${userId} deleted permanently`);
+      } else {
+        showToast(res.data?.error || 'Could not delete user');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-purge-class]').forEach((el) => {
+    el.onclick = async () => {
+      const className = el.dataset.purgeClass;
+      if (!className) return;
+      state.busyAction = 'purge-class';
+      render();
+      const res = await api(`/api/admin/classes/${encodeURIComponent(className)}/purge`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        const count = res.data?.removedCount ?? res.data?.deletedCount ?? 0;
+        showToast(`Removed ${count} account(s) from ${className}`);
+      } else {
+        render();
+        showToast(res.data?.error || `Could not delete class ${className}`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pick-suggested-subject]').forEach((el) => {
+    el.onclick = () => {
+      const subName = el.dataset.pickSuggestedSubject || '';
+      const clsName = el.dataset.pickSuggestedClass || state.subjAssignClass || 'Nursery';
+      const classChanged = clsName && clsName !== state.subjAssignClass;
+      if (clsName) state.subjAssignClass = clsName;
+      if (classChanged) {
+        render();
+      }
+      const input = document.getElementById('create-subject-name-input') as HTMLInputElement | null;
+      if (input && subName) {
+        input.value = subName;
+        input.focus();
+      }
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-open-locked-module]').forEach((el) => {
@@ -2575,6 +2846,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-grade-filter]').forEach((el) => {
     el.onclick = () => {
       state.gradeFilter = el.dataset.gradeFilter!;
+      state.dirPageSize = 200;
       render();
     };
   });
@@ -3791,10 +4063,24 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-course-draft-type]').forEach((el) => {
     el.onclick = () => {
-      state.courseDraftType = (el.dataset.courseDraftType === 'link' ? 'link' : 'pdf') as CourseMaterialType;
+      const picked = el.dataset.courseDraftType;
+      if (picked === 'notes' || picked === 'pdf' || picked === 'doc' || picked === 'ppt' || picked === 'link') {
+        state.courseDraftType = picked as CourseMaterialType;
+      } else {
+        state.courseDraftType = 'pdf';
+      }
       render();
     };
   });
+
+  const courseTextContentArea = document.querySelector<HTMLTextAreaElement>(
+    '#teacher-upload-course-form textarea[name="textContent"]'
+  );
+  if (courseTextContentArea) {
+    courseTextContentArea.oninput = () => {
+      state.courseDraftTextContent = courseTextContentArea.value;
+    };
+  }
 
   document.querySelectorAll<HTMLElement>('[data-course-access-mode]').forEach((el) => {
     el.onclick = () => {
@@ -3810,26 +4096,27 @@ function bindEvents() {
     teacherCoursePdfInput.onchange = () => {
       const file = teacherCoursePdfInput.files?.[0];
       if (!file) return;
-      const isPdf =
-        file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-      if (!isPdf) {
-        showToast('Please select a valid PDF document (.pdf)');
+      const lowerName = file.name.toLowerCase();
+      const allowedExt = ['.pdf', '.doc', '.docx', '.ppt', '.pptx'].some((ext) => lowerName.endsWith(ext));
+      if (!allowedExt) {
+        showToast('Please select a PDF, Word (.doc/.docx), or PowerPoint (.ppt/.pptx) file');
         teacherCoursePdfInput.value = '';
         return;
       }
       if (file.size > 4.5 * 1024 * 1024) {
-        showToast('PDF file is too large (maximum 4.5 MB)');
+        showToast('File is too large (maximum 4.5 MB)');
         teacherCoursePdfInput.value = '';
         return;
       }
       const reader = new FileReader();
       reader.onerror = () => {
-        showToast('Could not read selected PDF file');
+        showToast('Could not read selected file');
       };
       reader.onload = () => {
         state.courseDraftPdfDataUrl = String(reader.result || '');
         state.courseDraftPdfName = file.name;
         state.courseDraftPdfSize = file.size;
+        courseDraftMimeType = file.type || '';
         render();
       };
       reader.readAsDataURL(file);
@@ -3896,18 +4183,29 @@ function bindEvents() {
     const uploadDateKey = String(fd.get('uploadDateKey') || getTodayDateKey()).trim();
     const materialType = state.courseDraftType;
     const externalUrl = String(fd.get('externalUrl') || '').trim();
+    const textContent = String(fd.get('textContent') || state.courseDraftTextContent || '').trim() || undefined;
 
     if (!subjectClassId || !title) {
       showToast('Please choose an assigned subject and enter a course title');
       return;
     }
-    if (materialType === 'pdf' && !state.courseDraftPdfDataUrl) {
-      showToast('Please select a PDF file to upload');
+    if ((materialType === 'pdf' || materialType === 'doc' || materialType === 'ppt') && !state.courseDraftPdfDataUrl) {
+      showToast('Please select a file to upload, or switch to Lesson Notes for text-only sharing');
       return;
     }
     if (materialType === 'link' && !/^https?:\/\//i.test(externalUrl)) {
       showToast('Please enter a valid link starting with http:// or https://');
       return;
+    }
+    if (materialType === 'notes' && externalUrl && !/^https?:\/\//i.test(externalUrl)) {
+      showToast('Optional link must start with http:// or https://');
+      return;
+    }
+
+    const lowerFile = (state.courseDraftPdfName || '').toLowerCase();
+    let effectiveType: CourseMaterialType = materialType;
+    if (materialType === 'pdf' && (lowerFile.endsWith('.doc') || lowerFile.endsWith('.docx'))) {
+      effectiveType = 'doc';
     }
 
     state.busyAction = 'upload-course';
@@ -3919,12 +4217,14 @@ function bindEvents() {
         title,
         chapterOrTopic,
         description,
+        textContent,
         uploadDateKey,
-        materialType,
-        externalUrl: materialType === 'link' ? externalUrl : undefined,
-        pdfDataUrl: materialType === 'pdf' ? state.courseDraftPdfDataUrl : undefined,
-        pdfFileName: materialType === 'pdf' ? state.courseDraftPdfName : undefined,
-        pdfSizeBytes: materialType === 'pdf' ? state.courseDraftPdfSize : undefined,
+        materialType: effectiveType,
+        externalUrl: externalUrl || undefined,
+        pdfDataUrl: state.courseDraftPdfDataUrl || undefined,
+        pdfFileName: state.courseDraftPdfName || undefined,
+        pdfSizeBytes: state.courseDraftPdfSize || undefined,
+        attachmentMimeType: courseDraftMimeType || undefined,
         pdfAccessMode: state.courseDraftPdfAccessMode,
       }),
     });
@@ -3933,6 +4233,8 @@ function bindEvents() {
       state.courseDraftPdfDataUrl = '';
       state.courseDraftPdfName = '';
       state.courseDraftPdfSize = 0;
+      state.courseDraftTextContent = '';
+      courseDraftMimeType = '';
       await reloadWorkspace();
       showToast('Course material uploaded & shared with assigned students!');
     } else {
@@ -3944,28 +4246,46 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-view-course-pdf]').forEach((el) => {
     el.onclick = async () => {
       const id = el.dataset.viewCoursePdf;
-      if (!id || !authToken) return;
+      if (!id) return;
       const item = state.courseMaterials.find((m) => m.id === id);
       if (!item) return;
-      showToast('Opening PDF...');
+
+      if (state.isDemoMode) {
+        const demoFile = getDemoCourseMaterialBlob(id);
+        if (!demoFile) {
+          showToast('No file preview available for this item');
+          return;
+        }
+        if (state.courseViewingMaterial?.blobUrl) {
+          URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+        }
+        const blobUrl = URL.createObjectURL(demoFile.blob);
+        state.courseViewingMaterial = { item, blobUrl };
+        render();
+        return;
+      }
+
+      if (!authToken) return;
+      showToast('Opening file...');
       try {
         const resp = await fetch(buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file`), {
           headers: { Authorization: `Bearer ${authToken}` },
         });
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
-          showToast(err?.error || 'Could not open PDF');
+          showToast(err?.error || 'Could not open file');
           return;
         }
         const blob = await resp.blob();
         if (state.courseViewingMaterial?.blobUrl) {
           URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
         }
-        const blobUrl = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
+        const mime = item.attachmentMimeType || resp.headers.get('content-type') || 'application/pdf';
+        const blobUrl = URL.createObjectURL(new Blob([blob], { type: mime }));
         state.courseViewingMaterial = { item, blobUrl };
         render();
       } catch {
-        showToast('Network error while loading PDF');
+        showToast('Network error while loading file');
       }
     };
   });
@@ -3973,8 +4293,32 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-download-course-pdf]').forEach((el) => {
     el.onclick = async () => {
       const id = el.dataset.downloadCoursePdf;
-      if (!id || !authToken) return;
+      if (!id) return;
       const item = state.courseMaterials.find((m) => m.id === id);
+
+      if (state.isDemoMode) {
+        if (item?.pdfAccessMode === 'open_only' && state.currentUser.role === 'student') {
+          showToast('Download is restricted for this file');
+          return;
+        }
+        const demoFile = getDemoCourseMaterialBlob(id);
+        if (!demoFile) {
+          showToast('No downloadable file attached');
+          return;
+        }
+        const url = URL.createObjectURL(demoFile.blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = demoFile.fileName || item?.pdfFileName || `demo-course-${id}.txt`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        showToast('Demo course file downloaded');
+        return;
+      }
+
+      if (!authToken) return;
       try {
         const resp = await fetch(
           buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file?download=1`),
@@ -3996,9 +4340,9 @@ function bindEvents() {
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
-        showToast('Course PDF downloaded');
+        showToast('Course file downloaded');
       } catch {
-        showToast('Network error while downloading PDF');
+        showToast('Network error while downloading file');
       }
     };
   });
@@ -4182,6 +4526,19 @@ function bindEvents() {
 }
 
 async function bootstrap() {
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
+      if (!state.isAuthenticated) {
+        e.preventDefault();
+        state.loginUserId = 'Hassan@9';
+        const idInput = document.querySelector<HTMLInputElement>('[data-action="login-user-id"]');
+        if (idInput) idInput.value = 'Hassan@9';
+        const pwdInput = document.querySelector<HTMLInputElement>('[data-action="login-password"]');
+        pwdInput?.focus();
+      }
+    }
+  });
+
   window.addEventListener('online', () => {
     state.isOnline = true;
     render();

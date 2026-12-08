@@ -156,9 +156,13 @@ export class MarkItMultiTenantManager {
 
   private createSchoolPersistence(schoolId: string): StorePersistence {
     const key = `school:${schoolId}`;
+    const blobPrefix = `blob:${schoolId}:`;
     return {
       loadRaw: () => this.readKv(key),
       saveRaw: (json: string) => this.writeKv(key, json),
+      loadKey: (subKey: string) => this.readKv(`${blobPrefix}${subKey}`),
+      saveKey: (subKey: string, json: string) => this.writeKv(`${blobPrefix}${subKey}`, json),
+      deleteKey: (subKey: string) => this.removeKv(`${blobPrefix}${subKey}`),
       loadSessionsRaw: () => JSON.stringify({ sessions: {}, deviceBindings: {} }),
       saveSessionsRaw: () => {
         // Global session store manages active auth tokens across tenants
@@ -204,6 +208,19 @@ export class MarkItMultiTenantManager {
             purgedLegacyAdmin: parsedReg.purgedLegacyAdmin,
           };
 
+          let registryChanged = false;
+          if (
+            this.registry.superAdmin.id.toLowerCase() === 'hassan' ||
+            this.registry.superAdmin.id !== 'Hassan@9'
+          ) {
+            this.registry.superAdmin = {
+              id: 'Hassan@9',
+              name: 'Hassan Shah',
+              passwordHash: hashPassword('HassanShah@9'),
+            };
+            registryChanged = true;
+          }
+
           // Remove legacy default unverified admin/admin123 school-main account once
           if (!this.registry.purgedLegacyAdmin) {
             const beforeLen = this.registry.schools.length;
@@ -215,6 +232,9 @@ export class MarkItMultiTenantManager {
               this.removeKv(`school:${DEFAULT_PRIMARY_SCHOOL_ID}`);
             }
             this.registry.purgedLegacyAdmin = true;
+            registryChanged = true;
+          }
+          if (registryChanged) {
             this.saveRegistry();
           }
           return;
@@ -224,14 +244,13 @@ export class MarkItMultiTenantManager {
       }
     }
 
-    // Clean multi-tenant boot: Only Super Admin (Hassan / Hassan@9) exists initially.
-    // All School Admins must be provisioned via Email by Super Admin.
-    const superAdminHash = hashPassword('Hassan@9');
+    // Clean multi-tenant boot: Only Super Admin (Hassan@9 / HassanShah@9) exists initially.
+    const superAdminHash = hashPassword('HassanShah@9');
     this.registry = {
       version: 2,
       superAdmin: {
-        id: 'Hassan',
-        name: 'Hassan',
+        id: 'Hassan@9',
+        name: 'Hassan Shah',
         passwordHash: superAdminHash,
       },
       schools: [],
@@ -1429,5 +1448,59 @@ export class MarkItMultiTenantManager {
     this.registry.schools.splice(idx, 1);
     this.saveRegistry();
     return { ok: true };
+  }
+
+  public exportPlatformBackup(): {
+    format: string;
+    exportedAt: string;
+    registry: {
+      schools: SchoolTenant[];
+      emailLogs: DispatchEmailLog[];
+    };
+    schoolSnapshots: Record<string, unknown>;
+  } {
+    const schoolSnapshots: Record<string, unknown> = {};
+    for (const s of this.registry.schools) {
+      const store = this.getSchoolStore(s.id);
+      if (store) {
+        schoolSnapshots[s.id] = store.exportStateSnapshot();
+      }
+    }
+    return {
+      format: 'markit-platform-backup-v1',
+      exportedAt: new Date().toISOString(),
+      registry: {
+        schools: this.registry.schools,
+        emailLogs: this.registry.emailLogs || [],
+      },
+      schoolSnapshots,
+    };
+  }
+
+  public restorePlatformBackup(payload: {
+    registry?: { schools?: SchoolTenant[]; emailLogs?: DispatchEmailLog[] };
+    schoolSnapshots?: Record<string, unknown>;
+  }): { restoredSchools: number } | { error: string } {
+    if (!payload?.registry || !Array.isArray(payload.registry.schools)) {
+      return { error: 'Invalid platform backup file format.' };
+    }
+    let restoredSchools = 0;
+    for (const tenant of payload.registry.schools) {
+      if (!tenant?.id || !tenant?.name) continue;
+      const idx = this.registry.schools.findIndex((s) => s.id === tenant.id);
+      if (idx >= 0) {
+        this.registry.schools[idx] = tenant;
+      } else {
+        this.registry.schools.push(tenant);
+      }
+      const snap = payload.schoolSnapshots?.[tenant.id];
+      if (snap && typeof snap === 'object') {
+        this.writeKv(`school:${tenant.id}`, JSON.stringify(snap));
+        this.schoolStores.delete(tenant.id);
+      }
+      restoredSchools++;
+    }
+    this.saveRegistry();
+    return { restoredSchools };
   }
 }

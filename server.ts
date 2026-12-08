@@ -17,7 +17,7 @@ import {
   MarkItMultiTenantManager,
   SUPERADMIN_SCHOOL_ID,
 } from './server/multiTenant.ts';
-import { createNodePersistence } from './server/nodePersistence.ts';
+import { createNodePersistence, getActivePersistenceDir } from './server/nodePersistence.ts';
 import { type PersistedSession, type StoredUserRecord } from './server/store.ts';
 import { type StudentFeeLockNotice, type UserRole } from './src/types/markit.ts';
 
@@ -277,7 +277,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
   });
 
   // Delegate all core /api/* endpoints to the shared runtime-agnostic handler
-  app.use('/api', express.text({ type: '*/*', limit: '1mb' }), async (req, res, next) => {
+  app.use('/api', express.text({ type: '*/*', limit: '10mb' }), async (req, res) => {
     const fullUrl = `${req.protocol}://${req.get('host') || 'localhost'}${req.originalUrl}`;
     const headers = new Headers();
     for (const [key, val] of Object.entries(req.headers)) {
@@ -313,7 +313,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     });
 
     if (!webRes) {
-      next();
+      res.status(404).json({ error: `API route not found: ${req.originalUrl}` });
       return;
     }
 
@@ -468,6 +468,7 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`MarkIt full-stack server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Persistent storage directory: ${getActivePersistenceDir()}`);
   });
 }
 

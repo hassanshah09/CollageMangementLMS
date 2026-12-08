@@ -1045,90 +1045,69 @@ export class MarkItStore {
       try {
         const parsed = JSON.parse(raw) as Partial<StoreState>;
         const todayKey = getTodayDateKey();
-        const isPrimaryOrUnversioned = parsed.seedVersion !== CURRENT_SEED_VERSION;
         const isResetOrFresh =
           Boolean(parsed.factoryResetDone) || parsed.allowCatalogLazySeed === false;
 
-        // When upgrading from pre-v3 schema on primary demo school, perform clean present-date reset preserving Admin login/logo
-        if (isPrimaryOrUnversioned && !isResetOrFresh && (!options.schoolId || options.schoolId === 'school-main')) {
-          const prevAdmin = Array.isArray(parsed.users)
-            ? parsed.users.find((u) => u.role === 'admin')
-            : undefined;
-          const preservedAdmin: InitialAdminConfig | undefined = prevAdmin
-            ? {
-                adminId: prevAdmin.id,
-                principalName: prevAdmin.name,
-                passwordHash: prevAdmin.passwordHash,
-              }
-            : options.initialAdmin;
-          this.state = createDefaultStore(
-            preservedAdmin,
-            options.schoolId || parsed.schoolId,
-            options.schoolName || parsed.schoolName,
-            options.schoolCode || parsed.schoolCode
-          );
-          if (parsed.schoolLogo) this.state.schoolLogo = parsed.schoolLogo;
-          this.save();
-        } else {
-          const loadedUsers =
-            Array.isArray(parsed.users) && parsed.users.length > 0
-              ? parsed.users
-              : isResetOrFresh
-              ? [makeAdminRecord(options.initialAdmin)]
-              : makeInitialUsers();
-          let upgraded = parsed.seedVersion !== CURRENT_SEED_VERSION;
+        // Always preserve existing school users, classes, and historical attendance across app updates
+        const loadedUsers =
+          Array.isArray(parsed.users) && parsed.users.length > 0
+            ? parsed.users
+            : isResetOrFresh
+            ? [makeAdminRecord(options.initialAdmin)]
+            : makeInitialUsers();
+        let upgraded = parsed.seedVersion !== CURRENT_SEED_VERSION;
 
-          if (!isResetOrFresh) {
-            for (const fac of PAKISTANI_FACULTY_PROFILES) {
-              const existingFac = loadedUsers.find((u) => u.id.toLowerCase() === fac.id.toLowerCase());
-              if (!existingFac) {
-                loadedUsers.push({
-                  id: fac.id,
-                  role: 'teacher',
-                  name: fac.name,
-                  className: 'Faculty',
-                  sectionCode: fac.gradeCode,
-                  subject: fac.subject,
-                  subjectDetails: fac.subjectDetails,
-                  bio: fac.bio,
-                  passwordHash: getDefaultPrehash(),
-                  visiblePassword: DEFAULT_RELATIVE_PASSWORD,
-                  isActive: true,
-                });
-                upgraded = true;
-              }
+        if (!isResetOrFresh) {
+          for (const fac of PAKISTANI_FACULTY_PROFILES) {
+            const existingFac = loadedUsers.find((u) => u.id.toLowerCase() === fac.id.toLowerCase());
+            if (!existingFac) {
+              loadedUsers.push({
+                id: fac.id,
+                role: 'teacher',
+                name: fac.name,
+                className: 'Faculty',
+                sectionCode: fac.gradeCode,
+                subject: fac.subject,
+                subjectDetails: fac.subjectDetails,
+                bio: fac.bio,
+                passwordHash: getDefaultPrehash(),
+                visiblePassword: DEFAULT_RELATIVE_PASSWORD,
+                isActive: true,
+              });
+              upgraded = true;
             }
           }
+        }
 
-          loadedUsers.forEach((u) => {
-            if (u.role !== 'admin' && !u.passwordHash) {
-              u.passwordHash = getDefaultPrehash();
-              u.visiblePassword = DEFAULT_RELATIVE_PASSWORD;
-              upgraded = true;
-            }
-            if (u.role === 'student' && !u.sectionCode) {
-              const ge = GRADE_CATALOG.find((g) => g.name === u.className) || GRADE_CATALOG[0];
-              u.sectionCode = `${ge.code}-A`;
-              upgraded = true;
-            }
-          });
+        loadedUsers.forEach((u) => {
+          if (u.role !== 'admin' && !u.passwordHash) {
+            u.passwordHash = getDefaultPrehash();
+            u.visiblePassword = DEFAULT_RELATIVE_PASSWORD;
+            upgraded = true;
+          }
+          if (u.role === 'student' && !u.sectionCode) {
+            const ge = GRADE_CATALOG.find((g) => g.name === u.className) || GRADE_CATALOG[0];
+            u.sectionCode = `${ge.code}-A`;
+            upgraded = true;
+          }
+        });
 
-          const enabledSections =
-            Array.isArray(parsed.enabledSections) && parsed.enabledSections.length > 0
-              ? parsed.enabledSections
-              : makeInitialSectionConfigs(loadedUsers, isResetOrFresh);
+        const enabledSections =
+          Array.isArray(parsed.enabledSections) && parsed.enabledSections.length > 0
+            ? parsed.enabledSections
+            : makeInitialSectionConfigs(loadedUsers, isResetOrFresh);
 
-          const baseClasses =
-            Array.isArray(parsed.classes) && parsed.classes.length > 0 && parsed.seedVersion === CURRENT_SEED_VERSION
-              ? parsed.classes
-              : isResetOrFresh
-              ? createEmptyClasses()
-              : makeInitialClasses(loadedUsers, enabledSections);
+        const baseClasses =
+          Array.isArray(parsed.classes) && parsed.classes.length > 0
+            ? parsed.classes
+            : isResetOrFresh
+            ? createEmptyClasses()
+            : makeInitialClasses(loadedUsers, enabledSections);
 
-          const rawAttendanceByDate =
-            parsed.attendanceByDate && typeof parsed.attendanceByDate === 'object'
-              ? parsed.attendanceByDate
-              : { [todayKey]: cloneClassesForDate(baseClasses, todayKey) };
+        const rawAttendanceByDate =
+          parsed.attendanceByDate && typeof parsed.attendanceByDate === 'object'
+            ? parsed.attendanceByDate
+            : { [todayKey]: cloneClassesForDate(baseClasses, todayKey) };
 
           const timetableSlots =
             Array.isArray(parsed.timetableSlots) && parsed.timetableSlots.length > 0
@@ -1217,7 +1196,6 @@ export class MarkItStore {
             GRADE_CATALOG.forEach((g) => this.syncClassRosterForGrade(g.name));
             this.save();
           }
-        }
       } catch {
         this.state =
           options.seedMode === 'empty'
@@ -1461,11 +1439,27 @@ export class MarkItStore {
     }
     const todayKey = getTodayDateKey();
     this.state = {
+      seedVersion: CURRENT_SEED_VERSION,
       adminSetupDone: Boolean(parsed.adminSetupDone),
+      schoolId: this.state.schoolId || parsed.schoolId,
+      schoolName: this.state.schoolName || parsed.schoolName,
+      schoolCode: this.state.schoolCode || parsed.schoolCode,
+      schoolLogo: parsed.schoolLogo ?? this.state.schoolLogo,
+      factoryResetDone: Boolean(parsed.factoryResetDone),
+      allowCatalogLazySeed:
+        parsed.allowCatalogLazySeed !== undefined ? Boolean(parsed.allowCatalogLazySeed) : true,
       users: parsed.users.map((u) =>
         u.role === 'admin' ? { ...u, visiblePassword: null } : u
       ),
       classes: parsed.classes,
+      enabledSections: Array.isArray(parsed.enabledSections)
+        ? parsed.enabledSections
+        : this.state.enabledSections,
+      timetableSlots: Array.isArray(parsed.timetableSlots)
+        ? parsed.timetableSlots
+        : this.state.timetableSlots,
+      bankAccounts: Array.isArray(parsed.bankAccounts) ? parsed.bankAccounts : [],
+      feeChallans: Array.isArray(parsed.feeChallans) ? parsed.feeChallans : [],
       attendanceByDate:
         parsed.attendanceByDate && typeof parsed.attendanceByDate === 'object'
           ? parsed.attendanceByDate
@@ -1481,6 +1475,7 @@ export class MarkItStore {
       auditEvents: Array.isArray(parsed.auditEvents) ? parsed.auditEvents : [],
       watchlist: Array.isArray(parsed.watchlist) ? parsed.watchlist : [],
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+      announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
       passwordResetRequests: Array.isArray(parsed.passwordResetRequests)
         ? parsed.passwordResetRequests
         : [],
@@ -1506,7 +1501,12 @@ export class MarkItStore {
       teacherSubstitutions: Array.isArray(parsed.teacherSubstitutions)
         ? parsed.teacherSubstitutions
         : [],
+      freePoolTeacherIds: Array.isArray(parsed.freePoolTeacherIds)
+        ? parsed.freePoolTeacherIds
+        : [],
+      examSchedules: Array.isArray(parsed.examSchedules) ? parsed.examSchedules : [],
       broadcastSentAt: parsed.broadcastSentAt ?? null,
+      bulkPasswordOverrides: parsed.bulkPasswordOverrides,
       migratedAcademy123: true,
     };
     this.save();
@@ -3314,19 +3314,23 @@ export class MarkItStore {
     for (const slot of sortedSlots) {
       const pIdx = periodIndexByStart.get(slot.startTime) ?? 0;
       const cIdx = gradeOrderMap.get(slot.className.toLowerCase()) ?? 0;
-      let chosen: StoredUserRecord | null = null;
 
-      // Rotate across active teachers with least lectures first and shifting offset (cIdx + pIdx)
-      for (let offset = 0; offset < nTeachers; offset++) {
-        const candidate = activeTeachers[(cIdx + pIdx + offset) % nTeachers];
-        const key = candidate.id.toLowerCase();
-        const busy = teacherPeriodBusy.get(key)!;
-        const count = teacherLectureCount.get(key) || 0;
-        if (busy.has(slot.startTime)) continue;
-        if (count >= maxLecturesPerTeacher) continue;
-        chosen = candidate;
-        break;
-      }
+      // Pick conflict-free candidate with fewest assigned lectures so periods stay balanced across faculty
+      const orderedCandidates = activeTeachers
+        .map((_, idx) => activeTeachers[(cIdx + pIdx + idx) % nTeachers])
+        .filter((candidate) => {
+          const key = candidate.id.toLowerCase();
+          const busy = teacherPeriodBusy.get(key)!;
+          const count = teacherLectureCount.get(key) || 0;
+          return !busy.has(slot.startTime) && count < maxLecturesPerTeacher;
+        })
+        .sort((a, b) => {
+          const ca = teacherLectureCount.get(a.id.toLowerCase()) || 0;
+          const cb = teacherLectureCount.get(b.id.toLowerCase()) || 0;
+          return ca - cb;
+        });
+
+      const chosen = orderedCandidates[0] || null;
 
       if (chosen) {
         const key = chosen.id.toLowerCase();
@@ -3711,7 +3715,9 @@ export class MarkItStore {
         assignedSubjectsCount: assigned.length,
         assignedClasses,
         uploadsOnSelectedDate: dateUploads.length,
-        pdfsOnSelectedDate: dateUploads.filter((m) => m.materialType === 'pdf').length,
+        pdfsOnSelectedDate: dateUploads.filter(
+          (m) => m.materialType === 'pdf' || m.materialType === 'doc' || m.materialType === 'ppt'
+        ).length,
         linksOnSelectedDate: dateUploads.filter((m) => m.materialType === 'link').length,
         totalUploads: myMaterials.length,
         lastUploadAt: latest?.createdAt,
@@ -3726,11 +3732,13 @@ export class MarkItStore {
     title: string;
     chapterOrTopic?: string;
     description?: string;
+    textContent?: string;
     materialType: CourseMaterialType;
     externalUrl?: string;
     pdfDataUrl?: string;
     pdfFileName?: string;
     pdfSizeBytes?: number;
+    attachmentMimeType?: string;
     pdfAccessMode?: CoursePdfAccessMode;
     targetStudentIds?: string[];
     uploadDateKey?: string;
@@ -3755,11 +3763,65 @@ export class MarkItStore {
       return { error: 'Course material title must be at least 2 characters.' };
     }
 
-    const materialType: CourseMaterialType = params.materialType === 'link' ? 'link' : 'pdf';
+    const materialType: CourseMaterialType =
+      params.materialType === 'link' ||
+      params.materialType === 'notes' ||
+      params.materialType === 'ppt' ||
+      params.materialType === 'doc'
+        ? params.materialType
+        : 'pdf';
+
     let cleanUrl: string | undefined;
-    let cleanPdfDataUrl: string | undefined;
-    let cleanPdfFileName: string | undefined;
-    let cleanPdfSize = 0;
+    let cleanAttachmentDataUrl: string | undefined;
+    let cleanAttachmentFileName: string | undefined;
+    let cleanAttachmentSize = 0;
+    let cleanMimeType: string | undefined;
+    const cleanTextContent = (params.textContent || '').trim() || undefined;
+
+    const parseAttachment = (rawData: string, rawName?: string, rawSize?: number, fallbackMime?: string) => {
+      const m = /^data:([^;]+);base64,/.exec(rawData);
+      if (!m) {
+        return { error: 'Please attach a valid PDF, Word (.doc/.docx), or PowerPoint (.ppt/.pptx) file.' };
+      }
+      if (rawData.length > 6_200_000) {
+        return { error: 'Attached file is too large (max ~4.5 MB).' };
+      }
+      const detectedMime = m[1].toLowerCase();
+      const fileExt = (rawName || '').toLowerCase();
+      const allowedMimes = new Set([
+        'application/pdf',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-powerpoint',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+        'application/octet-stream',
+      ]);
+      const validExt = /\.(pdf|doc|docx|ppt|pptx)$/.test(fileExt);
+      if (!allowedMimes.has(detectedMime) && !validExt) {
+        return { error: 'Unsupported document type. Use PDF, Word (.doc/.docx), or PowerPoint (.ppt/.pptx).' };
+      }
+      const safeName = (rawName || `${cleanTitle}.${materialType === 'ppt' ? 'pptx' : materialType === 'doc' ? 'docx' : 'pdf'}`)
+        .replace(/[^a-zA-Z0-9._\-\s]/g, '_')
+        .slice(0, 120);
+      const mime =
+        detectedMime !== 'application/octet-stream'
+          ? detectedMime
+          : fallbackMime ||
+            (fileExt.endsWith('.pptx')
+              ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+              : fileExt.endsWith('.ppt')
+              ? 'application/vnd.ms-powerpoint'
+              : fileExt.endsWith('.docx')
+              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              : fileExt.endsWith('.doc')
+              ? 'application/msword'
+              : 'application/pdf');
+      const size =
+        typeof rawSize === 'number' && rawSize > 0
+          ? rawSize
+          : Math.round((rawData.length * 3) / 4);
+      return { dataUrl: rawData, fileName: safeName, mime, size };
+    };
 
     if (materialType === 'link') {
       const validated = this.sanitizeCourseExternalUrl(params.externalUrl);
@@ -3767,22 +3829,47 @@ export class MarkItStore {
         return { error: 'Please enter a valid http:// or https:// course link.' };
       }
       cleanUrl = validated;
+    } else if (materialType === 'notes') {
+      if (params.externalUrl && params.externalUrl.trim()) {
+        const validated = this.sanitizeCourseExternalUrl(params.externalUrl);
+        if (!validated) {
+          return { error: 'Optional URL must be a valid http:// or https:// link.' };
+        }
+        cleanUrl = validated;
+      }
+      if (params.pdfDataUrl && params.pdfDataUrl.trim()) {
+        const parsedFile = parseAttachment(
+          params.pdfDataUrl.trim(),
+          params.pdfFileName,
+          params.pdfSizeBytes,
+          params.attachmentMimeType
+        );
+        if (parsedFile.error) return { error: parsedFile.error };
+        cleanAttachmentDataUrl = parsedFile.dataUrl || '';
+        cleanAttachmentFileName = parsedFile.fileName || 'material';
+        cleanAttachmentSize = parsedFile.size ?? 0;
+        cleanMimeType = parsedFile.mime || 'application/octet-stream';
+      }
+      if (!cleanTextContent && !(params.description || '').trim() && !cleanAttachmentDataUrl && !cleanUrl) {
+        // Title alone or lesson notes text is valid for notes — require at least title >= 2 or body text
+        // Already checked cleanTitle.length >= 2 above, so teachers can post quick lesson updates effortlessly
+      }
     } else {
-      const rawPdf = (params.pdfDataUrl || '').trim();
-      if (!rawPdf.startsWith('data:application/pdf;base64,')) {
-        return { error: 'Please attach a valid PDF file.' };
+      const rawFile = (params.pdfDataUrl || '').trim();
+      if (!rawFile) {
+        return { error: `Please attach a ${materialType.toUpperCase()} document, or switch to Lesson Notes / Web Link.` };
       }
-      if (rawPdf.length > 6_200_000) {
-        return { error: 'PDF file is too large (max ~4.5 MB).' };
-      }
-      cleanPdfDataUrl = rawPdf;
-      cleanPdfFileName = (params.pdfFileName || `${cleanTitle}.pdf`)
-        .replace(/[^a-zA-Z0-9._\-\s]/g, '_')
-        .slice(0, 120);
-      cleanPdfSize =
-        typeof params.pdfSizeBytes === 'number' && params.pdfSizeBytes > 0
-          ? params.pdfSizeBytes
-          : Math.round((rawPdf.length * 3) / 4);
+      const parsedFile = parseAttachment(
+        rawFile,
+        params.pdfFileName,
+        params.pdfSizeBytes,
+        params.attachmentMimeType
+      );
+      if (parsedFile.error) return { error: parsedFile.error };
+      cleanAttachmentDataUrl = parsedFile.dataUrl || '';
+      cleanAttachmentFileName = parsedFile.fileName || 'material';
+      cleanAttachmentSize = parsedFile.size ?? 0;
+      cleanMimeType = parsedFile.mime || 'application/octet-stream';
     }
 
     const permTeacher = this.state.users.find(
@@ -3820,9 +3907,15 @@ export class MarkItStore {
         : undefined;
 
     const nowTime = formatNowTime();
+    const materialId = `CRS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    const offloadToKeyStore = Boolean(cleanAttachmentDataUrl && this.persistence?.saveKey);
+    if (offloadToKeyStore && cleanAttachmentDataUrl) {
+      this.persistence!.saveKey!(`crs_${materialId}`, cleanAttachmentDataUrl);
+    }
 
     const stored: StoredCourseMaterial = {
-      id: `CRS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      id: materialId,
       subjectClassId: sc.id,
       className: sc.className,
       sectionCode: sc.sectionCode,
@@ -3832,12 +3925,14 @@ export class MarkItStore {
       title: cleanTitle,
       chapterOrTopic: params.chapterOrTopic?.trim() || undefined,
       description: params.description?.trim() || undefined,
+      textContent: cleanTextContent,
       materialType,
       externalUrl: cleanUrl,
-      hasPdf: Boolean(cleanPdfDataUrl),
-      pdfDataUrl: cleanPdfDataUrl,
-      pdfFileName: cleanPdfFileName,
-      pdfSizeBytes: cleanPdfSize || undefined,
+      hasPdf: Boolean(cleanAttachmentDataUrl),
+      pdfDataUrl: offloadToKeyStore ? undefined : cleanAttachmentDataUrl,
+      pdfFileName: cleanAttachmentFileName,
+      pdfSizeBytes: cleanAttachmentSize || undefined,
+      attachmentMimeType: cleanMimeType,
       pdfAccessMode: accessMode,
       targetStudentIds: finalTargetIds,
       uploadDateKey,
@@ -3867,6 +3962,16 @@ export class MarkItStore {
     const subTag = activeSub
       ? ` (Substitution today for ${activeSub.permanentTeacherName})`
       : '';
+    const typeLabel =
+      materialType === 'notes'
+        ? 'Lesson Notes'
+        : materialType === 'ppt'
+        ? 'Slides (PPT)'
+        : materialType === 'doc'
+        ? 'Document'
+        : materialType === 'link'
+        ? 'Link'
+        : 'PDF';
 
     this.state.notifications.unshift({
       id: `NTF-${Date.now()}-CRS-ADM`,
@@ -3875,7 +3980,7 @@ export class MarkItStore {
       title: activeSub
         ? `Sub Course Uploaded · ${sc.className} (${sc.subjectName})`
         : `Course Uploaded · ${sc.className} (${sc.subjectName})`,
-      message: `${teacherName}${subTag} uploaded "${cleanTitle}" (${materialType === 'pdf' ? 'PDF' : 'Link'}) on ${uploadDateKey}.`,
+      message: `${teacherName}${subTag} uploaded "${cleanTitle}" (${typeLabel}) on ${uploadDateKey}.`,
       createdAt: `${nowTime} · Today`,
       read: false,
     });
@@ -3910,11 +4015,11 @@ export class MarkItStore {
 
     this.addAudit({
       category: 'roster',
-      badgeLabel: activeSub ? 'Sub Course Upload' : materialType === 'pdf' ? 'Course PDF' : 'Course Link',
+      badgeLabel: activeSub ? 'Sub Course Upload' : `Course ${typeLabel}`,
       title: `${sc.className} · ${sc.subjectName}`,
       target: cleanTitle,
       actor: `${params.isAdmin ? 'Admin' : teacherName}${subTag} (${params.actorId})`,
-      changeSummary: `Uploaded ${materialType === 'pdf' ? `PDF (${accessMode === 'open_only' ? 'Open Only' : 'View & Download'})` : 'Link'} for ${recipientStudentIds.length} students`,
+      changeSummary: `Uploaded ${typeLabel} for ${recipientStudentIds.length} students`,
       reason: `Daily course upload (${uploadDateKey})`,
     });
 
@@ -3940,6 +4045,9 @@ export class MarkItStore {
     if (!isAdmin && m.teacherId.toLowerCase() !== actorId.toLowerCase() && !isPermOwner) {
       return { error: 'You can only delete your own uploaded course materials.' };
     }
+    if (m.hasPdf && this.persistence?.deleteKey) {
+      this.persistence.deleteKey(`crs_${m.id}`);
+    }
     list.splice(idx, 1);
     this.state.courseMaterials = list;
     this.addAudit({
@@ -3959,10 +4067,12 @@ export class MarkItStore {
     materialId: string,
     user: StoredUserRecord,
     isDownload: boolean
-  ): { buffer: Buffer; fileName: string } | { error: string; status: number } {
+  ): { buffer: Buffer; fileName: string; mimeType: string } | { error: string; status: number } {
     const m = (this.state.courseMaterials || []).find((c) => c.id === materialId);
-    if (!m || !m.pdfDataUrl) {
-      return { error: 'Course PDF not found.', status: 404 };
+    const rawDataUrl =
+      m?.pdfDataUrl || (m?.hasPdf && this.persistence?.loadKey ? this.persistence.loadKey(`crs_${m.id}`) : null);
+    if (!m || !rawDataUrl) {
+      return { error: 'Course attachment not found.', status: 404 };
     }
     if (user.role === 'student') {
       const uidLower = user.id.toLowerCase();
@@ -3972,11 +4082,11 @@ export class MarkItStore {
         m.targetStudentIds.length === 0 ||
         m.targetStudentIds.some((id) => id.toLowerCase() === uidLower);
       if (!inClass || !inTarget) {
-        return { error: 'This course PDF is not assigned to your class.', status: 403 };
+        return { error: 'This course file is not assigned to your class.', status: 403 };
       }
       if (isDownload && m.pdfAccessMode === 'open_only') {
         return {
-          error: 'This PDF is set to Open Only by your teacher. Download is disabled.',
+          error: 'This file is set to Open Only by your teacher. Download is disabled.',
           status: 403,
         };
       }
@@ -3991,15 +4101,17 @@ export class MarkItStore {
             Boolean(this.findActiveSubstitutionBetween(sc.teacherId, user.id, getTodayDateKey())))
       );
       if (!isOwner && !teachesSubject) {
-        return { error: 'Access denied to this course PDF.', status: 403 };
+        return { error: 'Access denied to this course file.', status: 403 };
       }
     }
 
-    const base64Part = m.pdfDataUrl.split(',')[1] || '';
+    const headerMatch = /^data:([^;]+);base64,/.exec(rawDataUrl);
+    const base64Part = rawDataUrl.split(',')[1] || '';
     const buffer = Buffer.from(base64Part, 'base64');
     return {
       buffer,
       fileName: m.pdfFileName || `${m.title.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`,
+      mimeType: m.attachmentMimeType || headerMatch?.[1] || 'application/pdf',
     };
   }
 
@@ -4113,7 +4225,7 @@ export class MarkItStore {
       passwordHash: hashPassword(finalPassword),
       visiblePassword: finalPassword,
       isActive: true,
-      mustSetupProfile: params.role === 'student',
+      mustSetupProfile: params.role === 'student' || params.role === 'teacher',
       previousIds: [],
     };
     this.state.users.push(created);
@@ -4197,7 +4309,7 @@ export class MarkItStore {
         passwordHash: pwdHash,
         visiblePassword: finalPassword,
         isActive: true,
-        mustSetupProfile: params.role === 'student',
+        mustSetupProfile: params.role === 'student' || params.role === 'teacher',
         previousIds: [],
       };
       this.state.users.push(record);
@@ -4275,6 +4387,145 @@ export class MarkItStore {
     });
     this.save();
     return { user: this.toPublicUser(user, true), issuedPassword: DEFAULT_RELATIVE_PASSWORD, oldName };
+  }
+
+  public toggleUserActive(userId: string, actorId: string, nextActive?: boolean) {
+    const user = this.state.users.find((u) => u.id.toLowerCase() === userId.toLowerCase());
+    if (!user || user.role === 'admin') return null;
+    const currentlyVerified = Boolean(user.isActive !== false && !user.mustSetupProfile);
+    const resolved = nextActive !== undefined ? Boolean(nextActive) : !currentlyVerified;
+    user.isActive = resolved;
+    if (resolved) {
+      user.mustSetupProfile = false;
+    }
+    this.syncClassRosterForGrade(user.className);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: resolved ? 'Account Verified' : 'Account Deactivated',
+      title: `${user.id} (${resolved ? 'Active Verified' : 'Non-Active'})`,
+      target: `${user.name || user.id}`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Status changed to ${resolved ? 'Active Verified' : 'Non-Active / Pending'}`,
+      reason: 'User verification toggled by Admin',
+    });
+    this.save();
+    return { user: this.toPublicUser(user, true) };
+  }
+
+  public deleteSingleUser(userId: string, actorId: string): { deletedUser: ProvisionedUser } | { error: string } {
+    const lower = userId.trim().toLowerCase();
+    const idx = this.state.users.findIndex((u) => u.id.toLowerCase() === lower);
+    if (idx === -1) return { error: 'User not found.' };
+    const target = this.state.users[idx];
+    if (target.role === 'admin') {
+      return { error: 'Principal / Admin account cannot be deleted.' };
+    }
+    const deletedSnapshot = this.toPublicUser(target, false);
+    this.state.users.splice(idx, 1);
+
+    if (target.role === 'student') {
+      this.syncClassRosterForGrade(target.className);
+    } else if (target.role === 'teacher') {
+      this.state.teacherAllocations = this.state.teacherAllocations.filter(
+        (a) => a.teacherId.toLowerCase() !== lower
+      );
+      const vacate = (list: ClassSection[]) => {
+        list.forEach((cls) => {
+          if (cls.teacherId.toLowerCase() === lower) {
+            cls.teacherId = '';
+            cls.teacherName = 'Unassigned';
+            cls.teacherCode = 'UNASSIGNED';
+          }
+        });
+      };
+      vacate(this.state.classes);
+      Object.values(this.state.attendanceByDate).forEach(vacate);
+      if (Array.isArray(this.state.enabledSections)) {
+        this.state.enabledSections.forEach((sec) => {
+          if (sec.teacherId.toLowerCase() === lower) {
+            sec.teacherId = '';
+            sec.teacherName = 'Unassigned';
+          }
+        });
+      }
+      if (Array.isArray(this.state.timetableSlots)) {
+        this.state.timetableSlots.forEach((slot) => {
+          if (slot.teacherId.toLowerCase() === lower) {
+            slot.teacherId = '';
+            slot.teacherName = 'Unassigned';
+          }
+        });
+      }
+      this.state.subjectClasses = this.state.subjectClasses.filter(
+        (sc) => sc.teacherId.toLowerCase() !== lower
+      );
+      this.state.freePoolTeacherIds = (this.state.freePoolTeacherIds || []).filter(
+        (id) => id.toLowerCase() !== lower
+      );
+    }
+
+    for (const [tok, sess] of Object.entries(this.state.sessions)) {
+      if (sess.userId.toLowerCase() === lower) delete this.state.sessions[tok];
+    }
+    for (const [devId, b] of Object.entries(this.state.deviceBindings)) {
+      if (b.userId.toLowerCase() === lower) delete this.state.deviceBindings[devId];
+    }
+    this.state.notifications = this.state.notifications.filter(
+      (n) => n.targetUserId.toLowerCase() !== lower
+    );
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Account Deleted',
+      title: `Removed ${deletedSnapshot.role} (${deletedSnapshot.id})`,
+      target: `${deletedSnapshot.name || deletedSnapshot.id}`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Permanently removed user ${deletedSnapshot.id} from ${deletedSnapshot.className}`,
+      reason: 'Deleted by School Admin',
+    });
+    this.save();
+    return { deletedUser: deletedSnapshot };
+  }
+
+  public purgeClassStudents(className: string, actorId: string): { removedCount: number; className: string } | { error: string } {
+    const cleanGrade = className.trim();
+    const grade = GRADE_CATALOG.find(
+      (g) => g.name.toLowerCase() === cleanGrade.toLowerCase() || g.code.toLowerCase() === cleanGrade.toLowerCase()
+    );
+    const targetName = grade ? grade.name : cleanGrade;
+    const targetStudents = this.state.users.filter(
+      (u) => u.role === 'student' && u.className.toLowerCase() === targetName.toLowerCase()
+    );
+    if (targetStudents.length === 0) {
+      return { removedCount: 0, className: targetName };
+    }
+    const idSet = new Set(targetStudents.map((s) => s.id.toLowerCase()));
+    this.state.users = this.state.users.filter((u) => !idSet.has(u.id.toLowerCase()));
+    for (const [tok, sess] of Object.entries(this.state.sessions)) {
+      if (idSet.has(sess.userId.toLowerCase())) delete this.state.sessions[tok];
+    }
+    for (const [devId, b] of Object.entries(this.state.deviceBindings)) {
+      if (idSet.has(b.userId.toLowerCase())) delete this.state.deviceBindings[devId];
+    }
+    this.state.notifications = this.state.notifications.filter(
+      (n) => !idSet.has(n.targetUserId.toLowerCase())
+    );
+    this.state.feeChallans = (this.state.feeChallans || []).filter(
+      (ch) => !idSet.has(ch.studentId.toLowerCase())
+    );
+    this.syncClassRosterForGrade(targetName);
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Class Roster Cleared',
+      title: `Removed ${targetStudents.length} Students from ${targetName}`,
+      target: targetName,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Purged all ${targetStudents.length} student IDs in ${targetName}`,
+      reason: 'Whole-class cleanup by Admin',
+    });
+    this.save();
+    return { removedCount: targetStudents.length, className: targetName };
   }
 
   public bulkUpdatePasswords(params: {
@@ -5644,7 +5895,7 @@ export class MarkItStore {
       changes.push('Password updated (old password disabled)');
     }
 
-    if (user.role === 'student' && user.nickname && cleanPwd && cleanPwd.length >= 6) {
+    if ((user.role === 'student' || user.role === 'teacher') && (user.nickname || cleanName) && cleanPwd && cleanPwd.length >= 6) {
       user.mustSetupProfile = false;
     }
 
@@ -5663,40 +5914,88 @@ export class MarkItStore {
     return user;
   }
 
-  public completeStudentFirstLogin(params: {
+  public completeUserFirstLoginSetup(params: {
     userId: string;
     nickname: string;
+    fullName?: string;
     newPassword: string;
   }): { user: StoredUserRecord } | { error: string } {
     const user = this.state.users.find((u) => u.id.toLowerCase() === params.userId.toLowerCase());
-    if (!user || user.role !== 'student') {
-      return { error: 'Student account not found.' };
+    if (!user || (user.role !== 'student' && user.role !== 'teacher')) {
+      return { error: 'Account not found.' };
     }
     const cleanNick = params.nickname.trim();
+    const cleanFull = (params.fullName || '').trim();
     const cleanPwd = params.newPassword.trim();
     if (cleanNick.length < 2) {
-      return { error: 'Please choose a nickname (at least 2 characters).' };
+      return { error: 'Please enter your name or nickname (at least 2 characters).' };
     }
     if (cleanPwd.length < 6) {
       return { error: 'New password must be at least 6 characters.' };
+    }
+    const isDefaultPlaceholder =
+      !user.name ||
+      user.name.toLowerCase() === `student ${user.id}`.toLowerCase() ||
+      user.name.toLowerCase() === `teacher ${user.id}`.toLowerCase();
+
+    if (cleanFull.length >= 2) {
+      user.name = cleanFull;
+    } else if (isDefaultPlaceholder) {
+      user.name = cleanNick;
     }
     user.nickname = cleanNick;
     user.passwordHash = hashPassword(cleanPwd);
     user.visiblePassword = cleanPwd;
     user.mustSetupProfile = false;
     user.isActive = true;
-    this.syncClassRosterForGrade(user.className);
+
+    if (user.role === 'student') {
+      this.syncClassRosterForGrade(user.className);
+    } else if (user.role === 'teacher') {
+      const alloc = this.state.teacherAllocations.find(
+        (t) => t.teacherId.toLowerCase() === user.id.toLowerCase()
+      );
+      if (alloc) {
+        alloc.name = user.name;
+        alloc.initials = initialsOf(user.name);
+      }
+      const syncTeacherName = (list: ClassSection[]) => {
+        list.forEach((cls) => {
+          if (cls.teacherId.toLowerCase() === user.id.toLowerCase()) {
+            cls.teacherName = user.name;
+          }
+        });
+      };
+      syncTeacherName(this.state.classes);
+      Object.values(this.state.attendanceByDate).forEach(syncTeacherName);
+      if (Array.isArray(this.state.enabledSections)) {
+        this.state.enabledSections.forEach((sec) => {
+          if (sec.teacherId.toLowerCase() === user.id.toLowerCase()) {
+            sec.teacherName = user.name;
+          }
+        });
+      }
+    }
+
     this.addAudit({
       category: 'roster',
-      badgeLabel: 'Student Setup Complete',
-      title: `First-Login Setup (${user.id})`,
+      badgeLabel: `${user.role === 'teacher' ? 'Teacher' : 'Student'} Setup Complete`,
+      title: `First-Login Verified (${user.id})`,
       target: `${user.name} · "${cleanNick}" (${user.id})`,
       actor: `${cleanNick} (${user.id})`,
-      changeSummary: `Nickname set to "${cleanNick}" · Password customized (synced to Admin)`,
-      reason: 'Mandatory student first-login onboarding completed',
+      changeSummary: `Profile activated with custom name & password (synced to Admin)`,
+      reason: `Mandatory ${user.role} first-login setup completed`,
     });
     this.save();
     return { user };
+  }
+
+  public completeStudentFirstLogin(params: {
+    userId: string;
+    nickname: string;
+    newPassword: string;
+  }): { user: StoredUserRecord } | { error: string } {
+    return this.completeUserFirstLoginSetup(params);
   }
 
   public getAnnouncementsForRole(role: UserRole): SchoolAnnouncement[] {
