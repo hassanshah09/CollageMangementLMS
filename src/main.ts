@@ -4067,7 +4067,15 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-course-draft-type]').forEach((el) => {
     el.onclick = () => {
       const picked = el.dataset.courseDraftType;
-      if (picked === 'notes' || picked === 'pdf' || picked === 'doc' || picked === 'ppt' || picked === 'link') {
+      if (
+        picked === 'notes' ||
+        picked === 'pdf' ||
+        picked === 'doc' ||
+        picked === 'ppt' ||
+        picked === 'link' ||
+        picked === 'assignment' ||
+        picked === 'quiz'
+      ) {
         state.courseDraftType = picked as CourseMaterialType;
       } else {
         state.courseDraftType = 'pdf';

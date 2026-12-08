@@ -5674,7 +5674,7 @@ function renderTeacherContent(state: PortalState): string {
 
                 <div class="space-y-2">
                   <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300">Material Type (All Attachments Optional for Notes) *</label>
-                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     <button type="button" data-course-draft-type="notes" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
                       state.courseDraftType === 'notes'
                         ? 'bg-[#0a2463] text-white border-[#0a2463]'
@@ -5703,6 +5703,20 @@ function renderTeacherContent(state: PortalState): string {
                     }">
                       <span>Web Link</span>
                     </button>
+                    <button type="button" data-course-draft-type="assignment" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      state.courseDraftType === 'assignment'
+                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }">
+                      <span>Assignment</span>
+                    </button>
+                    <button type="button" data-course-draft-type="quiz" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                      state.courseDraftType === 'quiz'
+                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }">
+                      <span>Quiz Test</span>
+                    </button>
                   </div>
                 </div>
 
@@ -5714,7 +5728,7 @@ function renderTeacherContent(state: PortalState): string {
                           <textarea name="textContent" rows="4" placeholder="Write lesson summary, exercise questions, or revision notes directly here..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">${esc(state.courseDraftTextContent || '')}</textarea>
                         </div>
                         <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional File Attachment (.pdf, .doc, .docx, .ppt, .pptx)</label>
+                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional File Attachment (.pdf, .doc, .docx, .ppt, .pptx, Max 5MB)</label>
                           <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
                           ${
                             state.courseDraftPdfDataUrl
@@ -5736,12 +5750,65 @@ function renderTeacherContent(state: PortalState): string {
                         <input name="externalUrl" type="url" required placeholder="https://example.com/lesson-notes" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
                         <p class="text-[11px] text-slate-500 mt-1">Valid http:// or https:// links open in a new tab when students click.</p>
                       </div>`
+                    : state.courseDraftType === 'assignment' || state.courseDraftType === 'quiz'
+                    ? `<div class="space-y-3.5 p-3.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 text-xs">
+                        <p class="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                          ${icon('roster', 'w-4 h-4 text-amber-600')}
+                          <span>${state.courseDraftType === 'assignment' ? 'Assignment Submission Setup' : 'Quiz Test Paper Setup'}</span>
+                        </p>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          <div>
+                            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Submission Deadline *</label>
+                            <input name="assignmentDeadline" type="datetime-local" required class="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
+                          </div>
+                          <div>
+                            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Maximum Marks *</label>
+                            <input name="maxMarks" type="number" min="1" max="500" value="10" required class="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
+                          </div>
+                        </div>
+                        <div class="space-y-2 pt-1">
+                          <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-800 dark:text-slate-200">
+                            <input type="checkbox" name="allowLateSubmissions" value="true" checked class="rounded border-slate-400 text-[#0a2463]" />
+                            <span>Allow Late Submissions (with penalty deduction)</span>
+                          </label>
+                          <div class="grid grid-cols-2 gap-2">
+                            <div>
+                              <label class="block text-[11px] text-slate-600 dark:text-slate-400 mb-0.5">Late Penalty (% deduction per day)</label>
+                              <input name="latePenaltyPercent" type="number" min="5" max="90" value="20" class="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
+                            </div>
+                            <div>
+                              <label class="block text-[11px] text-slate-600 dark:text-slate-400 mb-0.5">Max File Size Limit</label>
+                              <div class="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-mono flex items-center text-amber-700 dark:text-amber-300 font-bold">5 MB Max (or Google Drive Link)</div>
+                            </div>
+                          </div>
+                        </div>
+                        <div class="p-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
+                          <p class="font-bold">File Size Notice &amp; Google Drive Guide</p>
+                          <p>Attachments must be under 5MB (PDF, DOCX, ZIP, JPG, PNG). For heavy recordings or large files, upload to Google Drive or OneDrive, set permission to "Anyone with link can view", and paste the link below.</p>
+                        </div>
+                        <div>
+                          <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (Optional for heavy files)</label>
+                          <input name="externalUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
+                        </div>
+                        <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
+                          <label class="block font-semibold text-slate-700 dark:text-slate-200">Upload Assignment Question Paper / File (Max 5MB)</label>
+                          <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+                          ${
+                            state.courseDraftPdfDataUrl
+                              ? `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
+                                  <span class="font-semibold text-emerald-800 dark:text-emerald-300 truncate">${esc(state.courseDraftPdfName)} (${formatCourseBytes(state.courseDraftPdfSize)})</span>
+                                  <button type="button" data-action="clear-course-pdf" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
+                                </div>`
+                              : ''
+                          }
+                        </div>
+                      </div>`
                     : `<div class="space-y-3">
                         <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
                           <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${
                             state.courseDraftType === 'ppt'
-                              ? 'Select PowerPoint File (.ppt / .pptx, Max 4.5 MB) *'
-                              : 'Select PDF or Word File (.pdf / .doc / .docx, Max 4.5 MB) *'
+                              ? 'Select PowerPoint File (.ppt / .pptx, Max 5 MB) *'
+                              : 'Select PDF or Word File (.pdf / .doc / .docx, Max 5 MB) *'
                           }</label>
                           <input id="teacher-course-pdf-input" type="file" accept="${
                             state.courseDraftType === 'ppt'
@@ -5780,6 +5847,7 @@ function renderTeacherContent(state: PortalState): string {
                           </div>
                         </div>
                       </div>`
+                }
                 }
 
                 <button type="submit" ${state.busyAction === 'upload-course' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">

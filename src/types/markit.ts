@@ -330,7 +330,7 @@ export interface SubjectClass {
   substitutionDays?: number;
 }
 
-export type CourseMaterialType = 'pdf' | 'link' | 'notes' | 'ppt' | 'doc';
+export type CourseMaterialType = 'pdf' | 'link' | 'notes' | 'ppt' | 'doc' | 'assignment' | 'quiz';
 export type CoursePdfAccessMode = 'open_only' | 'open_and_download';
 
 export interface CourseMaterial {
