@@ -1998,12 +1998,6 @@ export function renderLoginScreen(state: PortalState): string {
           </div>
         </div>
 
-        <div class="text-center pt-2">
-          <a href="/demo" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/80 dark:bg-slate-900/80 hover:bg-white dark:hover:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-xs font-semibold text-[#0a2463] dark:text-amber-400 shadow-sm transition-colors cursor-pointer">
-            ${icon('overview', 'w-4 h-4')}
-            <span>Explore Live Interactive Demo Sandbox (/demo)</span>
-          </a>
-        </div>
         </div>
       </main>
 
