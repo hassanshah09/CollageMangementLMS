@@ -14,6 +14,8 @@ import {
   type CourseMaterial,
   type CourseMaterialType,
   type CoursePdfAccessMode,
+  type CustomProfileField,
+  type UserProfileCustomAnswer,
   type DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
@@ -89,6 +91,7 @@ export interface StoredUserRecord {
   feeLockReason?: string;
   previousIds?: string[];
   promotedAt?: string;
+  customAnswers?: Record<string, UserProfileCustomAnswer>;
 }
 
 export interface StoredSubjectClass {
@@ -167,6 +170,7 @@ export interface StoreState {
   broadcastSentAt: string | null;
   bulkPasswordOverrides?: BulkPasswordOverrides;
   migratedAcademy123?: boolean;
+  customProfileFields?: CustomProfileField[];
 }
 
 export interface StorePersistence {
@@ -1558,6 +1562,7 @@ export class MarkItStore {
         : undefined,
       previousIds: u.previousIds,
       promotedAt: u.promotedAt,
+      customAnswers: u.customAnswers,
     };
   }
 
@@ -2556,6 +2561,7 @@ export class MarkItStore {
         directory: this.state.users
           .filter((u) => u.role !== 'admin')
           .map((u) => this.toPublicUser(u, true)),
+        customProfileFields: this.getCustomProfileFields(),
       };
     }
 
@@ -2669,6 +2675,7 @@ export class MarkItStore {
         directory: this.state.users
           .filter((u) => (u.role === 'student' || u.role === 'teacher') && u.isActive !== false)
           .map((u) => this.toPublicUser(u, false)),
+        customProfileFields: this.getCustomProfileFields(),
       };
     }
 
@@ -2758,6 +2765,7 @@ export class MarkItStore {
       notifications: baseNotifications,
       announcements: visibleAnnouncements,
       directory: [],
+      customProfileFields: this.getCustomProfileFields(),
     };
   }
 
@@ -6006,6 +6014,7 @@ export class MarkItStore {
     nickname: string;
     fullName?: string;
     newPassword: string;
+    customAnswers?: Record<string, UserProfileCustomAnswer>;
   }): { user: StoredUserRecord } | { error: string } {
     const user = this.state.users.find((u) => u.id.toLowerCase() === params.userId.toLowerCase());
     if (!user || (user.role !== 'student' && user.role !== 'teacher')) {
@@ -6033,6 +6042,10 @@ export class MarkItStore {
     user.nickname = cleanNick;
     user.passwordHash = hashPassword(cleanPwd);
     user.visiblePassword = cleanPwd;
+    if (params.customAnswers) {
+      if (!user.customAnswers) user.customAnswers = {};
+      user.customAnswers = { ...user.customAnswers, ...params.customAnswers };
+    }
     user.mustSetupProfile = false;
     user.isActive = true;
 
@@ -6083,6 +6096,44 @@ export class MarkItStore {
     newPassword: string;
   }): { user: StoredUserRecord } | { error: string } {
     return this.completeUserFirstLoginSetup(params);
+  }
+
+  public getCustomProfileFields(): CustomProfileField[] {
+    if (!this.state.customProfileFields) {
+      this.state.customProfileFields = [];
+    }
+    return this.state.customProfileFields;
+  }
+
+  public addCustomProfileField(field: Omit<CustomProfileField, 'id' | 'createdAt'>): CustomProfileField {
+    if (!this.state.customProfileFields) {
+      this.state.customProfileFields = [];
+    }
+    const id = `field_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newField: CustomProfileField = {
+      id,
+      label: field.label.trim(),
+      fieldType: field.fieldType,
+      targetRole: field.targetRole,
+      isRequired: field.isRequired !== false,
+      placeholder: field.placeholder?.trim() || undefined,
+      fileAllowedTypes: field.fileAllowedTypes || (field.fieldType === 'file' ? '.png,.jpg,.jpeg,.pdf,.docx' : undefined),
+      createdAt: new Date().toISOString(),
+    };
+    this.state.customProfileFields.push(newField);
+    this.save();
+    return newField;
+  }
+
+  public deleteCustomProfileField(id: string): boolean {
+    if (!this.state.customProfileFields) return false;
+    const initialLen = this.state.customProfileFields.length;
+    this.state.customProfileFields = this.state.customProfileFields.filter((f) => f.id !== id);
+    if (this.state.customProfileFields.length !== initialLen) {
+      this.save();
+      return true;
+    }
+    return false;
   }
 
   public getAnnouncementsForRole(role: UserRole): SchoolAnnouncement[] {

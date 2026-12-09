@@ -203,6 +203,7 @@ export interface UserProfile {
   schoolExpiresAt?: string | null;
   mustSetupProfile?: boolean;
   email?: string;
+  customAnswers?: Record<string, UserProfileCustomAnswer>;
 }
 
 export interface SchoolTenant {
@@ -305,6 +306,30 @@ export interface ProvisionedUser {
   assignedPassword?: string;
   previousIds?: string[];
   promotedAt?: string;
+  customAnswers?: Record<string, UserProfileCustomAnswer>;
+}
+
+export type CustomProfileFieldTarget = 'all' | 'student' | 'teacher';
+export type CustomProfileFieldType = 'text' | 'number' | 'date' | 'textarea' | 'file';
+
+export interface CustomProfileField {
+  id: string;
+  label: string;
+  fieldType: CustomProfileFieldType;
+  targetRole: CustomProfileFieldTarget;
+  isRequired: boolean;
+  placeholder?: string;
+  fileAllowedTypes?: string; // e.g. '.png,.jpg,.jpeg,.pdf,.docx'
+  createdAt: string;
+}
+
+export interface UserProfileCustomAnswer {
+  fieldId: string;
+  fieldLabel: string;
+  fieldType: CustomProfileFieldType;
+  value: string; // text or file base64 dataUrl
+  fileName?: string;
+  fileSizeBytes?: number;
 }
 
 export interface SubjectClass {

@@ -5,6 +5,9 @@ import {
   type BankProvider,
   type CourseMaterialType,
   type CoursePdfAccessMode,
+  type CustomProfileFieldTarget,
+  type CustomProfileFieldType,
+  type UserProfileCustomAnswer,
   DEFAULT_RELATIVE_PASSWORD,
   type ExamStatus,
   type FeeChallanStatus,
@@ -171,6 +174,7 @@ export function toUserProfile(
     schoolExpiresAt: tenant?.expiresAt ?? null,
     mustSetupProfile: Boolean(u.mustSetupProfile),
     email: u.email || (u.role === 'admin' ? tenant?.adminEmail : undefined),
+    customAnswers: u.customAnswers,
   };
 }
 

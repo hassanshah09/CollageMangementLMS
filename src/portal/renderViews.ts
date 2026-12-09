@@ -11,6 +11,8 @@ import {
   CourseMaterial,
   CourseMaterialType,
   CoursePdfAccessMode,
+  CustomProfileField,
+  UserProfileCustomAnswer,
   DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
@@ -234,7 +236,7 @@ export interface PortalState {
   courseDraftPdfSize: number;
   courseViewingMaterial: { item: CourseMaterial; blobUrl: string } | null;
   isDemoMode: boolean;
-  dirFormTab: 'bulk' | 'single' | 'passwords';
+  dirFormTab: 'bulk' | 'single' | 'passwords' | 'requirements';
   dirPageSize: number;
   subjAssignTeacherId: string;
   subjAssignClass: string;
@@ -242,6 +244,8 @@ export interface PortalState {
   teacherCourseSubTab: 'syllabus' | 'assignments';
   assignmentModalMaterial: CourseMaterial | null;
   studentSubmittingMaterial: CourseMaterial | null;
+  customProfileFields: CustomProfileField[];
+  viewingUserProfileUser: ProvisionedUser | null;
 }
 
 export function esc(val: unknown): string {
