@@ -1,5 +1,6 @@
-import { initializeApp } from 'firebase/app';
+import { deleteApp, type FirebaseApp, initializeApp } from 'firebase/app';
 import {
+  type Auth,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -17,6 +18,7 @@ import {
   persistentMultipleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { type SchoolFirebaseConfig } from './types/markit';
 
 const app = initializeApp(firebaseConfig);
 const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
@@ -297,5 +299,99 @@ export async function testFirestoreConnection(): Promise<boolean> {
       console.error('Please check your Firebase configuration.');
     }
     return false;
+  }
+}
+
+export interface CustomSchoolFirebaseHandle {
+  app: FirebaseApp;
+  db: Firestore;
+  auth: Auth;
+  googleProvider: GoogleAuthProvider;
+  signature: string;
+}
+
+const customSchoolAppPool = new Map<string, CustomSchoolFirebaseHandle>();
+
+function buildSchoolFirebaseSignature(cfg: SchoolFirebaseConfig): string {
+  return [
+    cfg.projectId.trim(),
+    cfg.apiKey.trim(),
+    cfg.appId.trim(),
+    (cfg.authDomain || '').trim(),
+    (cfg.firestoreDatabaseId || '').trim(),
+  ].join('|');
+}
+
+export async function getCustomSchoolFirebase(
+  schoolId: string,
+  cfg: SchoolFirebaseConfig
+): Promise<CustomSchoolFirebaseHandle> {
+  const safeKey = schoolId.trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'school';
+  const signature = buildSchoolFirebaseSignature(cfg);
+  const existing = customSchoolAppPool.get(safeKey);
+  if (existing && existing.signature === signature) {
+    existing.googleProvider.setCustomParameters({
+      prompt: 'select_account',
+      ...(cfg.ownerEmail ? { login_hint: cfg.ownerEmail } : {}),
+    });
+    return existing;
+  }
+  if (existing) {
+    customSchoolAppPool.delete(safeKey);
+    try {
+      await deleteApp(existing.app);
+    } catch {
+      // ignore cleanup failures
+    }
+  }
+  const appName = `school-db-${safeKey}-${Date.now().toString(36)}`;
+  const projectId = cfg.projectId.trim();
+  const schoolApp = initializeApp(
+    {
+      apiKey: cfg.apiKey.trim(),
+      authDomain: (cfg.authDomain || '').trim() || `${projectId}.firebaseapp.com`,
+      projectId,
+      appId: cfg.appId.trim(),
+      storageBucket: (cfg.storageBucket || '').trim() || `${projectId}.firebasestorage.app`,
+      ...(cfg.measurementId?.trim() ? { measurementId: cfg.measurementId.trim() } : {}),
+    },
+    appName
+  );
+  const dbId = cfg.firestoreDatabaseId?.trim();
+  let schoolDb: Firestore;
+  try {
+    const settings = { experimentalAutoDetectLongPolling: true };
+    schoolDb = dbId
+      ? initializeFirestore(schoolApp, settings, dbId)
+      : initializeFirestore(schoolApp, settings);
+  } catch {
+    schoolDb = dbId ? getFirestore(schoolApp, dbId) : getFirestore(schoolApp);
+  }
+  const schoolAuth = getAuth(schoolApp);
+  const schoolProvider = new GoogleAuthProvider();
+  schoolProvider.setCustomParameters({
+    prompt: 'select_account',
+    ...(cfg.ownerEmail ? { login_hint: cfg.ownerEmail } : {}),
+  });
+  const handle: CustomSchoolFirebaseHandle = {
+    app: schoolApp,
+    db: schoolDb,
+    auth: schoolAuth,
+    googleProvider: schoolProvider,
+    signature,
+  };
+  customSchoolAppPool.set(safeKey, handle);
+  return handle;
+}
+
+export async function releaseCustomSchoolFirebase(schoolId: string): Promise<void> {
+  const safeKey = schoolId.trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'school';
+  const existing = customSchoolAppPool.get(safeKey);
+  if (!existing) return;
+  customSchoolAppPool.delete(safeKey);
+  try {
+    await deleteApp(existing.app);
+  } catch {
+    // ignore cleanup failures
   }
 }

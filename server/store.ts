@@ -28,6 +28,8 @@ import {
   formatSchoolUserId,
   getTodayDateKey,
   GRADE_CATALOG,
+  type HxAITeacherToolType,
+  type HxAITeacherUsageLog,
   type MonthlyCatalogPoint,
   type PasswordResetRequest,
   type PasswordResetSource,
@@ -171,6 +173,7 @@ export interface StoreState {
   bulkPasswordOverrides?: BulkPasswordOverrides;
   migratedAcademy123?: boolean;
   customProfileFields?: CustomProfileField[];
+  hxaiTeacherUsageLogs?: HxAITeacherUsageLog[];
 }
 
 export interface StorePersistence {
@@ -1191,6 +1194,9 @@ export class MarkItStore {
                 ? parsed.bulkPasswordOverrides
                 : undefined,
             migratedAcademy123: true,
+            hxaiTeacherUsageLogs: Array.isArray(parsed.hxaiTeacherUsageLogs)
+              ? parsed.hxaiTeacherUsageLogs
+              : [],
           };
 
           if (this.enforceOneTeacherOneClassInvariant()) {
@@ -1513,6 +1519,9 @@ export class MarkItStore {
       broadcastSentAt: parsed.broadcastSentAt ?? null,
       bulkPasswordOverrides: parsed.bulkPasswordOverrides,
       migratedAcademy123: true,
+      hxaiTeacherUsageLogs: Array.isArray(parsed.hxaiTeacherUsageLogs)
+        ? parsed.hxaiTeacherUsageLogs
+        : [],
     };
     this.save();
     return { ok: true, usersCount: this.state.users.length };
@@ -2562,6 +2571,7 @@ export class MarkItStore {
           .filter((u) => u.role !== 'admin')
           .map((u) => this.toPublicUser(u, true)),
         customProfileFields: this.getCustomProfileFields(),
+        hxaiTeacherUsageLogs: this.getHxAITeacherUsageLogs(),
       };
     }
 
@@ -5913,6 +5923,18 @@ export class MarkItStore {
     return target;
   }
 
+  public isUserIdTaken(candidateId: string, excludeUserId?: string): boolean {
+    const targetLower = candidateId.trim().toLowerCase();
+    const excludeLower = (excludeUserId || '').trim().toLowerCase();
+    if (!targetLower) return false;
+    return this.state.users.some(
+      (u) =>
+        u.id.toLowerCase() !== excludeLower &&
+        (u.id.toLowerCase() === targetLower ||
+          (u.previousIds || []).some((prev) => prev.toLowerCase() === targetLower))
+    );
+  }
+
   public changeOwnPassword(userId: string, newPassword: string) {
     const res = this.changeOwnProfile(userId, { newPassword });
     return Boolean(res);
@@ -5921,6 +5943,7 @@ export class MarkItStore {
   public changeOwnProfile(
     userId: string,
     updates: {
+      newId?: string;
       name?: string;
       nickname?: string;
       bio?: string;
@@ -5932,6 +5955,30 @@ export class MarkItStore {
     if (!user) return null;
 
     const changes: string[] = [];
+    const cleanNextId = updates.newId?.trim();
+    if (
+      user.role === 'admin' &&
+      cleanNextId &&
+      cleanNextId.length >= 2 &&
+      cleanNextId.toLowerCase() !== user.id.toLowerCase() &&
+      !this.isUserIdTaken(cleanNextId, user.id)
+    ) {
+      const prevId = user.id;
+      user.id = cleanNextId;
+      user.previousIds = cleanNextId.toLowerCase() === 'admin' ? ['principal'] : [];
+      for (const sess of Object.values(this.state.sessions)) {
+        if (sess.userId.toLowerCase() === prevId.toLowerCase()) {
+          sess.userId = cleanNextId;
+        }
+      }
+      for (const binding of Object.values(this.state.deviceBindings)) {
+        if (binding.userId.toLowerCase() === prevId.toLowerCase()) {
+          binding.userId = cleanNextId;
+        }
+      }
+      changes.push(`Login ID changed to ${cleanNextId}`);
+    }
+
     const cleanName = updates.name?.trim();
     if (cleanName && cleanName.length >= 2 && cleanName !== user.name) {
       user.name = cleanName;
@@ -7344,6 +7391,46 @@ export class MarkItStore {
     };
   }
 
+  public addHxAITeacherUsageLog(params: {
+    teacherId: string;
+    teacherName: string;
+    toolType: HxAITeacherToolType;
+    purposeLabel: string;
+    className?: string;
+    subjectName?: string;
+    summary: string;
+    exportFormat?: 'pdf' | 'doc' | 'xlsx' | 'png';
+  }): HxAITeacherUsageLog {
+    if (!Array.isArray(this.state.hxaiTeacherUsageLogs)) {
+      this.state.hxaiTeacherUsageLogs = [];
+    }
+    const entry: HxAITeacherUsageLog = {
+      id: `hxlog-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      teacherId: params.teacherId,
+      teacherName: params.teacherName,
+      toolType: params.toolType,
+      purposeLabel: params.purposeLabel,
+      className: params.className,
+      subjectName: params.subjectName,
+      summary: params.summary.slice(0, 240),
+      exportFormat: params.exportFormat,
+      timestampMs: Date.now(),
+      createdAt: new Date().toISOString(),
+    };
+    this.state.hxaiTeacherUsageLogs.unshift(entry);
+    if (this.state.hxaiTeacherUsageLogs.length > 500) {
+      this.state.hxaiTeacherUsageLogs = this.state.hxaiTeacherUsageLogs.slice(0, 500);
+    }
+    this.save();
+    return entry;
+  }
+
+  public getHxAITeacherUsageLogs(): HxAITeacherUsageLog[] {
+    return Array.isArray(this.state.hxaiTeacherUsageLogs)
+      ? this.state.hxaiTeacherUsageLogs
+      : [];
+  }
+
   public getAdminUser(): StoredUserRecord | undefined {
     return this.state.users.find((u) => u.role === 'admin');
   }
@@ -7425,6 +7512,7 @@ export class MarkItStore {
     this.state.passwordResetRequests = [];
     this.state.broadcastSentAt = null;
     this.state.bulkPasswordOverrides = undefined;
+    this.state.hxaiTeacherUsageLogs = [];
     this.state.factoryResetDone = true;
     this.state.allowCatalogLazySeed = false;
 

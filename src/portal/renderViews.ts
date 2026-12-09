@@ -28,6 +28,8 @@ import {
   HxAIConfig,
   HxAIResolvedAccess,
   HxAITeacherAnalysisResult,
+  HxAITeacherQuizResult,
+  HxAITeacherUsageLog,
   LEAVE_ISSUE_REASONS,
   LOCKED_MODULES,
   LockedModuleItem,
@@ -37,6 +39,7 @@ import {
   ProvisionedUser,
   SchoolAnnouncement,
   SchoolBankAccount,
+  SchoolFirebaseConfig,
   SchoolPlanType,
   SchoolTenant,
   SectionLetter,
@@ -77,7 +80,7 @@ export type AdminTab =
   | 'profile';
 export type TeacherTab = 'today' | 'courses' | 'leaves' | 'subjects' | 'alerts' | 'hxai' | 'modules' | 'profile';
 export type StudentTab = 'today' | 'courses' | 'classes' | 'fees' | 'leave' | 'hxai' | 'modules' | 'profile';
-export type SuperAdminTab = 'schools' | 'create' | 'hxai';
+export type SuperAdminTab = 'schools' | 'create' | 'hxai' | 'account';
 
 export interface OfflineQueuedAction {
   id: string;
@@ -254,11 +257,17 @@ export interface PortalState {
   hxaiAccess: HxAIResolvedAccess | null;
   hxaiConfig: HxAIConfig | null;
   hxaiMessages: HxAIChatMessage[];
-  hxaiTeacherMode: 'assignment_check' | 'plagiarism_check' | 'ai_detection';
+  hxaiTeacherMode: 'assignment_check' | 'plagiarism_check' | 'ai_detection' | 'quiz_builder';
   hxaiSelectedMaterialId: string;
   hxaiSelectedStudentId: string;
   hxaiCustomText: string;
   hxaiTeacherResult: HxAITeacherAnalysisResult | null;
+  hxaiQuizResult: HxAITeacherQuizResult | null;
+  hxaiQuizSubjectId: string;
+  hxaiQuizInstruction: string;
+  hxaiUsageTeacherFilter: string;
+  hxaiTeacherUsageLogs: HxAITeacherUsageLog[];
+  schoolFirebaseConfig: SchoolFirebaseConfig | null;
 }
 
 export function esc(val: unknown): string {
@@ -2098,48 +2107,67 @@ export function renderLoginScreen(state: PortalState): string {
   `;
 }
 
-function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> {
+function getNavItems(
+  role: UserRole,
+  hxaiEnabled = false
+): Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> {
   if (role === 'superadmin') {
     return [
       { id: 'schools', label: 'All Schools', shortLabel: 'Schools', iconName: 'overview' },
       { id: 'create', label: 'Add School', shortLabel: 'Add', iconName: 'user-plus' },
       { id: 'hxai', label: 'HxAI Control', shortLabel: 'HxAI', iconName: 'hxai' },
+      { id: 'account', label: 'My ID & Password', shortLabel: 'Account', iconName: 'key' },
     ];
   }
   if (role === 'admin') {
-    return [
+    const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
       { id: 'overview', label: 'Dashboard', shortLabel: 'Home', iconName: 'overview' },
       { id: 'registry', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
       { id: 'courses', label: 'Courses & Subjects', shortLabel: 'Courses', iconName: 'subjects' },
       { id: 'fees', label: 'Fees & Challans', shortLabel: 'Fees', iconName: 'receipt' },
-      { id: 'hxai', label: 'HxAI Assistant', shortLabel: 'HxAI', iconName: 'hxai' },
+    ];
+    if (hxaiEnabled) {
+      items.push({ id: 'hxai', label: 'HxAI Assistant', shortLabel: 'HxAI', iconName: 'hxai' });
+    }
+    items.push(
       { id: 'incharges', label: 'Teachers & Timetable', shortLabel: 'Faculty', iconName: 'roster' },
       { id: 'directory', label: 'Users & Passwords', shortLabel: 'Users', iconName: 'directory' },
-      { id: 'reports', label: 'Leaves & Settings', shortLabel: 'Admin', iconName: 'audit' },
-    ];
+      { id: 'reports', label: 'Leaves & Settings', shortLabel: 'Admin', iconName: 'audit' }
+    );
+    return items;
   }
   if (role === 'teacher') {
-    return [
+    const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
       { id: 'today', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
       { id: 'courses', label: 'Courses & Upload', shortLabel: 'Courses', iconName: 'subjects' },
       { id: 'leaves', label: 'Leave Requests', shortLabel: 'Leaves', iconName: 'leave' },
-      { id: 'hxai', label: 'HxAI Tools', shortLabel: 'HxAI', iconName: 'hxai' },
+    ];
+    if (hxaiEnabled) {
+      items.push({ id: 'hxai', label: 'HxAI Tools', shortLabel: 'HxAI', iconName: 'hxai' });
+    }
+    items.push(
       { id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Schedule', iconName: 'schedule' },
       { id: 'alerts', label: 'Notifications', shortLabel: 'Alerts', iconName: 'alerts' },
       { id: 'modules', label: 'Upcoming Features', shortLabel: 'Upcoming', iconName: 'grid' },
-      { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' },
-    ];
+      { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' }
+    );
+    return items;
   }
-  return [
+  const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
     { id: 'today', label: 'My Attendance', shortLabel: 'Home', iconName: 'home' },
     { id: 'courses', label: 'My Class Courses', shortLabel: 'Courses', iconName: 'subjects' },
     { id: 'fees', label: 'Fees & Invoices', shortLabel: 'Fees', iconName: 'receipt' },
     { id: 'classes', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' },
-    { id: 'hxai', label: 'HxAI Assistant', shortLabel: 'HxAI', iconName: 'hxai' },
+  ];
+  if (hxaiEnabled) {
+    items.push({ id: 'hxai', label: 'HxAI Assistant', shortLabel: 'HxAI', iconName: 'hxai' });
+  }
+  items.push(
     { id: 'leave', label: 'Apply Leave', shortLabel: 'Leave', iconName: 'leave' },
     { id: 'modules', label: 'Upcoming Features', shortLabel: 'Upcoming', iconName: 'grid' },
-    { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' },
-  ];
+    { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' }
+  );
+  return items;
 }
 
 function renderNotificationDrawer(state: PortalState): string {
@@ -2229,7 +2257,8 @@ function renderLockedModuleModal(state: PortalState): string {
   `;
 }
 
-function renderLockedModulesGrid(role?: UserRole): string {
+function renderLockedModulesGrid(role?: UserRole, state?: PortalState): string {
+  const hxaiUnlocked = Boolean(state?.hxaiAccess?.enabled);
   const visibleModules = role
     ? LOCKED_MODULES.filter((m) => m.audience === 'all' || m.audience === role)
     : LOCKED_MODULES;
@@ -2243,13 +2272,26 @@ function renderLockedModulesGrid(role?: UserRole): string {
   return `
     <div class="space-y-4">
       <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">More School Features</h2>
+        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Upcoming Features</h2>
         <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Upcoming capabilities for ${esc(roleLabel)} — click any card to preview</p>
       </div>
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         ${visibleModules
-          .map(
-            (m) => `
+          .map((m) => {
+            if (m.id === 'hxai_assistant' && hxaiUnlocked) {
+              return `
+          <button type="button" data-nav-tab="hxai" class="card-surface p-5 text-left space-y-2.5 border-emerald-300 dark:border-emerald-700 hover:border-emerald-500 transition-colors cursor-pointer">
+            <div class="flex items-start justify-between gap-2">
+              <span class="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                ${icon('hxai', 'w-4 h-4')}
+              </span>
+              <span class="px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">Unlocked · Open</span>
+            </div>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">${esc(m.subtitle)}</p>
+          </button>`;
+            }
+            return `
           <button type="button" data-open-locked-module="${esc(m.id)}" class="card-surface p-5 text-left space-y-2.5 hover:border-[#0a2463] dark:hover:border-amber-400 transition-colors cursor-pointer">
             <div class="flex items-start justify-between gap-2">
               <span class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-amber-300 flex items-center justify-center shrink-0">
@@ -2259,9 +2301,8 @@ function renderLockedModulesGrid(role?: UserRole): string {
             </div>
             <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h3>
             <p class="text-xs text-slate-500 dark:text-slate-400">${esc(m.subtitle)}</p>
-          </button>
-        `
-          )
+          </button>`;
+          })
           .join('')}
       </div>
     </div>
@@ -2270,7 +2311,7 @@ function renderLockedModulesGrid(role?: UserRole): string {
 
 export function renderAppShell(state: PortalState): string {
   const role = state.currentUser.role;
-  const navItems = getNavItems(role);
+  const navItems = getNavItems(role, Boolean(state.hxaiAccess?.enabled));
   const activeTab =
     role === 'superadmin'
       ? state.superAdminTab
@@ -5409,26 +5450,31 @@ function renderAdminContent(state: PortalState): string {
       <button type="button" data-nav-tab="reports" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'reports' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Leaves &amp; Backup</button>
       <button type="button" data-nav-tab="announcements" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'announcements' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Announcements</button>
       <button type="button" data-nav-tab="profile" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'profile' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Profile &amp; Logo</button>
-      <button type="button" data-nav-tab="modules" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'modules' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">More Features</button>
+      <button type="button" data-nav-tab="modules" class="h-9 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${activeSub === 'modules' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Upcoming Features</button>
     </div>
   `;
 
   if (state.adminTab === 'hxai') {
+    if (!state.hxaiAccess?.enabled) {
+      return `${adminSettingsSubBar('modules')}${renderLockedModulesGrid(state.currentUser.role, state)}`;
+    }
     return renderHxAIAssistantScreen(state);
   }
 
   if (state.adminTab === 'modules') {
-    return `${adminSettingsSubBar('modules')}${renderLockedModulesGrid(state.currentUser.role)}`;
+    return `${adminSettingsSubBar('modules')}${renderLockedModulesGrid(state.currentUser.role, state)}`;
   }
 
   if (state.adminTab === 'profile') {
     return `${adminSettingsSubBar('profile')}${renderPasswordProfile(state)}`;
   }
 
-  // 'reports' tab: Leaves (Accept/Reject + Annual Limit Setting) + Password Resets + Activity Feed
+  // 'reports' tab: Leaves (Accept/Reject + Annual Limit Setting) + Password Resets + Own Cloud DB + Activity Feed
   const filteredAudits = state.auditEvents.filter((e) => state.auditFilter === 'all' || e.category === state.auditFilter);
   const editCount = state.auditEvents.filter((e) => e.category === 'edit').length;
   const leaveCount = state.auditEvents.filter((e) => e.category === 'leave').length;
+  const fbCfg = state.schoolFirebaseConfig;
+  const fbActive = Boolean(fbCfg?.enabled && fbCfg?.projectId);
 
   return `
     ${adminSettingsSubBar('reports')}
@@ -5450,6 +5496,81 @@ function renderAdminContent(state: PortalState): string {
           <input type="file" accept="application/json,.json" data-action="restore-db-input" class="hidden" />
         </label>
       </div>
+    </div>
+
+    <div class="card-surface p-5 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Own School Cloud Database (School's Gmail / Firebase)</h3>
+            <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${fbActive ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">
+              ${fbActive ? `Connected · ${esc(fbCfg?.projectId)}` : 'Not Linked Yet'}
+            </span>
+          </div>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+            Use this exact same app URL while storing and syncing your school's cloud database inside <strong>your own Gmail Firebase project</strong> (zero DB load on the platform owner). Super Admin still controls your portal license &amp; locks centrally.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          ${
+            fbActive
+              ? `<button type="button" data-action="test-custom-firebase" class="h-9 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer">
+                  ${busyBtnContent(state, 'test-custom-fb', 'Test School Gmail DB')}
+                </button>
+                <button type="button" data-action="sync-cloud-db" class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
+                  ${busyBtnContent(state, 'sync-cloud', 'Sync to Own Firebase')}
+                </button>`
+              : ''
+          }
+          <button type="button" data-action="copy-school-rules" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+            Copy Firestore Rules
+          </button>
+        </div>
+      </div>
+
+      <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
+        <p><strong>How it works on your Gmail:</strong></p>
+        <p>1. Open <span class="font-mono">console.firebase.google.com</span> on the school's Gmail &rarr; Create Project &rarr; enable <strong>Firestore Database</strong> + <strong>Authentication (Google Sign-In)</strong>.</p>
+        <p>2. Add a <strong>Web App (&lt;/&gt;)</strong> to copy <span class="font-mono">projectId</span>, <span class="font-mono">apiKey</span>, and <span class="font-mono">appId</span> below, then paste <strong>Copy Firestore Rules</strong> in Firestore &rarr; Rules.${fbCfg?.lastSyncedAt ? ` · Last synced: <span class="font-mono font-semibold">${esc(fbCfg.lastSyncedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}</p>
+      </div>
+
+      <form id="school-firebase-config-form" class="space-y-3">
+        <label class="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+          <input type="checkbox" name="enabled" ${fbCfg?.enabled ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+          <span>Enable Own School Firebase Cloud Database for this campus</span>
+        </label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School Owner Gmail</label>
+            <input name="ownerEmail" type="email" value="${esc(fbCfg?.ownerEmail || state.currentUser.email || '')}" placeholder="school.admin@gmail.com" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID</label>
+            <input name="projectId" value="${esc(fbCfg?.projectId || '')}" placeholder="e.g. al-noor-school-db" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key</label>
+            <input name="apiKey" value="${esc(fbCfg?.apiKey || '')}" placeholder="AIzaSy..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID</label>
+            <input name="appId" value="${esc(fbCfg?.appId || '')}" placeholder="1:123456:web:abcd..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Auth Domain (optional)</label>
+            <input name="authDomain" value="${esc(fbCfg?.authDomain || '')}" placeholder="projectId.firebaseapp.com" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firestore Database ID (optional)</label>
+            <input name="firestoreDatabaseId" value="${esc(fbCfg?.firestoreDatabaseId || '')}" placeholder="(default)" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="submit" ${state.busyAction === 'save-cloud-db-config' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
+            ${busyBtnContent(state, 'save-cloud-db-config', 'Save Own Firebase Config')}
+          </button>
+        </div>
+      </form>
     </div>
 
     <div class="card-surface p-5 border-red-200 dark:border-red-900/60 bg-red-50/35 dark:bg-red-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -6330,11 +6451,14 @@ function renderTeacherContent(state: PortalState): string {
   }
 
   if (state.teacherTab === 'hxai') {
+    if (!state.hxaiAccess?.enabled) {
+      return renderLockedModulesGrid(state.currentUser.role, state);
+    }
     return renderHxAIAssistantScreen(state);
   }
 
   if (state.teacherTab === 'modules') {
-    return renderLockedModulesGrid(state.currentUser.role);
+    return renderLockedModulesGrid(state.currentUser.role, state);
   }
 
   if (state.teacherTab === 'profile') {
@@ -7111,11 +7235,14 @@ function renderStudentContent(state: PortalState): string {
   }
 
   if (state.studentTab === 'hxai') {
+    if (!state.hxaiAccess?.enabled) {
+      return renderLockedModulesGrid(state.currentUser.role, state);
+    }
     return renderHxAIAssistantScreen(state);
   }
 
   if (state.studentTab === 'modules') {
-    return renderLockedModulesGrid(state.currentUser.role);
+    return renderLockedModulesGrid(state.currentUser.role, state);
   }
 
   if (state.studentTab === 'profile') {
@@ -7434,8 +7561,16 @@ function renderPasswordProfile(state: PortalState): string {
       <form id="update-profile-form" class="card-surface p-5 space-y-3.5">
         <div class="flex items-center gap-2">
           <span class="text-[#0a2463] dark:text-amber-400">${icon('profile', 'w-4 h-4')}</span>
-          <h3 class="font-display text-sm font-bold">Edit My Profile &amp; Password</h3>
+          <h3 class="font-display text-sm font-bold">Edit My Profile &amp; ${isAdmin ? 'Admin Credentials' : 'Password'}</h3>
         </div>
+        ${
+          isAdmin
+            ? `<div>
+                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Login ID / Username (changes sync live with Super Admin)</label>
+                <input name="loginId" value="${esc(state.currentUser.id)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+              </div>`
+            : ''
+        }
         <div>
           <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
           <input name="name" value="${esc(state.currentUser.name)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
@@ -7457,16 +7592,20 @@ function renderPasswordProfile(state: PortalState): string {
           <textarea name="bio" rows="2" placeholder="Write a short introduction..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">${esc(state.currentUser.bio || '')}</textarea>
         </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">New Password (leave empty to keep current; old password stops working once changed)</label>
+          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">New Password (leave empty to keep current; ${isAdmin ? 'updated password syncs to Super Admin' : 'old password stops working once changed'})</label>
           <input name="newPassword" type="password" minlength="6" placeholder="Minimum 6 characters" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
         </div>
         <div class="flex flex-wrap items-center gap-2 pt-1">
           <button type="submit" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
-            ${busyBtnContent(state, 'update-profile', 'Save Profile')}
+            ${busyBtnContent(state, 'update-profile', isAdmin ? 'Save Profile & ID' : 'Save Profile')}
           </button>
-          <button type="button" data-action="inner-forgot-password" class="h-10 px-3.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs font-semibold cursor-pointer">
-            Forgot Password? Ask Admin
-          </button>
+          ${
+            !isAdmin
+              ? `<button type="button" data-action="inner-forgot-password" class="h-10 px-3.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs font-semibold cursor-pointer">
+                  Forgot Password? Ask Admin
+                </button>`
+              : ''
+          }
         </div>
       </form>
 
@@ -7729,6 +7868,26 @@ function renderHxAIChatThread(state: PortalState): string {
               }
 
               ${
+                msg.documentExport
+                  ? `<div class="p-3.5 rounded-xl border border-[#0a2463]/20 dark:border-amber-400/30 bg-white dark:bg-slate-950 space-y-2.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <span class="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">${esc(msg.documentExport.documentType || 'MarkIt Document Ready')}</span>
+                          <h4 class="font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white truncate">${esc(msg.documentExport.title)}</h4>
+                          ${msg.documentExport.subtitle ? `<p class="text-[11px] text-slate-500 truncate">${esc(msg.documentExport.subtitle)}</p>` : ''}
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <button type="button" data-hxai-doc-export="${esc(msg.id)}" data-export-fmt="pdf" class="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer">PDF</button>
+                          <button type="button" data-hxai-doc-export="${esc(msg.id)}" data-export-fmt="doc" class="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer">Word (.doc)</button>
+                          <button type="button" data-hxai-doc-export="${esc(msg.id)}" data-export-fmt="xlsx" class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Excel (.xlsx)</button>
+                          <button type="button" data-hxai-doc-export="${esc(msg.id)}" data-export-fmt="png" class="h-8 px-2.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer">PNG</button>
+                        </div>
+                      </div>
+                    </div>`
+                  : ''
+              }
+
+              ${
                 msg.table
                   ? `<div class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden">
                       <div class="px-3.5 py-2.5 bg-slate-100/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
@@ -7736,10 +7895,15 @@ function renderHxAIChatThread(state: PortalState): string {
                           <h4 class="font-display text-xs font-bold text-slate-900 dark:text-white truncate">${esc(msg.table.title)}</h4>
                           <p class="text-[10px] text-slate-500 tabular-nums">${msg.table.rows.length} row(s)</p>
                         </div>
-                        <button type="button" data-hxai-export-msg="${esc(msg.id)}" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0">
-                          ${icon('download', 'w-3.5 h-3.5')}
-                          <span>Download Excel (.xlsx)</span>
-                        </button>
+                        <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button type="button" data-hxai-export-msg="${esc(msg.id)}" class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer">
+                            ${icon('download', 'w-3.5 h-3.5')}
+                            <span>Excel</span>
+                          </button>
+                          <button type="button" data-hxai-doc-export="${esc(msg.id)}" data-export-fmt="pdf" class="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer">PDF</button>
+                          <button type="button" data-hxai-doc-export="${esc(msg.id)}" data-export-fmt="doc" class="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer">Word</button>
+                          <button type="button" data-hxai-doc-export="${esc(msg.id)}" data-export-fmt="png" class="h-8 px-2.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer">PNG</button>
+                        </div>
                       </div>
                       <div class="overflow-x-auto max-h-72">
                         <table class="w-full text-left text-xs">
@@ -7839,6 +8003,15 @@ function renderHxAIAssistantScreen(state: PortalState): string {
       null;
     const mode = state.hxaiTeacherMode || 'assignment_check';
     const res = state.hxaiTeacherResult;
+    const quizRes = state.hxaiQuizResult;
+    const selectedSubjId = state.hxaiQuizSubjectId || state.subjectClasses[0]?.id || '';
+    const selectedSubjObj = state.subjectClasses.find((s) => s.id === selectedSubjId) || null;
+    const quizCandidateMaterials = (state.courseMaterials || []).filter(
+      (m) =>
+        !selectedSubjObj ||
+        m.subjectClassId === selectedSubjObj.id ||
+        (m.className === selectedSubjObj.className && m.subjectName === selectedSubjObj.subjectName)
+    );
 
     return `
       <div class="space-y-5">
@@ -7848,8 +8021,8 @@ function renderHxAIAssistantScreen(state: PortalState): string {
               ${icon('hxai', 'w-5 h-5')}
             </div>
             <div class="min-w-0">
-              <h2 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">HxAI · Teacher Assignment Tools</h2>
-              <p class="text-xs text-slate-500 dark:text-slate-400">Scoped strictly to your assigned subjects (${state.subjectClasses.length}) and student submissions.</p>
+              <h2 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">HxAI · Teacher Tools &amp; Quiz Builder</h2>
+              <p class="text-xs text-slate-500 dark:text-slate-400">Scoped strictly to your assigned subjects (${state.subjectClasses.length}), uploaded course outlines, and submissions. Activity is logged for Principal review.</p>
             </div>
           </div>
           <span class="px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold shrink-0">
@@ -7864,6 +8037,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                 { id: 'assignment_check', label: 'AI Assignment Checker' },
                 { id: 'plagiarism_check', label: 'AI Plagiarism Checker' },
                 { id: 'ai_detection', label: 'AI Content Detection' },
+                { id: 'quiz_builder', label: 'Quiz & Outline Builder' },
               ] as const
             )
               .map(
@@ -7877,127 +8051,240 @@ function renderHxAIAssistantScreen(state: PortalState): string {
               .join('')}
           </div>
 
-          <form id="hxai-teacher-analyze-form" class="space-y-3.5">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Your Assignment / Quiz</label>
-                <select name="materialId" data-hxai-material-select class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
-                  ${
-                    assignments.length === 0
-                      ? '<option value="">No assignments uploaded yet — paste text below</option>'
-                      : assignments
-                          .map(
-                            (m) =>
-                              `<option value="${esc(m.id)}" ${selectedMat?.id === m.id ? 'selected' : ''}>${esc(m.className)} · ${esc(m.subjectName)} — ${esc(m.title)} (${(m.submissions || []).length} sub)</option>`
-                          )
-                          .join('')
-                  }
-                </select>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Student Submission</label>
-                <select name="studentId" data-hxai-student-select class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
-                  ${
-                    matSubs.length === 0
-                      ? '<option value="">No submissions on this assignment yet</option>'
-                      : matSubs
-                          .map(
-                            (s) =>
-                              `<option value="${esc(s.studentId)}" ${selectedSub?.studentId === s.studentId ? 'selected' : ''}>${esc(s.studentName)} (${esc(s.studentId)}) · ${esc(s.status)}</option>`
-                          )
-                          .join('')
-                  }
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Optional Submission Text Override / Paste Draft</label>
-              <textarea name="customText" rows="3" placeholder="Leave blank to review the selected student submission above, or paste essay/assignment text directly..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.hxaiCustomText || '')}</textarea>
-            </div>
-
-            <button type="submit" ${state.busyAction === 'hxai-analyze' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
-              ${busyBtnContent(
-                state,
-                'hxai-analyze',
-                `${icon('hxai', 'w-4 h-4 text-amber-300')} Run ${
-                  mode === 'assignment_check'
-                    ? 'Assignment Check'
-                    : mode === 'plagiarism_check'
-                    ? 'Plagiarism Similarity Check'
-                    : 'AI Pattern Detection'
-                }`
-              )}
-            </button>
-          </form>
-
           ${
-            res
-              ? `<div class="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-4">
-                  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-                    <div class="min-w-0">
-                      <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white truncate">${esc(res.assignmentTitle)}</h3>
-                      <p class="text-xs text-slate-500">${esc(res.studentName || 'Manual Draft')}${res.studentId ? ` (${esc(res.studentId)})` : ''}</p>
+            mode === 'quiz_builder'
+              ? `
+                <form id="hxai-teacher-quiz-form" class="space-y-3.5">
+                  <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-xs text-blue-950 dark:text-blue-200">
+                    HxAI analyzes what students have already covered in your uploaded course outlines, notes, and previous topics, then builds a quiz or outline assessment ready to download as <strong>PDF, Word (.doc), Excel (.xlsx), or PNG</strong>.
+                  </div>
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Subject &amp; Class</label>
+                    <select name="subjectId" data-hxai-quiz-subject class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                      ${
+                        state.subjectClasses.length === 0
+                          ? '<option value="">No assigned subjects yet</option>'
+                          : state.subjectClasses
+                              .map(
+                                (s) =>
+                                  `<option value="${esc(s.id)}" ${selectedSubjId === s.id ? 'selected' : ''}>${esc(s.className)} · ${esc(s.subjectName)} (${s.enrolledCount} students)</option>`
+                              )
+                              .join('')
+                      }
+                    </select>
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                      Uploaded Course Outlines, Topics &amp; Notes to Analyze (${quizCandidateMaterials.length})
+                    </label>
+                    ${
+                      quizCandidateMaterials.length === 0
+                        ? '<p class="text-[11px] text-slate-500 p-2.5 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">No course materials uploaded for this subject yet — HxAI will build from your subject scope &amp; instructions below.</p>'
+                        : `<div class="max-h-44 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60">
+                            ${quizCandidateMaterials
+                              .map(
+                                (m) => `
+                              <label class="flex items-start gap-2 p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs cursor-pointer">
+                                <input type="checkbox" name="materialIds" value="${esc(m.id)}" checked class="mt-0.5 w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+                                <span class="min-w-0">
+                                  <strong class="block text-slate-900 dark:text-white truncate">${esc(m.title)}</strong>
+                                  <span class="text-[10px] text-slate-500 block truncate">${esc(m.materialType.toUpperCase())}${m.chapterOrTopic ? ` · ${esc(m.chapterOrTopic)}` : ''}</span>
+                                </span>
+                              </label>`
+                              )
+                              .join('')}
+                          </div>`
+                    }
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Quiz / Course Outline Instructions</label>
+                    <textarea name="instruction" rows="3" required placeholder="e.g. Analyze all covered topics above and prepare a 20-mark Quiz with 5 MCQs, 3 Short Questions, and 1 Long Question along with Answer Key." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.hxaiQuizInstruction || '')}</textarea>
+                  </div>
+
+                  <button type="submit" ${state.busyAction === 'hxai-quiz' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
+                    ${busyBtnContent(state, 'hxai-quiz', `${icon('hxai', 'w-4 h-4 text-amber-300')} Generate Quiz &amp; Outline Paper`)}
+                  </button>
+                </form>
+
+                ${
+                  quizRes
+                    ? `<div class="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+                          <div class="min-w-0">
+                            <h3 class="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">${esc(quizRes.title)}</h3>
+                            <p class="text-xs text-slate-500">${esc(quizRes.className)} · ${esc(quizRes.subjectName)} · ${quizRes.questions.length} Question(s) · ${quizRes.totalMarks} Marks</p>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <button type="button" data-hxai-quiz-export="pdf" class="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer">PDF</button>
+                            <button type="button" data-hxai-quiz-export="doc" class="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer">Word (.doc)</button>
+                            <button type="button" data-hxai-quiz-export="xlsx" class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Excel (.xlsx)</button>
+                            <button type="button" data-hxai-quiz-export="png" class="h-8 px-2.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer">PNG</button>
+                          </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                            <span class="text-[10px] font-bold uppercase text-slate-500 block">Topics Covered Analysis</span>
+                            <p class="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">${esc(quizRes.coveredTopicsSummary)}</p>
+                          </div>
+                          <div class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                            <span class="text-[10px] font-bold uppercase text-slate-500 block">Course Outline Alignment</span>
+                            <p class="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">${esc(quizRes.outlineAlignment)}</p>
+                          </div>
+                        </div>
+
+                        <div class="space-y-2.5">
+                          ${quizRes.questions
+                            .map(
+                              (q) => `
+                            <div class="p-3.5 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                              <div class="flex items-center justify-between gap-2">
+                                <span class="text-xs font-bold text-[#0a2463] dark:text-amber-300">Q${q.number} · ${esc(q.type)}</span>
+                                <span class="text-[11px] font-mono text-slate-500">${q.marks} Marks</span>
+                              </div>
+                              <p class="text-xs sm:text-sm font-medium text-slate-900 dark:text-white">${esc(q.question)}</p>
+                              ${
+                                q.options && q.options.length > 0
+                                  ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                                      ${q.options.map((o) => `<div class="px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">${esc(o)}</div>`).join('')}
+                                    </div>`
+                                  : ''
+                              }
+                              <p class="text-[11px] text-emerald-700 dark:text-emerald-400 pt-1"><strong>Answer Key:</strong> ${esc(q.answer)}</p>
+                            </div>`
+                            )
+                            .join('')}
+                        </div>
+                      </div>`
+                    : ''
+                }
+              `
+              : `
+                <form id="hxai-teacher-analyze-form" class="space-y-3.5">
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Your Assignment / Quiz</label>
+                      <select name="materialId" data-hxai-material-select class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                        ${
+                          assignments.length === 0
+                            ? '<option value="">No assignments uploaded yet — paste text below</option>'
+                            : assignments
+                                .map(
+                                  (m) =>
+                                    `<option value="${esc(m.id)}" ${selectedMat?.id === m.id ? 'selected' : ''}>${esc(m.className)} · ${esc(m.subjectName)} — ${esc(m.title)} (${(m.submissions || []).length} sub)</option>`
+                                )
+                                .join('')
+                        }
+                      </select>
                     </div>
-                    <div class="px-3.5 py-2 rounded-xl bg-[#0a2463] text-white text-center shrink-0">
-                      <span class="text-[10px] uppercase tracking-wider text-amber-300 block">${esc(res.scoreLabel)}</span>
-                      <span class="font-display text-xl font-extrabold tabular-nums">${res.scoreValue}<span class="text-xs font-normal opacity-80">/100</span></span>
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Student Submission</label>
+                      <select name="studentId" data-hxai-student-select class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                        ${
+                          matSubs.length === 0
+                            ? '<option value="">No submissions on this assignment yet</option>'
+                            : matSubs
+                                .map(
+                                  (s) =>
+                                    `<option value="${esc(s.studentId)}" ${selectedSub?.studentId === s.studentId ? 'selected' : ''}>${esc(s.studentName)} (${esc(s.studentId)}) · ${esc(s.status)}</option>`
+                                )
+                                .join('')
+                        }
+                      </select>
                     </div>
                   </div>
 
-                  ${
-                    res.disclaimer
-                      ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-xs text-amber-950 dark:text-amber-200">
-                          <strong>Important Review Note:</strong> ${esc(res.disclaimer)}
-                        </div>`
-                      : ''
-                  }
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Optional Submission Text Override / Paste Draft</label>
+                    <textarea name="customText" rows="3" placeholder="Leave blank to review the selected student submission above, or paste essay/assignment text directly..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.hxaiCustomText || '')}</textarea>
+                  </div>
 
-                  <p class="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">${esc(res.summary)}</p>
+                  <button type="submit" ${state.busyAction === 'hxai-analyze' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
+                    ${busyBtnContent(
+                      state,
+                      'hxai-analyze',
+                      `${icon('hxai', 'w-4 h-4 text-amber-300')} Run ${
+                        mode === 'assignment_check'
+                          ? 'Assignment Check'
+                          : mode === 'plagiarism_check'
+                          ? 'Plagiarism Similarity Check'
+                          : 'AI Pattern Detection'
+                      }`
+                    )}
+                  </button>
+                </form>
 
-                  ${
-                    res.findings.length > 0
-                      ? `<div class="space-y-2">
-                          <h4 class="font-display text-xs font-bold uppercase tracking-wider text-slate-500">Detailed Findings</h4>
-                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                            ${res.findings
-                              .map(
-                                (f) => `
-                              <div class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1">
-                                <p class="text-xs font-bold text-slate-900 dark:text-white">${esc(f.title)}</p>
-                                <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${esc(f.detail)}</p>
-                                ${f.excerpt ? `<p class="text-[11px] font-mono text-slate-500 bg-slate-50 dark:bg-slate-900 p-1.5 rounded">“${esc(f.excerpt)}”</p>` : ''}
-                              </div>`
-                              )
-                              .join('')}
+                ${
+                  res
+                    ? `<div class="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+                          <div class="min-w-0">
+                            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white truncate">${esc(res.assignmentTitle)}</h3>
+                            <p class="text-xs text-slate-500">${esc(res.studentName || 'Manual Draft')}${res.studentId ? ` (${esc(res.studentId)})` : ''}</p>
                           </div>
-                        </div>`
-                      : ''
-                  }
+                          <div class="px-3.5 py-2 rounded-xl bg-[#0a2463] text-white text-center shrink-0">
+                            <span class="text-[10px] uppercase tracking-wider text-amber-300 block">${esc(res.scoreLabel)}</span>
+                            <span class="font-display text-xl font-extrabold tabular-nums">${res.scoreValue}<span class="text-xs font-normal opacity-80">/100</span></span>
+                          </div>
+                        </div>
 
-                  ${
-                    res.suggestions.length > 0
-                      ? `<div class="space-y-1.5">
-                          <h4 class="font-display text-xs font-bold uppercase tracking-wider text-slate-500">Constructive Feedback Suggestions</h4>
-                          <ul class="list-disc pl-4 space-y-1 text-xs text-slate-700 dark:text-slate-300">
-                            ${res.suggestions.map((s) => `<li>${esc(s)}</li>`).join('')}
-                          </ul>
-                        </div>`
-                      : ''
-                  }
-                </div>`
-              : ''
+                        ${
+                          res.disclaimer
+                            ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-xs text-amber-950 dark:text-amber-200">
+                                <strong>Important Review Note:</strong> ${esc(res.disclaimer)}
+                              </div>`
+                            : ''
+                        }
+
+                        <p class="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">${esc(res.summary)}</p>
+
+                        ${
+                          res.findings.length > 0
+                            ? `<div class="space-y-2">
+                                <h4 class="font-display text-xs font-bold uppercase tracking-wider text-slate-500">Detailed Findings</h4>
+                                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                  ${res.findings
+                                    .map(
+                                      (f) => `
+                                    <div class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1">
+                                      <p class="text-xs font-bold text-slate-900 dark:text-white">${esc(f.title)}</p>
+                                      <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${esc(f.detail)}</p>
+                                      ${f.excerpt ? `<p class="text-[11px] font-mono text-slate-500 bg-slate-50 dark:bg-slate-900 p-1.5 rounded">“${esc(f.excerpt)}”</p>` : ''}
+                                    </div>`
+                                    )
+                                    .join('')}
+                                </div>
+                              </div>`
+                            : ''
+                        }
+
+                        ${
+                          res.suggestions.length > 0
+                            ? `<div class="space-y-1.5">
+                                <h4 class="font-display text-xs font-bold uppercase tracking-wider text-slate-500">Constructive Feedback Suggestions</h4>
+                                <ul class="list-disc pl-4 space-y-1 text-xs text-slate-700 dark:text-slate-300">
+                                  ${res.suggestions.map((s) => `<li>${esc(s)}</li>`).join('')}
+                                </ul>
+                              </div>`
+                            : ''
+                        }
+                      </div>`
+                    : ''
+                }
+              `
           }
         </div>
 
         <div class="card-surface p-4 sm:p-5 space-y-4">
           <div>
-            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Assignment Q&amp;A Assistant</h3>
-            <p class="text-xs text-slate-500 dark:text-slate-400">Ask questions about your assignments and student submissions in English, اردو, or Roman Urdu.</p>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Subject, Outline &amp; Export Q&amp;A Assistant</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Ask about your MarkIt courses, outlines, or request a subject PDF / Word / Excel / PNG document in English, اردو, or Roman Urdu.</p>
           </div>
           ${renderHxAIChatThread(state)}
           <form id="hxai-chat-form" class="flex flex-col sm:flex-row gap-2">
-            <input name="message" required placeholder="Ask about your assignments, deadlines, or submission counts..." class="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm" />
+            <input name="message" required placeholder="e.g. Summarize my Class 5 assignments or prepare a submission status PDF..." class="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm" />
             <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
               ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Ask HxAI`)}
             </button>
@@ -8011,7 +8298,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
     role === 'admin'
       ? [
           'Show school overview and class-wise enrollment',
-          'Show absent students today',
+          'Prepare a formal PDF/Word report of absent students today',
           'Find students below 75% attendance',
           'Find students with incomplete profiles',
           'Monthly attendance summary report',
@@ -8021,6 +8308,42 @@ function renderHxAIAssistantScreen(state: PortalState): string {
           'Show my upcoming assignments & deadlines',
           'Summarize my subject attendance rate',
         ];
+
+  const teacherLogs = role === 'admin' ? state.hxaiTeacherUsageLogs || [] : [];
+  const teachersList = role === 'admin' ? state.directory.filter((u) => u.role === 'teacher') : [];
+  const logFilter = state.hxaiUsageTeacherFilter || 'all';
+  const filteredTeacherLogs =
+    logFilter === 'all'
+      ? teacherLogs
+      : teacherLogs.filter((l) => l.teacherId.toLowerCase() === logFilter.toLowerCase());
+
+  const teacherPurposeStats = (() => {
+    const map = new Map<
+      string,
+      { teacherId: string; teacherName: string; total: number; counts: Record<string, number>; lastUsed: string }
+    >();
+    for (const log of teacherLogs) {
+      const key = log.teacherId.toLowerCase();
+      const entry = map.get(key) || {
+        teacherId: log.teacherId,
+        teacherName: log.teacherName,
+        total: 0,
+        counts: {},
+        lastUsed: log.createdAt,
+      };
+      entry.total++;
+      entry.counts[log.purposeLabel] = (entry.counts[log.purposeLabel] || 0) + 1;
+      if (log.createdAt > entry.lastUsed) entry.lastUsed = log.createdAt;
+      map.set(key, entry);
+    }
+    return Array.from(map.values())
+      .map((item) => {
+        const sortedPurposes = Object.entries(item.counts).sort((a, b) => b[1] - a[1]);
+        const topPurpose = sortedPurposes[0] ? `${sortedPurposes[0][0]} (${sortedPurposes[0][1]}x)` : '—';
+        return { ...item, topPurpose };
+      })
+      .sort((a, b) => b.total - a.total);
+  })();
 
   return `
     <div class="space-y-4">
@@ -8034,8 +8357,8 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             <p class="text-xs text-slate-500 dark:text-slate-400">
               ${
                 role === 'admin'
-                  ? 'Full Principal access · Query records, download Excel reports, and confirm operations in English, اردو, or Roman Urdu.'
-                  : 'Student companion · Ask about your subjects, attendance, and assignments.'
+                  ? 'MarkIt-only Principal assistant · Query records, generate PDF / Word / Excel / PNG documents, and confirm school actions.'
+                  : 'Student companion · View your MarkIt classes, attendance, and deadlines (strictly no homework solving or outside info).'
               }
             </p>
           </div>
@@ -8068,8 +8391,8 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             autocomplete="off"
             placeholder="${
               role === 'admin'
-                ? 'Ask HxAI: e.g. "Show absent students today", "incomplete profiles", or "Aaj konsi class pending hai?"'
-                : 'Ask HxAI about your classes or assignments...'
+                ? 'Ask HxAI: e.g. "Make a PDF report of incomplete profiles" or "Show absent students today"'
+                : 'Ask HxAI about your classes or assignment deadlines...'
             }"
             class="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
           />
@@ -8078,6 +8401,91 @@ function renderHxAIAssistantScreen(state: PortalState): string {
           </button>
         </form>
       </div>
+
+      ${
+        role === 'admin'
+          ? `
+            <div class="card-surface p-4 sm:p-5 space-y-4">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+                <div>
+                  <h3 class="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">Teacher HxTools Usage &amp; Purpose History</h3>
+                  <p class="text-xs text-slate-500 dark:text-slate-400">Monitor how each teacher uses HxAI Tools (Quiz Making, Assignment Check, Plagiarism, AI Detection, or Document Exports).</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <select data-hxai-usage-filter class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                    <option value="all" ${logFilter === 'all' ? 'selected' : ''}>All Teachers (${teacherLogs.length})</option>
+                    ${teachersList
+                      .map(
+                        (t) =>
+                          `<option value="${esc(t.id)}" ${logFilter.toLowerCase() === t.id.toLowerCase() ? 'selected' : ''}>${esc(t.name)} (${esc(t.id)})</option>`
+                      )
+                      .join('')}
+                  </select>
+                  ${
+                    filteredTeacherLogs.length > 0
+                      ? `<button type="button" data-hxai-usage-export="xlsx" class="h-9 px-3 rounded-xl bg-emerald-600 text-white text-[11px] font-bold cursor-pointer">Export Excel</button>
+                         <button type="button" data-hxai-usage-export="pdf" class="h-9 px-3 rounded-xl bg-red-600 text-white text-[11px] font-bold cursor-pointer">Export PDF</button>`
+                      : ''
+                  }
+                </div>
+              </div>
+
+              ${
+                teacherPurposeStats.length > 0
+                  ? `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      ${teacherPurposeStats
+                        .map(
+                          (ts) => `
+                        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1">
+                          <div class="flex items-center justify-between gap-2">
+                            <span class="font-display text-xs font-bold text-slate-900 dark:text-white truncate">${esc(ts.teacherName)}</span>
+                            <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold tabular-nums">${ts.total} uses</span>
+                          </div>
+                          <p class="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">Primary Purpose: ${esc(ts.topPurpose)}</p>
+                          <p class="text-[10px] text-slate-500 font-mono">ID: ${esc(ts.teacherId)} · Last: ${esc(ts.lastUsed.slice(0, 16).replace('T', ' '))}</p>
+                        </div>`
+                        )
+                        .join('')}
+                    </div>`
+                  : ''
+              }
+
+              <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-slate-50 dark:bg-slate-900 text-[11px] uppercase text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                    <tr>
+                      <th class="px-3 py-2.5">Teacher</th>
+                      <th class="px-3 py-2.5">Purpose / Tool</th>
+                      <th class="px-3 py-2.5">Class &amp; Subject</th>
+                      <th class="px-3 py-2.5">Details</th>
+                      <th class="px-3 py-2.5">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                    ${
+                      filteredTeacherLogs.length === 0
+                        ? `<tr><td colspan="5" class="px-3 py-6 text-center text-slate-400">No Teacher HxAI tool usage recorded yet.</td></tr>`
+                        : filteredTeacherLogs
+                            .slice(0, 60)
+                            .map(
+                              (log) => `
+                          <tr class="hover:bg-slate-50 dark:hover:bg-slate-900/60">
+                            <td class="px-3 py-2.5 font-semibold text-slate-900 dark:text-white whitespace-nowrap">${esc(log.teacherName)} <span class="text-[10px] font-mono text-slate-400">(${esc(log.teacherId)})</span></td>
+                            <td class="px-3 py-2.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 font-semibold text-[11px]">${esc(log.purposeLabel)}</span></td>
+                            <td class="px-3 py-2.5 text-slate-600 dark:text-slate-300 whitespace-nowrap">${esc([log.className, log.subjectName].filter(Boolean).join(' · ') || '—')}</td>
+                            <td class="px-3 py-2.5 text-slate-700 dark:text-slate-200 max-w-xs truncate">${esc(log.summary)}</td>
+                            <td class="px-3 py-2.5 font-mono text-[11px] text-slate-500 whitespace-nowrap">${esc(log.createdAt.slice(0, 16).replace('T', ' '))}</td>
+                          </tr>`
+                            )
+                            .join('')
+                    }
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          `
+          : ''
+      }
     </div>
   `;
 }
@@ -8240,6 +8648,67 @@ function renderSuperAdminContent(state: PortalState): string {
 
   if (state.superAdminTab === 'hxai') {
     return renderSuperAdminHxAIControl(state, schools);
+  }
+
+  if (state.superAdminTab === 'account') {
+    const acct = overview?.superAdminAccount || {
+      id: state.currentUser.id,
+      name: state.currentUser.name,
+    };
+    return `
+      <div class="max-w-xl space-y-5">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Super Admin Login ID &amp; Password</h2>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Change your platform owner Login ID, Display Name, and Password anytime. Your custom credentials stay active across server restarts.</p>
+          </div>
+          <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('arrow-left', 'w-4 h-4')}
+            <span>All Schools</span>
+          </button>
+        </div>
+
+        <div class="card-surface p-5 flex items-center gap-3.5">
+          <div class="w-11 h-11 rounded-full bg-[#0a2463] text-amber-400 font-display font-bold text-sm flex items-center justify-center shrink-0">
+            ${icon('key', 'w-5 h-5')}
+          </div>
+          <div class="min-w-0">
+            <p class="text-sm font-bold text-slate-900 dark:text-white truncate">${esc(acct.name)}</p>
+            <p class="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">Active Super Admin ID: <strong class="text-[#0a2463] dark:text-amber-300">${esc(acct.id)}</strong></p>
+          </div>
+        </div>
+
+        <form id="superadmin-credentials-form" class="card-surface p-6 space-y-4">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Current Super Admin Password (Required) *</label>
+            <input name="currentPassword" type="password" required placeholder="Enter current password to confirm identity" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">New Super Admin Login ID</label>
+              <input name="newId" value="${esc(acct.id)}" required minlength="3" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Display Name</label>
+              <input name="newName" value="${esc(acct.name)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">New Password (leave empty to keep current)</label>
+              <input name="newPassword" type="password" minlength="6" placeholder="Minimum 6 characters" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Confirm New Password</label>
+              <input name="confirmPassword" type="password" minlength="6" placeholder="Re-type new password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <button type="submit" ${state.busyAction === 'superadmin-credentials' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
+            ${busyBtnContent(state, 'superadmin-credentials', 'Save Super Admin ID &amp; Password')}
+          </button>
+        </form>
+      </div>
+    `;
   }
 
   if (state.superAdminTab === 'create') {
@@ -8443,6 +8912,11 @@ function renderSuperAdminContent(state: PortalState): string {
                     <span class="font-semibold ${statusClass}">${esc(status.label)}</span>
                     <span class="text-slate-500 dark:text-slate-400">${esc(status.planSummary)}</span>
                     <span class="text-slate-600 dark:text-slate-300 tabular-nums">Capacity: ${school.teacherCount ?? 0}/${school.maxTeachers === 0 ? 'Unlimited' : (school.maxTeachers ?? 'Unlimited')} Teachers · ${school.studentCount ?? 0}/${school.maxStudents === 0 ? 'Unlimited' : (school.maxStudents ?? 'Unlimited')} Students</span>
+                    ${
+                      school.customFirebaseConfig?.enabled && school.customFirebaseConfig?.projectId
+                        ? `<span class="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold">Own Firebase DB: ${esc(school.customFirebaseConfig.projectId)}</span>`
+                        : `<span class="text-slate-400 text-[11px]">DB: Platform Shared</span>`
+                    }
                   </div>
                 </div>
 
@@ -8529,15 +9003,22 @@ function renderSuperAdminContent(state: PortalState): string {
 function renderEditSchoolModal(state: PortalState): string {
   const s = state.editingSchool;
   if (!s) return '';
+  const fb = s.customFirebaseConfig;
+  const hxGlobal = state.superAdminOverview?.hxaiConfig || state.hxaiConfig;
+  const hxOv = hxGlobal?.schoolOverrides?.[s.id];
+  const hxMode = hxOv?.mode || 'inherit';
+  const roleAdmin = hxOv?.roles?.admin ?? hxGlobal?.roleAccess?.admin ?? true;
+  const roleTeacher = hxOv?.roles?.teacher ?? hxGlobal?.roleAccess?.teacher ?? true;
+  const roleStudent = hxOv?.roles?.student ?? hxGlobal?.roleAccess?.student ?? false;
   return `
     <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
-      <div class="w-full max-w-lg card-surface p-6 space-y-4 animate-enter max-h-[90vh] overflow-y-auto">
+      <div class="w-full max-w-2xl card-surface p-5 sm:p-6 space-y-4 animate-enter max-h-[90vh] overflow-y-auto overflow-x-hidden">
         <div class="flex items-center justify-between gap-2">
-          <div>
-            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Manage School · ${esc(s.name)}</h3>
-            <p class="text-[11px] text-slate-500 font-mono">${esc(s.code)} · ${esc(s.id)}</p>
+          <div class="min-w-0">
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white truncate">Manage School · ${esc(s.name)}</h3>
+            <p class="text-[11px] text-slate-500 font-mono truncate">${esc(s.code)} · ${esc(s.id)}</p>
           </div>
-          <button type="button" data-action="close-edit-school" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+          <button type="button" data-action="close-edit-school" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer shrink-0">${icon('close', 'w-4 h-4')}</button>
         </div>
 
         <form id="superadmin-edit-school-form" class="space-y-3">
@@ -8559,7 +9040,7 @@ function renderEditSchoolModal(state: PortalState): string {
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Username (ID)</label>
-              <input name="adminId" value="${esc(s.adminId)}" required minlength="3" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <input name="adminId" value="${esc(s.adminId)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -8576,15 +9057,14 @@ function renderEditSchoolModal(state: PortalState): string {
               <input name="adminPhone" value="${esc(s.adminPhone || '')}" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Reset Plan Duration</label>
-              <select name="planType" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
-                <option value="">Keep current expiry</option>
-                <option value="monthly">Set Monthly (30 Days from now)</option>
-                <option value="yearly">Set Yearly (365 Days from now)</option>
-                <option value="lifetime">Set Lifetime (No Expiry)</option>
-              </select>
-            </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Reset Plan Duration</label>
+            <select name="planType" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+              <option value="">Keep current expiry</option>
+              <option value="monthly">Set Monthly (30 Days from now)</option>
+              <option value="yearly">Set Yearly (365 Days from now)</option>
+              <option value="lifetime">Set Lifetime (No Expiry)</option>
+            </select>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -8600,8 +9080,87 @@ function renderEditSchoolModal(state: PortalState): string {
             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Lock Notice (shown if locked)</label>
             <input name="lockReason" value="${esc(s.lockReason || '')}" placeholder="e.g. Subscription paused by Super Admin" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
           </div>
+
+          <div class="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
+                ${icon('hxai', 'w-4 h-4 text-[#0a2463] dark:text-amber-300')}
+                <span>HxAI Access Control for This School</span>
+              </span>
+              <span class="text-[10px] font-semibold px-2 py-0.5 rounded ${
+                hxMode === 'enabled'
+                  ? 'bg-emerald-600 text-white'
+                  : hxMode === 'disabled'
+                  ? 'bg-slate-500 text-white'
+                  : 'bg-[#0a2463] text-white'
+              }">
+                ${hxMode === 'enabled' ? 'Enabled' : hxMode === 'disabled' ? 'Locked' : hxGlobal?.globalEnabled ? 'Inheriting (Global ON)' : 'Inheriting (Upcoming Features)'}
+              </span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School HxAI Mode</label>
+                <select name="hxaiMode" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                  <option value="inherit" ${hxMode === 'inherit' ? 'selected' : ''}>Inherit Global Launch Setting</option>
+                  <option value="enabled" ${hxMode === 'enabled' ? 'selected' : ''}>Enable HxAI for This School</option>
+                  <option value="disabled" ${hxMode === 'disabled' ? 'selected' : ''}>Disable / Keep in Upcoming Features</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Allowed Roles for This School</label>
+                <div class="flex flex-wrap items-center gap-3 h-9">
+                  <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                    <input type="checkbox" name="hxaiRoleAdmin" ${roleAdmin ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+                    <span>Admin</span>
+                  </label>
+                  <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                    <input type="checkbox" name="hxaiRoleTeacher" ${roleTeacher ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+                    <span>Teacher</span>
+                  </label>
+                  <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                    <input type="checkbox" name="hxaiRoleStudent" ${roleStudent ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+                    <span>Student</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <label class="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input type="checkbox" name="fbEnabled" ${fb?.enabled ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+              <span>Use School's Own Gmail Firebase Database (Zero Owner DB Load)</span>
+            </label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School Owner Gmail</label>
+                <input name="fbOwnerEmail" type="email" value="${esc(fb?.ownerEmail || s.adminEmail || '')}" placeholder="school@gmail.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID</label>
+                <input name="fbProjectId" value="${esc(fb?.projectId || '')}" placeholder="school-firebase-id" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key</label>
+                <input name="fbApiKey" value="${esc(fb?.apiKey || '')}" placeholder="AIzaSy..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID</label>
+                <input name="fbAppId" value="${esc(fb?.appId || '')}" placeholder="1:123:web:..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Auth Domain (optional)</label>
+                <input name="fbAuthDomain" value="${esc(fb?.authDomain || '')}" placeholder="project.firebaseapp.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firestore Database ID (optional)</label>
+                <input name="fbDatabaseId" value="${esc(fb?.firestoreDatabaseId || '')}" placeholder="(default)" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              </div>
+            </div>
+          </div>
+
           <div class="flex flex-wrap items-center gap-2 pt-2">
-            <button type="submit" ${state.busyAction === 'edit-school' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
+            <button type="submit" ${state.busyAction === 'edit-school' ? 'disabled' : ''} class="flex-1 min-w-[160px] h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
               ${busyBtnContent(state, 'edit-school', 'Save School Changes')}
             </button>
             <button type="button" data-expire-school="${esc(s.id)}" class="h-10 px-3 rounded-xl border border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-semibold cursor-pointer">

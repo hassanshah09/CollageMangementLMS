@@ -14,6 +14,8 @@ import {
   getTodayDateKey,
   type HxAIConfig,
   type HxAIPendingAction,
+  type HxAIRolePermissions,
+  type SchoolFirebaseConfig,
   type SchoolPlanType,
   type SchoolTenant,
   type SectionLetter,
@@ -26,6 +28,7 @@ import {
   executeConfirmedHxAIAction,
   runHxAIChat,
   runTeacherAssignmentAnalysis,
+  runTeacherQuizBuilder,
 } from './hxaiService.ts';
 import {
   getTenantBlockStatus,
@@ -592,6 +595,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
             includeYearAnalytics: false,
           }),
           hxaiAccess: manager.resolveHxAIAccess(result.tenant.id, result.user.role),
+          ...(result.user.role === 'admin'
+            ? { schoolFirebaseConfig: result.tenant.customFirebaseConfig || null }
+            : {}),
         },
       },
       200,
@@ -645,6 +651,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
             includeYearAnalytics: false,
           }),
           hxaiAccess: manager.resolveHxAIAccess(verified.tenant.id, verified.user.role),
+          ...(verified.user.role === 'admin'
+            ? { schoolFirebaseConfig: verified.tenant.customFirebaseConfig || null }
+            : {}),
         },
       },
       200,
@@ -727,6 +736,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
             includeYearAnalytics: false,
           }),
           hxaiAccess: manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role),
+          ...(auth.userRecord.role === 'admin'
+            ? { schoolFirebaseConfig: auth.tenant.customFirebaseConfig || null }
+            : {}),
         },
       },
       200,
@@ -741,6 +753,38 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
     if (roleErr) return roleErr;
     return jsonResponse(manager.getSuperAdminOverview(), 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/credentials') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      currentPassword?: string;
+      newId?: string;
+      newName?: string;
+      newPassword?: string;
+    }>(req);
+    const res = manager.updateSuperAdminCredentials({
+      currentPassword: String(body.currentPassword || ''),
+      newId: typeof body.newId === 'string' ? body.newId : undefined,
+      newName: typeof body.newName === 'string' ? body.newName : undefined,
+      newPassword: typeof body.newPassword === 'string' ? body.newPassword : undefined,
+    });
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        account: res.account,
+        user: manager.toSuperAdminProfile(),
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
   }
 
   if (method === 'GET' && path === '/api/superadmin/hxai') {
@@ -889,11 +933,31 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         expireNow?: boolean;
         maxStudents?: number;
         maxTeachers?: number;
+        customFirebaseConfig?: SchoolFirebaseConfig | null;
+        hxaiOverride?: {
+          mode?: 'inherit' | 'enabled' | 'disabled';
+          roles?: Partial<HxAIRolePermissions>;
+        };
       }>(req);
 
       const updated = manager.updateSchool(schoolId, body);
       if ('error' in updated) {
         return jsonResponse({ error: updated.error }, 400, cors);
+      }
+      if (body.hxaiOverride && typeof body.hxaiOverride === 'object') {
+        manager.updateHxAIConfig({
+          schoolOverride: {
+            schoolId,
+            mode: body.hxaiOverride.mode,
+            roles: body.hxaiOverride.roles,
+          },
+        });
+      }
+      if (updated.adminIdChanged) {
+        ctx.onUserIdRedirects?.(
+          schoolId,
+          new Map([[updated.adminIdChanged.prev.toLowerCase(), updated.adminIdChanged.next]])
+        );
       }
       const blockAfter = getTenantBlockStatus(updated.school);
       if (blockAfter.blocked) {
@@ -905,7 +969,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         const schoolStore = manager.getSchoolStore(schoolId);
         if (schoolStore) {
           broadcastForSchool(schoolId, schoolStore, {
-            kind: 'school:updated',
+            kind: body.hxaiOverride ? 'hxai:updated' : 'school:updated',
             message: `School settings updated by Super Admin`,
           });
         }
@@ -1021,6 +1085,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'Password must be at least 6 characters.' }, 400, cors);
     }
     auth.store.changeOwnProfile(auth.userRecord.id, { newPassword: newPassword.trim() });
+    if (auth.userRecord.role === 'admin') {
+      manager.syncSchoolAdminFromUserChange(auth.tenant.id, {
+        newPlainPassword: newPassword.trim(),
+      });
+    }
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'profile:updated',
       message: `${auth.userRecord.id} updated password`,
@@ -1032,15 +1101,17 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind === 'superadmin') {
-      return jsonResponse({ error: 'Super Admin profile is managed at platform level.' }, 403, cors);
+      return jsonResponse({ error: 'Use Super Admin Account settings to update your ID or password.' }, 403, cors);
     }
-    const { name, nickname, bio, subjectDetails, newPassword } = await readJsonBody<{
+    const { loginId, name, nickname, bio, subjectDetails, newPassword } = await readJsonBody<{
+      loginId?: string;
       name?: string;
       nickname?: string;
       bio?: string;
       subjectDetails?: string;
       newPassword?: string;
     }>(req);
+    const cleanLoginId = typeof loginId === 'string' ? loginId.trim() : '';
     const cleanName = typeof name === 'string' ? name.trim() : undefined;
     const cleanPwd = typeof newPassword === 'string' ? newPassword.trim() : '';
 
@@ -1050,8 +1121,21 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (cleanPwd && cleanPwd.length < 6) {
       return jsonResponse({ error: 'New password must be at least 6 characters.' }, 400, cors);
     }
+    if (cleanLoginId && auth.userRecord.role === 'admin') {
+      if (cleanLoginId.length < 2) {
+        return jsonResponse({ error: 'Admin Login ID must be at least 2 characters.' }, 400, cors);
+      }
+      if (cleanLoginId.toLowerCase() === manager.getSuperAdminId().toLowerCase()) {
+        return jsonResponse({ error: 'That Login ID is reserved. Please choose another ID.' }, 400, cors);
+      }
+      if (auth.store.isUserIdTaken(cleanLoginId, auth.userRecord.id)) {
+        return jsonResponse({ error: `Login ID "${cleanLoginId}" is already used inside this school.` }, 400, cors);
+      }
+    }
 
-    const updated = auth.store.changeOwnProfile(auth.userRecord.id, {
+    const prevUserId = auth.userRecord.id;
+    const updated = auth.store.changeOwnProfile(prevUserId, {
+      newId: auth.userRecord.role === 'admin' && cleanLoginId ? cleanLoginId : undefined,
       name: cleanName && cleanName.length >= 2 ? cleanName : undefined,
       nickname: typeof nickname === 'string' ? nickname : undefined,
       bio: typeof bio === 'string' ? bio : undefined,
@@ -1061,12 +1145,71 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!updated) {
       return jsonResponse({ error: 'Account not found.' }, 404, cors);
     }
+    if (updated.role === 'admin') {
+      manager.syncSchoolAdminFromUserChange(auth.tenant.id, {
+        prevAdminId: prevUserId,
+        newAdminId: updated.id,
+        principalName: updated.name,
+        newPlainPassword: cleanPwd || undefined,
+      });
+      if (prevUserId.toLowerCase() !== updated.id.toLowerCase()) {
+        ctx.onUserIdRedirects?.(
+          auth.tenant.id,
+          new Map([[prevUserId.toLowerCase(), updated.id]])
+        );
+      }
+    }
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'profile:updated',
       message: `${updated.name} updated profile`,
     });
     return jsonResponse(
-      { ok: true, user: toUserProfile(updated, auth.tenant, auth.store.getSchoolLogo()) },
+      { ok: true, user: manager.toSchoolUserProfile(updated, auth.tenant) },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/admin/cloud-db-config') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{ config?: SchoolFirebaseConfig | null }>(req);
+    const res = manager.updateSchoolFirebaseConfig(auth.tenant.id, body.config ?? null);
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'cloud_db:updated',
+      message: res.school.customFirebaseConfig?.enabled
+        ? `School Cloud DB configured (${res.school.customFirebaseConfig.projectId})`
+        : 'School Cloud DB disconnected',
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        schoolFirebaseConfig: res.school.customFirebaseConfig || null,
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/admin/cloud-db-synced') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{ ownerEmail?: string }>(req);
+    manager.markSchoolFirebaseSynced(auth.tenant.id, body.ownerEmail);
+    return jsonResponse(
+      {
+        ok: true,
+        schoolFirebaseConfig: auth.tenant.customFirebaseConfig || null,
+      },
       200,
       cors
     );
@@ -1193,6 +1336,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
             includeYearAnalytics: false,
           }),
           hxaiAccess: manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role),
+          ...(auth.userRecord.role === 'admin'
+            ? { schoolFirebaseConfig: auth.tenant.customFirebaseConfig || null }
+            : {}),
         },
       },
       200,
@@ -3639,6 +3785,17 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
           ? 'Out-of-scope inquiry declined'
           : 'Completed natural language query',
       });
+      if (auth.userRecord.role === 'teacher') {
+        auth.store.addHxAITeacherUsageLog({
+          teacherId: auth.userRecord.id,
+          teacherName: auth.userRecord.name,
+          toolType: reply.documentExport ? 'document_export' : 'teacher_chat',
+          purposeLabel: reply.documentExport
+            ? 'Document / Sheet Preparation'
+            : 'Class & Assignment Q&A',
+          summary: cleanMsg.slice(0, 180),
+        });
+      }
       return jsonResponse({ ok: true, message: reply, hxaiAccess: access }, 200, cors);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'HxAI request failed.';
@@ -3767,11 +3924,107 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         changeSummary: `${analysis.scoreLabel}: ${analysis.scoreValue}/100`,
         reason: analysis.studentId ? `Submission by ${analysis.studentId}` : 'Custom text review',
       });
+      auth.store.addHxAITeacherUsageLog({
+        teacherId: auth.userRecord.id,
+        teacherName: auth.userRecord.name,
+        toolType: mode,
+        purposeLabel:
+          mode === 'assignment_check'
+            ? 'Assignment Check'
+            : mode === 'plagiarism_check'
+            ? 'Plagiarism Similarity Check'
+            : 'AI Content Detection',
+        summary: `${analysis.assignmentTitle}${analysis.studentName ? ` · ${analysis.studentName}` : ''} (${analysis.scoreValue}/100)`,
+      });
       return jsonResponse({ ok: true, analysis }, 200, cors);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Teacher assignment analysis failed.';
       return jsonResponse({ error: msg }, 400, cors);
     }
+  }
+
+  if (method === 'POST' && path === '/api/hxai/teacher/quiz') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher'], cors);
+    if (roleErr) return roleErr;
+    const access = manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role);
+    if (!access.enabled) {
+      return jsonResponse(
+        { error: 'HxAI is coming soon. Your intelligent school assistant is under development.', locked: true },
+        403,
+        cors
+      );
+    }
+    const body = await readJsonBody<{
+      subjectId?: string;
+      materialIds?: string[];
+      instruction?: string;
+    }>(req);
+
+    try {
+      const quiz = await runTeacherQuizBuilder({
+        store: auth.store,
+        teacher: auth.userRecord,
+        subjectId: typeof body.subjectId === 'string' ? body.subjectId.trim() : undefined,
+        materialIds: Array.isArray(body.materialIds)
+          ? body.materialIds.filter((x): x is string => typeof x === 'string')
+          : undefined,
+        instruction: String(body.instruction || '').trim(),
+      });
+      auth.store.addHxAITeacherUsageLog({
+        teacherId: auth.userRecord.id,
+        teacherName: auth.userRecord.name,
+        toolType: 'quiz_builder',
+        purposeLabel: 'Quiz & Outline Builder',
+        className: quiz.className,
+        subjectName: quiz.subjectName,
+        summary: `${quiz.title} (${quiz.questions.length} Qs · ${quiz.totalMarks} marks) — ${(body.instruction || '').slice(0, 90)}`,
+      });
+      auth.store.addAudit({
+        category: 'roster',
+        badgeLabel: 'HxAI',
+        title: `Teacher HxAI Quiz Generated`,
+        target: `${quiz.className} · ${quiz.subjectName}`,
+        actor: `${auth.userRecord.name} (${auth.userRecord.id})`,
+        changeSummary: `${quiz.title} (${quiz.questions.length} questions, ${quiz.totalMarks} marks)`,
+        reason: 'Teacher Quiz & Course Outline Builder',
+      });
+      return jsonResponse({ ok: true, quiz }, 200, cors);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Quiz generation failed.';
+      return jsonResponse({ error: msg }, 400, cors);
+    }
+  }
+
+  if (method === 'POST' && path === '/api/hxai/teacher/export-log') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      format?: 'pdf' | 'doc' | 'xlsx' | 'png';
+      title?: string;
+      className?: string;
+      subjectName?: string;
+    }>(req);
+    const fmt =
+      body.format === 'pdf' || body.format === 'doc' || body.format === 'png'
+        ? body.format
+        : 'xlsx';
+    auth.store.addHxAITeacherUsageLog({
+      teacherId: auth.userRecord.id,
+      teacherName: auth.userRecord.name,
+      toolType: 'document_export',
+      purposeLabel: `Exported ${fmt.toUpperCase()} Document`,
+      className: typeof body.className === 'string' ? body.className : undefined,
+      subjectName: typeof body.subjectName === 'string' ? body.subjectName : undefined,
+      summary: String(body.title || 'HxAI Teacher Document').slice(0, 180),
+      exportFormat: fmt,
+    });
+    return jsonResponse({ ok: true }, 200, cors);
   }
 
   return null;

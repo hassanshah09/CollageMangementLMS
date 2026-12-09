@@ -206,6 +206,20 @@ export interface UserProfile {
   customAnswers?: Record<string, UserProfileCustomAnswer>;
 }
 
+export interface SchoolFirebaseConfig {
+  enabled: boolean;
+  ownerEmail?: string;
+  projectId: string;
+  apiKey: string;
+  authDomain?: string;
+  appId: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  measurementId?: string;
+  updatedAt?: string;
+  lastSyncedAt?: string;
+}
+
 export interface SchoolTenant {
   id: string;
   code: string;
@@ -230,6 +244,7 @@ export interface SchoolTenant {
   studentCount?: number;
   activeSessions?: number;
   factoryResetDone?: boolean;
+  customFirebaseConfig?: SchoolFirebaseConfig;
 }
 
 export interface DispatchEmailLog {
@@ -284,6 +299,10 @@ export interface SuperAdminOverviewPayload {
     totalStudents: number;
   };
   hxaiConfig?: HxAIConfig;
+  superAdminAccount?: {
+    id: string;
+    name: string;
+  };
 }
 
 export interface ProvisionedUser {
@@ -972,6 +991,63 @@ export interface HxAITeacherAnalysisResult {
   suggestions: string[];
 }
 
+export type HxAITeacherToolType =
+  | 'assignment_check'
+  | 'plagiarism_check'
+  | 'ai_detection'
+  | 'quiz_builder'
+  | 'teacher_chat'
+  | 'document_export';
+
+export interface HxAITeacherUsageLog {
+  id: string;
+  teacherId: string;
+  teacherName: string;
+  toolType: HxAITeacherToolType;
+  purposeLabel: string;
+  className?: string;
+  subjectName?: string;
+  summary: string;
+  exportFormat?: 'pdf' | 'doc' | 'xlsx' | 'png';
+  timestampMs: number;
+  createdAt: string;
+}
+
+export interface HxAIDocumentExport {
+  title: string;
+  subtitle?: string;
+  documentType?: string;
+  sections: Array<{
+    heading: string;
+    body?: string;
+    bullets?: string[];
+  }>;
+  table?: HxAITablePayload;
+  fileName?: string;
+  generatedBy?: string;
+  generatedAt?: string;
+}
+
+export interface HxAIQuizQuestion {
+  number: number;
+  type: 'MCQ' | 'Short Answer' | 'Long Question' | 'Fill in the Blank' | 'True/False';
+  question: string;
+  options?: string[];
+  answer: string;
+  marks: number;
+}
+
+export interface HxAITeacherQuizResult {
+  title: string;
+  className: string;
+  subjectName: string;
+  coveredTopicsSummary: string;
+  outlineAlignment: string;
+  totalMarks: number;
+  questions: HxAIQuizQuestion[];
+  documentExport: HxAIDocumentExport;
+}
+
 export interface HxAIChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -979,6 +1055,7 @@ export interface HxAIChatMessage {
   createdAt: string;
   summaryMetrics?: HxAISummaryMetric[];
   table?: HxAITablePayload;
+  documentExport?: HxAIDocumentExport;
   pendingAction?: HxAIPendingAction;
   teacherAnalysis?: HxAITeacherAnalysisResult;
   isRefusal?: boolean;

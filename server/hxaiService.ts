@@ -7,10 +7,12 @@ import {
 } from '@google/genai';
 import {
   type HxAIChatMessage,
+  type HxAIDocumentExport,
   type HxAIPendingAction,
   type HxAISummaryMetric,
   type HxAITablePayload,
   type HxAITeacherAnalysisResult,
+  type HxAITeacherQuizResult,
 } from '../src/types/markit.ts';
 import { type MarkItStore, type StoredUserRecord } from './store.ts';
 
@@ -250,11 +252,68 @@ const ADMIN_TOOLS: FunctionDeclaration[] = [
       required: ['actionType', 'title', 'summary'],
     },
   },
+  {
+    name: 'generate_markit_document',
+    description:
+      'Generate a structured, downloadable MarkIt institutional document (exportable by the user as PDF, Word .doc, Excel .xlsx, or PNG) strictly from real MarkIt school records (attendance reports, class rosters, fee/leave summaries, notices, academic overviews). NEVER use for general outside knowledge or student assignment solutions.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: 'Document title, e.g. "Class 5 Monthly Attendance Report".',
+        },
+        subtitle: {
+          type: Type.STRING,
+          description: 'Optional subtitle such as school term, class, or date range.',
+        },
+        documentType: {
+          type: Type.STRING,
+          description: 'Category label e.g. "Attendance Report", "Academic Summary", "Admin Notice".',
+        },
+        sections: {
+          type: Type.ARRAY,
+          description: 'Structured narrative sections (headings, body text, optional bullet list).',
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              heading: { type: Type.STRING },
+              body: { type: Type.STRING },
+              bullets: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ['heading'],
+          },
+        },
+        tableTitle: {
+          type: Type.STRING,
+          description: 'Optional table title if tabular rows are included.',
+        },
+        tableColumns: {
+          type: Type.ARRAY,
+          description: 'Optional column headers for table / Excel export.',
+          items: { type: Type.STRING },
+        },
+        tableRowsJson: {
+          type: Type.STRING,
+          description: 'Optional JSON string representing array of rows (Array<Array<string|number>>) matching tableColumns.',
+        },
+        fileName: {
+          type: Type.STRING,
+          description: 'Clean filename base without extension.',
+        },
+      },
+      required: ['title', 'sections'],
+    },
+  },
 ];
 
 interface AdminToolExecutionBundle {
   result: Record<string, unknown>;
   table?: HxAITablePayload;
+  documentExport?: HxAIDocumentExport;
   summaryMetrics?: HxAISummaryMetric[];
   pendingAction?: HxAIPendingAction;
 }
@@ -826,6 +885,65 @@ function executeAdminTool(
     };
   }
 
+  if (toolName === 'generate_markit_document') {
+    const title = String(args.title || 'MarkIt Official Document').trim();
+    const subtitle = typeof args.subtitle === 'string' ? args.subtitle.trim() : undefined;
+    const documentType = typeof args.documentType === 'string' ? args.documentType.trim() : 'MarkIt Report';
+    const rawSections = Array.isArray(args.sections) ? args.sections : [];
+    const sections = rawSections
+      .filter((s) => s && typeof s === 'object')
+      .map((s: any) => ({
+        heading: String(s.heading || 'Section').trim(),
+        body: typeof s.body === 'string' ? s.body.trim() : undefined,
+        bullets: Array.isArray(s.bullets) ? s.bullets.map((b: unknown) => String(b)) : undefined,
+      }));
+
+    let table: HxAITablePayload | undefined;
+    if (Array.isArray(args.tableColumns) && args.tableColumns.length > 0) {
+      let parsedRows: Array<Array<string | number>> = [];
+      if (typeof args.tableRowsJson === 'string' && args.tableRowsJson.trim()) {
+        try {
+          const raw = JSON.parse(args.tableRowsJson);
+          if (Array.isArray(raw)) {
+            parsedRows = raw.map((r) =>
+              Array.isArray(r) ? r.map((c) => (typeof c === 'number' ? c : String(c ?? ''))) : [String(r ?? '')]
+            );
+          }
+        } catch {
+          parsedRows = [];
+        }
+      }
+      table = {
+        title: String(args.tableTitle || title),
+        subtitle,
+        sheetName: documentType.slice(0, 31),
+        fileName: typeof args.fileName === 'string' ? args.fileName : undefined,
+        columns: args.tableColumns.map((c) => String(c)),
+        rows: parsedRows,
+      };
+    }
+
+    const doc: HxAIDocumentExport = {
+      title,
+      subtitle,
+      documentType,
+      sections,
+      table,
+      fileName: typeof args.fileName === 'string' ? args.fileName : undefined,
+      generatedAt: dateKey,
+    };
+
+    return {
+      table,
+      documentExport: doc,
+      result: {
+        ok: true,
+        message: 'Document prepared for immediate PDF, Word (.doc), Excel (.xlsx), and PNG export in the chat UI.',
+        title,
+      },
+    };
+  }
+
   return {
     result: { error: `Unknown tool: ${toolName}` },
   };
@@ -1086,6 +1204,195 @@ ${
   };
 }
 
+export async function runTeacherQuizBuilder(params: {
+  store: MarkItStore;
+  teacher: StoredUserRecord;
+  subjectId?: string;
+  materialIds?: string[];
+  instruction: string;
+}): Promise<HxAITeacherQuizResult> {
+  const { store, teacher, instruction } = params;
+  const cleanInst = instruction.trim();
+  if (cleanInst.length < 4) {
+    throw new Error('Please describe what quiz or course outline assessment you want HxAI to build.');
+  }
+
+  const ws = store.getWorkspaceForUser(teacher, undefined, undefined, { includeYearAnalytics: false });
+  const teacherSubjects = ws.subjectClasses || [];
+  const teacherMats = ws.courseMaterials || [];
+
+  const targetSubject =
+    (params.subjectId && teacherSubjects.find((s) => s.id === params.subjectId)) ||
+    teacherSubjects[0] ||
+    null;
+
+  const selectedIds = new Set((params.materialIds || []).filter(Boolean));
+  let relevantMats = teacherMats;
+  if (selectedIds.size > 0) {
+    relevantMats = teacherMats.filter((m) => selectedIds.has(m.id));
+  } else if (targetSubject) {
+    relevantMats = teacherMats.filter(
+      (m) =>
+        m.subjectClassId === targetSubject.id ||
+        (m.className === targetSubject.className && m.subjectName === targetSubject.subjectName)
+    );
+  }
+
+  if (relevantMats.length === 0 && teacherMats.length > 0) {
+    relevantMats = teacherMats.slice(0, 10);
+  }
+
+  const materialContext = relevantMats.slice(0, 15).map((m) => ({
+    id: m.id,
+    className: m.className,
+    subjectName: m.subjectName,
+    type: m.isAssignment ? (m.materialType === 'quiz' ? 'Previous Quiz' : 'Assignment') : m.materialType,
+    title: m.title,
+    chapterOrTopic: m.chapterOrTopic || '',
+    description: m.description || '',
+    textContent: (m.textContent || '').slice(0, 2500),
+    attachmentName: m.pdfFileName || '',
+    uploadDate: m.uploadDateKey,
+  }));
+
+  const ai = getAiClient();
+  const sysInstruction = `You are HxAI Teacher Quiz & Course Outline Builder strictly inside the MarkIt School & College Management System.
+Teacher: ${teacher.name} (${teacher.id}).
+STRICT BOUNDARIES:
+1. Analyze ONLY the teacher's assigned MarkIt classes/subjects and uploaded course materials/outlines/topics taught provided below.
+2. NEVER provide general outside non-academic info, coding help, or unrelated content. If the teacher instruction asks for something completely unrelated to building a classroom quiz, worksheet, or syllabus outline for their MarkIt subject, set title to "Out-of-Scope Request" and explain politely in coveredTopicsSummary.
+3. Build high-quality questions aligned to what students have actually covered in the uploaded materials/course outlines (if materials exist, reference those exact chapters/topics; if none are uploaded yet, base it on the teacher's MarkIt subject & instruction and note that no uploaded files were attached yet).
+4. Include clear Question Types (MCQ, Short Answer, Long Question, Fill in the Blank, or True/False), options for MCQs, model Answer Key, and marks allocation.`;
+
+  const promptPayload = {
+    teacherName: teacher.name,
+    selectedSubject: targetSubject
+      ? {
+          className: targetSubject.className,
+          subjectName: targetSubject.subjectName,
+          schedule: targetSubject.schedule,
+        }
+      : {
+          className: teacher.className || 'Assigned Class',
+          subjectName: teacher.subject || 'Subject',
+        },
+    allAssignedSubjects: teacherSubjects.map((s) => `${s.className} - ${s.subjectName}`),
+    uploadedMaterialsCount: materialContext.length,
+    uploadedMaterials: materialContext,
+    teacherInstruction: cleanInst.slice(0, 2000),
+  };
+
+  const response = await ai.models.generateContent({
+    model: HXAI_MODEL,
+    contents: [{ role: 'user', parts: [{ text: JSON.stringify(promptPayload) }] }],
+    config: {
+      systemInstruction: sysInstruction,
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          title: { type: Type.STRING },
+          className: { type: Type.STRING },
+          subjectName: { type: Type.STRING },
+          coveredTopicsSummary: { type: Type.STRING },
+          outlineAlignment: { type: Type.STRING },
+          totalMarks: { type: Type.NUMBER },
+          questions: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                number: { type: Type.NUMBER },
+                type: { type: Type.STRING },
+                question: { type: Type.STRING },
+                options: { type: Type.ARRAY, items: { type: Type.STRING } },
+                answer: { type: Type.STRING },
+                marks: { type: Type.NUMBER },
+              },
+              required: ['number', 'type', 'question', 'answer', 'marks'],
+            },
+          },
+        },
+        required: [
+          'title',
+          'className',
+          'subjectName',
+          'coveredTopicsSummary',
+          'outlineAlignment',
+          'totalMarks',
+          'questions',
+        ],
+      },
+    },
+  });
+
+  const parsed = JSON.parse(response.text || '{}') as Partial<HxAITeacherQuizResult>;
+  const safeClass = parsed.className || targetSubject?.className || 'Class';
+  const safeSubject = parsed.subjectName || targetSubject?.subjectName || teacher.subject || 'Subject';
+  const safeTitle = parsed.title || `${safeSubject} Quiz (${safeClass})`;
+  const questions = (Array.isArray(parsed.questions) ? parsed.questions : []).slice(0, 40).map((q, idx) => ({
+    number: Number(q.number) || idx + 1,
+    type: (
+      ['MCQ', 'Short Answer', 'Long Question', 'Fill in the Blank', 'True/False'].includes(String(q.type))
+        ? q.type
+        : 'Short Answer'
+    ) as HxAITeacherQuizResult['questions'][number]['type'],
+    question: String(q.question || ''),
+    options: Array.isArray(q.options) ? q.options.map((o) => String(o)) : undefined,
+    answer: String(q.answer || ''),
+    marks: Number(q.marks) > 0 ? Number(q.marks) : 1,
+  }));
+
+  const computedMarks =
+    Number(parsed.totalMarks) > 0
+      ? Number(parsed.totalMarks)
+      : questions.reduce((sum, q) => sum + q.marks, 0);
+
+  const documentExport: HxAIDocumentExport = {
+    title: safeTitle,
+    subtitle: `${safeClass} · ${safeSubject} · Total Marks: ${computedMarks}`,
+    documentType: 'Teacher Quiz & Outline Assessment',
+    generatedBy: teacher.name,
+    generatedAt: new Date().toISOString().slice(0, 10),
+    fileName: `HxAI-Quiz-${safeClass}-${safeSubject}`.replace(/\s+/g, '-'),
+    sections: [
+      {
+        heading: 'Topics Covered Analysis',
+        body: parsed.coveredTopicsSummary || 'Generated from uploaded course materials and teacher instructions.',
+      },
+      {
+        heading: 'Course Outline Alignment',
+        body: parsed.outlineAlignment || 'Aligned with assigned syllabus objectives.',
+      },
+      {
+        heading: 'Questions Paper',
+        bullets: questions.map((q) => {
+          const optText =
+            q.options && q.options.length > 0 ? ` [Options: ${q.options.join(' | ')}]` : '';
+          return `Q${q.number} (${q.type}, ${q.marks}m): ${q.question}${optText}`;
+        }),
+      },
+    ],
+    table: {
+      title: 'Answer Key & Marking Scheme',
+      sheetName: 'Quiz Answer Key',
+      columns: ['Q#', 'Type', 'Question', 'Marks', 'Model Answer'],
+      rows: questions.map((q) => [q.number, q.type, q.question, q.marks, q.answer]),
+    },
+  };
+
+  return {
+    title: safeTitle,
+    className: safeClass,
+    subjectName: safeSubject,
+    coveredTopicsSummary: parsed.coveredTopicsSummary || '',
+    outlineAlignment: parsed.outlineAlignment || '',
+    totalMarks: computedMarks,
+    questions,
+    documentExport,
+  };
+}
+
 // ==================== CHAT ORCHESTRATION (ADMIN & TEACHER) ====================
 
 export async function runHxAIChat(params: {
@@ -1112,57 +1419,100 @@ export async function runHxAIChat(params: {
       subjectName: s.subjectName,
       enrolledCount: s.enrolledCount,
     }));
-    const myAssignments = (ws.courseMaterials || [])
-      .filter((m) => m.isAssignment)
-      .map((m) => ({
-        id: m.id,
-        className: m.className,
-        subjectName: m.subjectName,
-        title: m.title,
-        deadline: m.assignmentDeadline,
-        maxMarks: m.maxMarks,
-        submissionsCount: (m.submissions || []).length,
-        submissions: (m.submissions || []).map((s) => ({
-          studentId: s.studentId,
-          studentName: s.studentName,
-          status: s.status,
-          marksObtained: s.marksObtained,
-          isLate: s.isLate,
-          textSnippet: (s.submissionText || '').slice(0, 350),
-        })),
-      }));
+    const myMaterials = (ws.courseMaterials || []).map((m) => ({
+      id: m.id,
+      className: m.className,
+      subjectName: m.subjectName,
+      materialType: m.materialType,
+      isAssignment: Boolean(m.isAssignment),
+      title: m.title,
+      chapterOrTopic: m.chapterOrTopic,
+      deadline: m.assignmentDeadline,
+      maxMarks: m.maxMarks,
+      submissionsCount: (m.submissions || []).length,
+      submissions: (m.submissions || []).map((s) => ({
+        studentId: s.studentId,
+        studentName: s.studentName,
+        status: s.status,
+        marksObtained: s.marksObtained,
+        isLate: s.isLate,
+        textSnippet: (s.submissionText || '').slice(0, 350),
+      })),
+    }));
 
     const teacherSysPrompt = `You are HxAI, the intelligent assistant of MarkIt School & College Management System (${schoolName}).
 Current User Role: Teacher (${user.name}, ID: ${user.id}).
 STRICT BOUNDARIES:
-1. You may ONLY discuss this teacher's own assigned classes, assignments, and student submissions provided below.
+1. You may ONLY discuss this teacher's own assigned classes, uploaded course outlines/notes, assignments, and student submissions provided below.
 2. You have NO access to school-wide Principal/Admin analytics, teacher salaries/records, other classes, passwords, or private school operations. Politely decline any Admin-level request.
-3. You are NOT a general internet chatbot. For any off-topic or outside question, reply politely: "I'm HxAI, the AI assistant of MarkIt. I can only assist you with assignment review and your assigned MarkIt classes."
+3. NEVER provide general outside/internet knowledge, unrelated coding, or solve/write student assignments. For any off-topic or outside question, reply politely: "I'm HxAI, the AI assistant of MarkIt. I can only assist you with your assigned MarkIt classes, course outlines, quizzes, and assignment review."
 4. Respond naturally in the same language the user used (English, Urdu, or Roman Urdu).
-5. You may guide the teacher to select a submission in the AI Assignment Checker, AI Plagiarism Checker, or AI Content Detection panel on screen.
+5. If the teacher asks to prepare a formatted PDF, Word (.doc), Excel (.xlsx), or PNG sheet/report/outline/quiz specifically for their authorized MarkIt subject data, call \`generate_markit_document\`.`;
 
-AUTHORIZED TEACHER DATA:
-${JSON.stringify({ mySubjects, myAssignments })}`;
-
+    const teacherDocTool = ADMIN_TOOLS.filter((t) => t.name === 'generate_markit_document');
     const chatContents: Content[] = [
       ...(params.history || []).slice(-6).map((h) => ({
         role: h.role === 'assistant' ? ('model' as const) : ('user' as const),
         parts: [{ text: h.text }],
       })),
-      { role: 'user', parts: [{ text: message }] },
+      { role: 'user', parts: [{ text: `${message}\n\n[AUTHORIZED_DATA]: ${JSON.stringify({ mySubjects, myMaterials })}` }] },
     ];
 
-    const resp = await ai.models.generateContent({
-      model: HXAI_MODEL,
-      contents: chatContents,
-      config: { systemInstruction: teacherSysPrompt },
-    });
+    let teacherTable: HxAITablePayload | undefined;
+    let teacherDoc: HxAIDocumentExport | undefined;
+    let teacherText = '';
+
+    for (let round = 0; round < 2; round++) {
+      const resp = await ai.models.generateContent({
+        model: HXAI_MODEL,
+        contents: chatContents,
+        config: {
+          systemInstruction: teacherSysPrompt,
+          tools: [{ functionDeclarations: teacherDocTool }],
+        },
+      });
+      const calls = resp.functionCalls;
+      if (!calls || calls.length === 0) {
+        teacherText = resp.text || '';
+        break;
+      }
+      if (resp.candidates?.[0]?.content) chatContents.push(resp.candidates[0].content);
+      const parts = calls.map((call) => {
+        const bundle = executeAdminTool(
+          call.name || '',
+          (call.args as Record<string, unknown>) || {},
+          store,
+          dateKey
+        );
+        if (bundle.table) teacherTable = bundle.table;
+        if (bundle.documentExport) teacherDoc = bundle.documentExport;
+        return {
+          functionResponse: {
+            id: call.id,
+            name: call.name || 'generate_markit_document',
+            response: bundle.result,
+          },
+        };
+      });
+      chatContents.push({ role: 'user', parts });
+    }
+
+    if (!teacherText) {
+      const resp = await ai.models.generateContent({
+        model: HXAI_MODEL,
+        contents: chatContents,
+        config: { systemInstruction: teacherSysPrompt },
+      });
+      teacherText = resp.text || 'Prepared from your authorized MarkIt class records.';
+    }
 
     return {
       id: `hx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       role: 'assistant',
-      text: resp.text || 'I could not generate a response for your assignment query.',
+      text: teacherText,
       createdAt: new Date().toISOString(),
+      table: teacherTable,
+      documentExport: teacherDoc,
     };
   }
 
@@ -1188,8 +1538,10 @@ ${JSON.stringify({ mySubjects, myAssignments })}`;
     };
 
     const studentSysPrompt = `You are HxAI Student Assistant inside MarkIt (${schoolName}).
-You may ONLY help this student (${user.name}) understand their own subjects, attendance, or assignments listed below.
-Never share other students' data or admin info. Decline outside internet questions politely. Match the user's language (English, Urdu, or Roman Urdu).
+STRICT BOUNDARIES:
+1. You may ONLY help this student (${user.name}) inspect their own subjects, attendance percentages, and upcoming assignment deadlines listed below.
+2. NEVER write, complete, or solve homework or assignment answers for the student! If they ask you to solve/write an assignment or ask outside world questions, decline politely stating HxAI only provides MarkIt portal status and cannot do assignments or outside topics.
+3. Never share other students' data or admin info. Match the user's language (English, Urdu, or Roman Urdu).
 DATA: ${JSON.stringify(studentContext)}`;
 
     const resp = await ai.models.generateContent({
@@ -1211,13 +1563,13 @@ DATA: ${JSON.stringify(studentContext)}`;
 Current Date: ${dateKey}. Admin: ${user.name} (${user.id}).
 
 CRITICAL RULES:
-1. STRICT APPLICATION BOUNDARY: You are NOT a general-purpose internet chatbot. If the user asks about general world trivia, weather, politics, unrelated coding, or anything outside "${schoolName}" and MarkIt school operations, politely refuse with:
+1. STRICT APPLICATION BOUNDARY: You are NOT a general-purpose internet chatbot. NEVER answer general world trivia, weather, politics, unrelated coding, or solve homework/assignments. If the user asks anything outside "${schoolName}" and MarkIt school operations, politely refuse with:
    "I'm HxAI, the AI assistant of MarkIt. I can only assist you with information, records, and operations available within this school management system." (localized into Urdu or Roman Urdu if the user wrote in Urdu/Roman Urdu).
 2. REAL DATA ONLY: Always call one or more of your MarkIt tools before answering data questions. Never fabricate student names, attendance counts, or grades. If the database returns 0 records, state that honestly.
-3. PRIVACY: Never mention or output passwords, hashes, OTPs, or secrets.
-4. MULTILINGUAL: Automatically detect if the user wrote in English, Urdu script, or Roman Urdu, and reply cleanly in the same language!
-5. CONFIRMATION GATE: Whenever the user asks to perform a state-changing or sensitive operation (mark attendance, post announcement, remind class teachers, approve/reject leave), you MUST call \`propose_school_action\` and explain what will happen so the Admin can review and click Confirm. Never claim an action is already saved before confirmation.
-6. FORMATTING: Use concise bullet points and clear headings when summarizing reports. If tabular data was retrieved, summarize the key insights clearly because the UI will automatically render the interactive table and Excel (.xlsx) download button alongside your reply.`;
+3. DOCUMENT GENERATION (PDF / Word / Excel / PNG): Whenever the Admin asks to create, generate, or export a report, document, sheet, PDF, Word doc, Excel, or PNG image for school records, first fetch the real data using the MarkIt tools, then call \`generate_markit_document\` with structured sections and table data so the UI provides one-click PDF, Word (.doc), Excel (.xlsx), and PNG downloads!
+4. PRIVACY: Never mention or output passwords, hashes, OTPs, or secrets.
+5. MULTILINGUAL: Automatically detect if the user wrote in English, Urdu script, or Roman Urdu, and reply cleanly in the same language!
+6. CONFIRMATION GATE: Whenever the user asks to perform a state-changing or sensitive operation (mark attendance, post announcement, remind class teachers, approve/reject leave), you MUST call \`propose_school_action\` and explain what will happen so the Admin can review and click Confirm. Never claim an action is already saved before confirmation.`;
 
   const contents: Content[] = [
     ...(params.history || []).slice(-6).map((h) => ({
@@ -1228,6 +1580,7 @@ CRITICAL RULES:
   ];
 
   let latestTable: HxAITablePayload | undefined;
+  let latestDocumentExport: HxAIDocumentExport | undefined;
   let latestMetrics: HxAISummaryMetric[] | undefined;
   let latestPendingAction: HxAIPendingAction | undefined;
   let finalResponseText = '';
@@ -1262,6 +1615,7 @@ CRITICAL RULES:
         dateKey
       );
       if (bundle.table) latestTable = bundle.table;
+      if (bundle.documentExport) latestDocumentExport = bundle.documentExport;
       if (bundle.summaryMetrics) latestMetrics = bundle.summaryMetrics;
       if (bundle.pendingAction) latestPendingAction = bundle.pendingAction;
       return {
@@ -1295,6 +1649,7 @@ CRITICAL RULES:
     createdAt: new Date().toISOString(),
     summaryMetrics: latestMetrics,
     table: latestTable,
+    documentExport: latestDocumentExport,
     pendingAction: latestPendingAction,
     isRefusal:
       finalResponseText.includes('only assist you with information') ||

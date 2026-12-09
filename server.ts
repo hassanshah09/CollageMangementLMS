@@ -122,6 +122,9 @@ function broadcastWorkspaceSync(
           workspace: {
             ...store.getWorkspaceForUser(userRecord, session.dateKey),
             hxaiAccess: manager.resolveHxAIAccess(tenant.id, userRecord.role),
+            ...(userRecord.role === 'admin'
+              ? { schoolFirebaseConfig: tenant.customFirebaseConfig || null }
+              : {}),
           },
         })
       );
@@ -423,6 +426,9 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
             workspace: {
               ...store.getWorkspaceForUser(userRecord, session.dateKey),
               hxaiAccess: manager.resolveHxAIAccess(tenant.id, userRecord.role),
+              ...(userRecord.role === 'admin'
+                ? { schoolFirebaseConfig: tenant.customFirebaseConfig || null }
+                : {}),
             },
           })
         );
@@ -460,6 +466,9 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
                 workspace: {
                   ...store.getWorkspaceForUser(u, session.dateKey),
                   hxaiAccess: manager.resolveHxAIAccess(tenant.id, u.role),
+                  ...(u.role === 'admin'
+                    ? { schoolFirebaseConfig: tenant.customFirebaseConfig || null }
+                    : {}),
                 },
               })
             );

@@ -1117,6 +1117,8 @@ function buildDemoWorkspacePayload(dateKey: string, year: number): { user: UserP
       studentSubjects,
       courseMaterials: visibleMaterials,
       courseTeacherStats,
+      hxaiTeacherUsageLogs: [],
+      schoolFirebaseConfig: null,
       hxaiAccess: {
         enabled: false,
         globalEnabled: false,
@@ -1968,6 +1970,10 @@ export async function handleDemoApiRequest(
         },
       },
     });
+  }
+
+  if (pathname === '/api/admin/cloud-db-config' || pathname === '/api/admin/cloud-db-synced') {
+    return errResp('Own Firebase Cloud DB configuration is disabled in Live Demo Sandbox.', 403);
   }
 
   if (pathname.startsWith('/api/hxai/')) {

@@ -6,6 +6,7 @@ import {
   type HxAIResolvedAccess,
   type HxAISchoolOverride,
   PLATFORM_LAUNCH_DATE,
+  type SchoolFirebaseConfig,
   type SchoolPlanType,
   type SchoolTenant,
   type StudentFeeLockNotice,
@@ -55,6 +56,7 @@ interface TenantRegistryState {
   adminOtps?: Record<string, PendingAdminOtp>;
   vapidKeys?: VapidKeyPair;
   purgedLegacyAdmin?: boolean;
+  superAdminCustomized?: boolean;
   hxaiConfig?: HxAIConfig;
 }
 
@@ -228,6 +230,7 @@ export class MarkItMultiTenantManager {
                 : {},
             vapidKeys: parsedReg.vapidKeys,
             purgedLegacyAdmin: parsedReg.purgedLegacyAdmin,
+            superAdminCustomized: Boolean(parsedReg.superAdminCustomized),
             hxaiConfig: parsedReg.hxaiConfig || createDefaultHxAIConfig(),
           };
 
@@ -235,8 +238,9 @@ export class MarkItMultiTenantManager {
           const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'HassanShah@9';
           let registryChanged = false;
           if (
-            this.registry.superAdmin.id.toLowerCase() === 'hassan' ||
-            this.registry.superAdmin.id !== envAdminId
+            !this.registry.superAdminCustomized &&
+            (this.registry.superAdmin.id.toLowerCase() === 'hassan' ||
+              this.registry.superAdmin.id !== envAdminId)
           ) {
             this.registry.superAdmin = {
               id: envAdminId,
@@ -496,6 +500,154 @@ export class MarkItMultiTenantManager {
     };
   }
 
+  public getSuperAdminId(): string {
+    return this.registry.superAdmin.id;
+  }
+
+  public updateSuperAdminCredentials(params: {
+    currentPassword: string;
+    newId?: string;
+    newName?: string;
+    newPassword?: string;
+  }): { ok: true; account: { id: string; name: string } } | { error: string } {
+    if (!params.currentPassword || !verifyPassword(params.currentPassword, this.registry.superAdmin.passwordHash)) {
+      return { error: 'Current Super Admin password is incorrect.' };
+    }
+    const cleanNewId = params.newId?.trim();
+    const cleanNewName = params.newName?.trim();
+    const cleanNewPwd = params.newPassword?.trim();
+
+    if (cleanNewId !== undefined && cleanNewId.length > 0) {
+      if (cleanNewId.length < 3) {
+        return { error: 'Super Admin Login ID must be at least 3 characters.' };
+      }
+      const conflictSchool = this.registry.schools.find(
+        (s) => s.adminId.toLowerCase() === cleanNewId.toLowerCase()
+      );
+      if (conflictSchool) {
+        return { error: `Login ID "${cleanNewId}" is already used by ${conflictSchool.name}. Choose another ID.` };
+      }
+    }
+    if (cleanNewName !== undefined && cleanNewName.length > 0 && cleanNewName.length < 2) {
+      return { error: 'Display name must be at least 2 characters.' };
+    }
+    if (cleanNewPwd && cleanNewPwd.length < 6) {
+      return { error: 'New Super Admin password must be at least 6 characters.' };
+    }
+
+    let changed = false;
+    if (cleanNewId && cleanNewId !== this.registry.superAdmin.id) {
+      this.registry.superAdmin.id = cleanNewId;
+      for (const sess of Object.values(this.sessionsState.sessions)) {
+        if (sess.role === 'superadmin' || sess.schoolId === SUPERADMIN_SCHOOL_ID) {
+          sess.userId = cleanNewId;
+        }
+      }
+      this.saveGlobalSessions();
+      changed = true;
+    }
+    if (cleanNewName && cleanNewName !== this.registry.superAdmin.name) {
+      this.registry.superAdmin.name = cleanNewName;
+      changed = true;
+    }
+    if (cleanNewPwd) {
+      this.registry.superAdmin.passwordHash = hashPassword(cleanNewPwd);
+      changed = true;
+    }
+    if (!changed) {
+      return { error: 'Enter a new Login ID, Name, or New Password to update.' };
+    }
+    this.registry.superAdminCustomized = true;
+    this.saveRegistry();
+    return {
+      ok: true,
+      account: {
+        id: this.registry.superAdmin.id,
+        name: this.registry.superAdmin.name,
+      },
+    };
+  }
+
+  public syncSchoolAdminFromUserChange(
+    schoolId: string,
+    params: {
+      prevAdminId?: string;
+      newAdminId?: string;
+      principalName?: string;
+      newPlainPassword?: string;
+    }
+  ): SchoolTenant | null {
+    const tenant = this.getSchoolById(schoolId);
+    if (!tenant) return null;
+    if (params.newAdminId && params.newAdminId.trim()) {
+      tenant.adminId = params.newAdminId.trim();
+    }
+    if (params.principalName && params.principalName.trim()) {
+      tenant.principalName = params.principalName.trim();
+    }
+    if (params.newPlainPassword && params.newPlainPassword.trim().length >= 4) {
+      tenant.adminPasswordVisible = params.newPlainPassword.trim();
+      tenant.mustChangePassword = false;
+    }
+    if (
+      params.prevAdminId &&
+      params.newAdminId &&
+      params.prevAdminId.trim().toLowerCase() !== params.newAdminId.trim().toLowerCase()
+    ) {
+      this.redirectSchoolSessionUserIds(
+        schoolId,
+        new Map([[params.prevAdminId.trim().toLowerCase(), params.newAdminId.trim()]])
+      );
+    }
+    this.saveRegistry();
+    return tenant;
+  }
+
+  public updateSchoolFirebaseConfig(
+    schoolId: string,
+    config: SchoolFirebaseConfig | null
+  ): { school: SchoolTenant } | { error: string } {
+    const tenant = this.getSchoolById(schoolId);
+    if (!tenant) return { error: 'School not found.' };
+    if (!config || !config.enabled) {
+      tenant.customFirebaseConfig = undefined;
+      this.saveRegistry();
+      return { school: tenant };
+    }
+    const projectId = (config.projectId || '').trim();
+    const apiKey = (config.apiKey || '').trim();
+    const appId = (config.appId || '').trim();
+    const authDomain = (config.authDomain || '').trim() || (projectId ? `${projectId}.firebaseapp.com` : '');
+    if (!projectId || !apiKey || !appId) {
+      return { error: 'Firebase Project ID, Web API Key, and App ID are required to connect own database.' };
+    }
+    tenant.customFirebaseConfig = {
+      enabled: true,
+      ownerEmail: (config.ownerEmail || '').trim().toLowerCase() || undefined,
+      projectId,
+      apiKey,
+      authDomain,
+      appId,
+      storageBucket: (config.storageBucket || '').trim() || (projectId ? `${projectId}.firebasestorage.app` : undefined),
+      firestoreDatabaseId: (config.firestoreDatabaseId || '').trim() || undefined,
+      measurementId: (config.measurementId || '').trim() || undefined,
+      updatedAt: new Date().toISOString(),
+      lastSyncedAt: config.lastSyncedAt || tenant.customFirebaseConfig?.lastSyncedAt,
+    };
+    this.saveRegistry();
+    return { school: tenant };
+  }
+
+  public markSchoolFirebaseSynced(schoolId: string, ownerEmail?: string) {
+    const tenant = this.getSchoolById(schoolId);
+    if (!tenant?.customFirebaseConfig) return;
+    tenant.customFirebaseConfig.lastSyncedAt = new Date().toISOString();
+    if (ownerEmail && ownerEmail.trim()) {
+      tenant.customFirebaseConfig.ownerEmail = ownerEmail.trim().toLowerCase();
+    }
+    this.saveRegistry();
+  }
+
   public toSchoolUserProfile(user: StoredUserRecord, tenant: SchoolTenant): UserProfile {
     const display = user.nickname || user.name || user.id;
     const parts = display.replace(/^(Sir|Ms\.|Mr\.|Ustadh)\s+/i, '').trim().split(/\s+/);
@@ -650,6 +802,10 @@ export class MarkItMultiTenantManager {
         totalStudents,
       },
       hxaiConfig: this.getHxAIConfig(),
+      superAdminAccount: {
+        id: this.registry.superAdmin.id,
+        name: this.registry.superAdmin.name,
+      },
     };
   }
 
@@ -919,6 +1075,7 @@ export class MarkItMultiTenantManager {
 
     tenant.adminEmailVerified = true;
     tenant.mustChangePassword = false;
+    tenant.adminPasswordVisible = cleanPwd;
     if (this.registry.adminOtps) {
       delete this.registry.adminOtps[tenant.id];
     }
@@ -1490,14 +1647,16 @@ export class MarkItMultiTenantManager {
       expireNow?: boolean;
       maxStudents?: number;
       maxTeachers?: number;
+      customFirebaseConfig?: SchoolFirebaseConfig | null;
     }
-  ): { school: SchoolTenant } | { error: string } {
+  ): { school: SchoolTenant; adminIdChanged?: { prev: string; next: string } } | { error: string } {
     const tenant = this.getSchoolById(schoolId);
     if (!tenant) return { error: 'School not found.' };
 
     const store = this.getSchoolStore(schoolId);
     if (!store) return { error: 'School database not found.' };
 
+    const prevAdminId = tenant.adminId;
     if (updates.name && updates.name.trim().length >= 2) {
       tenant.name = updates.name.trim();
     }
@@ -1512,10 +1671,13 @@ export class MarkItMultiTenantManager {
     if (updates.principalName && updates.principalName.trim().length >= 2) {
       tenant.principalName = updates.principalName.trim();
     }
-    if (updates.adminId && updates.adminId.trim().length >= 3) {
+    if (updates.adminId && updates.adminId.trim().length >= 2) {
       const nextAdminId = updates.adminId.trim();
       if (nextAdminId.toLowerCase() === this.registry.superAdmin.id.toLowerCase()) {
         return { error: 'Reserved Super Admin ID cannot be assigned to a school.' };
+      }
+      if (store.isUserIdTaken(nextAdminId, prevAdminId)) {
+        return { error: `ID "${nextAdminId}" is already used by another user in this school.` };
       }
       tenant.adminId = nextAdminId;
     }
@@ -1537,6 +1699,7 @@ export class MarkItMultiTenantManager {
       return { error: 'Admin password must be at least 4 characters.' };
     }
 
+    let adminIdChanged: { prev: string; next: string } | undefined;
     if (
       updates.principalName ||
       updates.adminId ||
@@ -1553,6 +1716,20 @@ export class MarkItMultiTenantManager {
         if (updates.adminPassword && updates.adminPassword.trim().length >= 4) {
           tenant.adminPasswordVisible = updates.adminPassword.trim();
         }
+        if (prevAdminId.toLowerCase() !== updatedAdmin.id.toLowerCase()) {
+          this.redirectSchoolSessionUserIds(
+            schoolId,
+            new Map([[prevAdminId.toLowerCase(), updatedAdmin.id]])
+          );
+          adminIdChanged = { prev: prevAdminId, next: updatedAdmin.id };
+        }
+      }
+    }
+
+    if (updates.customFirebaseConfig !== undefined) {
+      const fbRes = this.updateSchoolFirebaseConfig(schoolId, updates.customFirebaseConfig);
+      if ('error' in fbRes) {
+        return { error: fbRes.error };
       }
     }
 
@@ -1596,7 +1773,7 @@ export class MarkItMultiTenantManager {
     }
 
     this.saveRegistry();
-    return { school: tenant };
+    return { school: tenant, adminIdChanged };
   }
 
   public deleteSchool(schoolId: string): { ok: true } | { error: string } {

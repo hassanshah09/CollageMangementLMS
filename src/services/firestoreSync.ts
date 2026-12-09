@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -12,6 +13,7 @@ import { signInWithPopup } from 'firebase/auth';
 import {
   auth,
   db,
+  getCustomSchoolFirebase,
   googleProvider,
   handleFirestoreError,
   OperationType,
@@ -22,6 +24,7 @@ import {
   ClassSection,
   PasswordResetRequest,
   ProvisionedUser,
+  type SchoolFirebaseConfig,
   StudentLeaveRequest,
   TeacherAllocation,
   UserNotification,
@@ -435,4 +438,204 @@ export function subscribeFirestoreDailyAttendance(
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
+}
+
+export function buildSuggestedSchoolFirestoreRules(ownerEmail?: string): string {
+  const emailGuard =
+    ownerEmail && ownerEmail.trim()
+      ? ` && request.auth.token.email == '${ownerEmail.trim().toLowerCase()}'`
+      : '';
+  return `rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /markit_campuses/{schoolId}/{document=**} {
+      allow read, write: if request.auth != null && request.auth.token.email_verified == true${emailGuard};
+    }
+  }
+}`;
+}
+
+export async function testCustomSchoolFirestoreConnection(
+  schoolId: string,
+  cfg: SchoolFirebaseConfig
+): Promise<{ ok: true; email: string; projectId: string } | { ok: false; error: string }> {
+  try {
+    const handle = await getCustomSchoolFirebase(schoolId, cfg);
+    if (!handle.auth.currentUser || !handle.auth.currentUser.emailVerified) {
+      await signInWithPopup(handle.auth, handle.googleProvider);
+    }
+    const user = handle.auth.currentUser;
+    if (!user || !user.emailVerified) {
+      return { ok: false, error: 'Verified Google sign-in is required on your school Firebase project.' };
+    }
+    const safeSchool = sanitizeId(schoolId, 'school');
+    const connRef = doc(handle.db, 'markit_campuses', safeSchool, 'meta', 'connection');
+    await setDoc(
+      connRef,
+      {
+        schoolId: safeSchool,
+        projectId: cfg.projectId.trim(),
+        verifiedEmail: user.email || cfg.ownerEmail || '',
+        checkedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await getDocFromServer(connRef);
+    return {
+      ok: true,
+      email: user.email || cfg.ownerEmail || '',
+      projectId: cfg.projectId.trim(),
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      ok: false,
+      error: msg.includes('permission') || msg.includes('PERMISSION_DENIED')
+        ? 'Permission denied on your Firebase project. Publish the Firestore Security Rules shown below and verify with your Gmail.'
+        : msg,
+    };
+  }
+}
+
+export async function syncWorkspaceToCustomSchoolFirestore(params: {
+  schoolId: string;
+  schoolName: string;
+  schoolCode: string;
+  cfg: SchoolFirebaseConfig;
+  dateKey: string;
+  classes: ClassSection[];
+  leaveRequests: StudentLeaveRequest[];
+  auditLogs: AuditLogEvent[];
+  teacherAllocations: TeacherAllocation[];
+  passwordResetRequests: PasswordResetRequest[];
+  notifications: UserNotification[];
+}): Promise<{ email: string; syncedClasses: number; syncedLeaves: number; projectId: string }> {
+  const handle = await getCustomSchoolFirebase(params.schoolId, params.cfg);
+  if (!handle.auth.currentUser || !handle.auth.currentUser.emailVerified) {
+    await signInWithPopup(handle.auth, handle.googleProvider);
+  }
+  const user = handle.auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Verified Google sign-in on the school Gmail is required to sync.');
+  }
+
+  const safeSchool = sanitizeId(params.schoolId, 'school');
+  const totalStudents = params.classes.reduce((sum, c) => sum + (c.totalStudents || c.students.length), 0);
+
+  await setDoc(
+    doc(handle.db, 'markit_campuses', safeSchool, 'meta', 'campus'),
+    {
+      schoolId: safeSchool,
+      schoolName: clampStr(params.schoolName, 140, 'School Campus'),
+      schoolCode: clampStr(params.schoolCode, 32, 'MK'),
+      projectId: params.cfg.projectId.trim(),
+      ownerEmail: clampStr(user.email || params.cfg.ownerEmail, 160, ''),
+      dateKey: DATE_KEY_PATTERN.test(params.dateKey) ? params.dateKey : 'today',
+      classesCount: params.classes.length,
+      teacherCount: params.teacherAllocations.length,
+      totalStudents,
+      syncedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+
+  // Sync classes & daily attendance directly to school's own Firestore (chunked under 400 writes per batch)
+  const batch = writeBatch(handle.db);
+  let batchOps = 0;
+  for (const cls of params.classes.slice(0, 120)) {
+    const safeCid = sanitizeId(cls.id, 'cls');
+    batch.set(
+      doc(handle.db, 'markit_campuses', safeSchool, 'classes', safeCid),
+      {
+        id: safeCid,
+        code: sanitizeId(cls.code, 'CLS').slice(0, 16),
+        gradeLabel: clampStr(cls.gradeLabel, 64, 'Class'),
+        sectionLabel: clampStr(cls.sectionLabel, 120, cls.gradeLabel),
+        subject: clampStr(cls.subject, 80, 'Core'),
+        teacherId: sanitizeId(cls.teacherId, 'teacher'),
+        teacherName: clampStr(cls.teacherName, 120, 'Faculty'),
+        totalStudents: Number(cls.totalStudents) || cls.students.length,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    batchOps++;
+
+    const safeDay = DATE_KEY_PATTERN.test(params.dateKey) ? params.dateKey : 'latest';
+    const presentCount = cls.students.filter((s) => s.status === 'P').length;
+    const absentCount = cls.students.filter((s) => s.status === 'A').length;
+    const leaveCount = cls.students.filter((s) => s.status === 'L').length;
+    batch.set(
+      doc(handle.db, 'markit_campuses', safeSchool, 'attendance', `${safeDay}_${safeCid}`),
+      {
+        dateKey: safeDay,
+        classId: safeCid,
+        gradeLabel: clampStr(cls.gradeLabel, 64, 'Class'),
+        status: cls.status,
+        presentCount,
+        absentCount,
+        leaveCount,
+        totalCount: cls.students.length,
+        students: cls.students.slice(0, 150).map((s) => ({
+          id: sanitizeId(s.id, 'stu'),
+          name: clampStr(s.name, 100, 'Student'),
+          status: s.status,
+          ...(s.remark ? { remark: clampStr(s.remark, 120) } : {}),
+        })),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    batchOps++;
+    if (batchOps >= 360) break;
+  }
+
+  for (const alloc of params.teacherAllocations.slice(0, 60)) {
+    if (batchOps >= 420) break;
+    const safeTid = sanitizeId(alloc.teacherId, 'teacher');
+    batch.set(
+      doc(handle.db, 'markit_campuses', safeSchool, 'teacher_allocations', safeTid),
+      {
+        teacherId: safeTid,
+        name: clampStr(alloc.name, 120, safeTid),
+        subject: clampStr(alloc.subject, 80, 'General'),
+        wing: clampStr(alloc.wing, 80, 'Campus'),
+        assignedSectionCodes: alloc.assignedSectionCodes.slice(0, 20),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    batchOps++;
+  }
+
+  for (const lr of params.leaveRequests.slice(0, 40)) {
+    if (batchOps >= 470) break;
+    const safeLid = sanitizeId(lr.id, 'lv');
+    batch.set(
+      doc(handle.db, 'markit_campuses', safeSchool, 'leave_requests', safeLid),
+      {
+        id: safeLid,
+        studentId: sanitizeId(lr.studentId, 'stu'),
+        studentName: clampStr(lr.studentName, 120, 'Student'),
+        type: lr.type,
+        fromDate: clampStr(lr.fromDate, 32, ''),
+        toDate: clampStr(lr.toDate, 32, ''),
+        days: Number(lr.days) || 1,
+        status: lr.status,
+        reason: clampStr(lr.reason, 400, ''),
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    batchOps++;
+  }
+
+  await batch.commit();
+
+  return {
+    email: user.email || params.cfg.ownerEmail || '',
+    syncedClasses: params.classes.length,
+    syncedLeaves: Math.min(40, params.leaveRequests.length),
+    projectId: params.cfg.projectId.trim(),
+  };
 }

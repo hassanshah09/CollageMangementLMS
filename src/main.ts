@@ -14,11 +14,19 @@ import {
   HxAIPendingAction,
   LOCKED_MODULES,
   PLATFORM_LAUNCH_DATE,
+  SchoolFirebaseConfig,
   SchoolPlanType,
   StudentFeeLockNotice,
   UserProfile,
 } from './types/markit';
 import { triggerXlsxDownload } from './utils/xlsxExport';
+import {
+  buildDocumentFromTableOrText,
+  triggerDocExport,
+  triggerDocumentExcelExport,
+  triggerPdfExport,
+  triggerPngExport,
+} from './utils/docExport';
 import {
   clearDeviceUserInServiceWorker,
   getNotificationPermissionState,
@@ -44,10 +52,13 @@ import {
   TeacherTab,
 } from './portal/renderViews';
 import { downloadVoucherAsPdf, downloadVoucherAsPng } from './portal/voucherCanvas';
-import { testFirestoreConnection } from './firebase';
+import { releaseCustomSchoolFirebase, testFirestoreConnection } from './firebase';
 import {
   autoSyncActiveWorkspaceToFirestore,
+  buildSuggestedSchoolFirestoreRules,
   syncWorkspaceSnapshotToFirestore,
+  syncWorkspaceToCustomSchoolFirestore,
+  testCustomSchoolFirestoreConnection,
 } from './services/firestoreSync';
 import {
   DemoRoleChoice,
@@ -287,6 +298,7 @@ const state: PortalState = {
   studentSubmittingMaterial: null,
   customProfileFields: [],
   viewingUserProfileUser: null,
+  schoolFirebaseConfig: null,
   hxaiAccess: null,
   hxaiConfig: null,
   hxaiMessages: [],
@@ -295,6 +307,11 @@ const state: PortalState = {
   hxaiSelectedStudentId: '',
   hxaiCustomText: '',
   hxaiTeacherResult: null,
+  hxaiQuizResult: null,
+  hxaiQuizSubjectId: '',
+  hxaiQuizInstruction: '',
+  hxaiUsageTeacherFilter: 'all',
+  hxaiTeacherUsageLogs: [],
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
@@ -604,8 +621,19 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.courseMaterials = w.courseMaterials || [];
   state.courseTeacherStats = w.courseTeacherStats || [];
   state.customProfileFields = w.customProfileFields || [];
+  if (w.schoolFirebaseConfig !== undefined) {
+    state.schoolFirebaseConfig = w.schoolFirebaseConfig || null;
+  }
+  if (w.hxaiTeacherUsageLogs !== undefined) {
+    state.hxaiTeacherUsageLogs = Array.isArray(w.hxaiTeacherUsageLogs) ? w.hxaiTeacherUsageLogs : [];
+  }
   if (w.hxaiAccess !== undefined) state.hxaiAccess = w.hxaiAccess || null;
   if (w.hxaiConfig !== undefined) state.hxaiConfig = w.hxaiConfig || null;
+  if (!state.hxaiAccess?.enabled) {
+    if (state.adminTab === 'hxai') state.adminTab = 'overview';
+    if (state.teacherTab === 'hxai') state.teacherTab = 'today';
+    if (state.studentTab === 'hxai') state.studentTab = 'today';
+  }
   if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
     state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
   }
@@ -1166,6 +1194,7 @@ async function handleSignOut() {
   state.courseViewingMaterial = null;
   state.customProfileFields = [];
   state.viewingUserProfileUser = null;
+  state.schoolFirebaseConfig = null;
   state.hxaiAccess = null;
   state.hxaiConfig = null;
   state.hxaiMessages = [];
@@ -1173,6 +1202,11 @@ async function handleSignOut() {
   state.hxaiSelectedStudentId = '';
   state.hxaiCustomText = '';
   state.hxaiTeacherResult = null;
+  state.hxaiQuizResult = null;
+  state.hxaiQuizSubjectId = '';
+  state.hxaiQuizInstruction = '';
+  state.hxaiUsageTeacherFilter = 'all';
+  state.hxaiTeacherUsageLogs = [];
   if (!wasDemo) {
     await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
     await clearDeviceUserInServiceWorker();
@@ -1697,6 +1731,8 @@ function bindEvents() {
   document.getElementById('update-profile-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target as HTMLFormElement);
+    const loginIdField = fd.get('loginId');
+    const loginId = loginIdField !== null ? String(loginIdField).trim() : '';
     const name = String(fd.get('name') || '').trim();
     const nickname = String(fd.get('nickname') || '').trim();
     const bio = String(fd.get('bio') || '').trim();
@@ -1707,6 +1743,7 @@ function bindEvents() {
     state.busyAction = 'update-profile';
     render();
     const payloadBody: Record<string, unknown> = {
+      ...(loginId ? { loginId } : {}),
       name,
       nickname,
       bio,
@@ -1716,6 +1753,7 @@ function bindEvents() {
     const out = await callOrQueueMutation('Profile update', '/api/auth/update-profile', payloadBody, () => {
       state.currentUser = {
         ...state.currentUser,
+        ...(loginId && state.currentUser.role === 'admin' ? { id: loginId } : {}),
         name: name || state.currentUser.name,
         nickname: nickname || undefined,
         bio: bio || undefined,
@@ -1724,8 +1762,18 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (!out.queued && out.ok) {
+      if (out.data?.user) {
+        state.currentUser = out.data.user as UserProfile;
+        localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
+      }
       await reloadWorkspace();
-      showToast(newPassword ? 'Profile & new password saved!' : 'Profile updated!');
+      showToast(
+        newPassword
+          ? 'Profile, ID & new password saved!'
+          : loginId && state.currentUser.role === 'admin'
+          ? `Profile & Admin ID (${state.currentUser.id}) updated!`
+          : 'Profile updated!'
+      );
     } else if (!out.ok) {
       render();
       showToast(out.data?.error || 'Could not update profile');
@@ -2158,26 +2206,84 @@ function bindEvents() {
           render();
         }
       };
+    } else if (act === 'test-custom-firebase') {
+      el.onclick = async () => {
+        if (state.busyAction === 'test-custom-fb') return;
+        const cfg = state.schoolFirebaseConfig;
+        const schoolId = state.currentUser.schoolId || 'default-school';
+        if (!cfg?.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
+          showToast('Save your Own School Firebase config first.');
+          return;
+        }
+        state.busyAction = 'test-custom-fb';
+        render();
+        const res = await testCustomSchoolFirestoreConnection(schoolId, cfg);
+        state.busyAction = null;
+        render();
+        if (res.ok) {
+          showToast(`Connected cleanly to school Gmail (${res.email}) · Project: ${res.projectId}`);
+        } else {
+          showToast(res.error || 'Could not connect to school Firebase project.');
+        }
+      };
+    } else if (act === 'copy-school-rules') {
+      el.onclick = async () => {
+        const rules = buildSuggestedSchoolFirestoreRules(state.schoolFirebaseConfig?.ownerEmail);
+        try {
+          await navigator.clipboard.writeText(rules);
+          showToast('Firestore Security Rules copied to clipboard!');
+        } catch {
+          showToast('Rules ready: allow read, write when request.auth.token.email_verified == true.');
+        }
+      };
     } else if (act === 'sync-cloud-db') {
       el.onclick = async () => {
         if (state.busyAction === 'sync-cloud') return;
         state.busyAction = 'sync-cloud';
         render();
         try {
-          const out = await syncWorkspaceSnapshotToFirestore({
-            dateKey: state.selectedDate,
-            classes: state.classes,
-            leaveRequests: state.leaveRequests,
-            auditLogs: state.auditEvents,
-            teacherAllocations: state.teacherAllocations,
-            passwordResetRequests: state.passwordResetRequests,
-            notifications: state.notifications,
-            promptLogin: true,
-          });
-          showToast(`Saved ${out.syncedClasses} classes & ${out.syncedLeaves} leaves to Cloud Firestore`);
+          const customCfg = state.schoolFirebaseConfig;
+          if (customCfg?.enabled && customCfg.projectId && customCfg.apiKey && customCfg.appId) {
+            const schoolId = state.currentUser.schoolId || 'default-school';
+            const out = await syncWorkspaceToCustomSchoolFirestore({
+              schoolId,
+              schoolName: state.currentUser.schoolName || state.currentUser.campusName,
+              schoolCode: state.currentUser.campusCode,
+              cfg: customCfg,
+              dateKey: state.selectedDate,
+              classes: state.classes,
+              leaveRequests: state.leaveRequests,
+              auditLogs: state.auditEvents,
+              teacherAllocations: state.teacherAllocations,
+              passwordResetRequests: state.passwordResetRequests,
+              notifications: state.notifications,
+            });
+            const ack = await api('/api/admin/cloud-db-synced', {
+              method: 'POST',
+              body: JSON.stringify({ ownerEmail: out.email }),
+            });
+            if (ack.ok && ack.data?.schoolFirebaseConfig) {
+              state.schoolFirebaseConfig = ack.data.schoolFirebaseConfig;
+            }
+            showToast(
+              `Synced ${out.syncedClasses} classes to School Firebase (${out.projectId} · ${out.email})`
+            );
+          } else {
+            const out = await syncWorkspaceSnapshotToFirestore({
+              dateKey: state.selectedDate,
+              classes: state.classes,
+              leaveRequests: state.leaveRequests,
+              auditLogs: state.auditEvents,
+              teacherAllocations: state.teacherAllocations,
+              passwordResetRequests: state.passwordResetRequests,
+              notifications: state.notifications,
+              promptLogin: true,
+            });
+            showToast(`Saved ${out.syncedClasses} classes & ${out.syncedLeaves} leaves to Cloud Firestore`);
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Cloud sync cancelled or failed';
-          showToast(msg.length > 90 ? 'Please sign in with your Admin Google account to sync' : msg);
+          showToast(msg.length > 90 ? 'Please sign in with your School Gmail account to sync' : msg);
         } finally {
           state.busyAction = null;
           render();
@@ -4021,6 +4127,7 @@ function bindEvents() {
     const name = String(fd.get('name') || '').trim();
     const code = String(fd.get('code') || '').trim();
     const principalName = String(fd.get('principalName') || '').trim();
+    const adminId = String(fd.get('adminId') || '').trim();
     const adminEmail = String(fd.get('adminEmail') || '').trim();
     const adminPhone = String(fd.get('adminPhone') || '').trim();
     const adminPassword = String(fd.get('adminPassword') || '').trim();
@@ -4031,6 +4138,43 @@ function bindEvents() {
     const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : undefined;
     const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : undefined;
 
+    const hxModeRaw = String(fd.get('hxaiMode') || 'inherit');
+    const hxaiMode: 'inherit' | 'enabled' | 'disabled' =
+      hxModeRaw === 'enabled' || hxModeRaw === 'disabled' ? hxModeRaw : 'inherit';
+    const hxaiOverride = {
+      mode: hxaiMode,
+      roles: {
+        admin: fd.get('hxaiRoleAdmin') === 'on',
+        teacher: fd.get('hxaiRoleTeacher') === 'on',
+        student: fd.get('hxaiRoleStudent') === 'on',
+      },
+    };
+
+    const fbEnabled = fd.get('fbEnabled') === 'on';
+    const fbOwnerEmail = String(fd.get('fbOwnerEmail') || '').trim();
+    const fbProjectId = String(fd.get('fbProjectId') || '').trim();
+    const fbApiKey = String(fd.get('fbApiKey') || '').trim();
+    const fbAppId = String(fd.get('fbAppId') || '').trim();
+    const fbAuthDomain = String(fd.get('fbAuthDomain') || '').trim();
+    const fbDatabaseId = String(fd.get('fbDatabaseId') || '').trim();
+
+    if (fbEnabled && (!fbProjectId || !fbApiKey || !fbAppId)) {
+      showToast('Enter Firebase Project ID, Web API Key, and App ID to enable own Firebase DB.');
+      return;
+    }
+
+    const customFirebaseConfig: SchoolFirebaseConfig | null = fbEnabled
+      ? {
+          enabled: true,
+          ownerEmail: fbOwnerEmail || adminEmail,
+          projectId: fbProjectId,
+          apiKey: fbApiKey,
+          appId: fbAppId,
+          ...(fbAuthDomain ? { authDomain: fbAuthDomain } : {}),
+          ...(fbDatabaseId ? { firestoreDatabaseId: fbDatabaseId } : {}),
+        }
+      : null;
+
     state.busyAction = 'edit-school';
     render();
     const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
@@ -4039,6 +4183,7 @@ function bindEvents() {
         name,
         code,
         principalName,
+        ...(adminId ? { adminId } : {}),
         adminPhone: adminPhone || undefined,
         ...(adminEmail ? { adminEmail } : {}),
         ...(adminPassword ? { adminPassword } : {}),
@@ -4046,15 +4191,110 @@ function bindEvents() {
         lockReason: lockReason || undefined,
         ...(maxStudents !== undefined && !Number.isNaN(maxStudents) ? { maxStudents } : {}),
         ...(maxTeachers !== undefined && !Number.isNaN(maxTeachers) ? { maxTeachers } : {}),
+        customFirebaseConfig,
+        hxaiOverride,
       }),
     });
     state.busyAction = null;
     if (res.ok && res.data) {
       state.superAdminOverview = res.data.overview;
+      if (res.data.overview?.hxaiConfig) state.hxaiConfig = res.data.overview.hxaiConfig;
       state.editingSchool = null;
-      showToast('School updated successfully');
+      showToast('School settings, HxAI & Cloud DB updated!');
     } else {
       showToast(res.data?.error || 'Failed to update school');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-credentials-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'superadmin-credentials') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const currentPassword = String(fd.get('currentPassword') || '');
+    const newId = String(fd.get('newId') || '').trim();
+    const newName = String(fd.get('newName') || '').trim();
+    const newPassword = String(fd.get('newPassword') || '').trim();
+    const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+
+    if (newPassword && newPassword !== confirmPassword) {
+      showToast('New password and confirm password do not match.');
+      return;
+    }
+
+    state.busyAction = 'superadmin-credentials';
+    render();
+    const res = await api('/api/superadmin/credentials', {
+      method: 'POST',
+      body: JSON.stringify({
+        currentPassword,
+        newId: newId || undefined,
+        newName: newName || undefined,
+        newPassword: newPassword || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      if (res.data.user) {
+        state.currentUser = res.data.user as UserProfile;
+        localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
+      }
+      if (res.data.overview) {
+        state.superAdminOverview = res.data.overview;
+      }
+      showToast(`Super Admin credentials saved (${state.currentUser.id})`);
+    } else {
+      showToast(res.data?.error || 'Could not update Super Admin credentials.');
+    }
+    render();
+  });
+
+  document.getElementById('school-firebase-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'save-cloud-db-config') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const enabled = fd.get('enabled') === 'on';
+    const ownerEmail = String(fd.get('ownerEmail') || '').trim();
+    const projectId = String(fd.get('projectId') || '').trim();
+    const apiKey = String(fd.get('apiKey') || '').trim();
+    const appId = String(fd.get('appId') || '').trim();
+    const authDomain = String(fd.get('authDomain') || '').trim();
+    const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
+
+    if (enabled && (!projectId || !apiKey || !appId)) {
+      showToast('Enter Project ID, Web API Key, and App ID to enable own Firebase DB.');
+      return;
+    }
+
+    const config: SchoolFirebaseConfig | null = enabled
+      ? {
+          enabled: true,
+          ownerEmail,
+          projectId,
+          apiKey,
+          appId,
+          ...(authDomain ? { authDomain } : {}),
+          ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
+        }
+      : null;
+
+    state.busyAction = 'save-cloud-db-config';
+    render();
+    const res = await api('/api/admin/cloud-db-config', {
+      method: 'POST',
+      body: JSON.stringify({ config }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.schoolFirebaseConfig = res.data.schoolFirebaseConfig || null;
+      await releaseCustomSchoolFirebase(state.currentUser.schoolId || 'default-school');
+      showToast(
+        enabled
+          ? `Own School Firebase (${projectId}) saved!`
+          : 'Own School Firebase disconnected.'
+      );
+    } else {
+      showToast(res.data?.error || 'Could not save School Firebase config.');
     }
     render();
   });
@@ -4912,6 +5152,60 @@ function bindEvents() {
     };
   });
 
+  const triggerFormattedExport = (
+    docObj: NonNullable<HxAIChatMessage['documentExport']>,
+    fmt: 'pdf' | 'doc' | 'xlsx' | 'png'
+  ) => {
+    if (fmt === 'pdf') {
+      triggerPdfExport(docObj);
+      showToast(`PDF downloaded: ${docObj.title}`);
+    } else if (fmt === 'doc') {
+      triggerDocExport(docObj);
+      showToast(`Word document (.doc) downloaded: ${docObj.title}`);
+    } else if (fmt === 'png') {
+      triggerPngExport(docObj);
+      showToast(`PNG image downloaded: ${docObj.title}`);
+    } else {
+      triggerDocumentExcelExport(docObj);
+      showToast(`Excel workbook (.xlsx) downloaded: ${docObj.title}`);
+    }
+    if (state.currentUser.role === 'teacher' && !state.isDemoMode) {
+      void api('/api/hxai/teacher/export-log', {
+        method: 'POST',
+        body: JSON.stringify({
+          format: fmt,
+          title: docObj.title,
+        }),
+      });
+    }
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-doc-export]').forEach((el) => {
+    el.onclick = () => {
+      const msgId = el.dataset.hxaiDocExport;
+      const fmtRaw = el.dataset.exportFmt;
+      const fmt: 'pdf' | 'doc' | 'xlsx' | 'png' =
+        fmtRaw === 'pdf' || fmtRaw === 'doc' || fmtRaw === 'png' ? fmtRaw : 'xlsx';
+      const msg = state.hxaiMessages.find((m) => m.id === msgId);
+      if (!msg) return;
+      const docObj =
+        msg.documentExport ||
+        buildDocumentFromTableOrText({
+          title: msg.table?.title || 'HxAI MarkIt Report',
+          subtitle: msg.table?.subtitle || `${state.currentUser.campusName} · Institutional Record`,
+          text: msg.text,
+          table: msg.table,
+          fileName: msg.table?.fileName,
+          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+        });
+      try {
+        triggerFormattedExport(docObj, fmt);
+      } catch {
+        showToast(`Could not generate ${fmt.toUpperCase()} export.`);
+      }
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-hxai-export-msg]').forEach((el) => {
     el.onclick = () => {
       const msgId = el.dataset.hxaiExportMsg;
@@ -4932,6 +5226,15 @@ function bindEvents() {
           rows: msg.table.rows,
         });
         showToast(`Excel workbook (.xlsx) downloaded: ${msg.table.title}`);
+        if (state.currentUser.role === 'teacher' && !state.isDemoMode) {
+          void api('/api/hxai/teacher/export-log', {
+            method: 'POST',
+            body: JSON.stringify({
+              format: 'xlsx',
+              title: msg.table.title,
+            }),
+          });
+        }
       } catch {
         showToast('Could not generate Excel file.');
       }
@@ -4992,10 +5295,147 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-hxai-teacher-mode]').forEach((el) => {
     el.onclick = () => {
       const mode = el.dataset.hxaiTeacherMode;
-      if (mode === 'assignment_check' || mode === 'plagiarism_check' || mode === 'ai_detection') {
+      if (
+        mode === 'assignment_check' ||
+        mode === 'plagiarism_check' ||
+        mode === 'ai_detection' ||
+        mode === 'quiz_builder'
+      ) {
         state.hxaiTeacherMode = mode;
         state.hxaiTeacherResult = null;
         render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-quiz-subject]').forEach((el) => {
+    el.onchange = () => {
+      state.hxaiQuizSubjectId = el.value;
+      render();
+    };
+  });
+
+  const hxaiQuizInstructionArea = document.querySelector<HTMLTextAreaElement>(
+    '#hxai-teacher-quiz-form textarea[name="instruction"]'
+  );
+  if (hxaiQuizInstructionArea) {
+    hxaiQuizInstructionArea.oninput = () => {
+      state.hxaiQuizInstruction = hxaiQuizInstructionArea.value;
+    };
+  }
+
+  document.getElementById('hxai-teacher-quiz-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'hxai-quiz') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const subjectId = String(fd.get('subjectId') || state.hxaiQuizSubjectId || '').trim();
+    const materialIds = fd
+      .getAll('materialIds')
+      .map((v) => String(v))
+      .filter(Boolean);
+    const instruction = String(fd.get('instruction') || state.hxaiQuizInstruction || '').trim();
+    state.hxaiQuizSubjectId = subjectId;
+    state.hxaiQuizInstruction = instruction;
+
+    if (!instruction) {
+      showToast('Enter quiz instructions (topics, question count, or marks) to build quiz.');
+      return;
+    }
+
+    state.busyAction = 'hxai-quiz';
+    render();
+    const res = await api('/api/hxai/teacher/quiz', {
+      method: 'POST',
+      body: JSON.stringify({
+        subjectId: subjectId || undefined,
+        materialIds,
+        instruction,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.quiz) {
+      state.hxaiQuizResult = res.data.quiz;
+      render();
+      showToast('HxAI Quiz & Course Coverage generated!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not build quiz.');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-quiz-export]').forEach((el) => {
+    el.onclick = () => {
+      const quiz = state.hxaiQuizResult;
+      if (!quiz) return;
+      const fmtRaw = el.dataset.hxaiQuizExport;
+      const fmt: 'pdf' | 'doc' | 'xlsx' | 'png' =
+        fmtRaw === 'pdf' || fmtRaw === 'doc' || fmtRaw === 'png' ? fmtRaw : 'xlsx';
+      const docObj =
+        quiz.documentExport ||
+        buildDocumentFromTableOrText({
+          title: quiz.title,
+          subtitle: `${quiz.className} · ${quiz.subjectName} · Total Marks: ${quiz.totalMarks}`,
+          text: `${quiz.coveredTopicsSummary}\n\n${quiz.questions
+            .map(
+              (q, i) =>
+                `Q${i + 1} (${q.marks}m · ${q.type}): ${q.question}\n${
+                  q.options?.length ? q.options.join(' | ') + '\n' : ''
+                }Answer: ${q.answer}`
+            )
+            .join('\n\n')}`,
+          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+        });
+      try {
+        triggerFormattedExport(docObj, fmt);
+      } catch {
+        showToast(`Could not export quiz as ${fmt.toUpperCase()}.`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-usage-filter]').forEach((el) => {
+    el.onchange = () => {
+      state.hxaiUsageTeacherFilter = el.value || 'all';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-usage-export]').forEach((el) => {
+    el.onclick = () => {
+      const fmt = el.dataset.hxaiUsageExport === 'pdf' ? 'pdf' : 'xlsx';
+      const logs = (state.hxaiTeacherUsageLogs || []).filter(
+        (l) => !state.hxaiUsageTeacherFilter || state.hxaiUsageTeacherFilter === 'all' || l.teacherId === state.hxaiUsageTeacherFilter
+      );
+      if (logs.length === 0) {
+        showToast('No teacher HxTools activity to export.');
+        return;
+      }
+      const docObj = buildDocumentFromTableOrText({
+        title: 'Teacher HxTools Usage & Purpose History',
+        subtitle: `${state.currentUser.campusName} · ${logs.length} recorded actions`,
+        table: {
+          title: 'Teacher HxTools Usage & Purpose History',
+          subtitle: `${state.currentUser.campusName} · Filter: ${state.hxaiUsageTeacherFilter || 'All Teachers'}`,
+          columns: ['Time', 'Teacher', 'Teacher ID', 'Purpose', 'Class / Subject', 'Summary'],
+          rows: logs.map((l) => [
+            l.createdAt.slice(0, 16).replace('T', ' '),
+            l.teacherName,
+            l.teacherId,
+            l.purposeLabel,
+            [l.className, l.subjectName].filter(Boolean).join(' · ') || '—',
+            l.summary,
+          ]),
+          fileName: 'MarkIt_Teacher_HxTools_Usage.xlsx',
+        },
+        fileName: 'MarkIt_Teacher_HxTools_Usage',
+        generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+      });
+      if (fmt === 'pdf') {
+        triggerPdfExport(docObj);
+        showToast('Teacher HxTools usage PDF downloaded.');
+      } else {
+        triggerDocumentExcelExport(docObj);
+        showToast('Teacher HxTools usage Excel downloaded.');
       }
     };
   });
