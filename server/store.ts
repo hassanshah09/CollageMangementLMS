@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
   type AnnouncementAudience,
+  type AssignmentSubmission,
   diffDaysDateKeys,
   type AttendanceStatus,
   type AuditLogEvent,
@@ -3742,6 +3743,11 @@ export class MarkItStore {
     pdfAccessMode?: CoursePdfAccessMode;
     targetStudentIds?: string[];
     uploadDateKey?: string;
+    isAssignment?: boolean;
+    assignmentDeadline?: string;
+    allowLateSubmissions?: boolean;
+    latePenaltyPercent?: number;
+    maxMarks?: number;
   }): { item: CourseMaterial; recipientStudentIds: string[]; teacherName: string } | { error: string } {
     const sc = this.state.subjectClasses.find((s) => s.id === params.subjectClassId);
     if (!sc) {
@@ -3767,7 +3773,9 @@ export class MarkItStore {
       params.materialType === 'link' ||
       params.materialType === 'notes' ||
       params.materialType === 'ppt' ||
-      params.materialType === 'doc'
+      params.materialType === 'doc' ||
+      params.materialType === 'assignment' ||
+      params.materialType === 'quiz'
         ? params.materialType
         : 'pdf';
 
@@ -3941,6 +3949,12 @@ export class MarkItStore {
       isSubstitution: Boolean(activeSub),
       substituteForTeacherId: activeSub?.permanentTeacherId,
       substituteForTeacherName: activeSub?.permanentTeacherName,
+      isAssignment: Boolean(params.isAssignment || materialType === 'assignment' || materialType === 'quiz'),
+      assignmentDeadline: params.assignmentDeadline,
+      allowLateSubmissions: params.allowLateSubmissions !== false,
+      latePenaltyPercent: typeof params.latePenaltyPercent === 'number' ? params.latePenaltyPercent : 20,
+      maxMarks: typeof params.maxMarks === 'number' && params.maxMarks > 0 ? params.maxMarks : 10,
+      submissions: [],
     };
 
     if (!Array.isArray(this.state.courseMaterials)) {
@@ -4113,6 +4127,79 @@ export class MarkItStore {
       fileName: m.pdfFileName || `${m.title.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`,
       mimeType: m.attachmentMimeType || headerMatch?.[1] || 'application/pdf',
     };
+  }
+
+  public submitAssignmentWork(params: {
+    materialId: string;
+    studentId: string;
+    studentName: string;
+    submissionText?: string;
+    fileUrl?: string;
+    fileName?: string;
+  }): { submission: AssignmentSubmission } | { error: string } {
+    const list = this.state.courseMaterials || [];
+    const m = list.find((c) => c.id === params.materialId);
+    if (!m) return { error: 'Assignment not found.' };
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    let isLate = false;
+    let penaltyApplied = 0;
+    if (m.assignmentDeadline) {
+      const deadlineMs = new Date(m.assignmentDeadline).getTime();
+      if (!Number.isNaN(deadlineMs) && nowMs > deadlineMs) {
+        if (!m.allowLateSubmissions) {
+          return { error: 'Submission deadline has passed. Late submissions are not accepted for this assignment.' };
+        }
+        isLate = true;
+        const daysLate = Math.max(1, Math.ceil((nowMs - deadlineMs) / (1000 * 60 * 60 * 24)));
+        const penaltyRate = m.latePenaltyPercent ?? 20;
+        penaltyApplied = Math.min(100, daysLate * penaltyRate);
+      }
+    }
+    if (!m.submissions) m.submissions = [];
+    const existingIdx = m.submissions.findIndex((s) => s.studentId.toLowerCase() === params.studentId.toLowerCase());
+    const subId = existingIdx >= 0 ? m.submissions[existingIdx].id : `SUB-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const newSub: AssignmentSubmission = {
+      id: subId,
+      assignmentId: m.id,
+      studentId: params.studentId,
+      studentName: params.studentName,
+      submittedAt: nowIso,
+      fileUrl: params.fileUrl,
+      fileName: params.fileName,
+      submissionText: params.submissionText,
+      totalMarks: m.maxMarks || 10,
+      isLate,
+      penaltyApplied,
+      status: 'Submitted',
+    };
+    if (existingIdx >= 0) {
+      m.submissions[existingIdx] = newSub;
+    } else {
+      m.submissions.push(newSub);
+    }
+    this.save();
+    return { submission: newSub };
+  }
+
+  public gradeAssignmentSubmission(params: {
+    materialId: string;
+    submissionId: string;
+    marksObtained: number;
+    teacherFeedback?: string;
+  }): { submission: AssignmentSubmission } | { error: string } {
+    const list = this.state.courseMaterials || [];
+    const m = list.find((c) => c.id === params.materialId);
+    if (!m || !m.submissions) return { error: 'Assignment or submissions not found.' };
+    const sub = m.submissions.find((s) => s.id === params.submissionId);
+    if (!sub) return { error: 'Submission not found.' };
+    sub.marksObtained = Math.max(0, Math.min(m.maxMarks || 100, Math.round(params.marksObtained)));
+    sub.status = 'Graded';
+    if (params.teacherFeedback) {
+      sub.submissionText = (sub.submissionText ? `${sub.submissionText}\n\n[Teacher Feedback]: ` : '[Teacher Feedback]: ') + params.teacherFeedback;
+    }
+    this.save();
+    return { submission: sub };
   }
 
   public generateNextSchoolUserId(role: 'student' | 'teacher'): string {

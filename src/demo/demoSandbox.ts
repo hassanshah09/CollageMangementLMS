@@ -1,6 +1,7 @@
 import {
   addDaysToDateKey,
   AttendanceStatus,
+  AssignmentSubmission,
   AuditLogEvent,
   ClassInchargeAssignment,
   ClassSection,
@@ -1740,9 +1741,71 @@ export async function handleDemoApiRequest(
       createdAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
       createdAtMs: Date.now(),
       rawDataUrl: body.pdfDataUrl,
+      isAssignment: Boolean(body.isAssignment || matType === 'assignment' || matType === 'quiz'),
+      assignmentDeadline: body.assignmentDeadline,
+      allowLateSubmissions: body.allowLateSubmissions !== false,
+      latePenaltyPercent: typeof body.latePenaltyPercent === 'number' ? body.latePenaltyPercent : 20,
+      maxMarks: typeof body.maxMarks === 'number' && body.maxMarks > 0 ? body.maxMarks : 10,
+      submissions: [],
     };
     demo.courseMaterials.unshift(mat);
     return okResp({ ok: true, material: mat });
+  }
+
+  if (pathname.startsWith('/api/courses/') && pathname.endsWith('/submissions') && method === 'POST') {
+    const cid = decodeURIComponent(pathname.split('/')[3] || '');
+    const m = demo.courseMaterials.find((c) => c.id === cid);
+    if (!m) return errResp('Assignment not found', 404);
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    let isLate = false;
+    let penaltyApplied = 0;
+    if (m.assignmentDeadline) {
+      const deadlineMs = new Date(m.assignmentDeadline).getTime();
+      if (!Number.isNaN(deadlineMs) && nowMs > deadlineMs) {
+        if (!m.allowLateSubmissions) {
+          return errResp('Submission deadline has passed. Late submissions not allowed.', 400);
+        }
+        isLate = true;
+        const daysLate = Math.max(1, Math.ceil((nowMs - deadlineMs) / (1000 * 60 * 60 * 24)));
+        const penaltyRate = m.latePenaltyPercent ?? 20;
+        penaltyApplied = Math.min(100, daysLate * penaltyRate);
+      }
+    }
+    if (!m.submissions) m.submissions = [];
+    const subIdx = m.submissions.findIndex((s) => s.studentId.toLowerCase() === me.id.toLowerCase());
+    const subId = subIdx >= 0 ? m.submissions[subIdx].id : `demo-sub-${Date.now()}`;
+    const newSub: AssignmentSubmission = {
+      id: subId,
+      assignmentId: m.id,
+      studentId: me.id,
+      studentName: me.name,
+      submittedAt: nowIso,
+      fileUrl: body.fileUrl,
+      fileName: body.fileName,
+      submissionText: body.submissionText,
+      totalMarks: m.maxMarks || 10,
+      isLate,
+      penaltyApplied,
+      status: 'Submitted',
+    };
+    if (subIdx >= 0) m.submissions[subIdx] = newSub;
+    else m.submissions.push(newSub);
+    return okResp({ ok: true, submission: newSub });
+  }
+
+  if (pathname.startsWith('/api/courses/') && pathname.endsWith('/grade') && method === 'POST') {
+    const cid = decodeURIComponent(pathname.split('/')[3] || '');
+    const m = demo.courseMaterials.find((c) => c.id === cid);
+    if (!m || !m.submissions) return errResp('Assignment not found', 404);
+    const sub = m.submissions.find((s) => s.id === body.submissionId);
+    if (!sub) return errResp('Submission not found', 404);
+    sub.marksObtained = Math.max(0, Math.min(m.maxMarks || 100, Math.round(Number(body.marksObtained))));
+    sub.status = 'Graded';
+    if (body.teacherFeedback) {
+      sub.submissionText = (sub.submissionText ? `${sub.submissionText}\n\n[Teacher Feedback]: ` : '[Teacher Feedback]: ') + body.teacherFeedback;
+    }
+    return okResp({ ok: true, submission: sub });
   }
 
   if (pathname.startsWith('/api/courses/') && method === 'DELETE') {

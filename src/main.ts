@@ -29,6 +29,7 @@ import {
 import {
   AdminTab,
   esc,
+  formatCourseBytes,
   OfflineQueuedAction,
   PortalState,
   renderAppShell,
@@ -278,10 +279,15 @@ const state: PortalState = {
   courseDraftPdfName: '',
   courseDraftPdfSize: 0,
   courseViewingMaterial: null,
+  teacherCourseSubTab: 'syllabus',
+  assignmentModalMaterial: null,
+  studentSubmittingMaterial: null,
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
 let courseDraftMimeType = '';
+let studentDraftFileDataUrl = '';
+let studentDraftFileName = '';
 let ws: WebSocket | null = null;
 let devicePollTimer: number | null = null;
 let lastRenderedAuth = false;
@@ -4372,6 +4378,268 @@ function bindEvents() {
         showToast('Course material removed');
       } else {
         showToast(res.data?.error || 'Could not remove course material');
+      }
+    };
+  });
+
+  // Teacher course subtab toggle
+  document.querySelectorAll<HTMLElement>('[data-teacher-subtab]').forEach((el) => {
+    el.onclick = () => {
+      state.teacherCourseSubTab = el.dataset.teacherSubtab === 'assignments' ? 'assignments' : 'syllabus';
+      render();
+    };
+  });
+
+  // Open assignment review modal
+  document.querySelectorAll<HTMLElement>('[data-open-assignment-review]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.openAssignmentReview;
+      if (!id) return;
+      const m = state.courseMaterials.find((c) => c.id === id);
+      if (m) {
+        state.assignmentModalMaterial = m;
+        render();
+      }
+    };
+  });
+
+  // Close assignment review modal
+  document.querySelectorAll<HTMLElement>('[data-action="close-assignment-modal"]').forEach((el) => {
+    el.onclick = () => {
+      state.assignmentModalMaterial = null;
+      render();
+    };
+  });
+
+  // Open student submit modal
+  document.querySelectorAll<HTMLElement>('[data-open-student-submit]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.openStudentSubmit;
+      if (!id) return;
+      const m = state.courseMaterials.find((c) => c.id === id);
+      if (m) {
+        studentDraftFileDataUrl = '';
+        studentDraftFileName = '';
+        state.studentSubmittingMaterial = m;
+        render();
+      }
+    };
+  });
+
+  // Close student submit modal
+  document.querySelectorAll<HTMLElement>('[data-action="close-student-submit"]').forEach((el) => {
+    el.onclick = () => {
+      studentDraftFileDataUrl = '';
+      studentDraftFileName = '';
+      state.studentSubmittingMaterial = null;
+      render();
+    };
+  });
+
+  // Teacher late penalty checkbox toggle
+  const lateCheck = document.getElementById('teacher-allow-late-checkbox') as HTMLInputElement | null;
+  const lateWrap = document.getElementById('teacher-late-penalty-wrap');
+  if (lateCheck && lateWrap) {
+    lateCheck.onchange = () => {
+      lateWrap.style.display = lateCheck.checked ? 'block' : 'none';
+    };
+  }
+
+  // Teacher create assignment form
+  document.getElementById('teacher-create-assignment-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-assignment') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const subjectClassId = String(fd.get('subjectClassId') || '').trim();
+    const title = String(fd.get('title') || '').trim();
+    const chapterOrTopic = String(fd.get('chapterOrTopic') || '').trim() || undefined;
+    const description = String(fd.get('description') || '').trim() || undefined;
+    const maxMarks = parseInt(String(fd.get('maxMarks') || '10'), 10) || 10;
+    const assignmentDeadline = String(fd.get('assignmentDeadline') || '').trim() || undefined;
+    const allowLateSubmissions = fd.get('allowLateSubmissions') === 'true';
+    const latePenaltyPercent = parseInt(String(fd.get('latePenaltyPercent') || '20'), 10) || 20;
+    const externalUrl = String(fd.get('externalUrl') || '').trim();
+
+    if (!subjectClassId || !title) {
+      showToast('Please select an assigned class & subject and enter an assignment title');
+      return;
+    }
+
+    if (!assignmentDeadline) {
+      showToast('Please specify a submission deadline');
+      return;
+    }
+
+    if (externalUrl && !/^https?:\/\//i.test(externalUrl)) {
+      showToast('Google Drive / Web Link must start with http:// or https://');
+      return;
+    }
+
+    state.busyAction = 'create-assignment';
+    render();
+    const res = await api('/api/courses', {
+      method: 'POST',
+      body: JSON.stringify({
+        subjectClassId,
+        title,
+        chapterOrTopic,
+        description,
+        materialType: 'assignment',
+        isAssignment: true,
+        assignmentDeadline,
+        allowLateSubmissions,
+        latePenaltyPercent,
+        maxMarks,
+        externalUrl: externalUrl || undefined,
+        pdfDataUrl: state.courseDraftPdfDataUrl || undefined,
+        pdfFileName: state.courseDraftPdfName || undefined,
+        pdfSizeBytes: state.courseDraftPdfSize || undefined,
+        attachmentMimeType: courseDraftMimeType || undefined,
+        pdfAccessMode: 'open_and_download',
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.courseDraftPdfDataUrl = '';
+      state.courseDraftPdfName = '';
+      state.courseDraftPdfSize = 0;
+      courseDraftMimeType = '';
+      await reloadWorkspace();
+      showToast('Assignment published & opened for student submissions!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not publish assignment');
+    }
+  });
+
+  // Student assignment submission file input
+  const studentFileInput = document.getElementById('student-submission-file-input') as HTMLInputElement | null;
+  const studentFilePreviewWrap = document.getElementById('student-file-preview-wrap');
+  const studentFilePreviewName = document.getElementById('student-file-preview-name');
+  const studentFileClearBtn = document.getElementById('student-file-clear-btn');
+
+  if (studentFileInput) {
+    studentFileInput.onchange = () => {
+      const file = studentFileInput.files?.[0];
+      if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        showToast('File exceeds 5MB limit. Please upload to Google Drive/OneDrive and paste link.');
+        studentFileInput.value = '';
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => {
+        showToast('Could not read selected file');
+      };
+      reader.onload = () => {
+        studentDraftFileDataUrl = String(reader.result || '');
+        studentDraftFileName = file.name;
+        if (studentFilePreviewWrap && studentFilePreviewName) {
+          studentFilePreviewName.textContent = `${file.name} (${formatCourseBytes(file.size)})`;
+          studentFilePreviewWrap.classList.remove('hidden');
+        }
+      };
+      reader.readAsDataURL(file);
+    };
+  }
+
+  if (studentFileClearBtn) {
+    studentFileClearBtn.onclick = () => {
+      studentDraftFileDataUrl = '';
+      studentDraftFileName = '';
+      if (studentFileInput) studentFileInput.value = '';
+      if (studentFilePreviewWrap) studentFilePreviewWrap.classList.add('hidden');
+    };
+  }
+
+  // Student assignment submit form
+  document.getElementById('student-assignment-submit-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'submit-assignment') return;
+    const form = e.target as HTMLFormElement;
+    const materialId = form.dataset.materialId;
+    if (!materialId) return;
+
+    const fd = new FormData(form);
+    const submissionText = String(fd.get('submissionText') || '').trim();
+    const driveUrl = String(fd.get('fileUrl') || '').trim();
+
+    if (!submissionText && !driveUrl && !studentDraftFileDataUrl) {
+      showToast('Please type an answer, attach a file, or provide a Google Drive link');
+      return;
+    }
+
+    if (driveUrl && !/^https?:\/\//i.test(driveUrl)) {
+      showToast('Google Drive link must start with http:// or https://');
+      return;
+    }
+
+    const effectiveFileUrl = studentDraftFileDataUrl || driveUrl || undefined;
+    const effectiveFileName = studentDraftFileName || (driveUrl ? 'Google Drive Link' : undefined);
+
+    state.busyAction = 'submit-assignment';
+    render();
+
+    const res = await api(`/api/courses/${encodeURIComponent(materialId)}/submissions`, {
+      method: 'POST',
+      body: JSON.stringify({
+        submissionText: submissionText || undefined,
+        fileUrl: effectiveFileUrl,
+        fileName: effectiveFileName,
+      }),
+    });
+
+    state.busyAction = null;
+    if (res.ok) {
+      studentDraftFileDataUrl = '';
+      studentDraftFileName = '';
+      state.studentSubmittingMaterial = null;
+      await reloadWorkspace();
+      showToast('Assignment submitted successfully!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not submit assignment');
+    }
+  });
+
+  // Teacher grade assignment form
+  document.querySelectorAll<HTMLFormElement>('[data-grade-assignment-form]').forEach((form) => {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const materialId = form.dataset.materialId;
+      const submissionId = form.dataset.submissionId;
+      if (!materialId || !submissionId) return;
+
+      const fd = new FormData(form);
+      const marksObtained = parseFloat(String(fd.get('marksObtained') || '0'));
+      const teacherFeedback = String(fd.get('teacherFeedback') || '').trim();
+
+      if (Number.isNaN(marksObtained) || marksObtained < 0) {
+        showToast('Please enter valid marks');
+        return;
+      }
+
+      const res = await api(`/api/courses/${encodeURIComponent(materialId)}/grade`, {
+        method: 'POST',
+        body: JSON.stringify({
+          submissionId,
+          marksObtained,
+          teacherFeedback: teacherFeedback || undefined,
+        }),
+      });
+
+      if (res.ok) {
+        await reloadWorkspace();
+        // Update assignmentModalMaterial so the modal reflects the new grade live
+        const updatedMat = state.courseMaterials.find((c) => c.id === materialId);
+        if (updatedMat) {
+          state.assignmentModalMaterial = updatedMat;
+        }
+        render();
+        showToast('Grade & feedback saved successfully!');
+      } else {
+        showToast(res.data?.error || 'Could not save grade');
       }
     };
   });

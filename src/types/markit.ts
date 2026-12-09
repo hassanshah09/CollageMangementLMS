@@ -381,6 +381,7 @@ export interface AssignmentSubmission {
   isLate?: boolean;
   penaltyApplied?: number;
   status: 'Submitted' | 'Graded' | 'Rejected';
+  teacherFeedback?: string;
 }
 
 export type ExamType = 'Daily Test' | '1st Term' | '2nd Term' | '3rd Term' | 'Mid Papers' | 'Final Exam';

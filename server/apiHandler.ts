@@ -2272,6 +2272,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       pdfAccessMode?: CoursePdfAccessMode;
       targetStudentIds?: string[];
       uploadDateKey?: string;
+      isAssignment?: boolean;
+      assignmentDeadline?: string;
+      allowLateSubmissions?: boolean;
+      latePenaltyPercent?: number;
+      maxMarks?: number;
     }>(req);
 
     if (!body.subjectClassId || !body.title) {
@@ -2279,7 +2284,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     }
 
     const materialType: CourseMaterialType =
-      body.materialType && ['pdf', 'link', 'notes', 'ppt', 'doc'].includes(body.materialType)
+      body.materialType && ['pdf', 'link', 'notes', 'ppt', 'doc', 'assignment', 'quiz'].includes(body.materialType)
         ? body.materialType
         : 'pdf';
 
@@ -2300,6 +2305,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       pdfAccessMode: body.pdfAccessMode === 'open_only' ? 'open_only' : 'open_and_download',
       targetStudentIds: body.targetStudentIds,
       uploadDateKey: body.uploadDateKey,
+      isAssignment: body.isAssignment || materialType === 'assignment' || materialType === 'quiz',
+      assignmentDeadline: body.assignmentDeadline,
+      allowLateSubmissions: body.allowLateSubmissions,
+      latePenaltyPercent: body.latePenaltyPercent,
+      maxMarks: body.maxMarks,
     });
 
     if ('error' in result) {
@@ -2370,6 +2380,67 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       message: 'Course material removed',
     });
     return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  const courseSubMatch = /^\/api\/courses\/([^/]+)\/submissions$/.exec(path);
+  if (method === 'POST' && courseSubMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const body = await readJsonBody<{
+      submissionText?: string;
+      fileUrl?: string;
+      fileName?: string;
+    }>(req);
+    const materialId = decodeURIComponent(courseSubMatch[1]);
+    const subRes = auth.store.submitAssignmentWork({
+      materialId,
+      studentId: auth.userRecord.id,
+      studentName: auth.userRecord.name,
+      submissionText: body.submissionText,
+      fileUrl: body.fileUrl,
+      fileName: body.fileName,
+    });
+    if ('error' in subRes) {
+      return jsonResponse({ error: subRes.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'assignment:submitted',
+      message: `${auth.userRecord.name} submitted assignment`,
+    });
+    return jsonResponse({ ok: true, submission: subRes.submission }, 200, cors);
+  }
+
+  const courseGradeMatch = /^\/api\/courses\/([^/]+)\/grade$/.exec(path);
+  if (method === 'POST' && courseGradeMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      submissionId?: string;
+      marksObtained?: number;
+      teacherFeedback?: string;
+    }>(req);
+    if (!body.submissionId || typeof body.marksObtained !== 'number') {
+      return jsonResponse({ error: 'Submission ID and marksObtained are required.' }, 400, cors);
+    }
+    const materialId = decodeURIComponent(courseGradeMatch[1]);
+    const gradeRes = auth.store.gradeAssignmentSubmission({
+      materialId,
+      submissionId: body.submissionId,
+      marksObtained: body.marksObtained,
+      teacherFeedback: body.teacherFeedback,
+    });
+    if ('error' in gradeRes) {
+      return jsonResponse({ error: gradeRes.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'assignment:graded',
+      message: `Assignment graded`,
+    });
+    return jsonResponse({ ok: true, submission: gradeRes.submission }, 200, cors);
   }
 
   if (method === 'GET' && path === '/api/admin/analytics/year') {

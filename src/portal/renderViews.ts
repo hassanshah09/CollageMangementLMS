@@ -239,6 +239,9 @@ export interface PortalState {
   subjAssignTeacherId: string;
   subjAssignClass: string;
   courseDraftTextContent: string;
+  teacherCourseSubTab: 'syllabus' | 'assignments';
+  assignmentModalMaterial: CourseMaterial | null;
+  studentSubmittingMaterial: CourseMaterial | null;
 }
 
 export function esc(val: unknown): string {
@@ -264,7 +267,7 @@ function safeCourseExternalUrl(raw?: string): string {
   return '';
 }
 
-function formatCourseBytes(bytes?: number): string {
+export function formatCourseBytes(bytes?: number): string {
   const b = Number(bytes || 0);
   if (b <= 0) return '';
   if (b < 1024) return `${b} B`;
@@ -273,6 +276,18 @@ function formatCourseBytes(bytes?: number): string {
 }
 
 function getCourseBadgeInfo(m: CourseMaterial): { label: string; cls: string } {
+  if (m.isAssignment || m.materialType === 'assignment') {
+    return {
+      label: 'Assignment / Homework',
+      cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 font-extrabold',
+    };
+  }
+  if (m.materialType === 'quiz') {
+    return {
+      label: 'Quiz / Test Paper',
+      cls: 'bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300 font-extrabold',
+    };
+  }
   if (m.materialType === 'notes') {
     return {
       label: 'Lesson Notes',
@@ -307,6 +322,22 @@ function getCourseBadgeInfo(m: CourseMaterial): { label: string; cls: string } {
     label: 'PDF · View & Download',
     cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
   };
+}
+
+function formatDeadlineDisplay(deadlineIso?: string): { label: string; isPast: boolean; daysLeft: number } {
+  if (!deadlineIso) return { label: 'No Deadline', isPast: false, daysLeft: 999 };
+  const d = new Date(deadlineIso);
+  if (Number.isNaN(d.getTime())) return { label: deadlineIso, isPast: false, daysLeft: 999 };
+  const now = new Date();
+  const diffMs = d.getTime() - now.getTime();
+  const isPast = diffMs < 0;
+  const daysDiff = Math.round(diffMs / (1000 * 60 * 60 * 24));
+  const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  if (isPast) {
+    const daysAgo = Math.max(1, Math.ceil(-diffMs / (1000 * 60 * 60 * 24)));
+    return { label: `Deadline ended ${daysAgo}d ago (${dateStr})`, isPast: true, daysLeft: -daysAgo };
+  }
+  return { label: `Due ${daysDiff <= 0 ? 'today' : `in ${daysDiff}d`} (${dateStr})`, isPast: false, daysLeft: daysDiff };
 }
 
 function getCurriculumSuggestionsForClass(className: string): string[] {
@@ -2468,6 +2499,8 @@ export function renderAppShell(state: PortalState): string {
       ${renderFirstLoginSetupModal(state)}
       ${renderDeleteSchoolModal(state)}
       ${renderCoursePdfViewerModal(state)}
+      ${renderAssignmentReviewModal(state)}
+      ${renderStudentAssignmentSubmitModal(state)}
 
       <div class="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#070d1b]">
         ${
@@ -5598,7 +5631,9 @@ function renderTeacherContent(state: PortalState): string {
     const mySubjects = state.subjectClasses || [];
     const selectedSubjectId =
       mySubjects.find((s) => s.id === state.courseSelectedSubjectId)?.id || mySubjects[0]?.id || '';
-    const myMaterials = (state.courseMaterials || []).filter(
+    const syllabusList = (state.courseMaterials || []).filter((m) => !m.isAssignment);
+    const assignmentsList = (state.courseMaterials || []).filter((m) => !!m.isAssignment);
+    const myMaterials = syllabusList.filter(
       (m) => state.courseClassFilter === 'All' || m.subjectClassId === state.courseClassFilter || m.className === state.courseClassFilter
     );
     const todayKey = getTodayDateKey();
@@ -5608,7 +5643,7 @@ function renderTeacherContent(state: PortalState): string {
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Courses &amp; Syllabus Uploads</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Manage and upload PDFs or web links for the subjects &amp; classes assigned to you by Admin.</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Manage and upload PDFs, web links, assignments &amp; tests for the subjects assigned to you.</p>
         </div>
         <div class="flex items-center gap-2 text-xs">
           <span class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200">
@@ -5620,8 +5655,31 @@ function renderTeacherContent(state: PortalState): string {
         </div>
       </div>
 
+      <div class="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+        <button type="button" data-teacher-subtab="syllabus" class="h-10 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
+          state.teacherCourseSubTab !== 'assignments'
+            ? 'bg-[#0a2463] text-white shadow-sm'
+            : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+        }">
+          ${icon('subjects', 'w-4 h-4')}
+          <span>Course &amp; Syllabus Upload</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] ${state.teacherCourseSubTab !== 'assignments' ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'}">${syllabusList.length}</span>
+        </button>
+        <button type="button" data-teacher-subtab="assignments" class="h-10 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
+          state.teacherCourseSubTab === 'assignments'
+            ? 'bg-[#0a2463] text-white shadow-sm'
+            : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+        }">
+          ${icon('roster', 'w-4 h-4 text-amber-400')}
+          <span>Assignment Upload &amp; Grading</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] ${state.teacherCourseSubTab === 'assignments' ? 'bg-amber-400 text-[#071947] font-extrabold' : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold'}">${assignmentsList.length}</span>
+        </button>
+      </div>
+
       ${
-        mySubjects.length === 0
+        state.teacherCourseSubTab === 'assignments'
+          ? renderTeacherAssignmentsView(state, mySubjects, selectedSubjectId)
+          : mySubjects.length === 0
           ? `<div class="card-surface p-6 text-center space-y-2 border-amber-300 dark:border-amber-800">
               <div class="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center mx-auto">
                 ${icon('subjects', 'w-5 h-5')}
@@ -6671,6 +6729,86 @@ function renderStudentContent(state: PortalState): string {
                 .map((m) => {
                   const safeUrl = safeCourseExternalUrl(m.externalUrl);
                   const badge = getCourseBadgeInfo(m);
+
+                  if (m.isAssignment) {
+                    const dl = formatDeadlineDisplay(m.assignmentDeadline);
+                    const mySub = (m.submissions || []).find(
+                      (s) => s.studentId.toLowerCase() === state.currentUser.id.toLowerCase()
+                    );
+                    const isLateNow = dl.isPast;
+                    const lateAllowed = m.allowLateSubmissions !== false;
+                    const cannotSubmit = isLateNow && !lateAllowed;
+
+                    return `
+                  <div class="card-surface p-5 flex flex-col justify-between gap-4 border-2 border-amber-400/50 dark:border-amber-600/50 bg-gradient-to-b from-white to-amber-50/20 dark:from-slate-900 dark:to-amber-950/10">
+                    <div class="space-y-2 text-xs">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.subjectName)}</span>
+                          <span class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-400 text-[#071947]">ASSIGNMENT</span>
+                          <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 text-[10px] font-bold">Total: ${m.maxMarks || 10} Marks</span>
+                        </div>
+                        <span class="font-mono text-[11px] font-bold ${dl.isPast ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-300'}">${esc(dl.label)}</span>
+                      </div>
+
+                      <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.title)}</h3>
+                      ${m.chapterOrTopic ? `<p class="text-xs font-semibold text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
+                      ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
+                      <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong> · Policy: ${lateAllowed ? `Late accepted (-${m.latePenaltyPercent ?? 20}%/day)` : 'Strict deadline (No late turn-in)'}</p>
+
+                      <!-- Student Submission Status & Grade Box -->
+                      ${
+                        mySub?.status === 'Graded'
+                          ? `<div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 space-y-1">
+                              <div class="flex items-center justify-between">
+                                <span class="font-bold text-xs text-emerald-900 dark:text-emerald-200">Graded by Teacher</span>
+                                <span class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-display text-xs font-bold">${mySub.marksObtained} / ${mySub.totalMarks || m.maxMarks || 10} Marks</span>
+                              </div>
+                              ${mySub.teacherFeedback ? `<p class="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">Feedback: ${esc(mySub.teacherFeedback)}</p>` : ''}
+                              ${mySub.isLate ? `<p class="text-[10px] text-red-600 dark:text-red-400 font-semibold">Late penalty of ${mySub.penaltyApplied}% applied.</p>` : ''}
+                            </div>`
+                          : mySub?.status === 'Submitted'
+                          ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center justify-between gap-2">
+                              <div class="text-[11px] text-amber-900 dark:text-amber-200">
+                                <span class="font-bold block">Turned In · Pending Grading</span>
+                                <span class="text-slate-500">${new Date(mySub.submittedAt).toLocaleDateString()}${mySub.fileName ? ` (${esc(mySub.fileName)})` : ''}</span>
+                              </div>
+                              <button type="button" data-open-student-submit="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold cursor-pointer">
+                                Update / Resubmit
+                              </button>
+                            </div>`
+                          : cannotSubmit
+                          ? `<div class="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[11px] text-red-700 dark:text-red-300 font-semibold flex items-center gap-2">
+                              ${icon('alert', 'w-4 h-4 text-red-600 shrink-0')}
+                              <span>Deadline passed · Submissions are closed</span>
+                            </div>`
+                          : `<button type="button" data-open-student-submit="${esc(m.id)}" class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm">
+                              ${icon('roster', 'w-4 h-4 text-amber-300')}
+                              <span>Upload &amp; Submit Assignment</span>
+                            </button>`
+                      }
+                    </div>
+
+                    <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                      ${
+                        safeUrl
+                          ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 h-9 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5">
+                              ${icon('link', 'w-3.5 h-3.5')}
+                              <span>Question Resource Link</span>
+                            </a>`
+                          : ''
+                      }
+                      ${
+                        m.hasPdf
+                          ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                              ${icon('eye', 'w-3.5 h-3.5')}
+                              <span>Question Paper</span>
+                            </button>`
+                          : ''
+                      }
+                    </div>
+                  </div>`;
+                  }
                   return `
                 <div class="card-surface p-5 flex flex-col justify-between gap-4">
                   <div class="space-y-2 text-xs">
@@ -7932,6 +8070,460 @@ function renderCoursePdfViewerModal(state: PortalState): string {
             If the PDF preview is blank on mobile, tap <strong>Fullscreen</strong> above to open it cleanly.
           </p>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderTeacherAssignmentsView(
+  state: PortalState,
+  mySubjects: SubjectClass[],
+  selectedSubjectId: string
+): string {
+  const teacherAssignments = (state.courseMaterials || []).filter(
+    (m) =>
+      !!m.isAssignment &&
+      (state.courseClassFilter === 'All' || m.subjectClassId === state.courseClassFilter || m.className === state.courseClassFilter)
+  );
+
+  const threeDaysLater = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+  const defaultDeadline = threeDaysLater.toISOString().slice(0, 16);
+
+  return `
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Left: Create Assignment Form -->
+      <form id="teacher-create-assignment-form" class="lg:col-span-5 card-surface p-5 space-y-3.5 h-fit border border-amber-300/40 dark:border-amber-800/40">
+        <div class="flex items-center gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+          <div class="w-8 h-8 rounded-lg bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center font-bold">
+            ${icon('roster', 'w-4 h-4')}
+          </div>
+          <div>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Create New Assignment / Test</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Post homework with submission deadlines and auto-late penalties.</p>
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Target Class &amp; Subject *</label>
+          <select name="subjectClassId" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-medium">
+            ${mySubjects
+              .map((sc) => {
+                const targetLabel =
+                  sc.targetStudentIds && sc.targetStudentIds.length > 0
+                    ? `${sc.targetStudentIds.length} Student(s)`
+                    : `All ${sc.className}`;
+                return `<option value="${esc(sc.id)}" ${sc.id === selectedSubjectId ? 'selected' : ''}>${esc(sc.className)} — ${esc(sc.subjectName)} (${esc(targetLabel)})</option>`;
+              })
+              .join('')}
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Assignment Title *</label>
+          <input name="title" required placeholder="e.g. Science Chapter 3 Problem Set or Math Mid Quiz" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Topic / Unit</label>
+            <input name="chapterOrTopic" placeholder="e.g. Unit 3: Equations" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Maximum Marks *</label>
+            <input name="maxMarks" type="number" min="1" max="1000" value="10" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono font-bold" />
+          </div>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Submission Deadline *</label>
+          <input name="assignmentDeadline" type="datetime-local" value="${esc(defaultDeadline)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+          <p class="text-[10px] text-slate-500 mt-1">Students will see a live due countdown based on this date &amp; time.</p>
+        </div>
+
+        <!-- Late submission policy settings -->
+        <div class="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-2.5">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" id="teacher-allow-late-checkbox" name="allowLateSubmissions" value="true" checked class="w-4 h-4 rounded text-[#0a2463] cursor-pointer" />
+            <span class="text-xs font-bold text-amber-950 dark:text-amber-200">Accept Late Submissions (Late Policy)</span>
+          </label>
+          <div id="teacher-late-penalty-wrap" class="space-y-1 pt-1 border-t border-amber-200/60 dark:border-amber-800/60">
+            <label class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">Late Mark Penalty (% deduction per day late)</label>
+            <div class="flex items-center gap-2">
+              <input name="latePenaltyPercent" type="number" min="5" max="90" value="20" class="w-20 h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono font-bold" />
+              <span class="text-[11px] text-slate-600 dark:text-slate-400">% per day late deducted from final score (e.g. 20%)</span>
+            </div>
+          </div>
+          <p class="text-[10px] text-slate-500 dark:text-slate-400">If unchecked, students cannot turn in work after the deadline.</p>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Assignment Instructions / Question Details</label>
+          <textarea name="description" rows="3" placeholder="Write question details, format guidelines, or textbook problem references..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs leading-relaxed"></textarea>
+        </div>
+
+        <!-- File Cap & Drive notice -->
+        <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
+          <div class="flex items-center gap-1.5 font-bold">
+            ${icon('link', 'w-3.5 h-3.5 text-blue-600 dark:text-blue-400')}
+            <span>Upload Guidelines (Max 5MB Cap)</span>
+          </div>
+          <p class="leading-relaxed">Direct attachment supports <strong>.pdf, .doc, .docx, .zip, .jpg, .png</strong> up to 5MB. For files heavier than 5MB (video/audio/large bundles), upload to Google Drive or OneDrive, set sharing to <em>"Anyone with link can view"</em>, and paste the link below.</p>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (For large files)</label>
+          <input name="externalUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+        </div>
+
+        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
+          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional Question Paper / Worksheet File (Max 5MB)</label>
+          <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+          ${
+            state.courseDraftPdfDataUrl
+              ? `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
+                  <span class="font-semibold text-emerald-800 dark:text-emerald-300 truncate">${esc(state.courseDraftPdfName)} (${formatCourseBytes(state.courseDraftPdfSize)})</span>
+                  <button type="button" data-action="clear-course-pdf" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
+                </div>`
+              : ''
+          }
+        </div>
+
+        <button type="submit" ${state.busyAction === 'create-assignment' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-md">
+          ${busyBtnContent(state, 'create-assignment', `${icon('roster', 'w-4 h-4 text-amber-300')} Publish Assignment to Students`)}
+        </button>
+      </form>
+
+      <!-- Right: List of Assignments with Submissions review -->
+      <div class="lg:col-span-7 space-y-4">
+        <div class="card-surface p-5 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Active Assignments &amp; Tests (${teacherAssignments.length})</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Track student turn-ins, evaluate answers, and record marks.</p>
+            </div>
+            <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+              <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All My Assigned Classes</option>
+              ${mySubjects
+                .map((sc) => `<option value="${esc(sc.id)}" ${state.courseClassFilter === sc.id ? 'selected' : ''}>${esc(sc.className)} · ${esc(sc.subjectName)}</option>`)
+                .join('')}
+            </select>
+          </div>
+
+          ${
+            teacherAssignments.length === 0
+              ? `<div class="p-8 text-center space-y-2 border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl">
+                  <div class="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 flex items-center justify-center mx-auto">
+                    ${icon('roster', 'w-5 h-5')}
+                  </div>
+                  <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">No Assignments Created Yet</h4>
+                  <p class="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Use the form on the left to publish your first homework or test paper. Students will submit files or drive links, and you can grade them here.</p>
+                </div>`
+              : `<div class="space-y-3">
+                  ${teacherAssignments
+                    .map((m) => {
+                      const subs = m.submissions || [];
+                      const gradedSubs = subs.filter((s) => s.status === 'Graded');
+                      const dl = formatDeadlineDisplay(m.assignmentDeadline);
+                      const safeUrl = safeCourseExternalUrl(m.externalUrl);
+
+                      return `
+                    <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                      <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div class="space-y-1 flex-1 min-w-0">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)}</span>
+                            <span class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-bold">${esc(m.subjectName)}</span>
+                            <span class="px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-300 text-[10px] font-bold">Max: ${m.maxMarks || 10} Marks</span>
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold ${
+                              dl.isPast
+                                ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            }">
+                              ${esc(dl.label)}
+                            </span>
+                          </div>
+                          <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
+                          ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
+                          ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                          <button type="button" data-delete-course="${esc(m.id)}" title="Delete Assignment" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
+                            ${icon('trash', 'w-3.5 h-3.5')}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div class="flex items-center gap-3">
+                          <div>
+                            <span class="text-[10px] text-slate-400 uppercase tracking-wider block">Policy</span>
+                            <span class="font-semibold text-slate-700 dark:text-slate-200">
+                              ${m.allowLateSubmissions !== false ? `Late Accepted (-${m.latePenaltyPercent ?? 20}%/day)` : 'Strict (No late)'}
+                            </span>
+                          </div>
+                          <div class="h-6 w-px bg-slate-200 dark:bg-slate-700"></div>
+                          <div>
+                            <span class="text-[10px] text-slate-400 uppercase tracking-wider block">Turned In</span>
+                            <span class="font-bold text-[#0a2463] dark:text-amber-400">${subs.length} student(s)</span>
+                          </div>
+                          <div class="h-6 w-px bg-slate-200 dark:bg-slate-700"></div>
+                          <div>
+                            <span class="text-[10px] text-slate-400 uppercase tracking-wider block">Graded</span>
+                            <span class="font-bold text-emerald-600 dark:text-emerald-400">${gradedSubs.length} / ${subs.length}</span>
+                          </div>
+                        </div>
+
+                        <div class="flex items-center gap-2">
+                          ${
+                            safeUrl
+                              ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-2.5 rounded-lg bg-sky-600 text-white text-[11px] font-semibold inline-flex items-center gap-1">
+                                  ${icon('link', 'w-3 h-3')}
+                                  <span>Drive Link</span>
+                                </a>`
+                              : ''
+                          }
+                          ${
+                            m.hasPdf
+                              ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
+                                  ${icon('eye', 'w-3 h-3')}
+                                  <span>Paper</span>
+                                </button>`
+                              : ''
+                          }
+                          <button type="button" data-open-assignment-review="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs">
+                            ${icon('roster', 'w-3.5 h-3.5 text-amber-300')}
+                            <span>Review Submissions (${subs.length})</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>`;
+                    })
+                    .join('')}
+                </div>`
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderAssignmentReviewModal(state: PortalState): string {
+  const m = state.assignmentModalMaterial;
+  if (!m) return '';
+
+  const subs = m.submissions || [];
+  const maxMarks = m.maxMarks || 10;
+  const dl = formatDeadlineDisplay(m.assignmentDeadline);
+
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 no-print">
+      <div class="w-full max-w-3xl max-h-[90vh] card-surface flex flex-col overflow-hidden animate-enter border-2 border-[#0a2463] dark:border-amber-400">
+        <!-- Modal Header -->
+        <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-900">
+          <div class="min-w-0">
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)} · ${esc(m.subjectName)}</span>
+              <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Total: ${maxMarks} Marks</span>
+              <span class="px-2 py-0.5 rounded text-[10px] font-bold ${dl.isPast ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'}">
+                ${esc(dl.label)}
+              </span>
+            </div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white mt-1 truncate">${esc(m.title)}</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Late Policy: ${m.allowLateSubmissions !== false ? `Accepted with -${m.latePenaltyPercent ?? 20}% penalty/day` : 'Strict (No late turn-in)'}</p>
+          </div>
+          <button type="button" data-action="close-assignment-modal" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer shrink-0">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <!-- Submissions list -->
+        <div class="flex-1 overflow-y-auto p-5 space-y-4">
+          <div class="flex items-center justify-between gap-2 pb-1">
+            <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">Student Submissions (${subs.length})</h4>
+            <span class="text-xs text-slate-500 font-mono">${subs.filter((s) => s.status === 'Graded').length} / ${subs.length} Marked</span>
+          </div>
+
+          ${
+            subs.length === 0
+              ? `<div class="p-8 text-center space-y-2 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+                  <div class="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center mx-auto">
+                    ${icon('roster', 'w-5 h-5')}
+                  </div>
+                  <p class="text-xs font-semibold text-slate-700 dark:text-slate-300">No student submissions received yet.</p>
+                  <p class="text-[11px] text-slate-500">Students enrolled in <strong>${esc(m.className)}</strong> will upload their homework files or Google Drive links from their student portal.</p>
+                </div>`
+              : `<div class="space-y-3">
+                  ${subs
+                    .map((sub) => {
+                      const isGraded = sub.status === 'Graded';
+                      const safeSubUrl = safeCourseExternalUrl(sub.fileUrl);
+
+                      return `
+                    <div class="p-4 rounded-xl border ${isGraded ? 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/20 dark:bg-emerald-950/10' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'} space-y-3 text-xs">
+                      <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div class="flex items-center gap-2">
+                            <span class="font-bold text-sm text-slate-900 dark:text-white">${esc(sub.studentName)}</span>
+                            <span class="font-mono text-[11px] text-slate-500">(${esc(sub.studentId)})</span>
+                            ${
+                              sub.isLate
+                                ? `<span class="px-2 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-800 dark:text-red-300 text-[10px] font-extrabold">Late Submission (-${sub.penaltyApplied || 0}% applied)</span>`
+                                : `<span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">On-Time</span>`
+                            }
+                          </div>
+                          <p class="text-[11px] text-slate-500 mt-0.5">Submitted: ${esc(sub.submittedAt ? new Date(sub.submittedAt).toLocaleString() : 'N/A')}</p>
+                        </div>
+                        <div>
+                          ${
+                            isGraded
+                              ? `<span class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-display text-xs font-bold">Graded: ${sub.marksObtained} / ${maxMarks}</span>`
+                              : `<span class="px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 font-semibold text-[11px]">Pending Grade</span>`
+                          }
+                        </div>
+                      </div>
+
+                      ${
+                        sub.submissionText
+                          ? `<div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(sub.submissionText)}</div>`
+                          : ''
+                      }
+
+                      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                        <div class="flex items-center gap-2">
+                          ${
+                            sub.fileUrl && sub.fileUrl.startsWith('data:')
+                              ? `<a href="${esc(sub.fileUrl)}" download="${esc(sub.fileName || 'assignment-submission')}" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                                  ${icon('download', 'w-3.5 h-3.5')}
+                                  <span>Download Solution (${esc(sub.fileName || 'file')})</span>
+                                </a>`
+                              : safeSubUrl
+                              ? `<a href="${esc(safeSubUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                                  ${icon('link', 'w-3.5 h-3.5')}
+                                  <span>Open Student File / Link</span>
+                                </a>`
+                              : `<span class="text-[11px] text-slate-400">No file attachment (Text response only)</span>`
+                          }
+                        </div>
+
+                        <!-- Grade form -->
+                        <form data-grade-assignment-form data-material-id="${esc(m.id)}" data-submission-id="${esc(sub.id)}" class="flex items-center gap-2">
+                          <div class="flex items-center gap-1">
+                            <span class="text-[11px] text-slate-500">Marks:</span>
+                            <input name="marksObtained" type="number" min="0" max="${maxMarks}" value="${sub.marksObtained ?? ''}" required class="w-16 h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-bold text-center" />
+                            <span class="text-[11px] text-slate-500">/ ${maxMarks}</span>
+                          </div>
+                          <input name="teacherFeedback" placeholder="Optional feedback..." value="${esc(sub.teacherFeedback || '')}" class="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs w-36 sm:w-48" />
+                          <button type="submit" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                            ${isGraded ? 'Update' : 'Grade'}
+                          </button>
+                        </form>
+                      </div>
+                    </div>`;
+                    })
+                    .join('')}
+                </div>`
+          }
+        </div>
+
+        <div class="p-3 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex justify-end">
+          <button type="button" data-action="close-assignment-modal" class="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Close</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderStudentAssignmentSubmitModal(state: PortalState): string {
+  const m = state.studentSubmittingMaterial;
+  if (!m) return '';
+
+  const dl = formatDeadlineDisplay(m.assignmentDeadline);
+  const mySub = (m.submissions || []).find((s) => s.studentId.toLowerCase() === state.currentUser.id.toLowerCase());
+  const isLateNow = dl.isPast;
+  const lateAllowed = m.allowLateSubmissions !== false;
+  const cannotSubmit = isLateNow && !lateAllowed;
+
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 no-print">
+      <div class="w-full max-w-xl card-surface flex flex-col overflow-hidden animate-enter border-2 border-amber-400">
+        <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-900">
+          <div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)} · ${esc(m.subjectName)}</span>
+              <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Total: ${m.maxMarks || 10} Marks</span>
+            </div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white mt-1">${esc(m.title)}</h3>
+          </div>
+          <button type="button" data-action="close-student-submit" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <form id="student-assignment-submit-form" data-material-id="${esc(m.id)}" class="p-5 space-y-4 text-xs">
+          ${
+            cannotSubmit
+              ? `<div class="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 text-red-900 dark:text-red-200 space-y-1">
+                  <p class="font-bold flex items-center gap-1.5">
+                    ${icon('alert', 'w-4 h-4 text-red-600')}
+                    <span>Submissions Closed</span>
+                  </p>
+                  <p>The deadline has passed (${esc(dl.label)}). Your teacher has set strict deadlines without late turn-ins.</p>
+                </div>`
+              : isLateNow
+              ? `<div class="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 space-y-1">
+                  <p class="font-bold flex items-center gap-1.5">
+                    ${icon('alert', 'w-4 h-4 text-amber-600')}
+                    <span>Late Submission Policy Notice</span>
+                  </p>
+                  <p>The original deadline passed on ${esc(dl.label)}. Late submissions are accepted with an automatic <strong>${m.latePenaltyPercent ?? 20}% mark deduction per day</strong>.</p>
+                </div>`
+              : `<div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
+                  ${icon('overview', 'w-4 h-4 text-emerald-600 shrink-0')}
+                  <span>On-time submission window open (${esc(dl.label)}).</span>
+                </div>`
+          }
+
+          ${
+            mySub
+              ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 space-y-1">
+                  <p class="font-bold text-slate-900 dark:text-white">Previous Submission on File:</p>
+                  <p class="text-[11px]">Submitted at ${esc(new Date(mySub.submittedAt).toLocaleString())}${mySub.fileName ? ` · ${esc(mySub.fileName)}` : ''} · Status: <strong>${esc(mySub.status)}</strong></p>
+                  <p class="text-[11px] text-slate-500">Submitting again will replace your previous solution.</p>
+                </div>`
+              : ''
+          }
+
+          <div>
+            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Your Solution Text / Comments</label>
+            <textarea name="submissionText" rows="3" placeholder="Type your answers, write notes, or describe your attached solution..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed"></textarea>
+          </div>
+
+          <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
+            <p class="font-bold">File Upload Guidelines (5MB Cap)</p>
+            <p>Upload your solution file (.pdf, .doc, .docx, .zip, .jpg, .png) up to <strong>5MB</strong>. If your file or recording is heavier than 5MB, upload it to Google Drive or OneDrive, set permission to "Anyone with link can view", and paste the link below.</p>
+          </div>
+
+          <div>
+            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (For large files &gt; 5MB)</label>
+            <input name="fileUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+
+          <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
+            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Solution File (Max 5MB)</label>
+            <input id="student-submission-file-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+            <div id="student-file-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
+              <span id="student-file-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
+              <button type="button" id="student-file-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
+            </div>
+          </div>
+
+          <div class="flex gap-2 pt-2">
+            <button type="button" data-action="close-student-submit" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+            <button type="submit" ${cannotSubmit || state.busyAction === 'submit-assignment' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer disabled:opacity-50">
+              ${busyBtnContent(state, 'submit-assignment', 'Turn In Assignment')}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   `;
