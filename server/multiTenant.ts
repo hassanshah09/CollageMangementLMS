@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import {
   type DispatchEmailLog,
   getTodayDateKey,
+  type HxAIConfig,
+  type HxAIResolvedAccess,
+  type HxAISchoolOverride,
   PLATFORM_LAUNCH_DATE,
   type SchoolPlanType,
   type SchoolTenant,
@@ -52,6 +55,25 @@ interface TenantRegistryState {
   adminOtps?: Record<string, PendingAdminOtp>;
   vapidKeys?: VapidKeyPair;
   purgedLegacyAdmin?: boolean;
+  hxaiConfig?: HxAIConfig;
+}
+
+export function createDefaultHxAIConfig(): HxAIConfig {
+  return {
+    globalEnabled: false,
+    roleAccess: {
+      admin: true,
+      teacher: true,
+      student: false,
+    },
+    schoolOverrides: {},
+    futureModules: {
+      studentAssistant: false,
+      smartTimetable: false,
+      advancedAnalytics: false,
+    },
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 interface GlobalSessionsState {
@@ -206,6 +228,7 @@ export class MarkItMultiTenantManager {
                 : {},
             vapidKeys: parsedReg.vapidKeys,
             purgedLegacyAdmin: parsedReg.purgedLegacyAdmin,
+            hxaiConfig: parsedReg.hxaiConfig || createDefaultHxAIConfig(),
           };
 
           const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
@@ -261,10 +284,136 @@ export class MarkItMultiTenantManager {
       emailLogs: [],
       adminOtps: {},
       purgedLegacyAdmin: true,
+      hxaiConfig: createDefaultHxAIConfig(),
     };
 
     this.saveRegistry();
     this.saveGlobalSessions();
+  }
+
+  public getHxAIConfig(): HxAIConfig {
+    if (!this.registry.hxaiConfig) {
+      this.registry.hxaiConfig = createDefaultHxAIConfig();
+      this.saveRegistry();
+    }
+    const base = createDefaultHxAIConfig();
+    const cur = this.registry.hxaiConfig;
+    return {
+      globalEnabled: Boolean(cur.globalEnabled),
+      roleAccess: {
+        admin: cur.roleAccess?.admin ?? base.roleAccess.admin,
+        teacher: cur.roleAccess?.teacher ?? base.roleAccess.teacher,
+        student: cur.roleAccess?.student ?? base.roleAccess.student,
+      },
+      schoolOverrides: cur.schoolOverrides && typeof cur.schoolOverrides === 'object' ? { ...cur.schoolOverrides } : {},
+      futureModules: {
+        studentAssistant: cur.futureModules?.studentAssistant ?? false,
+        smartTimetable: cur.futureModules?.smartTimetable ?? false,
+        advancedAnalytics: cur.futureModules?.advancedAnalytics ?? false,
+      },
+      updatedAt: cur.updatedAt || base.updatedAt,
+    };
+  }
+
+  public updateHxAIConfig(updates: {
+    globalEnabled?: boolean;
+    roleAccess?: Partial<{ admin: boolean; teacher: boolean; student: boolean }>;
+    futureModules?: Partial<{ studentAssistant: boolean; smartTimetable: boolean; advancedAnalytics: boolean }>;
+    schoolOverride?: {
+      schoolId: string;
+      mode?: 'inherit' | 'enabled' | 'disabled';
+      roles?: Partial<{ admin: boolean; teacher: boolean; student: boolean }>;
+    };
+  }): HxAIConfig {
+    const cfg = this.getHxAIConfig();
+    if (typeof updates.globalEnabled === 'boolean') {
+      cfg.globalEnabled = updates.globalEnabled;
+    }
+    if (updates.roleAccess) {
+      if (typeof updates.roleAccess.admin === 'boolean') cfg.roleAccess.admin = updates.roleAccess.admin;
+      if (typeof updates.roleAccess.teacher === 'boolean') cfg.roleAccess.teacher = updates.roleAccess.teacher;
+      if (typeof updates.roleAccess.student === 'boolean') cfg.roleAccess.student = updates.roleAccess.student;
+    }
+    if (updates.futureModules) {
+      if (typeof updates.futureModules.studentAssistant === 'boolean') {
+        cfg.futureModules.studentAssistant = updates.futureModules.studentAssistant;
+      }
+      if (typeof updates.futureModules.smartTimetable === 'boolean') {
+        cfg.futureModules.smartTimetable = updates.futureModules.smartTimetable;
+      }
+      if (typeof updates.futureModules.advancedAnalytics === 'boolean') {
+        cfg.futureModules.advancedAnalytics = updates.futureModules.advancedAnalytics;
+      }
+    }
+    if (updates.schoolOverride?.schoolId) {
+      const sid = updates.schoolOverride.schoolId.trim();
+      const prev: HxAISchoolOverride = cfg.schoolOverrides[sid] || { mode: 'inherit' };
+      const nextMode = updates.schoolOverride.mode || prev.mode || 'inherit';
+      const nextRoles = updates.schoolOverride.roles
+        ? { ...(prev.roles || {}), ...updates.schoolOverride.roles }
+        : prev.roles;
+      if (nextMode === 'inherit' && (!nextRoles || Object.keys(nextRoles).length === 0)) {
+        delete cfg.schoolOverrides[sid];
+      } else {
+        cfg.schoolOverrides[sid] = {
+          mode: nextMode,
+          ...(nextRoles ? { roles: nextRoles } : {}),
+          updatedAt: new Date().toISOString(),
+        };
+      }
+    }
+    cfg.updatedAt = new Date().toISOString();
+    this.registry.hxaiConfig = cfg;
+    this.saveRegistry();
+    return cfg;
+  }
+
+  public resolveHxAIAccess(schoolId: string | undefined, role: UserRole): HxAIResolvedAccess {
+    const cfg = this.getHxAIConfig();
+    if (role === 'superadmin') {
+      return {
+        enabled: true,
+        globalEnabled: cfg.globalEnabled,
+        schoolOverrideMode: 'inherit',
+        roleAllowed: true,
+        statusMessage: cfg.globalEnabled
+          ? 'HxAI is globally enabled.'
+          : 'HxAI is currently in Coming Soon mode for schools.',
+        futureModules: cfg.futureModules,
+      };
+    }
+
+    const override = schoolId ? cfg.schoolOverrides[schoolId] : undefined;
+    const schoolOverrideMode = override?.mode || 'inherit';
+    const schoolActive =
+      schoolOverrideMode === 'enabled'
+        ? true
+        : schoolOverrideMode === 'disabled'
+        ? false
+        : cfg.globalEnabled;
+
+    const roleAllowed =
+      role === 'admin'
+        ? override?.roles?.admin ?? cfg.roleAccess.admin
+        : role === 'teacher'
+        ? override?.roles?.teacher ?? cfg.roleAccess.teacher
+        : override?.roles?.student ?? (cfg.roleAccess.student && cfg.futureModules.studentAssistant);
+
+    const enabled = Boolean(schoolActive && roleAllowed);
+    return {
+      enabled,
+      globalEnabled: cfg.globalEnabled,
+      schoolOverrideMode,
+      roleAllowed,
+      statusMessage: enabled
+        ? role === 'admin'
+          ? 'HxAI Full School Assistant Active'
+          : role === 'teacher'
+          ? 'HxAI Assignment & Integrity Tools Active'
+          : 'HxAI Student Study Assistant Active'
+        : 'HxAI is coming soon. Your intelligent school assistant is under development.',
+      futureModules: cfg.futureModules,
+    };
   }
 
   public async getOrCreateVapidKeys(): Promise<VapidKeyPair> {
@@ -392,6 +541,7 @@ export class MarkItMultiTenantManager {
       schoolExpiresAt: tenant.expiresAt,
       mustSetupProfile: Boolean(user.mustSetupProfile),
       email: user.email || (user.role === 'admin' ? tenant.adminEmail : undefined),
+      customAnswers: user.customAnswers,
     };
   }
 
@@ -420,6 +570,8 @@ export class MarkItMultiTenantManager {
     directory: [];
     platformLaunchDate: string;
     superAdminOverview: SuperAdminOverviewPayload;
+    hxaiConfig: HxAIConfig;
+    hxaiAccess: HxAIResolvedAccess;
   } {
     return {
       selectedDate: getTodayDateKey(),
@@ -446,6 +598,8 @@ export class MarkItMultiTenantManager {
       directory: [],
       platformLaunchDate: PLATFORM_LAUNCH_DATE,
       superAdminOverview: this.getSuperAdminOverview(),
+      hxaiConfig: this.getHxAIConfig(),
+      hxaiAccess: this.resolveHxAIAccess(undefined, 'superadmin'),
     };
   }
 
@@ -495,6 +649,7 @@ export class MarkItMultiTenantManager {
         totalTeachers,
         totalStudents,
       },
+      hxaiConfig: this.getHxAIConfig(),
     };
   }
 

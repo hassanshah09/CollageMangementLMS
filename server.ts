@@ -119,7 +119,10 @@ function broadcastWorkspaceSync(
           event: eventSummary || null,
           pushAlert: matchedPush,
           user: toUserProfile(userRecord, tenant, store.getSchoolLogo()),
-          workspace: store.getWorkspaceForUser(userRecord, session.dateKey),
+          workspace: {
+            ...store.getWorkspaceForUser(userRecord, session.dateKey),
+            hxaiAccess: manager.resolveHxAIAccess(tenant.id, userRecord.role),
+          },
         })
       );
     } catch {
@@ -417,7 +420,10 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
             event: null,
             pushAlert: null,
             user: toUserProfile(userRecord, tenant, store.getSchoolLogo()),
-            workspace: store.getWorkspaceForUser(userRecord, session.dateKey),
+            workspace: {
+              ...store.getWorkspaceForUser(userRecord, session.dateKey),
+              hxaiAccess: manager.resolveHxAIAccess(tenant.id, userRecord.role),
+            },
           })
         );
       }
@@ -451,7 +457,10 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
                 event: null,
                 pushAlert: null,
                 user: toUserProfile(u, tenant, store.getSchoolLogo()),
-                workspace: store.getWorkspaceForUser(u, session.dateKey),
+                workspace: {
+                  ...store.getWorkspaceForUser(u, session.dateKey),
+                  hxaiAccess: manager.resolveHxAIAccess(tenant.id, u.role),
+                },
               })
             );
           }

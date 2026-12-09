@@ -1117,6 +1117,18 @@ function buildDemoWorkspacePayload(dateKey: string, year: number): { user: UserP
       studentSubjects,
       courseMaterials: visibleMaterials,
       courseTeacherStats,
+      hxaiAccess: {
+        enabled: false,
+        globalEnabled: false,
+        schoolOverrideMode: 'inherit',
+        roleAllowed: me.role !== 'student',
+        statusMessage: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+        futureModules: {
+          studentAssistant: false,
+          smartTimetable: false,
+          advancedAnalytics: false,
+        },
+      },
     },
   };
 }
@@ -1939,6 +1951,27 @@ export async function handleDemoApiRequest(
   if (pathname.startsWith('/api/notifications')) {
     demo.notifications.forEach((n) => (n.read = true));
     return okResp({ ok: true });
+  }
+
+  if (pathname === '/api/hxai/status') {
+    return okResp({
+      hxaiAccess: {
+        enabled: false,
+        globalEnabled: false,
+        schoolOverrideMode: 'inherit',
+        roleAllowed: me.role !== 'student',
+        statusMessage: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+        futureModules: {
+          studentAssistant: false,
+          smartTimetable: false,
+          advancedAnalytics: false,
+        },
+      },
+    });
+  }
+
+  if (pathname.startsWith('/api/hxai/')) {
+    return errResp('HxAI is coming soon. Your intelligent school assistant is under development.', 403);
   }
 
   // Fallback success for benign notification/audit/broadcast clicks inside demo

@@ -40,6 +40,9 @@
 
   html,
   body {
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
     font-family: var(--font-sans);
     background-color: var(--canvas);
     color: var(--ink);

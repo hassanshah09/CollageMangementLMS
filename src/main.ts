@@ -10,12 +10,15 @@ import {
   FEATURE_ONBOARDING_VERSION,
   formatSchoolUserId,
   getTodayDateKey,
+  HxAIChatMessage,
+  HxAIPendingAction,
   LOCKED_MODULES,
   PLATFORM_LAUNCH_DATE,
   SchoolPlanType,
   StudentFeeLockNotice,
   UserProfile,
 } from './types/markit';
+import { triggerXlsxDownload } from './utils/xlsxExport';
 import {
   clearDeviceUserInServiceWorker,
   getNotificationPermissionState,
@@ -282,6 +285,16 @@ const state: PortalState = {
   teacherCourseSubTab: 'syllabus',
   assignmentModalMaterial: null,
   studentSubmittingMaterial: null,
+  customProfileFields: [],
+  viewingUserProfileUser: null,
+  hxaiAccess: null,
+  hxaiConfig: null,
+  hxaiMessages: [],
+  hxaiTeacherMode: 'assignment_check',
+  hxaiSelectedMaterialId: '',
+  hxaiSelectedStudentId: '',
+  hxaiCustomText: '',
+  hxaiTeacherResult: null,
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
@@ -538,6 +551,7 @@ async function reloadSuperAdminOverview() {
   state.busyAction = null;
   if (res.ok && res.data) {
     state.superAdminOverview = res.data;
+    if (res.data.hxaiConfig) state.hxaiConfig = res.data.hxaiConfig;
   }
   render();
 }
@@ -589,6 +603,9 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.studentSubjects = w.studentSubjects || [];
   state.courseMaterials = w.courseMaterials || [];
   state.courseTeacherStats = w.courseTeacherStats || [];
+  state.customProfileFields = w.customProfileFields || [];
+  if (w.hxaiAccess !== undefined) state.hxaiAccess = w.hxaiAccess || null;
+  if (w.hxaiConfig !== undefined) state.hxaiConfig = w.hxaiConfig || null;
   if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
     state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
   }
@@ -1147,6 +1164,15 @@ async function handleSignOut() {
     URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
   }
   state.courseViewingMaterial = null;
+  state.customProfileFields = [];
+  state.viewingUserProfileUser = null;
+  state.hxaiAccess = null;
+  state.hxaiConfig = null;
+  state.hxaiMessages = [];
+  state.hxaiSelectedMaterialId = '';
+  state.hxaiSelectedStudentId = '';
+  state.hxaiCustomText = '';
+  state.hxaiTeacherResult = null;
   if (!wasDemo) {
     await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
     await clearDeviceUserInServiceWorker();
@@ -2487,6 +2513,11 @@ function bindEvents() {
       state.adminTab = 'overview';
       state.teacherTab = 'today';
       state.studentTab = 'today';
+      state.hxaiMessages = [];
+      state.hxaiTeacherResult = null;
+      state.hxaiSelectedMaterialId = '';
+      state.hxaiSelectedStudentId = '';
+      state.hxaiCustomText = '';
       const payload = startDemoRole(role);
       applyWorkspace(payload);
       render();
@@ -2502,6 +2533,11 @@ function bindEvents() {
       state.teacherReviewStage = false;
       state.mobileDrawerOpen = false;
       state.notifPanelOpen = false;
+      state.hxaiMessages = [];
+      state.hxaiTeacherResult = null;
+      state.hxaiSelectedMaterialId = '';
+      state.hxaiSelectedStudentId = '';
+      state.hxaiCustomText = '';
       const payload = switchDemoRole(role);
       applyWorkspace(payload);
       render();
@@ -4801,6 +4837,300 @@ function bindEvents() {
       render();
       showToast(res.data?.error || 'Could not submit teacher leave');
     }
+  });
+
+  // ==================== HxAI GOVERNANCE & ASSISTANT HANDLERS ====================
+  const submitHxAIChatPrompt = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean || state.busyAction === 'hxai-chat') return;
+    const userMsg: HxAIChatMessage = {
+      id: `hxai-u-${Date.now()}`,
+      role: 'user',
+      text: clean,
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+    const history = state.hxaiMessages.slice(-8).map((m) => ({
+      role: m.role,
+      text: m.text,
+    }));
+    state.hxaiMessages = [...state.hxaiMessages, userMsg];
+    state.busyAction = 'hxai-chat';
+    render();
+    const res = await api('/api/hxai/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: clean,
+        history,
+        dateKey: state.selectedDate,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.message) {
+      if (res.data.hxaiAccess) state.hxaiAccess = res.data.hxaiAccess;
+      state.hxaiMessages = [...state.hxaiMessages, res.data.message as HxAIChatMessage];
+      render();
+      const scrollBox = document.querySelector<HTMLElement>('[data-scroll-box="hxai-chat"]');
+      if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+    } else {
+      if (res.data?.hxaiAccess) state.hxaiAccess = res.data.hxaiAccess;
+      const errMsg = res.data?.error || 'HxAI could not process your request right now.';
+      state.hxaiMessages = [
+        ...state.hxaiMessages,
+        {
+          id: `hxai-err-${Date.now()}`,
+          role: 'assistant',
+          text: errMsg,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          isRefusal: Boolean(res.data?.locked),
+        },
+      ];
+      render();
+      showToast(errMsg);
+    }
+  };
+
+  document.getElementById('hxai-chat-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const message = String(fd.get('message') || '').trim();
+    if (!message) return;
+    await submitHxAIChatPrompt(message);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-prompt]').forEach((el) => {
+    el.onclick = () => {
+      const prompt = el.dataset.hxaiPrompt || '';
+      if (prompt) void submitHxAIChatPrompt(prompt);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-clear-chat"]').forEach((el) => {
+    el.onclick = () => {
+      state.hxaiMessages = [];
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-export-msg]').forEach((el) => {
+    el.onclick = () => {
+      const msgId = el.dataset.hxaiExportMsg;
+      const msg = state.hxaiMessages.find((m) => m.id === msgId);
+      if (!msg?.table) {
+        showToast('No table report found to export.');
+        return;
+      }
+      try {
+        triggerXlsxDownload({
+          fileName:
+            msg.table.fileName ||
+            `${(msg.table.title || 'HxAI_Report').replace(/[^a-z0-9]+/gi, '_')}.xlsx`,
+          sheetName: msg.table.sheetName || msg.table.title || 'HxAI Report',
+          title: msg.table.title,
+          subtitle: msg.table.subtitle,
+          headers: msg.table.columns,
+          rows: msg.table.rows,
+        });
+        showToast(`Excel workbook (.xlsx) downloaded: ${msg.table.title}`);
+      } catch {
+        showToast('Could not generate Excel file.');
+      }
+    };
+  });
+
+  const handleHxAIActionDecision = async (msgId: string, cancelled: boolean) => {
+    if (state.busyAction === 'hxai-confirm') return;
+    const msg = state.hxaiMessages.find((m) => m.id === msgId);
+    if (!msg?.pendingAction || msg.pendingAction.status !== 'pending') return;
+    state.busyAction = 'hxai-confirm';
+    render();
+    const res = await api('/api/hxai/confirm', {
+      method: 'POST',
+      body: JSON.stringify({
+        actionType: msg.pendingAction.actionType,
+        payload: msg.pendingAction.payload,
+        cancelled,
+        title: msg.pendingAction.title,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      const nextStatus: HxAIPendingAction['status'] = cancelled ? 'cancelled' : 'confirmed';
+      state.hxaiMessages = state.hxaiMessages.map((m) =>
+        m.id === msgId && m.pendingAction
+          ? { ...m, pendingAction: { ...m.pendingAction, status: nextStatus } }
+          : m
+      );
+      if (!cancelled && res.data?.workspace) {
+        applyWorkspace({
+          user: state.currentUser,
+          workspace: res.data.workspace as Record<string, unknown>,
+        });
+      }
+      render();
+      showToast(res.data?.summary || (cancelled ? 'Operation cancelled.' : 'Operation executed.'));
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not process HxAI operation.');
+    }
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-confirm]').forEach((el) => {
+    el.onclick = () => {
+      const msgId = el.dataset.hxaiConfirm;
+      if (msgId) void handleHxAIActionDecision(msgId, false);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-cancel]').forEach((el) => {
+    el.onclick = () => {
+      const msgId = el.dataset.hxaiCancel;
+      if (msgId) void handleHxAIActionDecision(msgId, true);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-teacher-mode]').forEach((el) => {
+    el.onclick = () => {
+      const mode = el.dataset.hxaiTeacherMode;
+      if (mode === 'assignment_check' || mode === 'plagiarism_check' || mode === 'ai_detection') {
+        state.hxaiTeacherMode = mode;
+        state.hxaiTeacherResult = null;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-material-select]').forEach((el) => {
+    el.onchange = () => {
+      state.hxaiSelectedMaterialId = el.value;
+      state.hxaiSelectedStudentId = '';
+      state.hxaiTeacherResult = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-student-select]').forEach((el) => {
+    el.onchange = () => {
+      state.hxaiSelectedStudentId = el.value;
+    };
+  });
+
+  const hxaiCustomTextArea = document.querySelector<HTMLTextAreaElement>(
+    '#hxai-teacher-analyze-form textarea[name="customText"]'
+  );
+  if (hxaiCustomTextArea) {
+    hxaiCustomTextArea.oninput = () => {
+      state.hxaiCustomText = hxaiCustomTextArea.value;
+    };
+  }
+
+  document.getElementById('hxai-teacher-analyze-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'hxai-analyze') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
+    const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
+    const customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
+    state.hxaiSelectedMaterialId = materialId;
+    state.hxaiSelectedStudentId = studentId;
+    state.hxaiCustomText = customText;
+
+    if (!studentId && !customText) {
+      showToast('Select a student submission or paste text to run HxAI review.');
+      return;
+    }
+
+    state.busyAction = 'hxai-analyze';
+    render();
+    const res = await api('/api/hxai/teacher/analyze', {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: state.hxaiTeacherMode || 'assignment_check',
+        materialId: materialId || undefined,
+        studentId: studentId || undefined,
+        customText: customText || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.analysis) {
+      state.hxaiTeacherResult = res.data.analysis;
+      render();
+      showToast('HxAI teacher review complete.');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not analyze assignment.');
+    }
+  });
+
+  const updateSuperAdminHxAIConfig = async (body: Record<string, unknown>, successMsg: string) => {
+    if (state.busyAction === 'hxai-config') return;
+    state.busyAction = 'hxai-config';
+    render();
+    const res = await api('/api/superadmin/hxai', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      if (res.data.hxaiConfig) state.hxaiConfig = res.data.hxaiConfig;
+      if (res.data.overview) state.superAdminOverview = res.data.overview;
+      render();
+      showToast(successMsg);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not update HxAI configuration.');
+    }
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-toggle-global]').forEach((el) => {
+    el.onclick = () => {
+      const nextGlobal = el.dataset.hxaiToggleGlobal === 'true';
+      void updateSuperAdminHxAIConfig(
+        { globalEnabled: nextGlobal },
+        nextGlobal ? 'HxAI enabled globally!' : 'HxAI locked globally (Coming Soon mode).'
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-hxai-toggle-role]').forEach((el) => {
+    el.onchange = () => {
+      const roleKey = el.dataset.hxaiToggleRole as 'admin' | 'teacher' | 'student' | undefined;
+      if (!roleKey) return;
+      void updateSuperAdminHxAIConfig(
+        { roleAccess: { [roleKey]: el.checked } },
+        `HxAI ${roleKey} access ${el.checked ? 'enabled' : 'disabled'}.`
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-hxai-toggle-future]').forEach((el) => {
+    el.onchange = () => {
+      const modKey = el.dataset.hxaiToggleFuture as
+        | 'studentAssistant'
+        | 'smartTimetable'
+        | 'advancedAnalytics'
+        | undefined;
+      if (!modKey) return;
+      void updateSuperAdminHxAIConfig(
+        { futureModules: { [modKey]: el.checked } },
+        `HxAI module flag updated.`
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-school-mode]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.hxaiSchoolMode;
+      const mode = el.dataset.mode as 'inherit' | 'enabled' | 'disabled' | undefined;
+      if (!schoolId || !mode) return;
+      const msg =
+        mode === 'enabled'
+          ? 'HxAI granted for school.'
+          : mode === 'disabled'
+          ? 'HxAI revoked for school.'
+          : 'School set to inherit global HxAI rules.';
+      void updateSuperAdminHxAIConfig({ schoolOverride: { schoolId, mode } }, msg);
+    };
   });
 }
 

@@ -24,6 +24,10 @@ import {
   formatSchoolUserId,
   getTodayDateKey,
   GRADE_CATALOG,
+  HxAIChatMessage,
+  HxAIConfig,
+  HxAIResolvedAccess,
+  HxAITeacherAnalysisResult,
   LEAVE_ISSUE_REASONS,
   LOCKED_MODULES,
   LockedModuleItem,
@@ -68,11 +72,12 @@ export type AdminTab =
   | 'subjects'
   | 'directory'
   | 'reports'
+  | 'hxai'
   | 'modules'
   | 'profile';
-export type TeacherTab = 'today' | 'courses' | 'leaves' | 'subjects' | 'alerts' | 'modules' | 'profile';
-export type StudentTab = 'today' | 'courses' | 'classes' | 'fees' | 'leave' | 'modules' | 'profile';
-export type SuperAdminTab = 'schools' | 'create';
+export type TeacherTab = 'today' | 'courses' | 'leaves' | 'subjects' | 'alerts' | 'hxai' | 'modules' | 'profile';
+export type StudentTab = 'today' | 'courses' | 'classes' | 'fees' | 'leave' | 'hxai' | 'modules' | 'profile';
+export type SuperAdminTab = 'schools' | 'create' | 'hxai';
 
 export interface OfflineQueuedAction {
   id: string;
@@ -246,6 +251,14 @@ export interface PortalState {
   studentSubmittingMaterial: CourseMaterial | null;
   customProfileFields: CustomProfileField[];
   viewingUserProfileUser: ProvisionedUser | null;
+  hxaiAccess: HxAIResolvedAccess | null;
+  hxaiConfig: HxAIConfig | null;
+  hxaiMessages: HxAIChatMessage[];
+  hxaiTeacherMode: 'assignment_check' | 'plagiarism_check' | 'ai_detection';
+  hxaiSelectedMaterialId: string;
+  hxaiSelectedStudentId: string;
+  hxaiCustomText: string;
+  hxaiTeacherResult: HxAITeacherAnalysisResult | null;
 }
 
 export function esc(val: unknown): string {
@@ -444,7 +457,8 @@ type IconName =
   | 'printer'
   | 'swap'
   | 'link'
-  | 'file-text';
+  | 'file-text'
+  | 'hxai';
 
 function icon(name: IconName, cls = 'w-4 h-4'): string {
   const paths: Record<IconName, string> = {
@@ -542,6 +556,8 @@ function icon(name: IconName, cls = 'w-4 h-4'): string {
       '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     'file-text':
       '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/>',
+    hxai:
+      '<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/>',
   };
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="${cls}" aria-hidden="true">${paths[name]}</svg>`;
 }
@@ -580,7 +596,7 @@ function renderLaunchCountdownBanner(state: PortalState): string {
       ? `Official Campus Portal Launch: 2nd March 2027 (${daysLeft} days remaining)`
       : 'Official Launch Milestone Active — 2nd March 2027';
   return `
-    <div class="mx-4 sm:mx-6 mt-3 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm no-print">
+    <div class="mx-3 sm:mx-6 mt-3 px-3.5 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm no-print">
       <div class="flex items-center gap-2.5">
         <span class="w-7 h-7 rounded-lg bg-amber-400 text-[#071947] font-bold flex items-center justify-center shrink-0">
           ${icon('calendar', 'w-4 h-4')}
@@ -723,8 +739,8 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
   const cur = slides[idx];
 
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 no-print">
-      <div class="w-full max-w-lg rounded-2xl bg-gradient-to-br from-[#061333] via-[#091d4a] to-[#0d2a6b] text-white border border-amber-400/40 shadow-2xl p-6 space-y-5 animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-gradient-to-br from-[#061333] via-[#091d4a] to-[#0d2a6b] text-white border border-amber-400/40 shadow-2xl p-5 sm:p-6 space-y-5 animate-enter">
         <div class="flex items-center justify-between gap-2 text-xs">
           <span class="px-2.5 py-1 rounded-md bg-amber-400/15 border border-amber-400/35 text-amber-300 font-semibold">${esc(cur.badge)}</span>
           <button type="button" data-action="skip-post-onboarding" class="text-slate-300 hover:text-white font-semibold cursor-pointer">
@@ -1009,8 +1025,8 @@ function renderScholarshipModal(state: PortalState): string {
   const net = Math.max(0, ch.baseAmount - discount);
 
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 no-print">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Apply Student Scholarship</h3>
@@ -1060,8 +1076,8 @@ function renderEditFeeModal(state: PortalState): string {
   const ch = state.feeChallans.find((c) => c.id === state.editFeeModalChallanId);
   if (!ch) return '';
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 no-print">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Edit Fee Challan</h3>
@@ -1137,8 +1153,8 @@ function renderFirstLoginSetupModal(state: PortalState): string {
   const schoolLogo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
   const isTeacher = role === 'teacher';
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 no-print">
-      <div class="w-full max-w-md card-surface overflow-hidden shadow-2xl animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface shadow-2xl animate-enter">
         <div class="h-1.5 bg-gradient-to-r from-[#0a2463] via-amber-400 to-[#13368a]"></div>
         <div class="p-6 space-y-4">
           <div class="flex items-center gap-3">
@@ -1240,8 +1256,8 @@ function renderAnnouncementPopupModal(state: PortalState): string {
 function renderClassLockModal(state: PortalState): string {
   if (!state.classLockModalOpen) return '';
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 no-print">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Class-Wise Fee Lock Control</h3>
@@ -1283,8 +1299,8 @@ function renderRejectTrxModal(state: PortalState): string {
   const ch = state.feeChallans.find((c) => c.id === state.rejectTrxModalChallanId);
   if (!ch) return '';
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 no-print">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Reject TRX Payment Proof</h3>
@@ -1354,8 +1370,8 @@ function renderTimetableModal(state: PortalState): string {
   const defaultClass = slot?.className || (state.timetableGradeFilter !== 'All' ? state.timetableGradeFilter : 'Nursery');
 
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4 no-print">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${slot ? 'Edit Timetable Period' : 'Add Timetable Period'}</h3>
           <button type="button" data-action="close-timetable-modal" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
@@ -1803,7 +1819,7 @@ export function renderLoginScreen(state: PortalState): string {
         <div class="relative z-10 w-full max-w-[460px] space-y-5">
         <div class="w-full rounded-3xl bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-2xl border border-white/20 dark:border-slate-800 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.7)] overflow-hidden transition-all duration-300 text-slate-900 dark:text-white">
           <div class="h-2 bg-gradient-to-r from-[#0a2463] via-[#13368a] to-amber-400"></div>
-          <div class="p-8 sm:p-10 space-y-7">
+          <div class="p-5 sm:p-10 space-y-6 sm:space-y-7">
             <div class="text-center space-y-3">
               <div class="w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-1 mx-auto shadow-xl border-2 border-amber-400/80 flex items-center justify-center">
                 <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
@@ -1897,9 +1913,9 @@ export function renderLoginScreen(state: PortalState): string {
                                 .map((b) => `<option value="${esc(b.id)}">${esc(b.bankName)} (${esc(b.accountNumber)})</option>`)
                                 .join('')}
                             </select>
-                            <div class="flex gap-2">
-                              <input name="paymentReference" required placeholder="Enter TRX / Receipt ID..." class="flex-1 h-9 px-2.5 rounded-lg border border-red-200 dark:border-slate-700 text-xs font-mono" />
-                              <button type="submit" ${state.busyAction === 'lockscreen-proof' ? 'disabled' : ''} class="h-9 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-bold shrink-0 cursor-pointer">
+                            <div class="flex flex-col sm:flex-row gap-2">
+                              <input name="paymentReference" required placeholder="Enter TRX / Receipt ID..." class="flex-1 h-10 sm:h-9 px-2.5 rounded-lg border border-red-200 dark:border-slate-700 text-xs font-mono" />
+                              <button type="submit" ${state.busyAction === 'lockscreen-proof' ? 'disabled' : ''} class="h-10 sm:h-9 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-bold shrink-0 cursor-pointer">
                                 ${busyBtnContent(state, 'lockscreen-proof', 'Submit TRX')}
                               </button>
                             </div>
@@ -2087,6 +2103,7 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
     return [
       { id: 'schools', label: 'All Schools', shortLabel: 'Schools', iconName: 'overview' },
       { id: 'create', label: 'Add School', shortLabel: 'Add', iconName: 'user-plus' },
+      { id: 'hxai', label: 'HxAI Control', shortLabel: 'HxAI', iconName: 'hxai' },
     ];
   }
   if (role === 'admin') {
@@ -2095,6 +2112,7 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
       { id: 'registry', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
       { id: 'courses', label: 'Courses & Subjects', shortLabel: 'Courses', iconName: 'subjects' },
       { id: 'fees', label: 'Fees & Challans', shortLabel: 'Fees', iconName: 'receipt' },
+      { id: 'hxai', label: 'HxAI Assistant', shortLabel: 'HxAI', iconName: 'hxai' },
       { id: 'incharges', label: 'Teachers & Timetable', shortLabel: 'Faculty', iconName: 'roster' },
       { id: 'directory', label: 'Users & Passwords', shortLabel: 'Users', iconName: 'directory' },
       { id: 'reports', label: 'Leaves & Settings', shortLabel: 'Admin', iconName: 'audit' },
@@ -2105,9 +2123,10 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
       { id: 'today', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
       { id: 'courses', label: 'Courses & Upload', shortLabel: 'Courses', iconName: 'subjects' },
       { id: 'leaves', label: 'Leave Requests', shortLabel: 'Leaves', iconName: 'leave' },
+      { id: 'hxai', label: 'HxAI Tools', shortLabel: 'HxAI', iconName: 'hxai' },
       { id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Schedule', iconName: 'schedule' },
       { id: 'alerts', label: 'Notifications', shortLabel: 'Alerts', iconName: 'alerts' },
-      { id: 'modules', label: 'More Features', shortLabel: 'More', iconName: 'grid' },
+      { id: 'modules', label: 'Upcoming Features', shortLabel: 'Upcoming', iconName: 'grid' },
       { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' },
     ];
   }
@@ -2116,8 +2135,9 @@ function getNavItems(role: UserRole): Array<{ id: string; label: string; shortLa
     { id: 'courses', label: 'My Class Courses', shortLabel: 'Courses', iconName: 'subjects' },
     { id: 'fees', label: 'Fees & Invoices', shortLabel: 'Fees', iconName: 'receipt' },
     { id: 'classes', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' },
+    { id: 'hxai', label: 'HxAI Assistant', shortLabel: 'HxAI', iconName: 'hxai' },
     { id: 'leave', label: 'Apply Leave', shortLabel: 'Leave', iconName: 'leave' },
-    { id: 'modules', label: 'More Features', shortLabel: 'More', iconName: 'grid' },
+    { id: 'modules', label: 'Upcoming Features', shortLabel: 'Upcoming', iconName: 'grid' },
     { id: 'profile', label: 'My Profile', shortLabel: 'Profile', iconName: 'profile' },
   ];
 }
@@ -2423,9 +2443,15 @@ export function renderAppShell(state: PortalState): string {
 
   const mobileBarItems = navItems.slice(0, 5);
   const mobileGridClass =
-    mobileBarItems.length === 5 ? 'grid-cols-5' : mobileBarItems.length === 4 ? 'grid-cols-4' : 'grid-cols-3';
+    mobileBarItems.length === 5
+      ? 'grid-cols-5'
+      : mobileBarItems.length === 4
+      ? 'grid-cols-4'
+      : mobileBarItems.length === 3
+      ? 'grid-cols-3'
+      : 'grid-cols-2';
   const mobileBottomNav = `
-    <nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-[#091d4a] border-t border-white/10 px-1 grid ${mobileGridClass} items-center">
+    <nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 min-h-16 bg-[#091d4a] border-t border-white/10 px-1 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] grid ${mobileGridClass} items-center overflow-hidden">
       ${mobileBarItems
         .map((item) => {
           const active = item.id === resolvedNavActive;
@@ -2433,19 +2459,19 @@ export function renderAppShell(state: PortalState): string {
             <button
               type="button"
               data-nav-tab="${item.id}"
-              class="h-12 mx-0.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              class="min-h-12 mx-0.5 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer min-w-0 ${
                 active ? 'bg-white/12 text-white' : 'text-slate-300'
               }"
             >
               <span class="relative ${active ? 'text-amber-400' : 'text-slate-400'}">
-                ${icon(item.iconName, 'w-[19px] h-[19px]')}
+                ${icon(item.iconName, 'w-[18px] h-[18px]')}
                 ${
                   item.id === 'alerts' && unreadCount > 0
                     ? `<span class="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-amber-400"></span>`
                     : ''
                 }
               </span>
-              <span class="text-[10px] font-medium truncate max-w-[68px] ${active ? 'text-amber-300 font-semibold' : 'text-slate-300'}">${esc(item.shortLabel)}</span>
+              <span class="text-[10px] font-medium truncate max-w-full px-1 ${active ? 'text-amber-300 font-semibold' : 'text-slate-300'}">${esc(item.shortLabel)}</span>
             </button>
           `;
         })
@@ -2465,7 +2491,7 @@ export function renderAppShell(state: PortalState): string {
   }
 
   return `
-    <div class="min-h-screen flex bg-white dark:bg-[#070d1b] text-slate-900 dark:text-slate-100">
+    <div class="w-full max-w-full min-h-screen flex overflow-x-clip bg-white dark:bg-[#070d1b] text-slate-900 dark:text-slate-100">
       <aside class="hidden lg:block w-64 shrink-0 sidebar-navy-gold sticky top-0 h-screen">
         ${sidebarContent}
       </aside>
@@ -2506,31 +2532,34 @@ export function renderAppShell(state: PortalState): string {
       ${renderAssignmentReviewModal(state)}
       ${renderStudentAssignmentSubmitModal(state)}
 
-      <div class="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#070d1b]">
+      <div class="flex-1 min-w-0 w-full flex flex-col bg-white dark:bg-[#070d1b]">
         ${
           state.isDemoMode
-            ? `<div class="bg-[#091d4a] text-white border-b border-amber-400/40 px-4 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs no-print">
-                <div class="flex items-center gap-2 min-w-0">
-                  <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] font-bold text-[10px] uppercase tracking-wider shrink-0">Demo Sandbox</span>
-                  <span class="text-slate-200 truncate text-[11px]">Temporary in-memory campus · Real school database is completely untouched.</span>
+            ? `<div class="bg-[#091d4a] text-white border-b border-amber-400/40 px-3 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs no-print w-full">
+                <div class="flex items-center justify-between gap-2 min-w-0 w-full sm:w-auto">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] font-bold text-[10px] uppercase tracking-wider shrink-0">Demo</span>
+                    <span class="text-slate-200 truncate text-[11px]">Sandbox memory · Real school DB untouched</span>
+                  </div>
+                  <button type="button" data-action="exit-demo" class="sm:hidden h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer">Exit Demo</button>
                 </div>
-                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button type="button" data-demo-switch-role="admin" class="h-7 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer ${role === 'admin' ? 'bg-amber-400 text-[#071947]' : 'bg-white/10 text-slate-200 hover:bg-white/20'}">Principal</button>
-                  <button type="button" data-demo-switch-role="teacher" class="h-7 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer ${role === 'teacher' ? 'bg-amber-400 text-[#071947]' : 'bg-white/10 text-slate-200 hover:bg-white/20'}">Teacher</button>
-                  <button type="button" data-demo-switch-role="student" class="h-7 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer ${role === 'student' ? 'bg-amber-400 text-[#071947]' : 'bg-white/10 text-slate-200 hover:bg-white/20'}">Student</button>
-                  <button type="button" data-action="reset-demo" class="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-amber-300 text-[11px] font-semibold cursor-pointer">Reset Demo</button>
-                  <button type="button" data-action="exit-demo" class="h-7 px-2.5 rounded-lg bg-red-600/90 hover:bg-red-600 text-white text-[11px] font-semibold cursor-pointer">Exit Demo</button>
+                <div class="flex flex-wrap items-center gap-1.5 w-full sm:w-auto sm:shrink-0">
+                  <button type="button" data-demo-switch-role="admin" class="h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer ${role === 'admin' ? 'bg-amber-400 text-[#071947]' : 'bg-white/10 text-slate-200 hover:bg-white/20'}">Principal</button>
+                  <button type="button" data-demo-switch-role="teacher" class="h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer ${role === 'teacher' ? 'bg-amber-400 text-[#071947]' : 'bg-white/10 text-slate-200 hover:bg-white/20'}">Teacher</button>
+                  <button type="button" data-demo-switch-role="student" class="h-8 sm:h-7 px-2.5 rounded-lg text-[11px] font-semibold whitespace-nowrap cursor-pointer ${role === 'student' ? 'bg-amber-400 text-[#071947]' : 'bg-white/10 text-slate-200 hover:bg-white/20'}">Student</button>
+                  <button type="button" data-action="reset-demo" class="h-8 sm:h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-amber-300 text-[11px] font-semibold whitespace-nowrap cursor-pointer">Reset</button>
+                  <button type="button" data-action="exit-demo" class="hidden sm:inline-flex items-center h-7 px-2.5 rounded-lg bg-red-600/90 hover:bg-red-600 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer">Exit Demo</button>
                 </div>
               </div>`
             : ''
         }
-        <header class="topbar-suited sticky top-0 z-30 h-14 sm:h-16 px-4 sm:px-6 flex items-center justify-between gap-3 no-print">
-          <div class="flex items-center gap-3 min-w-0">
+        <header class="topbar-suited sticky top-0 z-30 h-14 sm:h-16 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 no-print w-full">
+          <div class="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               data-action="open-drawer"
               aria-label="Open menu"
-              class="lg:hidden w-10 h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 flex items-center justify-center hover:bg-slate-50 cursor-pointer shrink-0"
+              class="lg:hidden w-9 h-9 sm:w-10 sm:h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 flex items-center justify-center hover:bg-slate-50 cursor-pointer shrink-0"
             >
               ${icon('menu', 'w-5 h-5')}
             </button>
@@ -2544,14 +2573,14 @@ export function renderAppShell(state: PortalState): string {
             </div>
           </div>
 
-          <div class="flex items-center gap-2 shrink-0">
+          <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
             ${
               role !== 'superadmin'
                 ? `<button
               type="button"
               data-action="open-feature-popup"
               title="Attendance, Fees &amp; Courses Guide"
-              class="h-10 px-2.5 sm:px-3 rounded-xl border border-[#0a2463]/20 dark:border-amber-400/35 bg-[#0a2463]/5 dark:bg-amber-400/10 hover:bg-[#0a2463]/10 text-[#0a2463] dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              class="h-9 sm:h-10 px-2 sm:px-3 rounded-xl border border-[#0a2463]/20 dark:border-amber-400/35 bg-[#0a2463]/5 dark:bg-amber-400/10 hover:bg-[#0a2463]/10 text-[#0a2463] dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               ${icon('grid', 'w-3.5 h-3.5')}
               <span class="hidden md:inline">Features</span>
@@ -2560,7 +2589,7 @@ export function renderAppShell(state: PortalState): string {
               type="button"
               data-action="enable-push-notifications"
               title="Enable Background Device Notifications"
-              class="h-10 px-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 text-amber-900 dark:text-amber-300 text-xs font-semibold hidden sm:inline-flex items-center gap-1.5 cursor-pointer"
+              class="h-9 sm:h-10 px-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 text-amber-900 dark:text-amber-300 text-xs font-semibold hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               ${icon('bell-ring', 'w-3.5 h-3.5')}
               <span class="hidden lg:inline">Push Alerts</span>
@@ -2569,7 +2598,7 @@ export function renderAppShell(state: PortalState): string {
               type="button"
               data-action="open-notif-panel"
               title="Open Notifications"
-              class="relative h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              class="relative h-9 sm:h-10 px-2 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               ${icon('bell', 'w-4 h-4')}
               <span class="hidden sm:inline">Alerts</span>
@@ -2585,7 +2614,7 @@ export function renderAppShell(state: PortalState): string {
               type="button"
               data-action="toggle-theme"
               aria-label="Toggle theme"
-              class="w-10 h-10 sm:w-auto sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              class="w-9 h-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               ${icon(state.theme === 'light' ? 'moon' : 'sun', 'w-4 h-4')}
               <span class="hidden md:inline">${state.theme === 'light' ? 'Dark' : 'Light'}</span>
@@ -2595,7 +2624,7 @@ export function renderAppShell(state: PortalState): string {
               data-action="logout"
               title="Sign Out"
               aria-label="Sign Out"
-              class="h-10 px-2.5 sm:px-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+              class="h-9 sm:h-10 px-2 sm:px-3 rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/40 hover:bg-red-100 dark:hover:bg-red-900/60 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
             >
               ${icon('logout', 'w-4 h-4')}
               <span class="hidden sm:inline">Sign Out</span>
@@ -2606,7 +2635,7 @@ export function renderAppShell(state: PortalState): string {
         ${renderLaunchCountdownBanner(state)}
         ${renderOfflineBanner(state)}
 
-        <main class="flex-1 p-4 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5 bg-white dark:bg-[#070d1b]">
+        <main class="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5 bg-white dark:bg-[#070d1b]">
           ${bodyHtml}
         </main>
       </div>
@@ -3549,7 +3578,7 @@ function renderAdminContent(state: PortalState): string {
               )
               .join('')}
           </div>
-          <div class="relative min-w-[220px] flex-1 sm:w-64 sm:flex-initial">
+          <div class="relative w-full sm:w-64 sm:flex-initial">
             <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">${icon('search', 'w-4 h-4')}</span>
             <input
               type="text"
@@ -5384,6 +5413,10 @@ function renderAdminContent(state: PortalState): string {
     </div>
   `;
 
+  if (state.adminTab === 'hxai') {
+    return renderHxAIAssistantScreen(state);
+  }
+
   if (state.adminTab === 'modules') {
     return `${adminSettingsSubBar('modules')}${renderLockedModulesGrid(state.currentUser.role)}`;
   }
@@ -5659,7 +5692,7 @@ function renderTeacherContent(state: PortalState): string {
         </div>
       </div>
 
-      <div class="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+      <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
         <button type="button" data-teacher-subtab="syllabus" class="h-10 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
           state.teacherCourseSubTab !== 'assignments'
             ? 'bg-[#0a2463] text-white shadow-sm'
@@ -6294,6 +6327,10 @@ function renderTeacherContent(state: PortalState): string {
         }
       </div>
     `;
+  }
+
+  if (state.teacherTab === 'hxai') {
+    return renderHxAIAssistantScreen(state);
   }
 
   if (state.teacherTab === 'modules') {
@@ -7073,6 +7110,10 @@ function renderStudentContent(state: PortalState): string {
     `;
   }
 
+  if (state.studentTab === 'hxai') {
+    return renderHxAIAssistantScreen(state);
+  }
+
   if (state.studentTab === 'modules') {
     return renderLockedModulesGrid(state.currentUser.role);
   }
@@ -7522,6 +7563,669 @@ function formatSchoolExpiryLabel(school: SchoolTenant): {
   };
 }
 
+function renderHxAILockedScreen(role: UserRole, _access: HxAIResolvedAccess | null): string {
+  const previewCards =
+    role === 'admin'
+      ? [
+          {
+            title: 'Natural Language School Analytics',
+            desc: 'Query student enrollment, absent lists, incomplete profiles, and monthly attendance comparisons.',
+          },
+          {
+            title: 'Excel (.xlsx) Report Generation',
+            desc: 'Generate clean school attendance, faculty activity, and class summaries ready for export.',
+          },
+          {
+            title: 'Confirmed School Actions',
+            desc: 'Prepare announcements, class reminders, and attendance updates with mandatory confirmation.',
+          },
+        ]
+      : role === 'teacher'
+      ? [
+          {
+            title: 'AI Assignment Checker',
+            desc: 'Evaluate student submissions for grammar, clarity, structure, and constructive feedback.',
+          },
+          {
+            title: 'AI Plagiarism Checker',
+            desc: 'Review similarity overlap against peer submissions and uploaded course notes with source notes.',
+          },
+          {
+            title: 'AI Content Detection',
+            desc: 'Estimate stylistic writing indicators on assignment text for informed manual review.',
+          },
+        ]
+      : [
+          {
+            title: 'Study & Assignment Companion',
+            desc: 'View upcoming assignment deadlines, subject attendance clarity, and guided study support.',
+          },
+          {
+            title: 'Controlled Rollout Status',
+            desc: 'Student HxAI access stays locked until enabled by your institution and Platform Super Admin.',
+          },
+        ];
+
+  return `
+    <div class="max-w-4xl mx-auto space-y-5">
+      <div class="card-surface p-6 sm:p-8 border-2 border-[#0a2463]/20 dark:border-amber-400/30 bg-gradient-to-br from-slate-50 via-white to-amber-50/40 dark:from-[#0a1633] dark:via-[#0f172a] dark:to-[#132042] space-y-5">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex items-center gap-3.5 min-w-0">
+            <div class="w-12 h-12 rounded-2xl bg-[#0a2463] text-amber-400 flex items-center justify-center shrink-0 shadow-md">
+              ${icon('hxai', 'w-6 h-6')}
+            </div>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h2 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">HxAI</h2>
+                <span class="px-2.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-300 text-[11px] font-bold uppercase tracking-wider">Coming Soon · Upcoming Features</span>
+              </div>
+              <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">MarkIt Intelligent School &amp; College Assistant</p>
+            </div>
+          </div>
+          <span class="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0">
+            ${icon('lock', 'w-3.5 h-3.5 text-amber-500')}
+            <span>Feature Locked</span>
+          </span>
+        </div>
+
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 flex items-start gap-3">
+          <span class="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+            ${icon('lock', 'w-4 h-4')}
+          </span>
+          <div class="space-y-1">
+            <p class="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              HxAI is coming soon. Your intelligent school assistant is under development.
+            </p>
+            <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              This module is currently locked by platform release governance. No AI requests are executed while the feature is disabled. Your Platform Super Admin controls global, school-level, and role-level activation.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          ${previewCards
+            .map(
+              (c) => `
+            <div class="p-4 rounded-xl bg-white/80 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="font-display text-xs font-bold text-slate-900 dark:text-white">${esc(c.title)}</h3>
+                <span class="text-slate-400 shrink-0">${icon('lock', 'w-3.5 h-3.5')}</span>
+              </div>
+              <p class="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">${esc(c.desc)}</p>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderHxAIChatThread(state: PortalState): string {
+  if (state.hxaiMessages.length === 0) {
+    return `
+      <div class="p-6 text-center border border-dashed border-slate-200 dark:border-slate-700 rounded-2xl space-y-2">
+        <div class="w-10 h-10 rounded-xl bg-[#0a2463]/10 dark:bg-amber-400/15 text-[#0a2463] dark:text-amber-300 flex items-center justify-center mx-auto">
+          ${icon('hxai', 'w-5 h-5')}
+        </div>
+        <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">HxAI Ready to Assist</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+          Ask a question in English, اردو, or Roman Urdu — or select one of the quick actions above.
+        </p>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="space-y-3.5">
+      ${state.hxaiMessages
+        .map((msg) => {
+          if (msg.role === 'user') {
+            return `
+              <div class="flex justify-end">
+                <div class="max-w-[88%] sm:max-w-[75%] px-4 py-2.5 rounded-2xl bg-[#0a2463] text-white text-xs sm:text-sm leading-relaxed shadow-xs break-words">
+                  ${esc(msg.text)}
+                </div>
+              </div>
+            `;
+          }
+
+          return `
+            <div class="card-surface p-4 sm:p-5 space-y-3.5 bg-slate-50/70 dark:bg-slate-900/80 border-slate-200 dark:border-slate-700">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <span class="w-7 h-7 rounded-lg bg-[#0a2463] text-amber-400 flex items-center justify-center shrink-0">
+                    ${icon('hxai', 'w-3.5 h-3.5')}
+                  </span>
+                  <span class="font-display text-xs font-bold text-slate-900 dark:text-white">HxAI Assistant</span>
+                </div>
+                <span class="text-[10px] font-mono text-slate-400 tabular-nums">${esc(msg.createdAt.slice(11, 16))}</span>
+              </div>
+
+              <div class="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed break-words">${esc(msg.text)}</div>
+
+              ${
+                msg.summaryMetrics && msg.summaryMetrics.length > 0
+                  ? `<div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      ${msg.summaryMetrics
+                        .map((m) => {
+                          const toneCls =
+                            m.tone === 'success'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : m.tone === 'warning'
+                              ? 'text-amber-700 dark:text-amber-400'
+                              : m.tone === 'danger'
+                              ? 'text-red-700 dark:text-red-400'
+                              : 'text-slate-900 dark:text-white';
+                          return `
+                          <div class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                            <span class="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 block">${esc(m.label)}</span>
+                            <span class="font-display text-base sm:text-lg font-bold tabular-nums ${toneCls} mt-0.5 block">${esc(m.value)}</span>
+                          </div>`;
+                        })
+                        .join('')}
+                    </div>`
+                  : ''
+              }
+
+              ${
+                msg.table
+                  ? `<div class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden">
+                      <div class="px-3.5 py-2.5 bg-slate-100/80 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <h4 class="font-display text-xs font-bold text-slate-900 dark:text-white truncate">${esc(msg.table.title)}</h4>
+                          <p class="text-[10px] text-slate-500 tabular-nums">${msg.table.rows.length} row(s)</p>
+                        </div>
+                        <button type="button" data-hxai-export-msg="${esc(msg.id)}" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0">
+                          ${icon('download', 'w-3.5 h-3.5')}
+                          <span>Download Excel (.xlsx)</span>
+                        </button>
+                      </div>
+                      <div class="overflow-x-auto max-h-72">
+                        <table class="w-full text-left text-xs">
+                          <thead class="bg-slate-50 dark:bg-slate-900 text-[11px] uppercase text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
+                            <tr>
+                              ${msg.table.columns.map((c) => `<th class="px-3 py-2 font-semibold whitespace-nowrap">${esc(c)}</th>`).join('')}
+                            </tr>
+                          </thead>
+                          <tbody class="divide-y divide-slate-100 dark:divide-slate-800 tabular-nums">
+                            ${
+                              msg.table.rows.length === 0
+                                ? `<tr><td colspan="${Math.max(1, msg.table.columns.length)}" class="px-3 py-4 text-center text-slate-400">No matching records found.</td></tr>`
+                                : msg.table.rows
+                                    .slice(0, 80)
+                                    .map(
+                                      (row) => `
+                                  <tr class="hover:bg-slate-50 dark:hover:bg-slate-900/60">
+                                    ${row.map((cell) => `<td class="px-3 py-2 text-slate-700 dark:text-slate-200 whitespace-nowrap">${esc(cell)}</td>`).join('')}
+                                  </tr>`
+                                    )
+                                    .join('')
+                            }
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>`
+                  : ''
+              }
+
+              ${
+                msg.pendingAction
+                  ? `<div class="p-4 rounded-xl border-2 ${
+                      msg.pendingAction.status === 'confirmed'
+                        ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/50 dark:bg-emerald-950/30'
+                        : msg.pendingAction.status === 'cancelled'
+                        ? 'border-slate-300 dark:border-slate-700 bg-slate-100/70 dark:bg-slate-800/50 opacity-75'
+                        : 'border-amber-400 dark:border-amber-600 bg-amber-50/70 dark:bg-amber-950/35'
+                    } space-y-2.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h4 class="font-display text-xs sm:text-sm font-bold text-slate-900 dark:text-white">${esc(msg.pendingAction.title)}</h4>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          msg.pendingAction.status === 'confirmed'
+                            ? 'bg-emerald-600 text-white'
+                            : msg.pendingAction.status === 'cancelled'
+                            ? 'bg-slate-500 text-white'
+                            : 'bg-amber-400 text-[#071947]'
+                        }">
+                          ${msg.pendingAction.status === 'confirmed' ? 'Executed' : msg.pendingAction.status === 'cancelled' ? 'Cancelled' : 'Confirmation Required'}
+                        </span>
+                      </div>
+                      <p class="text-xs text-slate-700 dark:text-slate-200">${esc(msg.pendingAction.summary)}</p>
+                      ${
+                        msg.pendingAction.impactDetails.length > 0
+                          ? `<ul class="space-y-1 text-[11px] text-slate-600 dark:text-slate-300 list-disc pl-4">
+                              ${msg.pendingAction.impactDetails.map((d) => `<li>${esc(d)}</li>`).join('')}
+                            </ul>`
+                          : ''
+                      }
+                      ${
+                        msg.pendingAction.status === 'pending' || !msg.pendingAction.status
+                          ? `<div class="flex flex-wrap items-center gap-2 pt-1">
+                              <button type="button" data-hxai-confirm="${esc(msg.id)}" ${state.busyAction === 'hxai-confirm' ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
+                                ${busyBtnContent(state, 'hxai-confirm', 'Confirm &amp; Execute')}
+                              </button>
+                              <button type="button" data-hxai-cancel="${esc(msg.id)}" ${state.busyAction === 'hxai-confirm' ? 'disabled' : ''} class="h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer">
+                                Cancel
+                              </button>
+                            </div>`
+                          : ''
+                      }
+                    </div>`
+                  : ''
+              }
+            </div>
+          `;
+        })
+        .join('')}
+    </div>
+  `;
+}
+
+function renderHxAIAssistantScreen(state: PortalState): string {
+  const role = state.currentUser.role;
+  const access = state.hxaiAccess;
+  if (!access || !access.enabled) {
+    return renderHxAILockedScreen(role, access);
+  }
+
+  if (role === 'teacher') {
+    const assignments = (state.courseMaterials || []).filter((m) => m.isAssignment);
+    const selectedMat =
+      assignments.find((m) => m.id === state.hxaiSelectedMaterialId) || assignments[0] || null;
+    const matSubs = selectedMat?.submissions || [];
+    const selectedSub =
+      matSubs.find((s) => s.studentId.toLowerCase() === state.hxaiSelectedStudentId.toLowerCase()) ||
+      matSubs[0] ||
+      null;
+    const mode = state.hxaiTeacherMode || 'assignment_check';
+    const res = state.hxaiTeacherResult;
+
+    return `
+      <div class="space-y-5">
+        <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-11 h-11 rounded-2xl bg-[#0a2463] text-amber-400 flex items-center justify-center shrink-0">
+              ${icon('hxai', 'w-5 h-5')}
+            </div>
+            <div class="min-w-0">
+              <h2 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">HxAI · Teacher Assignment Tools</h2>
+              <p class="text-xs text-slate-500 dark:text-slate-400">Scoped strictly to your assigned subjects (${state.subjectClasses.length}) and student submissions.</p>
+            </div>
+          </div>
+          <span class="px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold shrink-0">
+            Teacher Workspace Active
+          </span>
+        </div>
+
+        <div class="card-surface p-4 sm:p-5 space-y-4">
+          <div class="flex flex-wrap items-center gap-2">
+            ${(
+              [
+                { id: 'assignment_check', label: 'AI Assignment Checker' },
+                { id: 'plagiarism_check', label: 'AI Plagiarism Checker' },
+                { id: 'ai_detection', label: 'AI Content Detection' },
+              ] as const
+            )
+              .map(
+                (t) => `
+              <button type="button" data-hxai-teacher-mode="${t.id}" class="h-10 px-3.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+                  mode === t.id
+                    ? 'bg-[#0a2463] text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }">${t.label}</button>`
+              )
+              .join('')}
+          </div>
+
+          <form id="hxai-teacher-analyze-form" class="space-y-3.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Your Assignment / Quiz</label>
+                <select name="materialId" data-hxai-material-select class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                  ${
+                    assignments.length === 0
+                      ? '<option value="">No assignments uploaded yet — paste text below</option>'
+                      : assignments
+                          .map(
+                            (m) =>
+                              `<option value="${esc(m.id)}" ${selectedMat?.id === m.id ? 'selected' : ''}>${esc(m.className)} · ${esc(m.subjectName)} — ${esc(m.title)} (${(m.submissions || []).length} sub)</option>`
+                          )
+                          .join('')
+                  }
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Select Student Submission</label>
+                <select name="studentId" data-hxai-student-select class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                  ${
+                    matSubs.length === 0
+                      ? '<option value="">No submissions on this assignment yet</option>'
+                      : matSubs
+                          .map(
+                            (s) =>
+                              `<option value="${esc(s.studentId)}" ${selectedSub?.studentId === s.studentId ? 'selected' : ''}>${esc(s.studentName)} (${esc(s.studentId)}) · ${esc(s.status)}</option>`
+                          )
+                          .join('')
+                  }
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Optional Submission Text Override / Paste Draft</label>
+              <textarea name="customText" rows="3" placeholder="Leave blank to review the selected student submission above, or paste essay/assignment text directly..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.hxaiCustomText || '')}</textarea>
+            </div>
+
+            <button type="submit" ${state.busyAction === 'hxai-analyze' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
+              ${busyBtnContent(
+                state,
+                'hxai-analyze',
+                `${icon('hxai', 'w-4 h-4 text-amber-300')} Run ${
+                  mode === 'assignment_check'
+                    ? 'Assignment Check'
+                    : mode === 'plagiarism_check'
+                    ? 'Plagiarism Similarity Check'
+                    : 'AI Pattern Detection'
+                }`
+              )}
+            </button>
+          </form>
+
+          ${
+            res
+              ? `<div class="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-4">
+                  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+                    <div class="min-w-0">
+                      <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white truncate">${esc(res.assignmentTitle)}</h3>
+                      <p class="text-xs text-slate-500">${esc(res.studentName || 'Manual Draft')}${res.studentId ? ` (${esc(res.studentId)})` : ''}</p>
+                    </div>
+                    <div class="px-3.5 py-2 rounded-xl bg-[#0a2463] text-white text-center shrink-0">
+                      <span class="text-[10px] uppercase tracking-wider text-amber-300 block">${esc(res.scoreLabel)}</span>
+                      <span class="font-display text-xl font-extrabold tabular-nums">${res.scoreValue}<span class="text-xs font-normal opacity-80">/100</span></span>
+                    </div>
+                  </div>
+
+                  ${
+                    res.disclaimer
+                      ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-xs text-amber-950 dark:text-amber-200">
+                          <strong>Important Review Note:</strong> ${esc(res.disclaimer)}
+                        </div>`
+                      : ''
+                  }
+
+                  <p class="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">${esc(res.summary)}</p>
+
+                  ${
+                    res.findings.length > 0
+                      ? `<div class="space-y-2">
+                          <h4 class="font-display text-xs font-bold uppercase tracking-wider text-slate-500">Detailed Findings</h4>
+                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            ${res.findings
+                              .map(
+                                (f) => `
+                              <div class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1">
+                                <p class="text-xs font-bold text-slate-900 dark:text-white">${esc(f.title)}</p>
+                                <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${esc(f.detail)}</p>
+                                ${f.excerpt ? `<p class="text-[11px] font-mono text-slate-500 bg-slate-50 dark:bg-slate-900 p-1.5 rounded">“${esc(f.excerpt)}”</p>` : ''}
+                              </div>`
+                              )
+                              .join('')}
+                          </div>
+                        </div>`
+                      : ''
+                  }
+
+                  ${
+                    res.suggestions.length > 0
+                      ? `<div class="space-y-1.5">
+                          <h4 class="font-display text-xs font-bold uppercase tracking-wider text-slate-500">Constructive Feedback Suggestions</h4>
+                          <ul class="list-disc pl-4 space-y-1 text-xs text-slate-700 dark:text-slate-300">
+                            ${res.suggestions.map((s) => `<li>${esc(s)}</li>`).join('')}
+                          </ul>
+                        </div>`
+                      : ''
+                  }
+                </div>`
+              : ''
+          }
+        </div>
+
+        <div class="card-surface p-4 sm:p-5 space-y-4">
+          <div>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Assignment Q&amp;A Assistant</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Ask questions about your assignments and student submissions in English, اردو, or Roman Urdu.</p>
+          </div>
+          ${renderHxAIChatThread(state)}
+          <form id="hxai-chat-form" class="flex flex-col sm:flex-row gap-2">
+            <input name="message" required placeholder="Ask about your assignments, deadlines, or submission counts..." class="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm" />
+            <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
+              ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Ask HxAI`)}
+            </button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
+  const quickPrompts =
+    role === 'admin'
+      ? [
+          'Show school overview and class-wise enrollment',
+          'Show absent students today',
+          'Find students below 75% attendance',
+          'Find students with incomplete profiles',
+          'Monthly attendance summary report',
+          'Teacher course & assignment uploads today',
+        ]
+      : [
+          'Show my upcoming assignments & deadlines',
+          'Summarize my subject attendance rate',
+        ];
+
+  return `
+    <div class="space-y-4">
+      <div class="card-surface p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3 min-w-0">
+          <div class="w-11 h-11 rounded-2xl bg-[#0a2463] text-amber-400 flex items-center justify-center shrink-0">
+            ${icon('hxai', 'w-5 h-5')}
+          </div>
+          <div class="min-w-0">
+            <h2 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">HxAI · Intelligent School Assistant</h2>
+            <p class="text-xs text-slate-500 dark:text-slate-400">
+              ${
+                role === 'admin'
+                  ? 'Full Principal access · Query records, download Excel reports, and confirm operations in English, اردو, or Roman Urdu.'
+                  : 'Student companion · Ask about your subjects, attendance, and assignments.'
+              }
+            </p>
+          </div>
+        </div>
+        ${
+          state.hxaiMessages.length > 0
+            ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">New Chat</button>`
+            : ''
+        }
+      </div>
+
+      <div class="flex flex-wrap gap-2">
+        ${quickPrompts
+          .map(
+            (p) => `
+          <button type="button" data-hxai-prompt="${esc(p)}" class="min-h-9 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0a2463] dark:hover:border-amber-400 text-[11px] sm:text-xs font-medium text-slate-700 dark:text-slate-200 text-left cursor-pointer">
+            ${esc(p)}
+          </button>`
+          )
+          .join('')}
+      </div>
+
+      <div class="card-surface p-4 sm:p-5 space-y-4">
+        ${renderHxAIChatThread(state)}
+
+        <form id="hxai-chat-form" class="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <input
+            name="message"
+            required
+            autocomplete="off"
+            placeholder="${
+              role === 'admin'
+                ? 'Ask HxAI: e.g. "Show absent students today", "incomplete profiles", or "Aaj konsi class pending hai?"'
+                : 'Ask HxAI about your classes or assignments...'
+            }"
+            class="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
+          />
+          <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
+            ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Send`)}
+          </button>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]): string {
+  const cfg = state.hxaiConfig ||
+    state.superAdminOverview?.hxaiConfig || {
+      globalEnabled: false,
+      roleAccess: { admin: true, teacher: true, student: false },
+      schoolOverrides: {},
+      futureModules: { studentAssistant: false, smartTimetable: false, advancedAnalytics: false },
+      updatedAt: new Date().toISOString(),
+    };
+
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">HxAI Platform Release &amp; Governance</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Control HxAI availability globally, by role, or per individual school without changing application code.
+          </p>
+        </div>
+        <span class="px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 w-fit ${
+          cfg.globalEnabled
+            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+            : 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
+        }">
+          ${icon(cfg.globalEnabled ? 'check-circle' : 'lock', 'w-4 h-4')}
+          <span>${cfg.globalEnabled ? 'Global Rollout: ACTIVE' : 'Global Status: COMING SOON (LOCKED)'}</span>
+        </span>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <!-- Global Master Toggle -->
+        <div class="card-surface p-5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">1. Global Activation</h3>
+            <span class="text-xs font-mono text-slate-400">${cfg.globalEnabled ? 'ON' : 'OFF'}</span>
+          </div>
+          <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            When disabled, schools without a manual override display the locked "Coming Soon" HxAI screen and execute zero AI requests.
+          </p>
+          <button
+            type="button"
+            data-hxai-toggle-global="${cfg.globalEnabled ? 'false' : 'true'}"
+            ${state.busyAction === 'hxai-config' ? 'disabled' : ''}
+            class="w-full h-11 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+              cfg.globalEnabled
+                ? 'bg-red-600 hover:bg-red-700 text-white'
+                : 'bg-[#0a2463] hover:bg-[#13368a] text-white'
+            }"
+          >
+            ${cfg.globalEnabled ? 'Lock HxAI Globally (Coming Soon)' : 'Enable HxAI Globally'}
+          </button>
+        </div>
+
+        <!-- Role Access Control -->
+        <div class="card-surface p-5 space-y-3">
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">2. Role Permissions</h3>
+          <div class="space-y-2.5 text-xs">
+            ${(
+              [
+                { key: 'admin', label: 'Admin / Principal (Full Assistant)' },
+                { key: 'teacher', label: 'Teachers (Assignment Tools Only)' },
+                { key: 'student', label: 'Students (Locked by Default)' },
+              ] as const
+            )
+              .map(
+                (r) => `
+              <label class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <span class="font-semibold text-slate-800 dark:text-slate-200">${r.label}</span>
+                <input type="checkbox" data-hxai-toggle-role="${r.key}" ${cfg.roleAccess[r.key] ? 'checked' : ''} class="w-4 h-4 rounded text-[#0a2463] cursor-pointer" />
+              </label>`
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <!-- Future Modular Expansion -->
+        <div class="card-surface p-5 space-y-3">
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">3. Modular Expansions</h3>
+          <div class="space-y-2.5 text-xs">
+            ${(
+              [
+                { key: 'studentAssistant', label: 'Student AI Learning Companion' },
+                { key: 'smartTimetable', label: 'Smart Timetable Insights' },
+                { key: 'advancedAnalytics', label: 'Predictive Attendance Trends' },
+              ] as const
+            )
+              .map(
+                (m) => `
+              <label class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <span class="font-semibold text-slate-800 dark:text-slate-200">${m.label}</span>
+                <input type="checkbox" data-hxai-toggle-future="${m.key}" ${cfg.futureModules[m.key] ? 'checked' : ''} class="w-4 h-4 rounded text-[#0a2463] cursor-pointer" />
+              </label>`
+              )
+              .join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- Per-School Access Control -->
+      <div class="card-surface p-5 space-y-4">
+        <div>
+          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Per-School HxAI Access Overrides (${schools.length})</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Grant early access or revoke HxAI for specific institutions independently of the global switch.</p>
+        </div>
+        ${
+          schools.length === 0
+            ? '<p class="text-xs text-slate-500">No schools registered yet.</p>'
+            : `<div class="space-y-2.5">
+                ${schools
+                  .map((s) => {
+                    const ov = cfg.schoolOverrides?.[s.id] || { mode: 'inherit' };
+                    const effSchoolOn =
+                      ov.mode === 'enabled' ? true : ov.mode === 'disabled' ? false : cfg.globalEnabled;
+                    return `
+                    <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div class="min-w-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                          <span class="font-display text-sm font-bold text-slate-900 dark:text-white truncate">${esc(s.name)}</span>
+                          <span class="font-mono text-[11px] text-slate-500">${esc(s.code)}</span>
+                          <span class="px-2 py-0.5 rounded text-[10px] font-bold ${
+                            effSchoolOn
+                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                              : 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300'
+                          }">
+                            ${effSchoolOn ? 'HxAI Unlocked' : 'Locked (Coming Soon)'}
+                          </span>
+                        </div>
+                        <p class="text-[11px] text-slate-500 mt-0.5">Override mode: <strong class="uppercase">${esc(ov.mode)}</strong></p>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-2 shrink-0">
+                        <button type="button" data-hxai-school-mode="${esc(s.id)}" data-mode="inherit" class="h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer ${ov.mode === 'inherit' ? 'bg-[#0a2463] text-white' : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'}">Inherit</button>
+                        <button type="button" data-hxai-school-mode="${esc(s.id)}" data-mode="enabled" class="h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer ${ov.mode === 'enabled' ? 'bg-emerald-600 text-white' : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'}">Grant HxAI</button>
+                        <button type="button" data-hxai-school-mode="${esc(s.id)}" data-mode="disabled" class="h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer ${ov.mode === 'disabled' ? 'bg-red-600 text-white' : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'}">Revoke</button>
+                      </div>
+                    </div>`;
+                  })
+                  .join('')}
+              </div>`
+        }
+      </div>
+    </div>
+  `;
+}
+
 function renderSuperAdminContent(state: PortalState): string {
   const overview = state.superAdminOverview;
   const schools = overview?.schools || [];
@@ -7533,6 +8237,10 @@ function renderSuperAdminContent(state: PortalState): string {
     totalTeachers: 0,
     totalStudents: 0,
   };
+
+  if (state.superAdminTab === 'hxai') {
+    return renderSuperAdminHxAIControl(state, schools);
+  }
 
   if (state.superAdminTab === 'create') {
     return `
@@ -7914,8 +8622,8 @@ function renderUserPasswordModal(state: PortalState): string {
   const target = state.passwordModalUser;
   if (!target) return '';
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Change Password · ${esc(target.name)}</h3>
@@ -7950,8 +8658,8 @@ function renderLockSchoolModal(state: PortalState): string {
     s.lockReason?.trim() ||
     'You are out of your paid plan — your trial or paid access period has completed. Please contact Super Admin to renew.';
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-4">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter">
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Lock Whole School · ${esc(s.name)}</h3>
@@ -7986,8 +8694,8 @@ function renderDeleteSchoolModal(state: PortalState): string {
   const s = state.schoolToDelete;
   if (!s) return '';
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-      <div class="w-full max-w-md card-surface p-6 space-y-4 animate-enter border-red-300 dark:border-red-800">
+    <div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter border-red-300 dark:border-red-800">
         <div class="flex items-start justify-between gap-3">
           <div class="flex items-center gap-2.5">
             <span class="w-10 h-10 rounded-xl bg-red-100 dark:bg-red-950 text-red-600 dark:text-red-300 flex items-center justify-center shrink-0">
@@ -8449,7 +9157,7 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
 
   return `
     <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 no-print">
-      <div class="w-full max-w-xl card-surface flex flex-col overflow-hidden animate-enter border-2 border-amber-400">
+      <div class="w-full max-w-xl max-h-[92vh] overflow-y-auto card-surface flex flex-col animate-enter border-2 border-amber-400">
         <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-900">
           <div>
             <div class="flex items-center gap-1.5 flex-wrap">
@@ -8547,16 +9255,13 @@ export function renderDemoSandboxPage(state: PortalState): string {
           </p>
         </div>
 
-        <div class="card-surface p-6 sm:p-8 space-y-5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800 shadow-2xl rounded-2xl text-slate-900 dark:text-white">
-          <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-4">
-            <div>
-              <h2 class="font-display text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0 animate-pulse"></span>
-                <span>Select Demo Persona</span>
-              </h2>
+        <div class="card-surface p-5 sm:p-8 space-y-5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800 shadow-2xl rounded-2xl text-slate-900 dark:text-white">
+          <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
+            <div class="min-w-0">
+              <h2 class="font-display text-base font-bold text-slate-900 dark:text-white">Select Demo Persona</h2>
               <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Zero ID or password required · 100% isolated sandbox memory</p>
             </div>
-            <span class="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-800 dark:text-amber-300 text-[11px] font-bold uppercase tracking-wide">Sandbox Active</span>
+            <span class="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-800 dark:text-amber-300 text-[11px] font-bold uppercase tracking-wide shrink-0">Sandbox Active</span>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">

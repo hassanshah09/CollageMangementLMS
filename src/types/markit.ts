@@ -283,6 +283,7 @@ export interface SuperAdminOverviewPayload {
     totalTeachers: number;
     totalStudents: number;
   };
+  hxaiConfig?: HxAIConfig;
 }
 
 export interface ProvisionedUser {
@@ -481,6 +482,13 @@ export interface LockedModuleItem {
 }
 
 export const LOCKED_MODULES: LockedModuleItem[] = [
+  {
+    id: 'hxai_assistant',
+    title: 'HxAI — Intelligent School Assistant',
+    subtitle: 'Natural language school reports, Excel export & teacher assignment review',
+    audience: 'all',
+    description: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+  },
   {
     id: 'homework',
     title: 'Daily Diary & Homework Tracker',
@@ -880,3 +888,99 @@ export const LEAVE_REJECTION_REASONS = [
 export const ASSETS = {
   logo: '/src/assets/images/markit_lms_logo_1796031893665.jpg',
 };
+
+// ==================== HxAI INTELLIGENT ASSISTANT TYPES ====================
+
+export interface HxAIRolePermissions {
+  admin: boolean;
+  teacher: boolean;
+  student: boolean;
+}
+
+export interface HxAISchoolOverride {
+  mode: 'inherit' | 'enabled' | 'disabled';
+  roles?: Partial<HxAIRolePermissions>;
+  updatedAt?: string;
+}
+
+export interface HxAIFutureModulesConfig {
+  studentAssistant: boolean;
+  smartTimetable: boolean;
+  advancedAnalytics: boolean;
+}
+
+export interface HxAIConfig {
+  globalEnabled: boolean;
+  roleAccess: HxAIRolePermissions;
+  schoolOverrides: Record<string, HxAISchoolOverride>;
+  futureModules: HxAIFutureModulesConfig;
+  updatedAt: string;
+}
+
+export interface HxAIResolvedAccess {
+  enabled: boolean;
+  globalEnabled: boolean;
+  schoolOverrideMode: 'inherit' | 'enabled' | 'disabled';
+  roleAllowed: boolean;
+  statusMessage: string;
+  futureModules: HxAIFutureModulesConfig;
+}
+
+export interface HxAISummaryMetric {
+  label: string;
+  value: string | number;
+  tone?: 'neutral' | 'success' | 'warning' | 'danger';
+}
+
+export interface HxAITablePayload {
+  title: string;
+  subtitle?: string;
+  sheetName?: string;
+  fileName?: string;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+}
+
+export interface HxAIPendingAction {
+  id: string;
+  actionType: 'mark_attendance' | 'create_announcement' | 'send_class_reminder' | 'resolve_leave';
+  title: string;
+  summary: string;
+  impactDetails: string[];
+  payload: Record<string, unknown>;
+  status?: 'pending' | 'confirmed' | 'cancelled';
+}
+
+export interface HxAITeacherAnalysisFinding {
+  title: string;
+  detail: string;
+  severity?: 'info' | 'warning' | 'critical';
+  excerpt?: string;
+}
+
+export interface HxAITeacherAnalysisResult {
+  mode: 'assignment_check' | 'plagiarism_check' | 'ai_detection';
+  assignmentTitle: string;
+  studentName?: string;
+  studentId?: string;
+  scoreLabel: string;
+  scoreValue: number;
+  summary: string;
+  disclaimer?: string;
+  findings: HxAITeacherAnalysisFinding[];
+  highlightedPassages: Array<{ excerpt: string; note: string; sourceRef?: string }>;
+  suggestions: string[];
+}
+
+export interface HxAIChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  summaryMetrics?: HxAISummaryMetric[];
+  table?: HxAITablePayload;
+  pendingAction?: HxAIPendingAction;
+  teacherAnalysis?: HxAITeacherAnalysisResult;
+  isRefusal?: boolean;
+}
+

@@ -12,6 +12,8 @@ import {
   type ExamStatus,
   type FeeChallanStatus,
   getTodayDateKey,
+  type HxAIConfig,
+  type HxAIPendingAction,
   type SchoolPlanType,
   type SchoolTenant,
   type SectionLetter,
@@ -20,6 +22,11 @@ import {
   type UserProfile,
   type UserRole,
 } from '../src/types/markit.ts';
+import {
+  executeConfirmedHxAIAction,
+  runHxAIChat,
+  runTeacherAssignmentAnalysis,
+} from './hxaiService.ts';
 import {
   getTenantBlockStatus,
   type MarkItMultiTenantManager,
@@ -580,9 +587,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         token,
         user: manager.toSchoolUserProfile(result.user, result.tenant),
-        workspace: result.store.getWorkspaceForUser(result.user, resolvedDate, undefined, {
-          includeYearAnalytics: false,
-        }),
+        workspace: {
+          ...result.store.getWorkspaceForUser(result.user, resolvedDate, undefined, {
+            includeYearAnalytics: false,
+          }),
+          hxaiAccess: manager.resolveHxAIAccess(result.tenant.id, result.user.role),
+        },
       },
       200,
       cors
@@ -630,9 +640,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         token,
         user: manager.toSchoolUserProfile(verified.user, verified.tenant),
-        workspace: verified.store.getWorkspaceForUser(verified.user, resolvedDate, undefined, {
-          includeYearAnalytics: false,
-        }),
+        workspace: {
+          ...verified.store.getWorkspaceForUser(verified.user, resolvedDate, undefined, {
+            includeYearAnalytics: false,
+          }),
+          hxaiAccess: manager.resolveHxAIAccess(verified.tenant.id, verified.user.role),
+        },
       },
       200,
       cors
@@ -709,9 +722,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(
       {
         user: manager.toSchoolUserProfile(auth.userRecord, auth.tenant),
-        workspace: auth.store.getWorkspaceForUser(auth.userRecord, resolvedDate, resolvedYear, {
-          includeYearAnalytics: false,
-        }),
+        workspace: {
+          ...auth.store.getWorkspaceForUser(auth.userRecord, resolvedDate, resolvedYear, {
+            includeYearAnalytics: false,
+          }),
+          hxaiAccess: manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role),
+        },
       },
       200,
       cors
@@ -725,6 +741,68 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
     if (roleErr) return roleErr;
     return jsonResponse(manager.getSuperAdminOverview(), 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/superadmin/hxai') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    return jsonResponse({ hxaiConfig: manager.getHxAIConfig() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/hxai') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      globalEnabled?: boolean;
+      roleAccess?: Partial<HxAIConfig['roleAccess']>;
+      futureModules?: Partial<HxAIConfig['futureModules']>;
+      schoolOverride?: {
+        schoolId: string;
+        mode?: 'inherit' | 'enabled' | 'disabled';
+        roles?: Partial<HxAIConfig['roleAccess']>;
+      };
+    }>(req);
+
+    const updated = manager.updateHxAIConfig({
+      globalEnabled: typeof body.globalEnabled === 'boolean' ? body.globalEnabled : undefined,
+      roleAccess: body.roleAccess,
+      futureModules: body.futureModules,
+      schoolOverride: body.schoolOverride,
+    });
+
+    if (body.schoolOverride?.schoolId) {
+      const store = manager.getSchoolStore(body.schoolOverride.schoolId);
+      if (store) {
+        broadcastForSchool(body.schoolOverride.schoolId, store, {
+          kind: 'hxai:updated',
+          message: 'HxAI availability updated by Super Admin',
+        });
+      }
+    } else {
+      for (const s of manager.getSchools()) {
+        const store = manager.getSchoolStore(s.id);
+        if (store) {
+          broadcastForSchool(s.id, store, {
+            kind: 'hxai:updated',
+            message: 'HxAI availability updated by Super Admin',
+          });
+        }
+      }
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        hxaiConfig: updated,
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
   }
 
   if (method === 'POST' && path === '/api/superadmin/schools') {
@@ -1110,9 +1188,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         ok: true,
         ...resetSummary,
         user: toUserProfile(auth.userRecord, auth.tenant, auth.store.getSchoolLogo()),
-        workspace: auth.store.getWorkspaceForUser(auth.userRecord, undefined, undefined, {
-          includeYearAnalytics: false,
-        }),
+        workspace: {
+          ...auth.store.getWorkspaceForUser(auth.userRecord, undefined, undefined, {
+            includeYearAnalytics: false,
+          }),
+          hxaiAccess: manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role),
+        },
       },
       200,
       cors
@@ -3343,9 +3424,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         ok: true,
         user: manager.toSchoolUserProfile(res.user, auth.tenant),
-        workspace: auth.store.getWorkspaceForUser(res.user, auth.session.dateKey, undefined, {
-          includeYearAnalytics: false,
-        }),
+        workspace: {
+          ...auth.store.getWorkspaceForUser(res.user, auth.session.dateKey, undefined, {
+            includeYearAnalytics: false,
+          }),
+          hxaiAccess: manager.resolveHxAIAccess(auth.tenant.id, res.user.role),
+        },
       },
       200,
       cors
@@ -3496,6 +3580,198 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       targetUserIds: [auth.userRecord.id],
     });
     return jsonResponse({ ok: true, ...result }, 200, cors);
+  }
+
+  // ==================== HxAI INTELLIGENT ASSISTANT ROUTES ====================
+  if (method === 'GET' && path === '/api/hxai/status') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const access = manager.resolveHxAIAccess(auth.tenant?.id, auth.userRecord.role);
+    return jsonResponse({ hxaiAccess: access }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/hxai/chat') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') {
+      return jsonResponse({ error: 'HxAI chat operates inside individual school portals.' }, 400, cors);
+    }
+    const access = manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role);
+    if (!access.enabled) {
+      return jsonResponse(
+        {
+          error: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+          locked: true,
+          hxaiAccess: access,
+        },
+        403,
+        cors
+      );
+    }
+    const body = await readJsonBody<{
+      message?: string;
+      history?: Array<{ role: 'user' | 'assistant'; text: string }>;
+      dateKey?: string;
+    }>(req);
+    const cleanMsg = String(body.message || '').trim();
+    if (!cleanMsg) {
+      return jsonResponse({ error: 'Please enter a message for HxAI.' }, 400, cors);
+    }
+    try {
+      const reply = await runHxAIChat({
+        store: auth.store,
+        user: auth.userRecord,
+        schoolName: auth.tenant.name,
+        message: cleanMsg.slice(0, 2000),
+        history: Array.isArray(body.history) ? body.history.slice(-8) : [],
+        dateKey: body.dateKey || auth.session.dateKey,
+      });
+      auth.store.addAudit({
+        category: 'roster',
+        badgeLabel: 'HxAI',
+        title: `HxAI Query (${auth.userRecord.role})`,
+        target: auth.tenant.name,
+        actor: `${auth.userRecord.name} (${auth.userRecord.id})`,
+        changeSummary: cleanMsg.slice(0, 140),
+        reason: reply.pendingAction
+          ? `Proposed action: ${reply.pendingAction.title}`
+          : reply.isRefusal
+          ? 'Out-of-scope inquiry declined'
+          : 'Completed natural language query',
+      });
+      return jsonResponse({ ok: true, message: reply, hxaiAccess: access }, 200, cors);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'HxAI request failed.';
+      return jsonResponse({ error: msg }, 500, cors);
+    }
+  }
+
+  if (method === 'POST' && path === '/api/hxai/confirm') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const access = manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role);
+    if (!access.enabled) {
+      return jsonResponse(
+        { error: 'HxAI is coming soon. Your intelligent school assistant is under development.', locked: true },
+        403,
+        cors
+      );
+    }
+    const body = await readJsonBody<{
+      actionType?: HxAIPendingAction['actionType'];
+      payload?: Record<string, unknown>;
+      cancelled?: boolean;
+      title?: string;
+    }>(req);
+
+    if (body.cancelled) {
+      auth.store.addAudit({
+        category: 'roster',
+        badgeLabel: 'HxAI',
+        title: 'HxAI Proposed Action Cancelled',
+        target: body.title || 'Pending operation',
+        actor: `${auth.userRecord.name} (${auth.userRecord.id})`,
+        changeSummary: 'Admin cancelled proposed HxAI operation before execution',
+        reason: 'Cancelled by Admin',
+      });
+      return jsonResponse({ ok: true, cancelled: true, summary: 'Operation cancelled.' }, 200, cors);
+    }
+
+    if (!body.actionType) {
+      return jsonResponse({ error: 'actionType is required.' }, 400, cors);
+    }
+    try {
+      const result = executeConfirmedHxAIAction({
+        store: auth.store,
+        admin: auth.userRecord,
+        actionType: body.actionType,
+        payload: body.payload && typeof body.payload === 'object' ? body.payload : {},
+        defaultDateKey: auth.session.dateKey || getTodayDateKey(),
+      });
+      auth.store.addAudit({
+        category: 'roster',
+        badgeLabel: 'HxAI',
+        title: `HxAI Action Executed: ${body.actionType}`,
+        target: auth.tenant.name,
+        actor: `${auth.userRecord.name} (${auth.userRecord.id})`,
+        changeSummary: result.summary,
+        reason: 'Confirmed by Admin in HxAI',
+      });
+      broadcastForSchool(auth.tenant.id, auth.store, {
+        kind: 'hxai:action',
+        message: result.summary,
+      });
+      return jsonResponse(
+        {
+          ok: true,
+          summary: result.summary,
+          workspace: {
+            ...auth.store.getWorkspaceForUser(auth.userRecord, auth.session.dateKey, undefined, {
+              includeYearAnalytics: false,
+            }),
+            hxaiAccess: access,
+          },
+        },
+        200,
+        cors
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not execute confirmed HxAI action.';
+      return jsonResponse({ error: msg }, 400, cors);
+    }
+  }
+
+  if (method === 'POST' && path === '/api/hxai/teacher/analyze') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher'], cors);
+    if (roleErr) return roleErr;
+    const access = manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role);
+    if (!access.enabled) {
+      return jsonResponse(
+        { error: 'HxAI is coming soon. Your intelligent school assistant is under development.', locked: true },
+        403,
+        cors
+      );
+    }
+    const body = await readJsonBody<{
+      mode?: 'assignment_check' | 'plagiarism_check' | 'ai_detection';
+      materialId?: string;
+      studentId?: string;
+      customText?: string;
+    }>(req);
+    const mode =
+      body.mode === 'plagiarism_check' || body.mode === 'ai_detection'
+        ? body.mode
+        : 'assignment_check';
+
+    try {
+      const analysis = await runTeacherAssignmentAnalysis({
+        store: auth.store,
+        teacher: auth.userRecord,
+        mode,
+        materialId: typeof body.materialId === 'string' ? body.materialId.trim() : undefined,
+        studentId: typeof body.studentId === 'string' ? body.studentId.trim() : undefined,
+        customText: typeof body.customText === 'string' ? body.customText : undefined,
+      });
+      auth.store.addAudit({
+        category: 'roster',
+        badgeLabel: 'HxAI',
+        title: `Teacher HxAI Review (${mode})`,
+        target: analysis.assignmentTitle,
+        actor: `${auth.userRecord.name} (${auth.userRecord.id})`,
+        changeSummary: `${analysis.scoreLabel}: ${analysis.scoreValue}/100`,
+        reason: analysis.studentId ? `Submission by ${analysis.studentId}` : 'Custom text review',
+      });
+      return jsonResponse({ ok: true, analysis }, 200, cors);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Teacher assignment analysis failed.';
+      return jsonResponse({ error: msg }, 400, cors);
+    }
   }
 
   return null;
