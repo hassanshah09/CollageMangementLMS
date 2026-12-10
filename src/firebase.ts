@@ -14,20 +14,17 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { type SchoolFirebaseConfig } from './types/markit';
 
 const app = initializeApp(firebaseConfig);
-const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
-function createPersistentDb(): Firestore {
+const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId?.trim();
+function createFirestoreDb(): Firestore {
   const settings = {
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
-    experimentalAutoDetectLongPolling: true,
+    localCache: memoryLocalCache(),
+    experimentalForceLongPolling: true,
   };
   try {
     return firestoreDatabaseId
@@ -37,7 +34,7 @@ function createPersistentDb(): Firestore {
     return firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
   }
 }
-export const db = createPersistentDb();
+export const db = createFirestoreDb();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -290,13 +287,55 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+async function verifyFirestoreRestEndpoint(): Promise<boolean> {
+  const projectId = (firebaseConfig as { projectId?: string }).projectId?.trim();
+  const apiKey = (firebaseConfig as { apiKey?: string }).apiKey?.trim();
+  const dbId = firestoreDatabaseId || '(default)';
+  if (!projectId || !apiKey) return false;
+  try {
+    const resp = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/test/connection?key=${encodeURIComponent(apiKey)}`,
+      { method: 'GET', cache: 'no-store' }
+    );
+    // 200 (doc exists) or 404 NOT_FOUND (doc absent, but database + rules responded cleanly)
+    if (resp.status === 200) return true;
+    if (resp.status === 404) {
+      const data = (await resp.json().catch(() => null)) as { error?: { message?: string } } | null;
+      const msg = data?.error?.message || '';
+      return msg.includes('/documents/test/connection');
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function testFirestoreConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const isOfflineErr =
+      error instanceof Error && error.message.toLowerCase().includes('the client is offline');
+    if (isOfflineErr) {
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+        return true;
+      } catch (retryErr) {
+        const restOk = await verifyFirestoreRestEndpoint();
+        if (restOk) return true;
+        if (
+          retryErr instanceof Error &&
+          retryErr.message.toLowerCase().includes('the client is offline')
+        ) {
+          console.error('Please check your Firebase configuration.');
+        }
+        return false;
+      }
     }
     return false;
   }
@@ -360,7 +399,10 @@ export async function getCustomSchoolFirebase(
   const dbId = cfg.firestoreDatabaseId?.trim();
   let schoolDb: Firestore;
   try {
-    const settings = { experimentalAutoDetectLongPolling: true };
+    const settings = {
+      localCache: memoryLocalCache(),
+      experimentalForceLongPolling: true,
+    };
     schoolDb = dbId
       ? initializeFirestore(schoolApp, settings, dbId)
       : initializeFirestore(schoolApp, settings);
