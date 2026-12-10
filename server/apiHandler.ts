@@ -13,6 +13,7 @@ import {
   type FeeChallanStatus,
   getTodayDateKey,
   type HxAIConfig,
+  type HxAIEngineMode,
   type HxAIPendingAction,
   type HxAIRolePermissions,
   type SchoolFirebaseConfig,
@@ -364,6 +365,8 @@ function authenticateRequest(
         schoolExpired: block.expired,
         blockedRole: session.role,
         schoolName: tenant.name,
+        rechargePhone: manager.getRechargePhone(),
+        rechargeMessage: manager.getRechargeMessage(),
       },
       403,
       corsHeaders
@@ -533,7 +536,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
           schoolExpired: result.expired,
           blockedRole: result.userRole,
           schoolName: result.tenant.name,
-          rechargePhone: '+92 300 0000000',
+          rechargePhone: manager.getRechargePhone(),
+          rechargeMessage: manager.getRechargeMessage(),
         },
         403,
         cors
@@ -787,6 +791,30 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     );
   }
 
+  if (method === 'POST' && path === '/api/superadmin/recharge-contact') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      rechargePhone?: string;
+      rechargeMessage?: string;
+    }>(req);
+    const updated = manager.updateSuperAdminRechargeContact({
+      rechargePhone: typeof body.rechargePhone === 'string' ? body.rechargePhone : undefined,
+      rechargeMessage: typeof body.rechargeMessage === 'string' ? body.rechargeMessage : undefined,
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        ...updated,
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
+  }
+
   if (method === 'GET' && path === '/api/superadmin/hxai') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -802,17 +830,24 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (roleErr) return roleErr;
     const body = await readJsonBody<{
       globalEnabled?: boolean;
+      engineMode?: HxAIEngineMode;
+      allowAdminUrlAnalysis?: boolean;
       roleAccess?: Partial<HxAIConfig['roleAccess']>;
       futureModules?: Partial<HxAIConfig['futureModules']>;
       schoolOverride?: {
         schoolId: string;
         mode?: 'inherit' | 'enabled' | 'disabled';
         roles?: Partial<HxAIConfig['roleAccess']>;
+        engineMode?: HxAIEngineMode;
+        allowAdminUrlAnalysis?: boolean;
       };
     }>(req);
 
     const updated = manager.updateHxAIConfig({
       globalEnabled: typeof body.globalEnabled === 'boolean' ? body.globalEnabled : undefined,
+      engineMode: body.engineMode,
+      allowAdminUrlAnalysis:
+        typeof body.allowAdminUrlAnalysis === 'boolean' ? body.allowAdminUrlAnalysis : undefined,
       roleAccess: body.roleAccess,
       futureModules: body.futureModules,
       schoolOverride: body.schoolOverride,
@@ -937,6 +972,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         hxaiOverride?: {
           mode?: 'inherit' | 'enabled' | 'disabled';
           roles?: Partial<HxAIRolePermissions>;
+          engineMode?: HxAIEngineMode;
+          allowAdminUrlAnalysis?: boolean;
         };
       }>(req);
 
@@ -950,6 +987,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
             schoolId,
             mode: body.hxaiOverride.mode,
             roles: body.hxaiOverride.roles,
+            engineMode: body.hxaiOverride.engineMode,
+            allowAdminUrlAnalysis: body.hxaiOverride.allowAdminUrlAnalysis,
           },
         });
       }
@@ -3771,6 +3810,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         message: cleanMsg.slice(0, 2000),
         history: Array.isArray(body.history) ? body.history.slice(-8) : [],
         dateKey: body.dateKey || auth.session.dateKey,
+        engineMode: access.engineMode || 'auto',
+        allowAdminUrlAnalysis: access.allowAdminUrlAnalysis !== false,
       });
       auth.store.addAudit({
         category: 'roster',
@@ -3914,6 +3955,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         materialId: typeof body.materialId === 'string' ? body.materialId.trim() : undefined,
         studentId: typeof body.studentId === 'string' ? body.studentId.trim() : undefined,
         customText: typeof body.customText === 'string' ? body.customText : undefined,
+        engineMode: access.engineMode || 'auto',
       });
       auth.store.addAudit({
         category: 'roster',
@@ -3972,6 +4014,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
           ? body.materialIds.filter((x): x is string => typeof x === 'string')
           : undefined,
         instruction: String(body.instruction || '').trim(),
+        engineMode: access.engineMode || 'auto',
       });
       auth.store.addHxAITeacherUsageLog({
         teacherId: auth.userRecord.id,

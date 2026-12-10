@@ -1124,6 +1124,9 @@ function buildDemoWorkspacePayload(dateKey: string, year: number): { user: UserP
         globalEnabled: false,
         schoolOverrideMode: 'inherit',
         roleAllowed: me.role !== 'student',
+        engineMode: 'auto',
+        allowAdminUrlAnalysis: true,
+        geminiConfigured: false,
         statusMessage: 'HxAI is coming soon. Your intelligent school assistant is under development.',
         futureModules: {
           studentAssistant: false,
@@ -1962,6 +1965,9 @@ export async function handleDemoApiRequest(
         globalEnabled: false,
         schoolOverrideMode: 'inherit',
         roleAllowed: me.role !== 'student',
+        engineMode: 'auto',
+        allowAdminUrlAnalysis: true,
+        geminiConfigured: false,
         statusMessage: 'HxAI is coming soon. Your intelligent school assistant is under development.',
         futureModules: {
           studentAssistant: false,

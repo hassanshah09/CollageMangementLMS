@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
+import net from 'node:net';
 import {
   type Content,
   type FunctionDeclaration,
@@ -8,6 +10,7 @@ import {
 import {
   type HxAIChatMessage,
   type HxAIDocumentExport,
+  type HxAIEngineMode,
   type HxAIPendingAction,
   type HxAISummaryMetric,
   type HxAITablePayload,
@@ -20,6 +23,24 @@ const HXAI_MODEL = 'gemini-4-hydrogen';
 
 let sharedAiClient: GoogleGenAI | null = null;
 let sharedAiKey = '';
+
+function hasGeminiApiKey(): boolean {
+  return Boolean((process.env.GEMINI_API_KEY || '').trim());
+}
+
+function shouldUseGemini(engineMode?: HxAIEngineMode): boolean {
+  const mode = engineMode || 'auto';
+  if (mode === 'builtin_only') return false;
+  if (mode === 'gemini_required') {
+    if (!hasGeminiApiKey()) {
+      throw new Error(
+        'Gemini Cloud AI is required for this school, but GEMINI_API_KEY is not configured in server Secrets. Switch HxAI Engine to Auto / Built-In in Super Admin or set GEMINI_API_KEY.'
+      );
+    }
+    return true;
+  }
+  return hasGeminiApiKey();
+}
 
 function getAiClient(): GoogleGenAI {
   const apiKey = (process.env.GEMINI_API_KEY || '').trim();
@@ -1004,6 +1025,1393 @@ function computeLexicalOverlap(
   return { maxSimilarityPct, matches: matches.slice(0, 5) };
 }
 
+// ==================== SAFE ADMIN WEB URL ANALYZER ====================
+
+interface WebpageExtractResult {
+  url: string;
+  finalUrl: string;
+  domain: string;
+  title: string;
+  description: string;
+  headings: string[];
+  paragraphs: string[];
+  links: Array<{ text: string; href: string }>;
+  wordCount: number;
+  error?: string;
+}
+
+function isPrivateOrBlockedIp(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  if (net.isIPv4(lower)) {
+    const parts = lower.split('.').map(Number);
+    if (parts[0] === 127 || parts[0] === 10 || parts[0] === 0) return true;
+    if (parts[0] === 169 && parts[1] === 254) return true;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
+    return false;
+  }
+  if (net.isIPv6(lower)) {
+    if (lower === '::1' || lower === '::') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80:')) return true;
+    if (lower.startsWith('::ffff:')) {
+      return isPrivateOrBlockedIp(lower.replace('::ffff:', ''));
+    }
+  }
+  return false;
+}
+
+async function assertSafePublicUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only HTTP and HTTPS web links are supported.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.localhost')
+  ) {
+    throw new Error('Local or private network URLs cannot be analyzed.');
+  }
+  if (net.isIP(host)) {
+    if (isPrivateOrBlockedIp(host)) {
+      throw new Error('Private IP addresses cannot be analyzed.');
+    }
+    return parsed;
+  }
+  try {
+    const addrs = await dns.lookup(host, { all: true });
+    for (const a of addrs) {
+      if (isPrivateOrBlockedIp(a.address)) {
+        throw new Error('This URL resolves to a restricted private network address.');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('restricted')) throw err;
+  }
+  return parsed;
+}
+
+function extractUrlsFromText(text: string): string[] {
+  const matches = text.match(/https?:\/\/[^\s<>"')]+/gi) || [];
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of matches) {
+    const trimmed = raw.replace(/[.,;!?]+$/, '');
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      cleaned.push(trimmed);
+    }
+  }
+  return cleaned.slice(0, 3);
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function stripTags(html: string): string {
+  return decodeHtmlEntities(html.replace(/<[^>]+>/g, ' '));
+}
+
+async function fetchAndAnalyzeWebUrl(rawUrl: string): Promise<WebpageExtractResult> {
+  let domain = rawUrl;
+  try {
+    const safeUrl = await assertSafePublicUrl(rawUrl);
+    domain = safeUrl.hostname;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8500);
+    let resp: Response;
+    try {
+      resp = await fetch(safeUrl.toString(), {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; MarkItHxAI/1.0)',
+          Accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.8',
+        },
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const finalParsed = await assertSafePublicUrl(resp.url || safeUrl.toString());
+    if (!resp.ok) {
+      return {
+        url: rawUrl,
+        finalUrl: finalParsed.toString(),
+        domain: finalParsed.hostname,
+        title: finalParsed.hostname,
+        description: '',
+        headings: [],
+        paragraphs: [],
+        links: [],
+        wordCount: 0,
+        error: `Website returned HTTP ${resp.status} (${resp.statusText || 'Error'}).`,
+      };
+    }
+
+    const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    const rawBody = (await resp.text()).slice(0, 420000);
+
+    if (contentType.includes('application/json')) {
+      const cleanJson = rawBody.slice(0, 4000);
+      return {
+        url: rawUrl,
+        finalUrl: finalParsed.toString(),
+        domain: finalParsed.hostname,
+        title: `${finalParsed.hostname} (JSON Feed)`,
+        description: 'Structured JSON resource retrieved cleanly.',
+        headings: ['JSON Payload Preview'],
+        paragraphs: [cleanJson.slice(0, 1400)],
+        links: [],
+        wordCount: cleanJson.split(/\s+/).length,
+      };
+    }
+
+    if (contentType.includes('text/plain')) {
+      const lines = rawBody
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter((l) => l.length > 15)
+        .slice(0, 12);
+      return {
+        url: rawUrl,
+        finalUrl: finalParsed.toString(),
+        domain: finalParsed.hostname,
+        title: `${finalParsed.hostname} (Text Page)`,
+        description: lines[0] || '',
+        headings: lines.slice(0, 4),
+        paragraphs: lines.slice(0, 10),
+        links: [],
+        wordCount: rawBody.split(/\s+/).filter(Boolean).length,
+      };
+    }
+
+    const titleMatch = rawBody.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const ogTitleMatch = rawBody.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([\s\S]*?)["']/i);
+    const descMatch =
+      rawBody.match(/<meta[^>]+name=["']description["'][^>]+content=["']([\s\S]*?)["']/i) ||
+      rawBody.match(/<meta[^>]+content=["']([\s\S]*?)["'][^>]+name=["']description["']/i) ||
+      rawBody.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([\s\S]*?)["']/i);
+
+    const title = decodeHtmlEntities(titleMatch?.[1] || ogTitleMatch?.[1] || finalParsed.hostname);
+    const description = decodeHtmlEntities(descMatch?.[1] || '');
+
+    const links: Array<{ text: string; href: string }> = [];
+    const seenHref = new Set<string>();
+    const linkRe = /<a[^>]+href=["']([^"'#][^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let lm: RegExpExecArray | null;
+    while ((lm = linkRe.exec(rawBody)) !== null && links.length < 10) {
+      const txt = stripTags(lm[2]);
+      if (!txt || txt.length < 3 || txt.length > 80) continue;
+      try {
+        const resolved = new URL(lm[1], finalParsed.toString()).toString();
+        if (resolved.startsWith('http') && !seenHref.has(resolved)) {
+          seenHref.add(resolved);
+          links.push({ text: txt, href: resolved });
+        }
+      } catch {
+        // ignore invalid href
+      }
+    }
+
+    const cleanHtml = rawBody
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+      .replace(/<svg[\s\S]*?<\/svg>/gi, ' ');
+
+    const headings: string[] = [];
+    const hRe = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi;
+    let hm: RegExpExecArray | null;
+    while ((hm = hRe.exec(cleanHtml)) !== null && headings.length < 12) {
+      const ht = stripTags(hm[1]);
+      if (ht.length >= 3 && ht.length <= 160 && !headings.includes(ht)) {
+        headings.push(ht);
+      }
+    }
+
+    const paragraphs: string[] = [];
+    const pRe = /<(p|li)[^>]*>([\s\S]*?)<\/\1>/gi;
+    let pm: RegExpExecArray | null;
+    while ((pm = pRe.exec(cleanHtml)) !== null && paragraphs.length < 16) {
+      const pt = stripTags(pm[2]);
+      if (pt.length >= 35 && !paragraphs.includes(pt)) {
+        paragraphs.push(pt.slice(0, 480));
+      }
+    }
+
+    const allText = stripTags(cleanHtml);
+    if (paragraphs.length === 0 && allText.length > 40) {
+      paragraphs.push(allText.slice(0, 900));
+    }
+
+    return {
+      url: rawUrl,
+      finalUrl: finalParsed.toString(),
+      domain: finalParsed.hostname,
+      title,
+      description,
+      headings,
+      paragraphs,
+      links,
+      wordCount: allText.split(/\s+/).filter(Boolean).length,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to fetch webpage.';
+    return {
+      url: rawUrl,
+      finalUrl: rawUrl,
+      domain,
+      title: domain,
+      description: '',
+      headings: [],
+      paragraphs: [],
+      links: [],
+      wordCount: 0,
+      error: msg.includes('abort') ? 'Timed out while trying to read that webpage (8.5s limit).' : msg,
+    };
+  }
+}
+
+function isRomanUrduOrUrdu(text: string): boolean {
+  if (/[\u0600-\u06FF]/.test(text)) return true;
+  return /\b(kya|kia|kitne|kitna|bachy|bachay|bacche|batao|btao|dikhao|dekh|chutti|hazri|ghair|kr|kar|kro|karo|bhai|sirf|aur|hain|hai|hoon|mein|mn|ka|ki|ke|ko|se|wali|wale|walon|chahiye|banao|bana|nahi|nai|ni|sab|kisi|kis)\b/i.test(
+    text
+  );
+}
+
+function extractClassMention(msg: string, store: MarkItStore, dateKey: string): string | undefined {
+  const lower = msg.toLowerCase();
+  const classes = store.getClassesForDate(dateKey);
+  for (const c of classes) {
+    if (
+      lower.includes(c.gradeLabel.toLowerCase()) ||
+      lower.includes(c.code.toLowerCase())
+    ) {
+      return c.gradeLabel;
+    }
+  }
+  const m = lower.match(/\b(nursery|prep|kg|grade\s*\d{1,2}|class\s*\d{1,2})\b/i);
+  return m ? m[0] : undefined;
+}
+
+function buildBuiltinDocFromBundle(params: {
+  title: string;
+  subtitle: string;
+  summaryText: string;
+  table?: HxAITablePayload;
+  dateKey: string;
+}): HxAIDocumentExport {
+  return {
+    title: params.title,
+    subtitle: params.subtitle,
+    documentType: 'MarkIt HxAI Report',
+    sections: [
+      {
+        heading: 'Executive Summary',
+        body: params.summaryText,
+      },
+    ],
+    table: params.table,
+    fileName: params.table?.fileName?.replace(/\.xlsx$/i, '') || `HxAI-Report-${params.dateKey}`,
+    generatedAt: params.dateKey,
+  };
+}
+
+// ==================== BUILT-IN ZERO-API CHAT ENGINE ====================
+
+async function runBuiltInAdminChat(params: {
+  store: MarkItStore;
+  user: StoredUserRecord;
+  schoolName: string;
+  message: string;
+  dateKey: string;
+  allowAdminUrlAnalysis: boolean;
+}): Promise<HxAIChatMessage> {
+  const { store, user, schoolName, message, dateKey, allowAdminUrlAnalysis } = params;
+  const lower = message.toLowerCase().trim();
+  const roman = isRomanUrduOrUrdu(message);
+  const mkId = () => `hx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+
+  // 1. Live Web Link Analysis for Admin (regardless of site!)
+  const urls = extractUrlsFromText(message);
+  if (urls.length > 0) {
+    if (!allowAdminUrlAnalysis) {
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text: roman
+          ? 'Super Admin ne is school ke liye external web link analysis disabled kiya hua hai.'
+          : 'External web link analysis is currently disabled for this campus by Super Admin.',
+        createdAt: nowIso,
+        isRefusal: true,
+      };
+    }
+
+    const extracts = await Promise.all(urls.map((u) => fetchAndAnalyzeWebUrl(u)));
+    const first = extracts[0];
+    if (extracts.every((e) => Boolean(e.error))) {
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text: roman
+          ? `Link "${first.url}" open nahi ho saka: ${first.error}`
+          : `Could not fetch "${first.url}": ${first.error}`,
+        createdAt: nowIso,
+      };
+    }
+
+    const sections = extracts.map((ex) => ({
+      heading: `${ex.title} (${ex.domain})`,
+      body: ex.error
+        ? `Fetch error: ${ex.error}`
+        : [
+            ex.description ? `Description: ${ex.description}` : '',
+            ex.paragraphs.length > 0 ? `Key Content: ${ex.paragraphs.slice(0, 3).join(' ')}` : '',
+          ]
+            .filter(Boolean)
+            .join('\n\n'),
+      bullets: [
+        `URL: ${ex.finalUrl}`,
+        `Extracted Words: ~${ex.wordCount}`,
+        ...ex.headings.slice(0, 6).map((h) => `Heading: ${h}`),
+        ...ex.links.slice(0, 4).map((l) => `Link: ${l.text} -> ${l.href}`),
+      ],
+    }));
+
+    const tableRows: Array<Array<string | number>> = [];
+    for (const ex of extracts) {
+      tableRows.push([ex.domain, ex.title, ex.wordCount, ex.headings.slice(0, 3).join(' | ') || ex.description || '—', ex.finalUrl]);
+      for (const l of ex.links.slice(0, 5)) {
+        tableRows.push([ex.domain, `Link: ${l.text}`, '—', l.href, l.href]);
+      }
+    }
+
+    const doc: HxAIDocumentExport = {
+      title: `Web Link Analysis — ${first.domain}`,
+      subtitle: `Requested by Admin ${user.name} (${schoolName}) · ${dateKey}`,
+      documentType: 'Admin Web Link Analysis',
+      sections,
+      table: {
+        title: `Analyzed Webpage Breakdown (${first.domain})`,
+        sheetName: 'Web Analysis',
+        fileName: `HxAI-Link-${first.domain.replace(/[^a-z0-9]+/gi, '-')}.xlsx`,
+        columns: ['Domain', 'Title / Item', 'Words', 'Key Topics / Details', 'URL'],
+        rows: tableRows,
+      },
+      fileName: `HxAI-Link-${first.domain.replace(/[^a-z0-9]+/gi, '-')}`,
+      generatedAt: dateKey,
+    };
+
+    const summaryLines = extracts
+      .map((ex) => {
+        if (ex.error) return `• ${ex.url}: ${ex.error}`;
+        const headText = ex.headings.length > 0 ? `\n  Key Headings: ${ex.headings.slice(0, 5).join(' · ')}` : '';
+        const bodySnippet = ex.description || ex.paragraphs[0] || 'Page loaded cleanly.';
+        return `🌐 **${ex.title}** (${ex.domain} · ~${ex.wordCount} words)\n${bodySnippet.slice(0, 450)}${headText}`;
+      })
+      .join('\n\n');
+
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: roman
+        ? `Yeh raha aap ke diye gaye web link ka live analysis:\n\n${summaryLines}\n\nAap is analysis ko neeche se PDF, Word, Excel, ya PNG mein download bhi kar sakte hain.`
+        : `Here is the live webpage analysis for the link you shared:\n\n${summaryLines}\n\nYou can export this full breakdown as PDF, Word, Excel, or PNG below.`,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'Domain', value: first.domain },
+        { label: 'Words Read', value: first.wordCount, tone: 'success' },
+        { label: 'Headings Found', value: first.headings.length },
+      ],
+      table: doc.table,
+      documentExport: doc,
+    };
+  }
+
+  const wantsExport = /\b(pdf|word|doc|docx|excel|xlsx|png|download|export|sheet|print|banao|report bana)\b/i.test(lower);
+  const classMention = extractClassMention(message, store, dateKey);
+
+  // 2. Greetings & Capabilities
+  if (/^(hi|hello|hey|salam|assalam|aoa|help|kya kar sakte|capabilities|\?)\b/i.test(lower)) {
+    const overview = executeAdminTool('get_school_overview', { dateKey }, store, dateKey);
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: roman
+        ? `Assalam-o-Alaikum ${user.name}! Main **HxAI** hoon (${schoolName} · Built-In MarkIt Assistant). Aap mujhse school ke baaray mein kuch bhi pooch sakte hain:\n• Total students, teachers, aur class-wise enrollment\n• Aaj ke absent students, poor attendance (<75%), ya monthly attendance trend\n• Incomplete profiles aur custom fields check karna\n• Fee challans, unpaid dues, aur pending leave requests\n• Announcements publish karna, class reminders bhejna, ya **PDF / Word / Excel / PNG** reports banana\n• Koi bhi website **URL link** bhejna usay live analyze karne ke liye!`
+        : `Hello ${user.name}! I am **HxAI** (${schoolName} · Built-In MarkIt Assistant). Ask me anything about your campus:\n• School overview, total students/teachers, or class-wise rosters\n• Absent today, low attendance (<75%), teacher attendance, or monthly trends\n• Students/teachers with incomplete profiles\n• Fee challan status, unpaid dues, or pending leave approvals\n• Stage announcements, reminders, or export **PDF / Word / Excel / PNG** reports\n• Paste any **web URL** for live Admin webpage analysis!`,
+      createdAt: nowIso,
+      summaryMetrics: overview.summaryMetrics,
+    };
+  }
+
+  // 3. Action Proposals (Confirm Gate: Announcement / Reminder / Mark Attendance / Approve Leave)
+  if (/\b(announce|announcement|notice|ilan|elam|publish notice)\b/i.test(lower)) {
+    const bodyText = message
+      .replace(/^(please|pls|kindly|make|create|send|publish|post|karo|kro|aik|ek)\s+/i, '')
+      .replace(/\b(announce(ment)?|notice|ilan|to all|for all|students|teachers)\b/gi, '')
+      .trim();
+    const audience = /\bteacher/i.test(lower) ? 'teachers' : /\bstudent/i.test(lower) ? 'students' : 'all';
+    const bundle = executeAdminTool(
+      'propose_school_action',
+      {
+        actionType: 'create_announcement',
+        title: `Publish Announcement (${audience})`,
+        summary: `Notice: "${bodyText || message.slice(0, 120)}" will be sent to ${audience}.`,
+        announcementTitle: `School Notice (${dateKey})`,
+        announcementMessage: bodyText.length >= 4 ? bodyText : message,
+        targetAudience: audience,
+        dateKey,
+      },
+      store,
+      dateKey
+    );
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: roman
+        ? 'Maine yeh announcement tayyar kar di hai. Confirm button par click karein taake yeh school mein publish ho jaye.'
+        : 'I have staged this announcement for your approval. Click Confirm to publish it.',
+      createdAt: nowIso,
+      pendingAction: bundle.pendingAction,
+    };
+  }
+
+  if (/\b(remind|reminder|nudge)\b/i.test(lower)) {
+    const bundle = executeAdminTool(
+      'propose_school_action',
+      {
+        actionType: 'send_class_reminder',
+        title: classMention ? `Send Attendance Reminder (${classMention})` : 'Broadcast Attendance Reminder',
+        summary: classMention
+          ? `Send roll-call reminder to the class teacher of ${classMention} for ${dateKey}.`
+          : `Broadcast attendance reminder to all teachers with pending roll call on ${dateKey}.`,
+        classIdOrCode: classMention || '',
+        dateKey,
+      },
+      store,
+      dateKey
+    );
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: roman
+        ? 'Teacher reminder stage kar diya gaya hai. Bhejne ke liye Confirm karein.'
+        : 'Class attendance reminder staged for confirmation.',
+      createdAt: nowIso,
+      pendingAction: bundle.pendingAction,
+    };
+  }
+
+  // 4. Incomplete Profiles
+  if (/\b(incomplete|missing|adhuri|profile|baqi|custom field)\b/i.test(lower)) {
+    const bundle = executeAdminTool(
+      'get_student_report',
+      { onlyIncompleteProfiles: true, className: classMention },
+      store,
+      dateKey
+    );
+    const incTeachers = store.getUsers().filter((u) => u.role === 'teacher' && isProfileIncomplete(u, store));
+    const count = Number(bundle.result.matchedCount || 0);
+    const summaryText = roman
+      ? `${count} students aur ${incTeachers.length} teachers ki profiles abhi incomplete hain${classMention ? ` (${classMention})` : ''}. Tafseel neeche table mein mojood hai.`
+      : `Found ${count} student(s) and ${incTeachers.length} teacher(s) with incomplete profiles${classMention ? ` in ${classMention}` : ''}.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [
+        ...(bundle.summaryMetrics || []),
+        { label: 'Incomplete Teachers', value: incTeachers.length, tone: incTeachers.length > 0 ? 'warning' : 'success' },
+      ],
+      table: bundle.table,
+      documentExport: wantsExport || count > 0
+        ? buildBuiltinDocFromBundle({
+            title: bundle.table?.title || 'Incomplete Profiles Report',
+            subtitle: `${schoolName} · ${dateKey}`,
+            summaryText,
+            table: bundle.table,
+            dateKey,
+          })
+        : undefined,
+    };
+  }
+
+  // 5. Fee Challans & Dues
+  if (/\b(fee|fees|challan|unpaid|paid|dues|baqaya|pending fee|scholarship)\b/i.test(lower)) {
+    const ws = store.getWorkspaceForUser(user, dateKey, undefined, { includeYearAnalytics: false });
+    const challans = (ws.feeChallans || []).filter(
+      (f) => !classMention || f.className.toLowerCase().includes(classMention.toLowerCase())
+    );
+    const paid = challans.filter((f) => f.status === 'Paid');
+    const unpaid = challans.filter((f) => f.status !== 'Paid');
+    const totalCollected = challans.reduce((s, f) => s + (f.paidAmount || 0), 0);
+    const totalRemaining = challans.reduce((s, f) => s + Math.max(0, (f.netAmount || 0) - (f.paidAmount || 0)), 0);
+    const table: HxAITablePayload = {
+      title: `Fee Challan & Dues Report (${dateKey})`,
+      sheetName: 'Fee Status',
+      fileName: `HxAI-Fee-Report-${dateKey}.xlsx`,
+      columns: ['Challan #', 'Student ID', 'Student', 'Class', 'Fee Month', 'Total', 'Paid', 'Status'],
+      rows: challans.slice(0, 80).map((f) => [
+        f.challanNo || f.id,
+        f.studentId,
+        f.studentName,
+        f.className,
+        f.monthLabel || f.dueDate,
+        f.netAmount,
+        f.paidAmount || 0,
+        f.status,
+      ]),
+    };
+    const summaryText = roman
+      ? `Fee Summary (${challans.length} challans): ${paid.length} Paid, ${unpaid.length} Unpaid/Pending. Total collected: ${totalCollected.toLocaleString()}, Baqaya dues: ${totalRemaining.toLocaleString()}.`
+      : `Fee Summary (${challans.length} challans): ${paid.length} Paid, ${unpaid.length} Unpaid/Pending. Collected: ${totalCollected.toLocaleString()}, Outstanding: ${totalRemaining.toLocaleString()}.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'Total Challans', value: challans.length },
+        { label: 'Paid', value: paid.length, tone: 'success' },
+        { label: 'Unpaid / Pending', value: unpaid.length, tone: unpaid.length > 0 ? 'warning' : 'success' },
+        { label: 'Outstanding', value: totalRemaining.toLocaleString(), tone: totalRemaining > 0 ? 'danger' : 'success' },
+      ],
+      table,
+      documentExport: buildBuiltinDocFromBundle({
+        title: `Fee Challan & Collection Report`,
+        subtitle: `${schoolName} · ${dateKey}`,
+        summaryText,
+        table,
+        dateKey,
+      }),
+    };
+  }
+
+  // 6. Leave Requests
+  if (/\b(leave|leaves|darkhwast|chuttiyan)\b/i.test(lower)) {
+    const ws = store.getWorkspaceForUser(user, dateKey, undefined, { includeYearAnalytics: false });
+    const leaves = ws.leaveRequests || [];
+    const pendingLeaves = leaves.filter((l) => l.status === 'Pending');
+    const approveMatch = message.match(/\b(approve|reject)\b.*\b(LV[-_A-Za-z0-9]+)\b/i);
+    if (approveMatch) {
+      const decision = approveMatch[1].toLowerCase() === 'reject' ? 'Rejected' : 'Approved';
+      const leaveId = approveMatch[2];
+      const bundle = executeAdminTool(
+        'propose_school_action',
+        {
+          actionType: 'resolve_leave',
+          title: `${decision} Leave Request (${leaveId})`,
+          summary: `Mark leave request ${leaveId} as ${decision}.`,
+          leaveRequestId: leaveId,
+          leaveDecision: decision,
+          dateKey,
+        },
+        store,
+        dateKey
+      );
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text: roman
+          ? `Leave request ${leaveId} ko ${decision} karne ke liye Confirm button dabayein.`
+          : `Click Confirm to mark leave request ${leaveId} as ${decision}.`,
+        createdAt: nowIso,
+        pendingAction: bundle.pendingAction,
+      };
+    }
+
+    const table: HxAITablePayload = {
+      title: `Leave Requests Summary (${dateKey})`,
+      sheetName: 'Leaves',
+      fileName: `HxAI-Leaves-${dateKey}.xlsx`,
+      columns: ['Leave ID', 'Student ID', 'Student Name', 'Class', 'Type', 'Days', 'Status'],
+      rows: leaves.slice(0, 60).map((l) => [l.id, l.studentId, l.studentName, l.gradeSection, l.type, l.days, l.status]),
+    };
+    const summaryText = roman
+      ? `Total ${leaves.length} leave requests mein se ${pendingLeaves.length} Pending hain.`
+      : `There are ${pendingLeaves.length} pending leave request(s) out of ${leaves.length} total.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'Total Leaves', value: leaves.length },
+        { label: 'Pending', value: pendingLeaves.length, tone: pendingLeaves.length > 0 ? 'warning' : 'success' },
+      ],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 7. Teacher Attendance vs Teacher Report
+  if (/\b(teacher|teachers|faculty|staff|ustad)\b/i.test(lower)) {
+    if (/\b(attendance|hazri|absent|late|present|today|aaj)\b/i.test(lower)) {
+      const bundle = executeAdminTool('get_attendance_report', { reportType: 'teacher_attendance', dateKey }, store, dateKey);
+      const summaryText = roman
+        ? `${dateKey} ki Teacher Attendance report neeche mojood hai.`
+        : `Here is the teacher attendance report for ${dateKey}.`;
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text: summaryText,
+        createdAt: nowIso,
+        summaryMetrics: bundle.summaryMetrics,
+        table: bundle.table,
+        documentExport: wantsExport
+          ? buildBuiltinDocFromBundle({ title: bundle.table!.title, subtitle: schoolName, summaryText, table: bundle.table, dateKey })
+          : undefined,
+      };
+    }
+    const bundle = executeAdminTool('get_teacher_report', { dateKey }, store, dateKey);
+    const summaryText = roman
+      ? `School mein total ${bundle.result.teacherCount} teachers registered hain. Subjects aur course uploads ki tafseel neeche hai.`
+      : `There are ${bundle.result.teacherCount} teacher(s) registered in ${schoolName}. Details and upload metrics are shown below.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: bundle.summaryMetrics,
+      table: bundle.table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: bundle.table!.title, subtitle: schoolName, summaryText, table: bundle.table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 8. Courses / Assignments / Submissions
+  if (/\b(course|syllabus|assignment|quiz|submission|material|notes)\b/i.test(lower)) {
+    const onlyAssignments = /\b(assignment|quiz|submission)\b/i.test(lower);
+    const bundle = executeAdminTool(
+      'get_academic_materials',
+      { className: classMention, onlyAssignments },
+      store,
+      dateKey
+    );
+    const summaryText = roman
+      ? `Total ${bundle.result.count} ${onlyAssignments ? 'assignments/quizzes' : 'course materials'} mojood hain.`
+      : `Found ${bundle.result.count} ${onlyAssignments ? 'assignment/quiz' : 'course material'} item(s) in MarkIt.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: bundle.summaryMetrics,
+      table: bundle.table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: bundle.table!.title, subtitle: schoolName, summaryText, table: bundle.table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 9. Attendance Reports (Absent, Poor, Monthly Trend, Daily Summary)
+  if (/\b(absent|ghair hazir|missing today|kon absent)\b/i.test(lower)) {
+    const bundle = executeAdminTool(
+      'get_attendance_report',
+      { reportType: 'absent_students', dateKey, className: classMention },
+      store,
+      dateKey
+    );
+    const cnt = Number(bundle.result.count || 0);
+    const summaryText = roman
+      ? `${dateKey} ko ${cnt} students absent ya leave par hain${classMention ? ` (${classMention})` : ''}.`
+      : `Found ${cnt} absent/leave student(s) on ${dateKey}${classMention ? ` in ${classMention}` : ''}.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: bundle.summaryMetrics,
+      table: bundle.table,
+      documentExport: wantsExport || cnt > 0
+        ? buildBuiltinDocFromBundle({ title: bundle.table!.title, subtitle: schoolName, summaryText, table: bundle.table, dateKey })
+        : undefined,
+    };
+  }
+
+  if (/\b(poor|low|below|kam hazri|defaulter|short attendance)\b/i.test(lower)) {
+    const threshMatch = lower.match(/\b(\d{2})\s*%?/);
+    const thresholdPercent = threshMatch ? Number(threshMatch[1]) : 75;
+    const bundle = executeAdminTool(
+      'get_attendance_report',
+      { reportType: 'poor_attendance', thresholdPercent, className: classMention },
+      store,
+      dateKey
+    );
+    const summaryText = roman
+      ? `${thresholdPercent}% se kam attendance walay ${bundle.result.flaggedCount} students mile hain.`
+      : `Identified ${bundle.result.flaggedCount} student(s) with attendance below ${thresholdPercent}%.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: bundle.summaryMetrics,
+      table: bundle.table,
+      documentExport: buildBuiltinDocFromBundle({ title: bundle.table!.title, subtitle: schoolName, summaryText, table: bundle.table, dateKey }),
+    };
+  }
+
+  if (/\b(monthly|trend|yearly|annual|weekly|compare|comparison|attendance|hazri|present)\b/i.test(lower)) {
+    const reportType = /\b(monthly|trend|yearly|annual)\b/i.test(lower)
+      ? 'monthly_trend'
+      : 'daily_summary';
+    const bundle = executeAdminTool(
+      'get_attendance_report',
+      { reportType, dateKey, className: classMention },
+      store,
+      dateKey
+    );
+    const summaryText =
+      reportType === 'monthly_trend'
+        ? roman
+          ? `Salana aur mahana attendance trend (${bundle.result.year}) neeche mojood hai.`
+          : `Here is the monthly attendance breakdown for ${bundle.result.year}.`
+        : roman
+        ? `${dateKey} ki attendance report: ${bundle.result.present} Present, ${bundle.result.absent} Absent (Rate: ${bundle.result.rate}).`
+        : `Attendance summary for ${dateKey}: ${bundle.result.present} Present, ${bundle.result.absent} Absent (Rate: ${bundle.result.rate}).`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: bundle.summaryMetrics,
+      table: bundle.table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: bundle.table!.title, subtitle: schoolName, summaryText, table: bundle.table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 10. Specific Student Match by ID, Name, or Nickname
+  const matchedStudent = store.getUsers().find(
+    (u) =>
+      u.role === 'student' &&
+      (lower.includes(u.id.toLowerCase()) ||
+        (u.name.length >= 3 && lower.includes(u.name.toLowerCase())) ||
+        (u.nickname && u.nickname.length >= 3 && lower.includes(u.nickname.toLowerCase())))
+  );
+  if (matchedStudent || /\b(student|students|bachy|bachay|bacche|roster)\b/i.test(lower)) {
+    const bundle = executeAdminTool(
+      'get_student_report',
+      {
+        studentQuery: matchedStudent ? matchedStudent.id : undefined,
+        className: classMention,
+      },
+      store,
+      dateKey
+    );
+    const summaryText = matchedStudent
+      ? roman
+        ? `Student **${getSafeUserDisplayName(matchedStudent)}** (${matchedStudent.id}) ka record aur academic summary neeche hai.`
+        : `Academic, attendance, and profile report for **${getSafeUserDisplayName(matchedStudent)}** (${matchedStudent.id}).`
+      : roman
+      ? `School mein ${bundle.result.matchedCount} students ka record nikala gaya hai.`
+      : `Retrieved records for ${bundle.result.matchedCount} student(s)${classMention ? ` in ${classMention}` : ''}.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: bundle.summaryMetrics,
+      table: bundle.table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: bundle.table!.title, subtitle: schoolName, summaryText, table: bundle.table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 11. Class Summary / School Overview / Explicit Export
+  if (
+    classMention ||
+    wantsExport ||
+    /\b(overview|summary|total|kitne|kitna|class|classes|sections|school|campus|count|stats|report)\b/i.test(lower)
+  ) {
+    const bundle = classMention
+      ? executeAdminTool('get_class_summary', { className: classMention, dateKey }, store, dateKey)
+      : executeAdminTool('get_school_overview', { dateKey }, store, dateKey);
+    const summaryText = classMention
+      ? roman
+        ? `${classMention} ki mukammal class report aur attendance rate neeche table mein mojood hai.`
+        : `Class roster and attendance breakdown for ${classMention} on ${dateKey}.`
+      : roman
+      ? `${schoolName} Overview (${dateKey}): Total ${bundle.result.totalStudents} students, ${bundle.result.totalTeachers} teachers, ${bundle.result.markedClasses}/${bundle.result.totalClasses} classes marked, ${bundle.result.unpaidFeeChallans} unpaid challans.`
+      : `${schoolName} Overview (${dateKey}): ${bundle.result.totalStudents} students, ${bundle.result.totalTeachers} teachers, ${bundle.result.markedClasses}/${bundle.result.totalClasses} classes marked, ${bundle.result.unpaidFeeChallans} unpaid challans.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: bundle.summaryMetrics,
+      table: bundle.table,
+      documentExport: buildBuiltinDocFromBundle({
+        title: bundle.table?.title || `${schoolName} Official Report`,
+        subtitle: `Prepared for ${user.name} · ${dateKey}`,
+        summaryText,
+        table: bundle.table,
+        dateKey,
+      }),
+    };
+  }
+
+  // 12. Strict Off-Topic Refusal (No general world/outside info!)
+  return {
+    id: mkId(),
+    role: 'assistant',
+    text: roman
+      ? `Main **HxAI** hoon, MarkIt School Management System ka intelligent assistant. Main sirf aap ke school ke data (attendance, students, teachers, fees, leaves, courses, aur PDF/Word/Excel reports) mein madad kar sakta hoon — bahar ki general cheezon ka jawab nahi deta. Agar aap kisi website ka **URL link** bhejenge toh Admin ke liye main usay live analyze kar sakta hoon!`
+      : `I'm **HxAI**, the AI assistant of MarkIt. I can only assist you with information, records, reports, and operations inside ${schoolName} (students, teachers, attendance, fees, leaves, and PDF/Word/Excel/PNG exports). For Admins, you may also paste any **https://** web link to analyze it directly.`,
+    createdAt: nowIso,
+    isRefusal: true,
+  };
+}
+
+function runBuiltInTeacherChat(params: {
+  store: MarkItStore;
+  user: StoredUserRecord;
+  schoolName: string;
+  message: string;
+  dateKey: string;
+}): HxAIChatMessage {
+  const { store, user, schoolName, message, dateKey } = params;
+  const lower = message.toLowerCase().trim();
+  const roman = isRomanUrduOrUrdu(message);
+  const mkId = () => `hx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+
+  const ws = store.getWorkspaceForUser(user, dateKey, undefined, { includeYearAnalytics: false });
+  const mySubjects = ws.subjectClasses || [];
+  const myMaterials = ws.courseMaterials || [];
+
+  // Block Admin-only or External requests for Teacher
+  if (
+    extractUrlsFromText(message).length > 0 ||
+    /\b(salary|salaries|fee|fees|challan|password|other teacher|all school|principal|weather|cricket|politics|movie|recipe)\b/i.test(lower)
+  ) {
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: roman
+        ? `Maaf kijiye, main **HxAI** hoon aur Teacher mode mein sirf aap ki apni assigned classes, courses, assignments, quiz builder, aur submissions mein madad kar sakta hoon.`
+        : `I'm **HxAI**, the MarkIt assistant. In Teacher mode I can only assist with your own assigned classes, uploaded course outlines, assignments, quizzes, and submissions.`,
+      createdAt: nowIso,
+      isRefusal: true,
+    };
+  }
+
+  const wantsExport = /\b(pdf|word|doc|docx|excel|xlsx|png|download|export|sheet|report)\b/i.test(lower);
+  const assignments = myMaterials.filter((m) => m.isAssignment);
+
+  if (/\b(submission|submitted|assignment|quiz|deadline|pending|graded|marks|homework)\b/i.test(lower)) {
+    const rows = assignments.map((m) => {
+      const subs = m.submissions || [];
+      const graded = subs.filter((s) => s.status === 'Graded').length;
+      const late = subs.filter((s) => s.isLate).length;
+      return [
+        m.className,
+        m.subjectName,
+        m.title,
+        m.assignmentDeadline || m.uploadDateKey,
+        `${subs.length} (${graded} graded, ${late} late)`,
+        m.maxMarks || 10,
+      ];
+    });
+    const table: HxAITablePayload = {
+      title: `My Assignments & Student Submissions (${user.name})`,
+      sheetName: 'My Assignments',
+      fileName: `HxAI-Teacher-Assignments-${dateKey}.xlsx`,
+      columns: ['Class', 'Subject', 'Title', 'Deadline', 'Submissions', 'Max Marks'],
+      rows,
+    };
+    const text = roman
+      ? `Aap ki assigned classes mein total ${assignments.length} assignments/quizzes mojood hain. Har assignment ki submissions aur graded count neeche table mein hain.`
+      : `You have ${assignments.length} active assignment(s)/quiz(zes) across your assigned classes. Submission and grading counts are shown below.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'My Assignments', value: assignments.length },
+        {
+          label: 'Total Submissions',
+          value: assignments.reduce((s, a) => s + (a.submissions || []).length, 0),
+          tone: 'success',
+        },
+      ],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText: text, table, dateKey })
+        : undefined,
+    };
+  }
+
+  if (
+    wantsExport ||
+    /\b(class|classes|subject|subjects|course|outline|material|syllabus|upload|overview|help|hi|hello|salam)\b/i.test(lower)
+  ) {
+    const rows = mySubjects.map((s) => {
+      const matCount = myMaterials.filter((m) => m.subjectClassId === s.id).length;
+      return [s.className, s.subjectName, s.enrolledCount, matCount, s.schedule || '—'];
+    });
+    const table: HxAITablePayload = {
+      title: `Assigned Classes & Uploaded Courses (${user.name})`,
+      sheetName: 'My Classes',
+      fileName: `HxAI-Teacher-Classes-${dateKey}.xlsx`,
+      columns: ['Class', 'Subject', 'Enrolled Students', 'Uploaded Materials', 'Schedule'],
+      rows,
+    };
+    const text = roman
+      ? `Aap ke paas ${mySubjects.length} assigned subjects aur ${myMaterials.length} uploaded course materials hain. Quiz banane ke liye upar "Quiz Builder" tab use karein ya neeche se PDF/Word/Excel export karein.`
+      : `You have ${mySubjects.length} assigned subject(s) and ${myMaterials.length} uploaded course material(s) in ${schoolName}. Use the Quiz Builder tool above or export this sheet below.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'My Subjects', value: mySubjects.length },
+        { label: 'Course Materials', value: myMaterials.length },
+      ],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText: text, table, dateKey })
+        : undefined,
+    };
+  }
+
+  return {
+    id: mkId(),
+    role: 'assistant',
+    text: roman
+      ? `Main HxAI (MarkIt Teacher Assistant) hoon. Main sirf aap ki assigned classes, course outlines, quizzes, aur student submissions par madad kar sakta hoon.`
+      : `I'm HxAI, the MarkIt Teacher Assistant. I can only assist with your assigned MarkIt classes, course outlines, quizzes, and assignment review.`,
+    createdAt: nowIso,
+    isRefusal: true,
+  };
+}
+
+function runBuiltInStudentChat(params: {
+  store: MarkItStore;
+  user: StoredUserRecord;
+  schoolName: string;
+  message: string;
+  dateKey: string;
+}): HxAIChatMessage {
+  const { store, user, schoolName, message, dateKey } = params;
+  const lower = message.toLowerCase().trim();
+  const roman = isRomanUrduOrUrdu(message);
+  const mkId = () => `hx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+  const nowIso = new Date().toISOString();
+
+  // Never write/solve homework or answer outside general trivia
+  if (
+    extractUrlsFromText(message).length > 0 ||
+    /\b(solve|write my|do my homework|answer these|complete assignment|banado assignment|essay likh|weather|cricket|movie)\b/i.test(lower)
+  ) {
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: roman
+        ? `Main HxAI Student Assistant hoon. Main aap ke assignments solve ya likh kar nahi de sakta aur na hi bahar ke sawalat ke jawab deta hoon — main sirf aap ki apni MarkIt attendance, subjects, aur upcoming assignment deadlines bata sakta hoon.`
+        : `I'm HxAI Student Assistant. I cannot solve or write homework/assignments or answer outside questions — I only display your MarkIt subjects, attendance status, and assignment deadlines.`,
+      createdAt: nowIso,
+      isRefusal: true,
+    };
+  }
+
+  const ws = store.getWorkspaceForUser(user, dateKey, undefined, { includeYearAnalytics: false });
+  const subjs = ws.studentSubjects || [];
+  const assigns = (ws.courseMaterials || []).filter((m) => m.isAssignment);
+
+  if (/\b(assignment|quiz|deadline|homework|submit|due)\b/i.test(lower)) {
+    const table: HxAITablePayload = {
+      title: `My Upcoming Assignments (${user.name})`,
+      sheetName: 'Assignments',
+      columns: ['Subject', 'Title', 'Deadline', 'Max Marks', 'Status'],
+      rows: assigns.map((m) => {
+        const mySub = (m.submissions || []).find((s) => s.studentId.toLowerCase() === user.id.toLowerCase());
+        return [
+          m.subjectName,
+          m.title,
+          m.assignmentDeadline || 'Open',
+          m.maxMarks || 10,
+          mySub ? mySub.status : 'Not Submitted',
+        ];
+      }),
+    };
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: roman
+        ? `Aap ki class (${user.className || ''}) ke liye ${assigns.length} assignments mojood hain.`
+        : `You have ${assigns.length} assignment(s) listed in your MarkIt portal (${schoolName}).`,
+      createdAt: nowIso,
+      table,
+    };
+  }
+
+  const table: HxAITablePayload = {
+    title: `My Subjects & Attendance (${user.name})`,
+    sheetName: 'Attendance',
+    columns: ['Subject', 'Teacher', 'Attendance %'],
+    rows: subjs.map((s) => [s.subject, s.teacher, `${s.percentage.toFixed(1)}%`]),
+  };
+  return {
+    id: mkId(),
+    role: 'assistant',
+    text: roman
+      ? `Salam ${getSafeUserDisplayName(user)}! Aap ke ${subjs.length} subjects aur ${assigns.length} assignments ki status details neeche hain.`
+      : `Hello ${getSafeUserDisplayName(user)}! Here is your current status across ${subjs.length} subject(s) and ${assigns.length} assignment(s).`,
+    createdAt: nowIso,
+    summaryMetrics: [
+      { label: 'Class', value: user.className || 'Student' },
+      { label: 'Subjects', value: subjs.length },
+      { label: 'Assignments', value: assigns.length },
+    ],
+    table,
+  };
+}
+
+function runBuiltInTeacherAnalysis(params: {
+  mode: 'assignment_check' | 'plagiarism_check' | 'ai_detection';
+  assignmentTitle: string;
+  studentName: string;
+  studentId: string;
+  contentToAnalyze: string;
+  comparisonSources: Array<{ label: string; text: string }>;
+}): HxAITeacherAnalysisResult {
+  const { mode, assignmentTitle, studentName, studentId, contentToAnalyze, comparisonSources } = params;
+  const words = contentToAnalyze.split(/\s+/).filter(Boolean);
+  const sentences = contentToAnalyze
+    .split(/[.!?]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 4);
+  const avgWordsPerSentence = sentences.length > 0 ? words.length / sentences.length : words.length;
+  const uniqueWords = new Set(words.map((w) => w.toLowerCase().replace(/[^a-z0-9]/g, '')).filter(Boolean));
+  const ttr = words.length > 0 ? Math.round((uniqueWords.size / words.length) * 100) : 0;
+
+  if (mode === 'plagiarism_check') {
+    const lexical = computeLexicalOverlap(contentToAnalyze, comparisonSources);
+    const findings =
+      lexical.matches.length > 0
+        ? lexical.matches.map((m) => ({
+            title: `${m.similarityPct}% Phrase Overlap (${m.sourceLabel})`,
+            detail: `Matched 4-word sequences: ${m.sharedPhrases.join(' | ') || 'Repeated structural phrasing'}`,
+            severity: (m.similarityPct >= 40 ? 'critical' : m.similarityPct >= 15 ? 'warning' : 'info') as
+              | 'critical'
+              | 'warning'
+              | 'info',
+            excerpt: m.sharedPhrases[0],
+          }))
+        : [
+            {
+              title: 'Low Peer & Source Overlap',
+              detail: `Checked against ${comparisonSources.length} peer submission(s)/course material(s) with minimal shared 4-word phrases.`,
+              severity: 'info' as const,
+            },
+          ];
+
+    return {
+      mode,
+      assignmentTitle,
+      studentName,
+      studentId,
+      scoreLabel: 'Suspected Similarity',
+      scoreValue: lexical.maxSimilarityPct,
+      summary: `Built-In MarkIt Similarity Check compared ${words.length} words against ${comparisonSources.length} peer/course source(s). Highest lexical overlap: ${lexical.maxSimilarityPct}%.`,
+      disclaimer:
+        'Similarity percentage reflects overlapping phrasing with available comparison sources in MarkIt and does not automatically prove plagiarism.',
+      findings,
+      highlightedPassages: lexical.matches.slice(0, 4).map((m) => ({
+        excerpt: m.sharedPhrases[0] || '',
+        note: `${m.similarityPct}% shared sequence overlap`,
+        sourceRef: m.sourceLabel,
+      })),
+      suggestions: [
+        lexical.maxSimilarityPct >= 25
+          ? 'Review highlighted sections manually alongside peer submissions and check citations.'
+          : 'No major duplication detected against current MarkIt class submissions.',
+      ],
+    };
+  }
+
+  if (mode === 'ai_detection') {
+    const lengths = sentences.map((s) => s.split(/\s+/).filter(Boolean).length);
+    const meanLen = lengths.reduce((a, b) => a + b, 0) / Math.max(1, lengths.length);
+    const variance =
+      lengths.reduce((acc, l) => acc + Math.pow(l - meanLen, 2), 0) / Math.max(1, lengths.length);
+    const stdDev = Math.sqrt(variance);
+    const transitionMatches =
+      contentToAnalyze.match(
+        /\b(furthermore|moreover|consequently|additionally|in conclusion|it is important to note|delve into|comprehensive overview|overall)\b/gi
+      ) || [];
+    let likelihood = 22;
+    if (stdDev < 4.5 && sentences.length >= 4) likelihood += 24;
+    if (transitionMatches.length >= 2) likelihood += Math.min(30, transitionMatches.length * 10);
+    if (ttr > 55 && words.length > 60) likelihood += 12;
+    likelihood = Math.max(5, Math.min(95, Math.round(likelihood)));
+
+    return {
+      mode,
+      assignmentTitle,
+      studentName,
+      studentId,
+      scoreLabel: 'Estimated AI Likelihood',
+      scoreValue: likelihood,
+      summary: `Built-In MarkIt Style Analyzer reviewed ${words.length} words across ${sentences.length} sentences (lexical diversity ${ttr}%, sentence length variation σ=${stdDev.toFixed(1)}).`,
+      disclaimer:
+        'AI pattern likelihood estimates stylistic uniformity indicators for manual teacher review and cannot definitively prove authorship.',
+      findings: [
+        {
+          title: 'Sentence Length Uniformity',
+          detail: `Average ${meanLen.toFixed(1)} words/sentence (variation σ=${stdDev.toFixed(1)}). ${
+            stdDev < 5 ? 'Uniform cadence detected.' : 'Natural sentence length variation.'
+          }`,
+          severity: stdDev < 5 ? 'warning' : 'info',
+        },
+        {
+          title: 'Formal Connector Density',
+          detail: `Detected ${transitionMatches.length} template transition phrase(s) (e.g. "furthermore", "in conclusion").`,
+          severity: transitionMatches.length >= 2 ? 'warning' : 'info',
+          excerpt: transitionMatches.slice(0, 3).join(', '),
+        },
+      ],
+      highlightedPassages: sentences
+        .filter((s) => /\b(furthermore|moreover|consequently|in conclusion|comprehensive)\b/i.test(s))
+        .slice(0, 3)
+        .map((s) => ({
+          excerpt: s.slice(0, 220),
+          note: 'Formal AI-style transitional phrasing',
+        })),
+      suggestions: [
+        'Ask brief oral follow-up questions in class if you want to verify student understanding.',
+        'Compare writing voice with earlier handwritten or in-class work.',
+      ],
+    };
+  }
+
+  // assignment_check
+  let score = 68;
+  const findings: HxAITeacherAnalysisResult['findings'] = [];
+  const suggestions: string[] = [];
+
+  if (words.length >= 80) score += 12;
+  else {
+    score -= 10;
+    findings.push({
+      title: 'Brief Submission Length',
+      detail: `Submission has ${words.length} words. Expanding explanations with examples can strengthen completeness.`,
+      severity: 'warning',
+    });
+    suggestions.push('Add supporting examples or clearer step-by-step explanations.');
+  }
+
+  if (sentences.length >= 3) score += 8;
+  const lowercaseStarts = sentences.filter((s) => /^[a-z]/.test(s));
+  if (lowercaseStarts.length > 0) {
+    score -= Math.min(12, lowercaseStarts.length * 4);
+    findings.push({
+      title: 'Capitalization & Punctuation Check',
+      detail: `${lowercaseStarts.length} sentence(s) begin with a lowercase letter.`,
+      severity: 'warning',
+      excerpt: lowercaseStarts[0].slice(0, 120),
+    });
+    suggestions.push('Proofread sentence capitalization and ending punctuation.');
+  } else {
+    findings.push({
+      title: 'Clean Sentence Structure',
+      detail: `${sentences.length} well-delimited sentences averaging ${avgWordsPerSentence.toFixed(1)} words each.`,
+      severity: 'info',
+    });
+  }
+
+  if (ttr >= 45) score += 6;
+  findings.push({
+    title: 'Vocabulary & Clarity',
+    detail: `Vocabulary richness (unique words ratio): ${ttr}% across ${words.length} total words.`,
+    severity: 'info',
+  });
+  if (suggestions.length === 0) {
+    suggestions.push('Well-structured draft; check alignment against marking rubric.');
+  }
+
+  return {
+    mode,
+    assignmentTitle,
+    studentName,
+    studentId,
+    scoreLabel: 'Writing Quality Score',
+    scoreValue: Math.max(10, Math.min(98, Math.round(score))),
+    summary: `Built-In MarkIt Reviewer evaluated ${words.length} words across ${sentences.length} sentences (Avg ${avgWordsPerSentence.toFixed(1)} words/sentence, ${ttr}% vocabulary richness).`,
+    findings,
+    highlightedPassages: [],
+    suggestions,
+  };
+}
+
+function runBuiltInTeacherQuizBuilder(params: {
+  teacher: StoredUserRecord;
+  className: string;
+  subjectName: string;
+  materials: Array<{
+    title: string;
+    chapterOrTopic?: string;
+    description?: string;
+    textContent?: string;
+  }>;
+  instruction: string;
+}): HxAITeacherQuizResult {
+  const { teacher, className, subjectName, materials, instruction } = params;
+  const countMatch = instruction.match(/\b(\d{1,2})\s*(questions?|qs?|mcqs?|items?|sawalat)?\b/i);
+  const requestedCount = countMatch ? Math.max(3, Math.min(20, Number(countMatch[1]))) : 6;
+  const onlyMcq = /\b(only mcq|mcqs? only|sirf mcq)\b/i.test(instruction);
+  const onlyShort = /\b(short only|only short|sirf short)\b/i.test(instruction);
+
+  const topicsList: string[] = [];
+  const extractedFacts: Array<{ topic: string; fact: string }> = [];
+
+  for (const m of materials) {
+    const topicLabel = m.chapterOrTopic?.trim() || m.title;
+    if (topicLabel && !topicsList.includes(topicLabel)) topicsList.push(topicLabel);
+    const combined = `${m.description || ''}\n${m.textContent || ''}`.trim();
+    const parts = combined
+      .split(/[\n.!?]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 22 && s.length <= 220);
+    for (const p of parts.slice(0, 6)) {
+      extractedFacts.push({ topic: topicLabel, fact: p });
+    }
+  }
+
+  if (topicsList.length === 0) {
+    topicsList.push(subjectName);
+  }
+
+  const questions: HxAITeacherQuizResult['questions'] = [];
+  for (let i = 0; i < requestedCount; i++) {
+    const num = i + 1;
+    const factEntry = extractedFacts[i % Math.max(1, extractedFacts.length)];
+    const topic = factEntry?.topic || topicsList[i % topicsList.length] || subjectName;
+
+    let qType: HxAITeacherQuizResult['questions'][number]['type'] = 'Short Answer';
+    if (onlyMcq) qType = 'MCQ';
+    else if (onlyShort) qType = 'Short Answer';
+    else if (i % 3 === 0) qType = 'MCQ';
+    else if (i % 3 === 1) qType = 'Short Answer';
+    else qType = 'Long Question';
+
+    if (qType === 'MCQ') {
+      const statement = factEntry
+        ? factEntry.fact
+        : `Key core concept covered in ${topic} (${subjectName})`;
+      questions.push({
+        number: num,
+        type: 'MCQ',
+        question: factEntry
+          ? `According to "${topic}", which statement accurately reflects the topic taught: "${statement.slice(0, 110)}"?`
+          : `Which core objective belongs directly to ${topic} in ${className} ${subjectName}?`,
+        options: [
+          `A) ${statement.slice(0, 75)}`,
+          `B) Unrelated external concept outside ${subjectName}`,
+          `C) Inverted opposite of ${topic} principles`,
+          `D) None of the above`,
+        ],
+        answer: `A (${statement.slice(0, 90)})`,
+        marks: 1,
+      });
+    } else if (qType === 'Long Question') {
+      questions.push({
+        number: num,
+        type: 'Long Question',
+        question: factEntry
+          ? `Explain in detail the concept from "${topic}": ${factEntry.fact}`
+          : `Discuss the main principles, examples, and classroom takeaways of ${topic} in ${subjectName}.`,
+        answer: factEntry
+          ? `Key points must cover: ${factEntry.fact} (aligned with ${topic} notes & classroom outline).`
+          : `Complete structured answer covering definitions, core mechanics, and classroom examples from ${topic}.`,
+        marks: 5,
+      });
+    } else {
+      questions.push({
+        number: num,
+        type: 'Short Answer',
+        question: factEntry
+          ? `Define or briefly explain the key point from "${topic}": "${factEntry.fact.slice(0, 100)}"`
+          : `Write two key points about "${topic}" as covered in ${className} ${subjectName}.`,
+        answer: factEntry ? factEntry.fact : `Core summary of ${topic} taught in class.`,
+        marks: 2,
+      });
+    }
+  }
+
+  const totalMarks = questions.reduce((sum, q) => sum + q.marks, 0);
+  const title = `${subjectName} Assessment (${className})`;
+  const coveredTopicsSummary =
+    materials.length > 0
+      ? `Built-In MarkIt Quiz Engine analyzed ${materials.length} uploaded course material(s) covering: ${topicsList.join(', ')}. Applied instruction: "${instruction}".`
+      : `Generated from your assigned MarkIt subject (${className} · ${subjectName}) and instruction: "${instruction}". (Upload course notes/syllabus files in Courses to draw exact chapter extracts.)`;
+  const outlineAlignment = `Aligned with ${topicsList.length} covered topic area(s) for ${className} ${subjectName}.`;
+
+  const documentExport: HxAIDocumentExport = {
+    title,
+    subtitle: `${className} · ${subjectName} · Total Marks: ${totalMarks}`,
+    documentType: 'Teacher Quiz & Outline Assessment',
+    generatedBy: teacher.name,
+    generatedAt: new Date().toISOString().slice(0, 10),
+    fileName: `HxAI-Quiz-${className}-${subjectName}`.replace(/\s+/g, '-'),
+    sections: [
+      { heading: 'Topics Covered Analysis', body: coveredTopicsSummary },
+      { heading: 'Course Outline Alignment', body: outlineAlignment },
+      {
+        heading: 'Questions Paper',
+        bullets: questions.map((q) => {
+          const optText = q.options && q.options.length > 0 ? ` [Options: ${q.options.join(' | ')}]` : '';
+          return `Q${q.number} (${q.type}, ${q.marks}m): ${q.question}${optText}`;
+        }),
+      },
+    ],
+    table: {
+      title: 'Answer Key & Marking Scheme',
+      sheetName: 'Quiz Answer Key',
+      columns: ['Q#', 'Type', 'Question', 'Marks', 'Model Answer'],
+      rows: questions.map((q) => [q.number, q.type, q.question, q.marks, q.answer]),
+    },
+  };
+
+  return {
+    title,
+    className,
+    subjectName,
+    coveredTopicsSummary,
+    outlineAlignment,
+    totalMarks,
+    questions,
+    documentExport,
+  };
+}
+
 export async function runTeacherAssignmentAnalysis(params: {
   store: MarkItStore;
   teacher: StoredUserRecord;
@@ -1011,6 +2419,7 @@ export async function runTeacherAssignmentAnalysis(params: {
   materialId?: string;
   studentId?: string;
   customText?: string;
+  engineMode?: HxAIEngineMode;
 }): Promise<HxAITeacherAnalysisResult> {
   const { store, teacher, mode } = params;
   const ws = store.getWorkspaceForUser(teacher, undefined, undefined, { includeYearAnalytics: false });
@@ -1067,6 +2476,17 @@ export async function runTeacherAssignmentAnalysis(params: {
     throw new Error(
       'Not enough submission text available to analyze. Select a submission with text or paste the assignment content.'
     );
+  }
+
+  if (!shouldUseGemini(params.engineMode)) {
+    return runBuiltInTeacherAnalysis({
+      mode,
+      assignmentTitle,
+      studentName,
+      studentId,
+      contentToAnalyze,
+      comparisonSources,
+    });
   }
 
   const ai = getAiClient();
@@ -1210,6 +2630,7 @@ export async function runTeacherQuizBuilder(params: {
   subjectId?: string;
   materialIds?: string[];
   instruction: string;
+  engineMode?: HxAIEngineMode;
 }): Promise<HxAITeacherQuizResult> {
   const { store, teacher, instruction } = params;
   const cleanInst = instruction.trim();
@@ -1254,6 +2675,16 @@ export async function runTeacherQuizBuilder(params: {
     attachmentName: m.pdfFileName || '',
     uploadDate: m.uploadDateKey,
   }));
+
+  if (!shouldUseGemini(params.engineMode)) {
+    return runBuiltInTeacherQuizBuilder({
+      teacher,
+      className: targetSubject?.className || teacher.className || 'Assigned Class',
+      subjectName: targetSubject?.subjectName || teacher.subject || 'Subject',
+      materials: materialContext,
+      instruction: cleanInst,
+    });
+  }
 
   const ai = getAiClient();
   const sysInstruction = `You are HxAI Teacher Quiz & Course Outline Builder strictly inside the MarkIt School & College Management System.
@@ -1402,12 +2833,31 @@ export async function runHxAIChat(params: {
   message: string;
   history?: Array<{ role: 'user' | 'assistant'; text: string }>;
   dateKey?: string;
+  engineMode?: HxAIEngineMode;
+  allowAdminUrlAnalysis?: boolean;
 }): Promise<HxAIChatMessage> {
   const { store, user, schoolName, message } = params;
   const dateKey =
     params.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(params.dateKey)
       ? params.dateKey
       : new Date().toISOString().slice(0, 10);
+
+  if (!shouldUseGemini(params.engineMode)) {
+    if (user.role === 'teacher') {
+      return runBuiltInTeacherChat({ store, user, schoolName, message, dateKey });
+    }
+    if (user.role === 'student') {
+      return runBuiltInStudentChat({ store, user, schoolName, message, dateKey });
+    }
+    return runBuiltInAdminChat({
+      store,
+      user,
+      schoolName,
+      message,
+      dateKey,
+      allowAdminUrlAnalysis: params.allowAdminUrlAnalysis !== false,
+    });
+  }
 
   const ai = getAiClient();
 
@@ -1558,25 +3008,61 @@ DATA: ${JSON.stringify(studentContext)}`;
     };
   }
 
-  // ADMIN / PRINCIPAL FULL ASSISTANT WITH MULTI-STEP TOOL CALLING
+  // ADMIN / PRINCIPAL FULL ASSISTANT WITH MULTI-STEP TOOL CALLING & LIVE WEB LINK ANALYSIS
+  const adminUrls = extractUrlsFromText(message);
+  if (adminUrls.length > 0 && params.allowAdminUrlAnalysis === false) {
+    const roman = isRomanUrduOrUrdu(message);
+    return {
+      id: `hx-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      role: 'assistant',
+      text: roman
+        ? 'Super Admin ne is school ke liye external web link analysis disabled kiya hua hai.'
+        : 'External web link analysis is currently disabled for this campus by Super Admin.',
+      createdAt: new Date().toISOString(),
+      isRefusal: true,
+    };
+  }
+
+  const urlExtracts =
+    adminUrls.length > 0 ? await Promise.all(adminUrls.map((u) => fetchAndAnalyzeWebUrl(u))) : [];
+
   const adminSysPrompt = `You are HxAI, the exclusive Intelligent School Assistant for the Principal / Admin of "${schoolName}" inside the MarkIt School & College Management System.
 Current Date: ${dateKey}. Admin: ${user.name} (${user.id}).
 
 CRITICAL RULES:
-1. STRICT APPLICATION BOUNDARY: You are NOT a general-purpose internet chatbot. NEVER answer general world trivia, weather, politics, unrelated coding, or solve homework/assignments. If the user asks anything outside "${schoolName}" and MarkIt school operations, politely refuse with:
+1. APPLICATION & ADMIN WEB LINK BOUNDARY: You are NOT a general-purpose chatbot. NEVER answer casual world trivia, weather, politics, unrelated coding, or solve student homework.
+   HOWEVER, if the Admin explicitly shares a valid http:// or https:// web link (any website URL), you MUST analyze the webpage content thoroughly (using the live webpage extract provided and/or urlContext), answer the Admin's question about that link, and call \`generate_markit_document\` if they want a PDF/Word/Excel/PNG summary!
+   For any non-link general question outside "${schoolName}" and MarkIt school operations, politely refuse with:
    "I'm HxAI, the AI assistant of MarkIt. I can only assist you with information, records, and operations available within this school management system." (localized into Urdu or Roman Urdu if the user wrote in Urdu/Roman Urdu).
-2. REAL DATA ONLY: Always call one or more of your MarkIt tools before answering data questions. Never fabricate student names, attendance counts, or grades. If the database returns 0 records, state that honestly.
-3. DOCUMENT GENERATION (PDF / Word / Excel / PNG): Whenever the Admin asks to create, generate, or export a report, document, sheet, PDF, Word doc, Excel, or PNG image for school records, first fetch the real data using the MarkIt tools, then call \`generate_markit_document\` with structured sections and table data so the UI provides one-click PDF, Word (.doc), Excel (.xlsx), and PNG downloads!
+2. REAL DATA ONLY: Always call one or more of your MarkIt tools before answering school data questions. Never fabricate student names, attendance counts, or grades. If the database returns 0 records, state that honestly.
+3. DOCUMENT GENERATION (PDF / Word / Excel / PNG): Whenever the Admin asks to create, generate, or export a report, document, sheet, PDF, Word doc, Excel, or PNG image for school records or analyzed web links, call \`generate_markit_document\` with structured sections and table data so the UI provides one-click PDF, Word (.doc), Excel (.xlsx), and PNG downloads!
 4. PRIVACY: Never mention or output passwords, hashes, OTPs, or secrets.
 5. MULTILINGUAL: Automatically detect if the user wrote in English, Urdu script, or Roman Urdu, and reply cleanly in the same language!
 6. CONFIRMATION GATE: Whenever the user asks to perform a state-changing or sensitive operation (mark attendance, post announcement, remind class teachers, approve/reject leave), you MUST call \`propose_school_action\` and explain what will happen so the Admin can review and click Confirm. Never claim an action is already saved before confirmation.`;
+
+  const enrichedUserMessage =
+    urlExtracts.length > 0
+      ? `${message}\n\n[ADMIN_SHARED_WEB_LINK_EXTRACTS]: ${JSON.stringify(
+          urlExtracts.map((ex) => ({
+            url: ex.url,
+            domain: ex.domain,
+            title: ex.title,
+            description: ex.description,
+            headings: ex.headings,
+            paragraphs: ex.paragraphs,
+            links: ex.links,
+            wordCount: ex.wordCount,
+            error: ex.error,
+          }))
+        )}`
+      : message;
 
   const contents: Content[] = [
     ...(params.history || []).slice(-6).map((h) => ({
       role: h.role === 'assistant' ? ('model' as const) : ('user' as const),
       parts: [{ text: h.text }],
     })),
-    { role: 'user', parts: [{ text: message }] },
+    { role: 'user', parts: [{ text: enrichedUserMessage }] },
   ];
 
   let latestTable: HxAITablePayload | undefined;
@@ -1585,13 +3071,21 @@ CRITICAL RULES:
   let latestPendingAction: HxAIPendingAction | undefined;
   let finalResponseText = '';
 
+  const adminToolsConfig =
+    adminUrls.length > 0
+      ? [{ urlContext: {} }, { functionDeclarations: ADMIN_TOOLS }]
+      : [{ functionDeclarations: ADMIN_TOOLS }];
+
   for (let round = 0; round < 4; round++) {
     const response = await ai.models.generateContent({
       model: HXAI_MODEL,
       contents,
       config: {
         systemInstruction: adminSysPrompt,
-        tools: [{ functionDeclarations: ADMIN_TOOLS }],
+        tools: adminToolsConfig,
+        ...(adminUrls.length > 0
+          ? { toolConfig: { includeServerSideToolInvocations: true } }
+          : {}),
       },
     });
 

@@ -3,6 +3,7 @@ import {
   type DispatchEmailLog,
   getTodayDateKey,
   type HxAIConfig,
+  type HxAIEngineMode,
   type HxAIResolvedAccess,
   type HxAISchoolOverride,
   PLATFORM_LAUNCH_DATE,
@@ -40,6 +41,8 @@ interface SuperAdminRecord {
   id: string;
   name: string;
   passwordHash: string;
+  rechargePhone?: string;
+  rechargeMessage?: string;
 }
 
 interface PendingAdminOtp {
@@ -63,6 +66,8 @@ interface TenantRegistryState {
 export function createDefaultHxAIConfig(): HxAIConfig {
   return {
     globalEnabled: false,
+    engineMode: 'auto',
+    allowAdminUrlAnalysis: true,
     roleAccess: {
       admin: true,
       teacher: true,
@@ -302,8 +307,14 @@ export class MarkItMultiTenantManager {
     }
     const base = createDefaultHxAIConfig();
     const cur = this.registry.hxaiConfig;
+    const engineMode: HxAIEngineMode =
+      cur.engineMode === 'builtin_only' || cur.engineMode === 'gemini_required'
+        ? cur.engineMode
+        : 'auto';
     return {
       globalEnabled: Boolean(cur.globalEnabled),
+      engineMode,
+      allowAdminUrlAnalysis: cur.allowAdminUrlAnalysis !== false,
       roleAccess: {
         admin: cur.roleAccess?.admin ?? base.roleAccess.admin,
         teacher: cur.roleAccess?.teacher ?? base.roleAccess.teacher,
@@ -321,17 +332,31 @@ export class MarkItMultiTenantManager {
 
   public updateHxAIConfig(updates: {
     globalEnabled?: boolean;
+    engineMode?: HxAIEngineMode;
+    allowAdminUrlAnalysis?: boolean;
     roleAccess?: Partial<{ admin: boolean; teacher: boolean; student: boolean }>;
     futureModules?: Partial<{ studentAssistant: boolean; smartTimetable: boolean; advancedAnalytics: boolean }>;
     schoolOverride?: {
       schoolId: string;
       mode?: 'inherit' | 'enabled' | 'disabled';
       roles?: Partial<{ admin: boolean; teacher: boolean; student: boolean }>;
+      engineMode?: HxAIEngineMode;
+      allowAdminUrlAnalysis?: boolean;
     };
   }): HxAIConfig {
     const cfg = this.getHxAIConfig();
     if (typeof updates.globalEnabled === 'boolean') {
       cfg.globalEnabled = updates.globalEnabled;
+    }
+    if (
+      updates.engineMode === 'auto' ||
+      updates.engineMode === 'builtin_only' ||
+      updates.engineMode === 'gemini_required'
+    ) {
+      cfg.engineMode = updates.engineMode;
+    }
+    if (typeof updates.allowAdminUrlAnalysis === 'boolean') {
+      cfg.allowAdminUrlAnalysis = updates.allowAdminUrlAnalysis;
     }
     if (updates.roleAccess) {
       if (typeof updates.roleAccess.admin === 'boolean') cfg.roleAccess.admin = updates.roleAccess.admin;
@@ -356,12 +381,29 @@ export class MarkItMultiTenantManager {
       const nextRoles = updates.schoolOverride.roles
         ? { ...(prev.roles || {}), ...updates.schoolOverride.roles }
         : prev.roles;
-      if (nextMode === 'inherit' && (!nextRoles || Object.keys(nextRoles).length === 0)) {
+      const nextEngine =
+        updates.schoolOverride.engineMode === 'auto' ||
+        updates.schoolOverride.engineMode === 'builtin_only' ||
+        updates.schoolOverride.engineMode === 'gemini_required'
+          ? updates.schoolOverride.engineMode
+          : prev.engineMode;
+      const nextAllowUrl =
+        typeof updates.schoolOverride.allowAdminUrlAnalysis === 'boolean'
+          ? updates.schoolOverride.allowAdminUrlAnalysis
+          : prev.allowAdminUrlAnalysis;
+      if (
+        nextMode === 'inherit' &&
+        (!nextRoles || Object.keys(nextRoles).length === 0) &&
+        !nextEngine &&
+        nextAllowUrl === undefined
+      ) {
         delete cfg.schoolOverrides[sid];
       } else {
         cfg.schoolOverrides[sid] = {
           mode: nextMode,
           ...(nextRoles ? { roles: nextRoles } : {}),
+          ...(nextEngine ? { engineMode: nextEngine } : {}),
+          ...(nextAllowUrl !== undefined ? { allowAdminUrlAnalysis: nextAllowUrl } : {}),
           updatedAt: new Date().toISOString(),
         };
       }
@@ -374,12 +416,16 @@ export class MarkItMultiTenantManager {
 
   public resolveHxAIAccess(schoolId: string | undefined, role: UserRole): HxAIResolvedAccess {
     const cfg = this.getHxAIConfig();
+    const geminiConfigured = Boolean((process.env.GEMINI_API_KEY || '').trim());
     if (role === 'superadmin') {
       return {
         enabled: true,
         globalEnabled: cfg.globalEnabled,
         schoolOverrideMode: 'inherit',
         roleAllowed: true,
+        engineMode: cfg.engineMode || 'auto',
+        allowAdminUrlAnalysis: cfg.allowAdminUrlAnalysis !== false,
+        geminiConfigured,
         statusMessage: cfg.globalEnabled
           ? 'HxAI is globally enabled.'
           : 'HxAI is currently in Coming Soon mode for schools.',
@@ -403,12 +449,18 @@ export class MarkItMultiTenantManager {
         ? override?.roles?.teacher ?? cfg.roleAccess.teacher
         : override?.roles?.student ?? (cfg.roleAccess.student && cfg.futureModules.studentAssistant);
 
+    const engineMode = override?.engineMode || cfg.engineMode || 'auto';
+    const allowAdminUrlAnalysis =
+      override?.allowAdminUrlAnalysis ?? cfg.allowAdminUrlAnalysis ?? true;
     const enabled = Boolean(schoolActive && roleAllowed);
     return {
       enabled,
       globalEnabled: cfg.globalEnabled,
       schoolOverrideMode,
       roleAllowed,
+      engineMode,
+      allowAdminUrlAnalysis,
+      geminiConfigured,
       statusMessage: enabled
         ? role === 'admin'
           ? 'HxAI Full School Assistant Active'
@@ -504,12 +556,40 @@ export class MarkItMultiTenantManager {
     return this.registry.superAdmin.id;
   }
 
+  public getRechargePhone(): string {
+    return (this.registry.superAdmin.rechargePhone || '').trim() || '+92 300 0000000';
+  }
+
+  public getRechargeMessage(): string {
+    return (
+      (this.registry.superAdmin.rechargeMessage || '').trim() ||
+      'Your school subscription requires renewal. Please pay the renewal fee and send your payment screenshot on WhatsApp to unlock your campus immediately.'
+    );
+  }
+
+  public updateSuperAdminRechargeContact(params: {
+    rechargePhone?: string;
+    rechargeMessage?: string;
+  }): { rechargePhone: string; rechargeMessage: string } {
+    if (typeof params.rechargePhone === 'string') {
+      this.registry.superAdmin.rechargePhone = params.rechargePhone.trim();
+    }
+    if (typeof params.rechargeMessage === 'string') {
+      this.registry.superAdmin.rechargeMessage = params.rechargeMessage.trim();
+    }
+    this.saveRegistry();
+    return {
+      rechargePhone: this.getRechargePhone(),
+      rechargeMessage: this.getRechargeMessage(),
+    };
+  }
+
   public updateSuperAdminCredentials(params: {
     currentPassword: string;
     newId?: string;
     newName?: string;
     newPassword?: string;
-  }): { ok: true; account: { id: string; name: string } } | { error: string } {
+  }): { ok: true; account: { id: string; name: string; rechargePhone: string; rechargeMessage: string } } | { error: string } {
     if (!params.currentPassword || !verifyPassword(params.currentPassword, this.registry.superAdmin.passwordHash)) {
       return { error: 'Current Super Admin password is incorrect.' };
     }
@@ -564,6 +644,8 @@ export class MarkItMultiTenantManager {
       account: {
         id: this.registry.superAdmin.id,
         name: this.registry.superAdmin.name,
+        rechargePhone: this.getRechargePhone(),
+        rechargeMessage: this.getRechargeMessage(),
       },
     };
   }
@@ -805,6 +887,8 @@ export class MarkItMultiTenantManager {
       superAdminAccount: {
         id: this.registry.superAdmin.id,
         name: this.registry.superAdmin.name,
+        rechargePhone: this.getRechargePhone(),
+        rechargeMessage: this.getRechargeMessage(),
       },
     };
   }

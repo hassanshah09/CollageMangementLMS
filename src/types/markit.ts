@@ -302,6 +302,8 @@ export interface SuperAdminOverviewPayload {
   superAdminAccount?: {
     id: string;
     name: string;
+    rechargePhone?: string;
+    rechargeMessage?: string;
   };
 }
 
@@ -916,9 +918,13 @@ export interface HxAIRolePermissions {
   student: boolean;
 }
 
+export type HxAIEngineMode = 'auto' | 'builtin_only' | 'gemini_required';
+
 export interface HxAISchoolOverride {
   mode: 'inherit' | 'enabled' | 'disabled';
   roles?: Partial<HxAIRolePermissions>;
+  engineMode?: HxAIEngineMode;
+  allowAdminUrlAnalysis?: boolean;
   updatedAt?: string;
 }
 
@@ -930,6 +936,9 @@ export interface HxAIFutureModulesConfig {
 
 export interface HxAIConfig {
   globalEnabled: boolean;
+  engineMode?: HxAIEngineMode;
+  allowAdminUrlAnalysis?: boolean;
+  geminiConfigured?: boolean;
   roleAccess: HxAIRolePermissions;
   schoolOverrides: Record<string, HxAISchoolOverride>;
   futureModules: HxAIFutureModulesConfig;
@@ -941,6 +950,9 @@ export interface HxAIResolvedAccess {
   globalEnabled: boolean;
   schoolOverrideMode: 'inherit' | 'enabled' | 'disabled';
   roleAllowed: boolean;
+  engineMode?: HxAIEngineMode;
+  allowAdminUrlAnalysis?: boolean;
+  geminiConfigured?: boolean;
   statusMessage: string;
   futureModules: HxAIFutureModulesConfig;
 }

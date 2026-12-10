@@ -343,6 +343,8 @@ function handleForcedSchoolLock(params: {
   message?: string;
   isAdmin: boolean;
   isExpired: boolean;
+  rechargePhone?: string;
+  rechargeMessage?: string;
 }) {
   if (ws) {
     try {
@@ -376,6 +378,8 @@ function handleForcedSchoolLock(params: {
     message: params.isAdmin ? params.message || defaultMsg : defaultMsg,
     isAdmin: params.isAdmin,
     isExpired: params.isExpired,
+    rechargePhone: params.rechargePhone || '+92 300 0000000',
+    rechargeMessage: params.rechargeMessage,
   };
   void clearDeviceUserInServiceWorker();
   render();
@@ -551,6 +555,8 @@ async function api(path: string, opts: RequestInit = {}) {
         message: data.notice || data.error,
         isAdmin: wasAdmin,
         isExpired: Boolean(data.schoolExpired),
+        rechargePhone: data.rechargePhone,
+        rechargeMessage: data.rechargeMessage,
       });
     }
     return { ok: resp.ok, status: resp.status, data, networkError: false };
@@ -946,11 +952,14 @@ function connectWs() {
       }
       if (msg.type === 'school:locked') {
         const wasAdmin = state.currentUser.role === 'admin';
+        const lockMsg = msg as { rechargePhone?: string; rechargeMessage?: string };
         handleForcedSchoolLock({
           schoolName: state.currentUser.schoolName || state.currentUser.campusName,
           message: msg.error || 'Portal locked by Super Admin.',
           isAdmin: wasAdmin,
           isExpired: false,
+          rechargePhone: lockMsg.rechargePhone,
+          rechargeMessage: lockMsg.rechargeMessage,
         });
         return;
       }
@@ -1312,6 +1321,7 @@ function bindEvents() {
         isAdmin: res.data.blockedRole === 'admin',
         isExpired: Boolean(res.data.schoolExpired),
         rechargePhone: res.data.rechargePhone || '+92 300 0000000',
+        rechargeMessage: res.data.rechargeMessage,
       };
       state.feeLockNotice = null;
       state.loginError = null;
@@ -1961,6 +1971,73 @@ function bindEvents() {
         state.adminOtpChallenge = null;
         state.loginError = null;
         render();
+      };
+    } else if (act === 'print-lock-notice') {
+      el.onclick = () => {
+        const notice = state.schoolLockNotice;
+        if (!notice) return;
+        const phone = notice.rechargePhone || '+92 300 0000000';
+        const customNote =
+          notice.rechargeMessage ||
+          'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
+        triggerPdfExport({
+          title: `Official Portal Lock & Recharge Notice — ${notice.schoolName}`,
+          subtitle: `MarkIt School Management Platform · Issued ${getTodayDateKey()}`,
+          documentType: 'Subscription Renewal & Portal Notice',
+          generatedBy: 'MarkIt Platform Super Admin',
+          generatedAt: getTodayDateKey(),
+          fileName: `MarkIt-Lock-Notice-${notice.schoolName.replace(/[^a-z0-9]+/gi, '-')}`,
+          sections: [
+            {
+              heading: 'School Portal Status',
+              body: `Institution: ${notice.schoolName}\nStatus: ${notice.isExpired ? 'Subscription / Trial Expired' : 'Locked by Super Admin'}\nReason: ${notice.message}`,
+            },
+            {
+              heading: 'Recharge & Reactivation Instructions',
+              body: customNote,
+              bullets: [
+                `Super Admin WhatsApp / Call: ${phone}`,
+                'Send your payment receipt / TRX along with your School Name to reactivate immediately.',
+                'School data remains safely preserved while paused.',
+              ],
+            },
+          ],
+        });
+        showToast('Official Lock & Recharge Notice PDF downloaded!');
+      };
+    } else if (act === 'preview-recharge-pdf') {
+      el.onclick = () => {
+        const form = document.getElementById('superadmin-recharge-form') as HTMLFormElement | null;
+        const phoneInput = form?.querySelector<HTMLInputElement>('input[name="rechargePhone"]');
+        const msgInput = form?.querySelector<HTMLTextAreaElement>('textarea[name="rechargeMessage"]');
+        const acct = state.superAdminOverview?.superAdminAccount;
+        const phone = phoneInput?.value.trim() || acct?.rechargePhone || '+92 300 0000000';
+        const customMsg =
+          msgInput?.value.trim() ||
+          acct?.rechargeMessage ||
+          'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
+        triggerPdfExport({
+          title: 'MarkIt Official School Recharge & Renewal Notice',
+          subtitle: `Super Admin Contact: ${phone} · Generated ${getTodayDateKey()}`,
+          documentType: 'Super Admin Official Recharge Notice',
+          generatedBy: state.currentUser.name || 'Super Admin',
+          generatedAt: getTodayDateKey(),
+          fileName: `MarkIt-Official-Recharge-Notice-${getTodayDateKey()}`,
+          sections: [
+            {
+              heading: 'Subscription Renewal Message',
+              body: customMsg,
+            },
+            {
+              heading: 'Official Super Admin Contact',
+              bullets: [
+                `WhatsApp / Call Number: ${phone}`,
+                'Please share School Name & Payment Receipt on the official number above.',
+              ],
+            },
+          ],
+        });
+        showToast('Printable Recharge Notice PDF downloaded!');
       };
     } else if (act === 'export-locked-backup') {
       el.onclick = async () => {
@@ -4141,8 +4218,15 @@ function bindEvents() {
     const hxModeRaw = String(fd.get('hxaiMode') || 'inherit');
     const hxaiMode: 'inherit' | 'enabled' | 'disabled' =
       hxModeRaw === 'enabled' || hxModeRaw === 'disabled' ? hxModeRaw : 'inherit';
+    const hxEngineRaw = String(fd.get('hxaiEngineMode') || 'inherit');
+    const hxEngineMode =
+      hxEngineRaw === 'auto' || hxEngineRaw === 'builtin_only' || hxEngineRaw === 'gemini_required'
+        ? hxEngineRaw
+        : undefined;
     const hxaiOverride = {
       mode: hxaiMode,
+      ...(hxEngineMode ? { engineMode: hxEngineMode } : {}),
+      allowAdminUrlAnalysis: fd.get('hxaiAllowAdminUrls') === 'on',
       roles: {
         admin: fd.get('hxaiRoleAdmin') === 'on',
         teacher: fd.get('hxaiRoleTeacher') === 'on',
@@ -4206,6 +4290,71 @@ function bindEvents() {
     }
     render();
   });
+
+  document.querySelectorAll<HTMLElement>('[data-lock-suggestion]').forEach((el) => {
+    el.onclick = () => {
+      const suggestion = el.dataset.lockSuggestion || '';
+      const input = document.querySelector<HTMLInputElement>(
+        '#superadmin-edit-school-form input[name="lockReason"]'
+      );
+      if (input) {
+        input.value = suggestion;
+        input.focus();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-recharge-suggestion]').forEach((el) => {
+    el.onclick = () => {
+      const suggestion = el.dataset.rechargeSuggestion || '';
+      const ta = document.querySelector<HTMLTextAreaElement>(
+        '#superadmin-recharge-form textarea[name="rechargeMessage"]'
+      );
+      if (ta) {
+        ta.value = suggestion;
+        const preview = document.querySelector<HTMLElement>('[data-recharge-preview-msg]');
+        if (preview) preview.textContent = suggestion;
+        ta.focus();
+      }
+    };
+  });
+
+  const rechargeFormEl = document.getElementById('superadmin-recharge-form') as HTMLFormElement | null;
+  if (rechargeFormEl) {
+    rechargeFormEl.querySelector<HTMLInputElement>('input[name="rechargePhone"]')?.addEventListener('input', (e) => {
+      const val = (e.target as HTMLInputElement).value.trim() || '+92 300 0000000';
+      const p = rechargeFormEl.querySelector<HTMLElement>('[data-recharge-preview-phone]');
+      if (p) p.textContent = `📞 ${val}`;
+    });
+    rechargeFormEl
+      .querySelector<HTMLTextAreaElement>('textarea[name="rechargeMessage"]')
+      ?.addEventListener('input', (e) => {
+        const val = (e.target as HTMLTextAreaElement).value;
+        const p = rechargeFormEl.querySelector<HTMLElement>('[data-recharge-preview-msg]');
+        if (p) p.textContent = val;
+      });
+    rechargeFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.busyAction === 'superadmin-recharge') return;
+      const fd = new FormData(rechargeFormEl);
+      const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+      const rechargeMessage = String(fd.get('rechargeMessage') || '').trim();
+      state.busyAction = 'superadmin-recharge';
+      render();
+      const res = await api('/api/superadmin/recharge-contact', {
+        method: 'POST',
+        body: JSON.stringify({ rechargePhone, rechargeMessage }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast(`Recharge number (${rechargePhone}) & notice saved!`);
+      } else {
+        showToast(res.data?.error || 'Could not save recharge contact settings.');
+      }
+      render();
+    });
+  }
 
   document.getElementById('superadmin-credentials-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -5528,6 +5677,25 @@ function bindEvents() {
       void updateSuperAdminHxAIConfig(
         { globalEnabled: nextGlobal },
         nextGlobal ? 'HxAI enabled globally!' : 'HxAI locked globally (Coming Soon mode).'
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-global-engine]').forEach((el) => {
+    el.onchange = () => {
+      const engineMode = el.value as 'auto' | 'builtin_only' | 'gemini_required';
+      void updateSuperAdminHxAIConfig(
+        { engineMode },
+        `Global HxAI Engine set to ${engineMode === 'builtin_only' ? 'Zero-API Built-In' : engineMode === 'gemini_required' ? 'Gemini Required' : 'Auto Hybrid'}.`
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-hxai-toggle-url-analysis]').forEach((el) => {
+    el.onchange = () => {
+      void updateSuperAdminHxAIConfig(
+        { allowAdminUrlAnalysis: el.checked },
+        `Admin live web link analysis ${el.checked ? 'enabled' : 'disabled'}.`
       );
     };
   });

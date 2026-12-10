@@ -178,6 +178,7 @@ export interface PortalState {
     isAdmin: boolean;
     isExpired: boolean;
     rechargePhone?: string;
+    rechargeMessage?: string;
   } | null;
   passwordModalUser: {
     id: string;
@@ -1952,25 +1953,42 @@ export function renderLoginScreen(state: PortalState): string {
                     <p class="text-xs leading-relaxed font-medium">${esc(state.schoolLockNotice.message)}</p>
                     ${
                       state.schoolLockNotice.isAdmin
-                        ? `<div class="p-3 rounded-xl bg-amber-100/90 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700 text-xs space-y-2">
+                        ? (() => {
+                            const phoneRaw = state.schoolLockNotice.rechargePhone || '+92 300 0000000';
+                            const digits = phoneRaw.replace(/\D/g, '');
+                            const customNote =
+                              state.schoolLockNotice.rechargeMessage ||
+                              'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
+                            const waHref = digits
+                              ? `https://wa.me/${encodeURIComponent(digits)}?text=${encodeURIComponent(
+                                  `Assalam-o-Alaikum Super Admin, I want to recharge/renew school portal subscription for: ${state.schoolLockNotice.schoolName}`
+                                )}`
+                              : `https://api.whatsapp.com/send?text=${encodeURIComponent(
+                                  `Hello Super Admin, I want to recharge/renew school portal subscription for: ${state.schoolLockNotice.schoolName}`
+                                )}`;
+                            return `<div class="p-3 rounded-xl bg-amber-100/90 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700 text-xs space-y-2.5">
                             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                              <div>
+                              <div class="min-w-0">
                                 <p class="font-bold text-amber-950 dark:text-amber-200">Recharge / Renew School Access</p>
-                                <p class="text-[11px] text-amber-900 dark:text-amber-300">Contact Super Admin directly to recharge or renew your school ID:</p>
-                                <p class="font-mono font-bold text-xs text-[#0a2463] dark:text-amber-300 mt-0.5">📞 ${esc(state.schoolLockNotice.rechargePhone || '+92 300 0000000')}</p>
+                                <p class="text-[11px] text-amber-900 dark:text-amber-300 leading-relaxed">${esc(customNote)}</p>
+                                <a href="tel:${esc(phoneRaw.replace(/[^0-9+]/g, ''))}" class="inline-block font-mono font-bold text-xs text-[#0a2463] dark:text-amber-300 underline mt-1">📞 ${esc(phoneRaw)}</a>
                               </div>
-                              <a href="https://api.whatsapp.com/send?text=${encodeURIComponent(`Hello Super Admin, I want to recharge/renew school portal subscription for: ${state.schoolLockNotice.schoolName}`)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer">
+                              <a href="${waHref}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer">
                                 <span>WhatsApp Recharge</span>
                               </a>
                             </div>
                           </div>
                           <div class="pt-2 border-t border-amber-300/60 dark:border-amber-700/60 flex flex-wrap items-center justify-between gap-2">
-                            <span class="text-[11px] font-medium">Download your complete school records anytime:</span>
+                            <button type="button" data-action="print-lock-notice" class="h-8 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                              ${icon('download', 'w-3.5 h-3.5')}
+                              <span>Print / PDF Notice</span>
+                            </button>
                             <button type="button" data-action="export-locked-backup" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                               ${icon('download', 'w-3.5 h-3.5 text-amber-300')}
                               <span>Download Backup (.json)</span>
                             </button>
-                          </div>`
+                          </div>`;
+                          })()
                         : ''
                     }
                   </div>`
@@ -8026,7 +8044,11 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             </div>
           </div>
           <span class="px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold shrink-0">
-            Teacher Workspace Active
+            ${
+              access.geminiConfigured && access.engineMode !== 'builtin_only'
+                ? 'Gemini + Built-In Hybrid Active'
+                : 'Zero-API Built-In Engine Active'
+            }
           </span>
         </div>
 
@@ -8357,17 +8379,30 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             <p class="text-xs text-slate-500 dark:text-slate-400">
               ${
                 role === 'admin'
-                  ? 'MarkIt-only Principal assistant · Query records, generate PDF / Word / Excel / PNG documents, and confirm school actions.'
+                  ? `MarkIt-only Principal assistant · Query records, ${
+                      access.allowAdminUrlAnalysis !== false
+                        ? 'analyze any shared web link (https://...), '
+                        : ''
+                    }generate PDF / Word / Excel / PNG documents, and confirm school actions.`
                   : 'Student companion · View your MarkIt classes, attendance, and deadlines (strictly no homework solving or outside info).'
               }
             </p>
           </div>
         </div>
-        ${
-          state.hxaiMessages.length > 0
-            ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">New Chat</button>`
-            : ''
-        }
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <span class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold">
+            ${
+              access.geminiConfigured && access.engineMode !== 'builtin_only'
+                ? 'Engine: Gemini + Built-In'
+                : 'Engine: Zero-API Built-In'
+            }
+          </span>
+          ${
+            state.hxaiMessages.length > 0
+              ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">New Chat</button>`
+              : ''
+          }
+        </div>
       </div>
 
       <div class="flex flex-wrap gap-2">
@@ -8491,14 +8526,20 @@ function renderHxAIAssistantScreen(state: PortalState): string {
 }
 
 function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]): string {
-  const cfg = state.hxaiConfig ||
+  const cfg: HxAIConfig = state.hxaiConfig ||
     state.superAdminOverview?.hxaiConfig || {
       globalEnabled: false,
+      engineMode: 'auto',
+      allowAdminUrlAnalysis: true,
+      geminiConfigured: false,
       roleAccess: { admin: true, teacher: true, student: false },
       schoolOverrides: {},
       futureModules: { studentAssistant: false, smartTimetable: false, advancedAnalytics: false },
       updatedAt: new Date().toISOString(),
     };
+  const globalEngine = cfg.engineMode || 'auto';
+  const allowUrls = cfg.allowAdminUrlAnalysis !== false;
+  const geminiReady = Boolean(cfg.geminiConfigured);
 
   return `
     <div class="space-y-5">
@@ -8506,34 +8547,43 @@ function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">HxAI Platform Release &amp; Governance</h2>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Control HxAI availability globally, by role, or per individual school without changing application code.
+            Control HxAI availability, engine mode (Zero-API Built-In vs Gemini Cloud Secret), and Admin live web link analysis globally or per school.
           </p>
         </div>
-        <span class="px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 w-fit ${
-          cfg.globalEnabled
-            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-            : 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
-        }">
-          ${icon(cfg.globalEnabled ? 'check-circle' : 'lock', 'w-4 h-4')}
-          <span>${cfg.globalEnabled ? 'Global Rollout: ACTIVE' : 'Global Status: COMING SOON (LOCKED)'}</span>
-        </span>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
+            geminiReady
+              ? 'bg-blue-100 text-blue-900 dark:bg-blue-950 dark:text-blue-200'
+              : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200'
+          }">
+            <span>${geminiReady ? 'Gemini Secret: Connected' : 'Built-In Engine Ready (Zero-API)'}</span>
+          </span>
+          <span class="px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 w-fit ${
+            cfg.globalEnabled
+              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+              : 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
+          }">
+            ${icon(cfg.globalEnabled ? 'check-circle' : 'lock', 'w-4 h-4')}
+            <span>${cfg.globalEnabled ? 'Global Rollout: ACTIVE' : 'Global Status: COMING SOON (LOCKED)'}</span>
+          </span>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <!-- Global Master Toggle -->
+        <!-- Global Master Toggle & Engine Mode -->
         <div class="card-surface p-5 space-y-3">
           <div class="flex items-center justify-between gap-2">
-            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">1. Global Activation</h3>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">1. Global Activation &amp; Engine</h3>
             <span class="text-xs font-mono text-slate-400">${cfg.globalEnabled ? 'ON' : 'OFF'}</span>
           </div>
           <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            When disabled, schools without a manual override display the locked "Coming Soon" HxAI screen and execute zero AI requests.
+            Built-In MarkIt Engine runs offline/zero-API for app queries, PDF/Word/Excel/PNG exports &amp; Admin web links. Configure <code>GEMINI_API_KEY</code> in Settings &gt; Secrets when Cloud Gemini is needed.
           </p>
           <button
             type="button"
             data-hxai-toggle-global="${cfg.globalEnabled ? 'false' : 'true'}"
             ${state.busyAction === 'hxai-config' ? 'disabled' : ''}
-            class="w-full h-11 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
+            class="w-full h-10 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
               cfg.globalEnabled
                 ? 'bg-red-600 hover:bg-red-700 text-white'
                 : 'bg-[#0a2463] hover:bg-[#13368a] text-white'
@@ -8541,6 +8591,18 @@ function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]
           >
             ${cfg.globalEnabled ? 'Lock HxAI Globally (Coming Soon)' : 'Enable HxAI Globally'}
           </button>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Default AI Engine Mode</label>
+            <select data-hxai-global-engine class="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+              <option value="auto" ${globalEngine === 'auto' ? 'selected' : ''}>Auto (Gemini Secret if Set, Else Built-In)</option>
+              <option value="builtin_only" ${globalEngine === 'builtin_only' ? 'selected' : ''}>Built-In MarkIt Engine Only (Zero API)</option>
+              <option value="gemini_required" ${globalEngine === 'gemini_required' ? 'selected' : ''}>Require Gemini Cloud Secret</option>
+            </select>
+          </div>
+          <label class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs cursor-pointer">
+            <span class="font-semibold text-slate-800 dark:text-slate-200">Allow Admin Live Web Link Analysis</span>
+            <input type="checkbox" data-hxai-toggle-url-analysis ${allowUrls ? 'checked' : ''} class="w-4 h-4 rounded text-[#0a2463] cursor-pointer" />
+          </label>
         </div>
 
         <!-- Role Access Control -->
@@ -8549,8 +8611,8 @@ function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]
           <div class="space-y-2.5 text-xs">
             ${(
               [
-                { key: 'admin', label: 'Admin / Principal (Full Assistant)' },
-                { key: 'teacher', label: 'Teachers (Assignment Tools Only)' },
+                { key: 'admin', label: 'Admin / Principal (Full Assistant + Links)' },
+                { key: 'teacher', label: 'Teachers (Quiz, Outline & Assignment Tools)' },
                 { key: 'student', label: 'Students (Locked by Default)' },
               ] as const
             )
@@ -8591,8 +8653,8 @@ function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]
       <!-- Per-School Access Control -->
       <div class="card-surface p-5 space-y-4">
         <div>
-          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Per-School HxAI Access Overrides (${schools.length})</h3>
-          <p class="text-xs text-slate-500 dark:text-slate-400">Grant early access or revoke HxAI for specific institutions independently of the global switch.</p>
+          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Per-School HxAI Access &amp; Engine Overrides (${schools.length})</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Grant early access or revoke HxAI for specific institutions, or click Manage School to choose Built-In vs Gemini mode and Admin web link permissions.</p>
         </div>
         ${
           schools.length === 0
@@ -8603,6 +8665,8 @@ function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]
                     const ov = cfg.schoolOverrides?.[s.id] || { mode: 'inherit' };
                     const effSchoolOn =
                       ov.mode === 'enabled' ? true : ov.mode === 'disabled' ? false : cfg.globalEnabled;
+                    const effEngine = ov.engineMode || globalEngine;
+                    const effUrl = ov.allowAdminUrlAnalysis !== undefined ? ov.allowAdminUrlAnalysis : allowUrls;
                     return `
                     <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div class="min-w-0">
@@ -8616,8 +8680,11 @@ function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]
                           }">
                             ${effSchoolOn ? 'HxAI Unlocked' : 'Locked (Coming Soon)'}
                           </span>
+                          <span class="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 text-[10px] font-semibold uppercase">
+                            ${esc(effEngine === 'builtin_only' ? 'Zero-API Built-In' : effEngine === 'gemini_required' ? 'Gemini Required' : 'Auto Engine')}
+                          </span>
                         </div>
-                        <p class="text-[11px] text-slate-500 mt-0.5">Override mode: <strong class="uppercase">${esc(ov.mode)}</strong></p>
+                        <p class="text-[11px] text-slate-500 mt-0.5">Override: <strong class="uppercase">${esc(ov.mode)}</strong> · Admin Web Links: <strong>${effUrl ? 'Allowed' : 'Blocked'}</strong></p>
                       </div>
                       <div class="flex flex-wrap items-center gap-2 shrink-0">
                         <button type="button" data-hxai-school-mode="${esc(s.id)}" data-mode="inherit" class="h-9 px-3 rounded-lg text-xs font-semibold cursor-pointer ${ov.mode === 'inherit' ? 'bg-[#0a2463] text-white' : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'}">Inherit</button>
@@ -8654,15 +8721,23 @@ function renderSuperAdminContent(state: PortalState): string {
     const acct = overview?.superAdminAccount || {
       id: state.currentUser.id,
       name: state.currentUser.name,
+      rechargePhone: '+92 300 0000000',
+      rechargeMessage:
+        'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school portal subscription.',
     };
+    const rechargePhone = acct.rechargePhone || '+92 300 0000000';
+    const rechargeMessage =
+      acct.rechargeMessage ||
+      'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school portal subscription.';
+
     return `
-      <div class="max-w-xl space-y-5">
+      <div class="max-w-2xl space-y-5">
         <div class="flex items-center justify-between gap-3">
           <div>
-            <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Super Admin Login ID &amp; Password</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Change your platform owner Login ID, Display Name, and Password anytime. Your custom credentials stay active across server restarts.</p>
+            <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Super Admin ID, Password &amp; Recharge Contact</h2>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Manage your owner credentials and configure the WhatsApp/Phone recharge number &amp; notice displayed when any school is locked.</p>
           </div>
-          <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+          <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
             ${icon('arrow-left', 'w-4 h-4')}
             <span>All Schools</span>
           </button>
@@ -8674,11 +8749,56 @@ function renderSuperAdminContent(state: PortalState): string {
           </div>
           <div class="min-w-0">
             <p class="text-sm font-bold text-slate-900 dark:text-white truncate">${esc(acct.name)}</p>
-            <p class="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">Active Super Admin ID: <strong class="text-[#0a2463] dark:text-amber-300">${esc(acct.id)}</strong></p>
+            <p class="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">Active Super Admin ID: <strong class="text-[#0a2463] dark:text-amber-300">${esc(acct.id)}</strong> · Recharge: <strong class="text-emerald-700 dark:text-emerald-400">${esc(rechargePhone)}</strong></p>
           </div>
         </div>
 
+        <!-- Super Admin Recharge Number, Lock Message & Printable Notice -->
+        <form id="superadmin-recharge-form" class="card-surface p-6 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Recharge Contact Number &amp; Lock Screen Message</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Shown automatically to School Principals/Admins whenever their campus plan expires or is locked.</p>
+            </div>
+            <button type="button" data-action="preview-recharge-pdf" class="h-9 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+              ${icon('download', 'w-3.5 h-3.5')}
+              <span>Print / PDF Notice</span>
+            </button>
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Super Admin WhatsApp / Recharge Number *</label>
+            <input name="rechargePhone" required minlength="5" value="${esc(rechargePhone)}" placeholder="e.g. +92 300 1234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Recharge / Renewal Message Shown on Lock Screen *</label>
+            <textarea name="rechargeMessage" rows="3" required minlength="5" placeholder="Enter recharge instructions..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(rechargeMessage)}</textarea>
+          </div>
+
+          <div class="space-y-1.5">
+            <span class="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">Quick Message Suggestions (Click to Fill):</span>
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" data-recharge-suggestion="Aap ki school subscription expire ho chuki hai. Portal dubara kholne ke liye neeche diye gaye number par JazzCash/EasyPaisa ya Bank Transfer kar ke receipt WhatsApp karein." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-[#0a2463] text-[11px] cursor-pointer">Roman Urdu (Payment)</button>
+              <button type="button" data-recharge-suggestion="Your school trial period has completed. Send monthly/yearly subscription fee on our official WhatsApp number to unlock all teachers and students immediately." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-[#0a2463] text-[11px] cursor-pointer">English (Trial Completed)</button>
+              <button type="button" data-recharge-suggestion="Monthly billing due notice: Please clear your campus renewal invoice via WhatsApp contact below to prevent service interruption." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-[#0a2463] text-[11px] cursor-pointer">Monthly Billing Due</button>
+              <button type="button" data-recharge-suggestion="Portal temporarily paused for account verification. Call or WhatsApp Super Admin to reactivate your school immediately." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-[#0a2463] text-[11px] cursor-pointer">Account Verification</button>
+            </div>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-xs space-y-1">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-amber-800 dark:text-amber-300">Live Lock-Screen Preview</span>
+            <p class="font-semibold text-slate-900 dark:text-white" data-recharge-preview-msg>${esc(rechargeMessage)}</p>
+            <p class="font-mono font-bold text-[#0a2463] dark:text-amber-300" data-recharge-preview-phone>📞 ${esc(rechargePhone)}</p>
+          </div>
+
+          <button type="submit" ${state.busyAction === 'superadmin-recharge' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
+            ${busyBtnContent(state, 'superadmin-recharge', 'Save Recharge Number &amp; Message')}
+          </button>
+        </form>
+
         <form id="superadmin-credentials-form" class="card-surface p-6 space-y-4">
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-2">Change Login ID &amp; Password</h3>
           <div>
             <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Current Super Admin Password (Required) *</label>
             <input name="currentPassword" type="password" required placeholder="Enter current password to confirm identity" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
@@ -9007,6 +9127,11 @@ function renderEditSchoolModal(state: PortalState): string {
   const hxGlobal = state.superAdminOverview?.hxaiConfig || state.hxaiConfig;
   const hxOv = hxGlobal?.schoolOverrides?.[s.id];
   const hxMode = hxOv?.mode || 'inherit';
+  const hxEngineOverride = hxOv?.engineMode || 'inherit';
+  const hxAllowUrls =
+    hxOv?.allowAdminUrlAnalysis !== undefined
+      ? hxOv.allowAdminUrlAnalysis
+      : hxGlobal?.allowAdminUrlAnalysis !== false;
   const roleAdmin = hxOv?.roles?.admin ?? hxGlobal?.roleAccess?.admin ?? true;
   const roleTeacher = hxOv?.roles?.teacher ?? hxGlobal?.roleAccess?.teacher ?? true;
   const roleStudent = hxOv?.roles?.student ?? hxGlobal?.roleAccess?.student ?? false;
@@ -9076,16 +9201,21 @@ function renderEditSchoolModal(state: PortalState): string {
               <input name="maxTeachers" type="number" min="0" value="${s.maxTeachers ?? 0}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Lock Notice (shown if locked)</label>
+          <div class="space-y-1.5">
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Lock Notice (shown if locked)</label>
             <input name="lockReason" value="${esc(s.lockReason || '')}" placeholder="e.g. Subscription paused by Super Admin" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" data-lock-suggestion="Aap ki school subscription expire ho chuki hai. Recharge ke liye Super Admin se WhatsApp par rabta karein." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Roman Urdu Recharge</button>
+              <button type="button" data-lock-suggestion="Paid plan completed. Contact Super Admin to renew your school access immediately." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Plan Completed</button>
+              <button type="button" data-lock-suggestion="Portal temporarily locked for pending monthly invoice verification." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Invoice Pending</button>
+            </div>
           </div>
 
           <div class="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 space-y-2.5">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-bold text-slate-900 dark:text-white inline-flex items-center gap-1.5">
                 ${icon('hxai', 'w-4 h-4 text-[#0a2463] dark:text-amber-300')}
-                <span>HxAI Access Control for This School</span>
+                <span>HxAI Access &amp; Engine Control for This School</span>
               </span>
               <span class="text-[10px] font-semibold px-2 py-0.5 rounded ${
                 hxMode === 'enabled'
@@ -9097,7 +9227,7 @@ function renderEditSchoolModal(state: PortalState): string {
                 ${hxMode === 'enabled' ? 'Enabled' : hxMode === 'disabled' ? 'Locked' : hxGlobal?.globalEnabled ? 'Inheriting (Global ON)' : 'Inheriting (Upcoming Features)'}
               </span>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
               <div>
                 <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School HxAI Mode</label>
                 <select name="hxaiMode" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
@@ -9107,22 +9237,34 @@ function renderEditSchoolModal(state: PortalState): string {
                 </select>
               </div>
               <div>
-                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Allowed Roles for This School</label>
-                <div class="flex flex-wrap items-center gap-3 h-9">
-                  <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-                    <input type="checkbox" name="hxaiRoleAdmin" ${roleAdmin ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
-                    <span>Admin</span>
-                  </label>
-                  <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-                    <input type="checkbox" name="hxaiRoleTeacher" ${roleTeacher ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
-                    <span>Teacher</span>
-                  </label>
-                  <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-                    <input type="checkbox" name="hxaiRoleStudent" ${roleStudent ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
-                    <span>Student</span>
-                  </label>
-                </div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">AI Engine Mode (API / Zero-API)</label>
+                <select name="hxaiEngineMode" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                  <option value="inherit" ${hxEngineOverride === 'inherit' ? 'selected' : ''}>Inherit Global (${esc(hxGlobal?.engineMode || 'auto')})</option>
+                  <option value="auto" ${hxEngineOverride === 'auto' ? 'selected' : ''}>Auto (Gemini Secret if Set, Else Built-In)</option>
+                  <option value="builtin_only" ${hxEngineOverride === 'builtin_only' ? 'selected' : ''}>Built-In Engine Only (Zero API)</option>
+                  <option value="gemini_required" ${hxEngineOverride === 'gemini_required' ? 'selected' : ''}>Require Gemini Cloud Secret</option>
+                </select>
               </div>
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input type="checkbox" name="hxaiRoleAdmin" ${roleAdmin ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+                  <span>Admin</span>
+                </label>
+                <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input type="checkbox" name="hxaiRoleTeacher" ${roleTeacher ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+                  <span>Teacher</span>
+                </label>
+                <label class="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input type="checkbox" name="hxaiRoleStudent" ${roleStudent ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+                  <span>Student</span>
+                </label>
+              </div>
+              <label class="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0a2463] dark:text-amber-300 cursor-pointer">
+                <input type="checkbox" name="hxaiAllowAdminUrls" ${hxAllowUrls ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+                <span>Admin Live Web Link Analysis</span>
+              </label>
             </div>
           </div>
 
@@ -9233,6 +9375,7 @@ function renderLockSchoolModal(state: PortalState): string {
             <textarea name="lockReason" rows="3" required placeholder="Enter notice shown when Admin tries to access..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">${esc(defaultNotice)}</textarea>
           </div>
           <div class="flex flex-wrap gap-1.5">
+            <button type="button" data-lock-preset="Aap ki school subscription expire ho chuki hai. Recharge ke liye Super Admin ke WhatsApp number par payment receipt send karein." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Roman Urdu Recharge</button>
             <button type="button" data-lock-preset="You are out of your paid plan — your trial period has completed. Contact Super Admin to renew." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Trial Completed</button>
             <button type="button" data-lock-preset="You are out of paid subscription time. Renew your school plan with Super Admin to restore access." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Out of Paid Time</button>
             <button type="button" data-lock-preset="Portal temporarily suspended by Super Admin. Contact platform support." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Admin Suspended</button>

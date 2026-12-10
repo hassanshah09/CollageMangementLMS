@@ -144,6 +144,8 @@ function handleSchoolLocked(schoolId: string, reason: string) {
             type: 'school:locked',
             error: reason,
             schoolLocked: true,
+            rechargePhone: manager.getRechargePhone(),
+            rechargeMessage: manager.getRechargeMessage(),
           })
         );
       }
@@ -398,7 +400,15 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
       }
       const block = getTenantBlockStatus(tenant);
       if (block.blocked) {
-        ws.send(JSON.stringify({ type: 'school:locked', error: block.reason, schoolLocked: true }));
+        ws.send(
+          JSON.stringify({
+            type: 'school:locked',
+            error: block.reason,
+            schoolLocked: true,
+            rechargePhone: manager.getRechargePhone(),
+            rechargeMessage: manager.getRechargeMessage(),
+          })
+        );
         ws.close(4003, 'School locked');
         return;
       }
@@ -445,7 +455,15 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
         if (!tenant || !store) return;
         const block = getTenantBlockStatus(tenant);
         if (block.blocked) {
-          ws.send(JSON.stringify({ type: 'school:locked', error: block.reason, schoolLocked: true }));
+          ws.send(
+            JSON.stringify({
+              type: 'school:locked',
+              error: block.reason,
+              schoolLocked: true,
+              rechargePhone: manager.getRechargePhone(),
+              rechargeMessage: manager.getRechargeMessage(),
+            })
+          );
           ws.close(4003, 'School locked');
           return;
         }
