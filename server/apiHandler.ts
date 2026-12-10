@@ -969,6 +969,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         maxStudents?: number;
         maxTeachers?: number;
         customFirebaseConfig?: SchoolFirebaseConfig | null;
+        rechargePhone?: string;
+        rechargeMessage?: string;
         hxaiOverride?: {
           mode?: 'inherit' | 'enabled' | 'disabled';
           roles?: Partial<HxAIRolePermissions>;
@@ -976,6 +978,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
           allowAdminUrlAnalysis?: boolean;
         };
       }>(req);
+
+      if (typeof body.rechargePhone === 'string' || typeof body.rechargeMessage === 'string') {
+        manager.updateSuperAdminRechargeContact({
+          rechargePhone: typeof body.rechargePhone === 'string' ? body.rechargePhone : undefined,
+          rechargeMessage: typeof body.rechargeMessage === 'string' ? body.rechargeMessage : undefined,
+        });
+      }
 
       const updated = manager.updateSchool(schoolId, body);
       if ('error' in updated) {
@@ -1575,6 +1584,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const result = auth.store.resetUserPassword(targetId, password, auth.userRecord.id);
     if (!result) {
       return jsonResponse({ error: 'User ID not found.' }, 404, cors);
+    }
+    if (result.user.role === 'admin' && result.issuedPassword) {
+      manager.syncSchoolAdminFromUserChange(auth.tenant.id, {
+        newPlainPassword: result.issuedPassword,
+      });
     }
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'directory:updated',

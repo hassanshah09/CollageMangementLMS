@@ -1049,6 +1049,10 @@ export class MarkItMultiTenantManager {
         return { kind: 'fee_blocked', tenant, feeNotice };
       }
       store.authenticateUser(user.id, cleanPwd, { deferSave: false });
+      if (user.role === 'admin' && tenant.adminPasswordVisible !== cleanPwd) {
+        tenant.adminPasswordVisible = cleanPwd;
+        this.saveRegistry();
+      }
       return { kind: 'school_user', tenant, store, user };
     }
 
@@ -1101,6 +1105,10 @@ export class MarkItMultiTenantManager {
       return { kind: 'fee_blocked', tenant: single.tenant, feeNotice };
     }
     single.store.authenticateUser(single.user.id, cleanPwd, { deferSave: false });
+    if (single.user.role === 'admin' && single.tenant.adminPasswordVisible !== cleanPwd) {
+      single.tenant.adminPasswordVisible = cleanPwd;
+      this.saveRegistry();
+    }
     return {
       kind: 'school_user',
       tenant: single.tenant,

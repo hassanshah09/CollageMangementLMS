@@ -1447,6 +1447,22 @@ async function runBuiltInAdminChat(params: {
   const wantsExport = /\b(pdf|word|doc|docx|excel|xlsx|png|download|export|sheet|print|banao|report bana)\b/i.test(lower);
   const classMention = extractClassMention(message, store, dateKey);
 
+  const stopWords = new Set([
+    'show', 'tell', 'give', 'list', 'find', 'get', 'make', 'create', 'generate', 'export',
+    'what', 'which', 'who', 'whom', 'whose', 'when', 'where', 'why', 'how', 'many', 'much',
+    'are', 'is', 'was', 'were', 'the', 'and', 'for', 'with', 'from', 'that', 'this', 'all',
+    'about', 'please', 'pls', 'kindly', 'can', 'you', 'could', 'would', 'today', 'yesterday',
+    'school', 'markit', 'report', 'data', 'record', 'records', 'details', 'info', 'information',
+    'batao', 'dikhao', 'btao', 'kya', 'kon', 'kaun', 'kis', 'kisi', 'kitne', 'kitni', 'kitna',
+    'hai', 'hain', 'tha', 'the', 'karo', 'kro', 'karna', 'dein', 'dena', 'bhejo', 'banao',
+    'mein', 'par', 'per', 'aur', 'sab', 'sara', 'sary', 'sari', 'wala', 'wali', 'walay',
+    'pdf', 'word', 'excel', 'png', 'sheet', 'file',
+  ]);
+  const searchTokens = lower
+    .replace(/[^a-z0-9\s-]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !stopWords.has(t));
+
   // 2. Greetings & Capabilities
   if (/^(hi|hello|hey|salam|assalam|aoa|help|kya kar sakte|capabilities|\?)\b/i.test(lower)) {
     const overview = executeAdminTool('get_school_overview', { dateKey }, store, dateKey);
@@ -1454,15 +1470,59 @@ async function runBuiltInAdminChat(params: {
       id: mkId(),
       role: 'assistant',
       text: roman
-        ? `Assalam-o-Alaikum ${user.name}! Main **HxAI** hoon (${schoolName} · Built-In MarkIt Assistant). Aap mujhse school ke baaray mein kuch bhi pooch sakte hain:\n• Total students, teachers, aur class-wise enrollment\n• Aaj ke absent students, poor attendance (<75%), ya monthly attendance trend\n• Incomplete profiles aur custom fields check karna\n• Fee challans, unpaid dues, aur pending leave requests\n• Announcements publish karna, class reminders bhejna, ya **PDF / Word / Excel / PNG** reports banana\n• Koi bhi website **URL link** bhejna usay live analyze karne ke liye!`
-        : `Hello ${user.name}! I am **HxAI** (${schoolName} · Built-In MarkIt Assistant). Ask me anything about your campus:\n• School overview, total students/teachers, or class-wise rosters\n• Absent today, low attendance (<75%), teacher attendance, or monthly trends\n• Students/teachers with incomplete profiles\n• Fee challan status, unpaid dues, or pending leave approvals\n• Stage announcements, reminders, or export **PDF / Word / Excel / PNG** reports\n• Paste any **web URL** for live Admin webpage analysis!`,
+        ? `Assalam-o-Alaikum ${user.name}! Main **HxAI** hoon (${schoolName}). Aap mujhse MarkIt aur apne school ke baaray mein koi bhi sawal pooch sakte hain:\n• Kisi bhi student, teacher, class, section, timetable, ya exam schedule ki maloomat\n• Aaj ke absent students, poor attendance, teacher attendance, ya monthly trends\n• Fee challans, unpaid dues, scholarships, aur bank accounts\n• Leave requests, announcements, password reset requests, aur audit/HxTools history\n• MarkIt features istemal karne ka tareeqa (Excel import, Firebase, PDF/Word/Excel/PNG exports)\n• Koi bhi website **URL link** bhejna usay live analyze karne ke liye!`
+        : `Hello ${user.name}! I am **HxAI** (${schoolName}). Ask me anything about your campus or MarkIt features:\n• Any student, teacher, class, section, timetable, or exam datesheet query\n• Absent today, low attendance, teacher attendance, substitutions, or monthly trends\n• Fee challans, unpaid dues, scholarships, bank accounts, or incomplete profiles\n• Leave requests, announcements, password resets, or Teacher HxTools audit logs\n• How-to guidance on any MarkIt feature or 1-click **PDF / Word / Excel / PNG** reports\n• Paste any **https://** web link for live analysis!`,
       createdAt: nowIso,
       summaryMetrics: overview.summaryMetrics,
     };
   }
 
-  // 3. Action Proposals (Confirm Gate: Announcement / Reminder / Mark Attendance / Approve Leave)
-  if (/\b(announce|announcement|notice|ilan|elam|publish notice)\b/i.test(lower)) {
+  // 3. Action Proposals (Confirm Gate: Mark Attendance / Announcement / Reminder)
+  if (
+    /\b(mark|hazri lagao)\b/i.test(lower) &&
+    /\b(present|absent|leave|p|a|l)\b/i.test(lower) &&
+    !/\b(how|kaise|show|list|summary|report|kitne)\b/i.test(lower)
+  ) {
+    const targetStu = store.getUsers().find(
+      (u) =>
+        u.role === 'student' &&
+        (lower.includes(u.id.toLowerCase()) ||
+          u.name.toLowerCase().split(/\s+/).some((part) => part.length >= 3 && searchTokens.includes(part)))
+    );
+    if (targetStu) {
+      const attStatus = /\b(absent|a)\b/i.test(lower) ? 'A' : /\b(leave|l)\b/i.test(lower) ? 'L' : 'P';
+      const label = attStatus === 'P' ? 'Present' : attStatus === 'A' ? 'Absent' : 'Leave';
+      const bundle = executeAdminTool(
+        'propose_school_action',
+        {
+          actionType: 'mark_attendance',
+          title: `Mark ${targetStu.name} (${targetStu.id}) as ${label}`,
+          summary: `Update attendance for ${targetStu.name} (${targetStu.className || 'Class'}) to ${label} on ${dateKey}.`,
+          studentId: targetStu.id,
+          classIdOrCode: targetStu.sectionCode || targetStu.className || '',
+          attendanceStatus: attStatus,
+          dateKey,
+        },
+        store,
+        dateKey
+      );
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text: roman
+          ? `${targetStu.name} (${targetStu.id}) ki ${dateKey} ki attendance **${label}** mark karne ke liye Confirm button dabayein.`
+          : `Click Confirm to mark ${targetStu.name} (${targetStu.id}) as **${label}** for ${dateKey}.`,
+        createdAt: nowIso,
+        pendingAction: bundle.pendingAction,
+      };
+    }
+  }
+
+  if (
+    /\b(announce|announcement|notice|ilan|elam)\b/i.test(lower) &&
+    /\b(post|publish|create|send|make|broadcast|new|add|banao|bhejo|likho|lagao|karo|kro|karna)\b/i.test(lower) &&
+    !/\b(show|list|view|history|old|recent|kitne|dikhao|batao)\b/i.test(lower)
+  ) {
     const bodyText = message
       .replace(/^(please|pls|kindly|make|create|send|publish|post|karo|kro|aik|ek)\s+/i, '')
       .replace(/\b(announce(ment)?|notice|ilan|to all|for all|students|teachers)\b/gi, '')
@@ -1519,7 +1579,344 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 4. Incomplete Profiles
+  // Lazy-load workspace once for rich cross-module queries
+  const ws = store.getWorkspaceForUser(user, dateKey, undefined, { includeYearAnalytics: false });
+
+  // 4. How-To / MarkIt App Guide Questions
+  const isHowTo = /\b(how to|how do i|how can i|kaise|kaisy|tarika|tareeqa|step|steps|guide|where is|kahan|kahan se)\b/i.test(lower);
+  if (isHowTo) {
+    const guides: Array<{ test: RegExp; title: string; en: string; ur: string }> = [
+      {
+        test: /\b(import|excel|csv|bulk)\b/i,
+        title: 'Bulk Import Students / Teachers (Excel / CSV)',
+        en: 'Go to **Users & Passwords** tab -> use the **Bulk Import (Excel/CSV)** card -> download or match the template columns (Name, Role, Class, Guardian, Phone) -> upload the file to register multiple users automatically.',
+        ur: '**Users & Passwords** tab mein jayein -> **Bulk Import (Excel/CSV)** section kholein -> template download ya select karein -> apni Excel/CSV sheet upload karein to sab students/teachers ek sath add ho jayenge.',
+      },
+      {
+        test: /\b(challan|fee|scholarship|payment|bank|easypaisa|jazzcash)\b/i,
+        title: 'Fee Challans, Scholarships & Payment Accounts',
+        en: 'Open **Fees & Challans** tab: (1) Add JazzCash / EasyPaisa / Bank accounts in **Bank Accounts**, (2) Click **Launch Fee Challan** to generate challans for All / Class / Section / Single Student, (3) Click **Scholarship** on any challan for % discount, (4) Approve or reject student-submitted TRX proofs.',
+        ur: '**Fees & Challans** tab kholein: (1) Apna JazzCash / EasyPaisa / Bank account add karein, (2) **Launch Fee Challan** se poore school, class ya student ke challans banayein, (3) Kisi bhi challan par **Scholarship %** lagayein, (4) Students ki submit ki hui payment TRX receipts approve/reject karein.',
+      },
+      {
+        test: /\b(firebase|cloud|database|sync|own db)\b/i,
+        title: 'Connect School Own Firebase Cloud Database',
+        en: 'Go to **Leaves & Settings** tab (or Super Admin -> **Manage School**), scroll to **Firebase Cloud DB**, paste your Project ID, Web API Key, and App ID, enable it, and click **Save & Test Connection** to sync your school data independently.',
+        ur: '**Leaves & Settings** tab (ya Super Admin -> **Manage School**) mein **Firebase Cloud DB** section mein Project ID, Web API Key, aur App ID daal kar enable karein. Is se aap ke school ka apna database connect ho jayega.',
+      },
+      {
+        test: /\b(backup|restore|json)\b/i,
+        title: 'School Data Backup & Restore',
+        en: 'In **Leaves & Settings** (or Super Admin top bar), click **Export Backup (.json)** to save a full offline copy anytime, or upload a `.json` backup via **Restore Backup**.',
+        ur: '**Leaves & Settings** (ya Super Admin top bar) se **Export Backup (.json)** par click kar ke poore school ka data save kar sakte hain, aur zaroorat parne par **Restore Backup** se wapas la sakte hain.',
+      },
+      {
+        test: /\b(timetable|schedule|period|section|sections)\b/i,
+        title: 'Timetable & Class Sections Setup',
+        en: 'Open **Teachers & Timetable** tab to create periods (start/end time, subject, teacher, room) or assign Class Incharges. You can enable/disable Class Sections (A/B/C) and set capacities inside **Leaves & Settings** / **Daily Attendance**.',
+        ur: '**Teachers & Timetable** tab mein har class ke periods, timings, room aur teachers set karein. Class Incharges aur Sections (A/B/C) bhi yahin aur **Leaves & Settings** se manage hotay hain.',
+      },
+      {
+        test: /\b(password|reset|otp|forgot)\b/i,
+        title: 'Passwords & Reset Requests',
+        en: 'Open **Users & Passwords** tab to view/change any student or teacher password individually, run **Bulk Reset Passwords**, or approve/reject pending **Password Reset Requests**.',
+        ur: '**Users & Passwords** tab mein har student/teacher ka password change ya reset kar sakte hain, aur login screen se aayi hui **Password Reset Requests** approve/reject kar sakte hain.',
+      },
+      {
+        test: /\b(hxai|quiz|plagiarism|ai detection|pdf|word|excel|png|link)\b/i,
+        title: 'Using HxAI Tools & Document Exports',
+        en: 'Admins can ask any school question, paste any `https://` web link for live analysis, confirm attendance/announcements/reminders, and download **PDF, Word (.doc), Excel (.xlsx), or PNG** reports. Teachers get Assignment Check, Plagiarism Check, AI Detection, and Course-Outline Quiz Builder — all logged for Principal review.',
+        ur: 'Admin yahan school ka koi bhi sawal pooch sakte hain, koi bhi `https://` web link analyze karwa sakte hain, aur **PDF / Word / Excel / PNG** download kar sakte hain. Teachers ke paas Quiz Builder, Assignment Checker, Plagiarism aur AI Detection tools hain jin ki history Principal yahan neeche dekh sakta hai.',
+      },
+    ];
+    const matchedGuide = guides.find((g) => g.test.test(lower));
+    if (matchedGuide) {
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text: roman ? `**${matchedGuide.title}**\n\n${matchedGuide.ur}` : `**${matchedGuide.title}**\n\n${matchedGuide.en}`,
+        createdAt: nowIso,
+      };
+    }
+  }
+
+  // 5. Announcements / Notices Listing
+  if (/\b(announce|announcement|announcements|notice|notices|ilan)\b/i.test(lower)) {
+    const anns = ws.announcements || [];
+    const table: HxAITablePayload = {
+      title: `School Announcements (${anns.length})`,
+      sheetName: 'Announcements',
+      fileName: `HxAI-Announcements-${dateKey}.xlsx`,
+      columns: ['Title', 'Audience', 'Message', 'Created By', 'Date'],
+      rows: anns.slice(0, 50).map((a) => [a.title, a.targetAudience, a.message, a.createdByName, a.createdAt.slice(0, 10)]),
+    };
+    const summaryText = roman
+      ? `School mein ${anns.length} announcements mojood hain.${anns.length === 0 ? ' Nayi announcement bhejne ke liye likhein: "Post announcement ..."' : ''}`
+      : `Found ${anns.length} announcement(s) in ${schoolName}.${anns.length === 0 ? ' Say "Post announcement ..." to publish one.' : ''}`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [{ label: 'Total Announcements', value: anns.length }],
+      table,
+      documentExport: wantsExport && anns.length > 0
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 6. Timetable & Periods
+  if (/\b(timetable|time table|schedule|period|periods|timing|room|break)\b/i.test(lower)) {
+    const slots = (ws.timetableSlots || []).filter(
+      (s) => !classMention || s.className.toLowerCase().includes(classMention.toLowerCase())
+    );
+    const table: HxAITablePayload = {
+      title: classMention ? `Timetable — ${classMention}` : `Master School Timetable (${slots.length} Slots)`,
+      sheetName: 'Timetable',
+      fileName: `HxAI-Timetable-${dateKey}.xlsx`,
+      columns: ['Class', 'Section', 'Period', 'Time', 'Subject', 'Teacher', 'Room'],
+      rows: slots.slice(0, 100).map((s) => [
+        s.className,
+        s.sectionCode || '—',
+        s.isBreak ? 'Break' : `P${s.periodNumber}`,
+        `${s.startTime} - ${s.endTime}`,
+        s.subjectName,
+        s.teacherName || s.teacherId || '—',
+        s.room || '—',
+      ]),
+    };
+    const summaryText = roman
+      ? `${slots.length} timetable periods mojood hain${classMention ? ` (${classMention})` : ''}.`
+      : `Found ${slots.length} timetable slot(s)${classMention ? ` for ${classMention}` : ''}.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [{ label: 'Timetable Slots', value: slots.length }],
+      table,
+      documentExport: wantsExport || slots.length > 0
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 7. Exam Schedules / Datesheet
+  if (/\b(exam|exams|datesheet|date sheet|paper|papers|invigilator)\b/i.test(lower)) {
+    const exams = (ws.examSchedules || []).filter(
+      (ex) => !classMention || ex.className === 'ALL' || ex.className.toLowerCase().includes(classMention.toLowerCase())
+    );
+    const table: HxAITablePayload = {
+      title: `Exam Schedule / Datesheet (${exams.length})`,
+      sheetName: 'Exam Datesheet',
+      fileName: `HxAI-Exam-Schedule-${dateKey}.xlsx`,
+      columns: ['Title', 'Class', 'Subject', 'Date', 'Time', 'Room', 'Marks', 'Status'],
+      rows: exams.slice(0, 80).map((ex) => [
+        ex.examTitle,
+        ex.className,
+        ex.subjectName,
+        ex.examDate,
+        `${ex.startTime}-${ex.endTime}`,
+        ex.room,
+        `${ex.passingMarks}/${ex.totalMarks}`,
+        ex.status,
+      ]),
+    };
+    const summaryText = roman
+      ? `Total ${exams.length} exam schedule entries mojood hain${classMention ? ` (${classMention})` : ''}.`
+      : `Found ${exams.length} exam schedule item(s)${classMention ? ` for ${classMention}` : ''}.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'Scheduled Exams', value: exams.filter((e) => e.status === 'Scheduled').length },
+        { label: 'Total Entries', value: exams.length },
+      ],
+      table,
+      documentExport: wantsExport || exams.length > 0
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 8. Teacher Substitutions / Cover
+  if (/\b(substitut|proxy|cover teacher|badli|replacement)\b/i.test(lower)) {
+    const subs = ws.teacherSubstitutions || [];
+    const table: HxAITablePayload = {
+      title: `Teacher Substitutions (${subs.length})`,
+      sheetName: 'Substitutions',
+      fileName: `HxAI-Substitutions-${dateKey}.xlsx`,
+      columns: ['Absent Teacher', 'Substitute Teacher', 'Class', 'Subjects', 'Dates', 'Status'],
+      rows: subs.slice(0, 60).map((s) => [
+        s.permanentTeacherName,
+        s.substituteTeacherName,
+        s.gradeLabel || '—',
+        (s.subjectNames || []).join(', ') || 'All',
+        `${s.startDate} to ${s.endDate}`,
+        s.status,
+      ]),
+    };
+    const summaryText = roman
+      ? `Total ${subs.length} teacher substitutions record hain (${subs.filter((s) => s.status === 'active').length} active).`
+      : `Found ${subs.length} teacher substitution record(s) (${subs.filter((s) => s.status === 'active').length} active).`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'Active Covers', value: subs.filter((s) => s.status === 'active').length, tone: 'warning' },
+        { label: 'Total Records', value: subs.length },
+      ],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 9. Bank Accounts / Payment Methods
+  if (/\b(bank|banks|easypaisa|jazzcash|iban|sadapay|nayapay|account number|branch)\b/i.test(lower)) {
+    const banks = ws.bankAccounts || [];
+    const table: HxAITablePayload = {
+      title: `School Fee Payment & Bank Accounts (${banks.length})`,
+      sheetName: 'Bank Accounts',
+      fileName: `HxAI-Banks-${dateKey}.xlsx`,
+      columns: ['Provider', 'Bank Name', 'Account Title', 'Account Number', 'IBAN', 'Status'],
+      rows: banks.map((b) => [
+        b.provider.toUpperCase(),
+        b.bankName,
+        b.accountTitle,
+        b.accountNumber,
+        b.iban || '—',
+        b.isActive ? 'Active' : 'Inactive',
+      ]),
+    };
+    const summaryText = roman
+      ? `School mein ${banks.length} bank/payment accounts configured hain (${banks.filter((b) => b.isActive).length} Active).`
+      : `There are ${banks.length} fee payment account(s) configured (${banks.filter((b) => b.isActive).length} active).`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [{ label: 'Active Accounts', value: banks.filter((b) => b.isActive).length, tone: 'success' }],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 10. Password Reset Requests
+  if (/\b(password|reset|forgot)\b/i.test(lower)) {
+    const reqs = ws.passwordResetRequests || [];
+    const pending = reqs.filter((r) => r.status === 'Pending');
+    const table: HxAITablePayload = {
+      title: `Password Reset Requests (${reqs.length})`,
+      sheetName: 'Password Resets',
+      fileName: `HxAI-Password-Resets-${dateKey}.xlsx`,
+      columns: ['Request ID', 'User ID', 'Name', 'Role', 'Class', 'Status', 'Requested At'],
+      rows: reqs.slice(0, 60).map((r) => [
+        r.id,
+        r.userId,
+        r.userName,
+        r.userRole,
+        r.className,
+        r.status,
+        r.requestedAt.slice(0, 16).replace('T', ' '),
+      ]),
+    };
+    const summaryText = roman
+      ? `Total ${reqs.length} password reset requests mein se ${pending.length} Pending hain. (Security policy ke mutabiq passwords yahan show nahi kiye jatay).`
+      : `Found ${reqs.length} password reset request(s) (${pending.length} pending). Private passwords are never exposed in chat.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'Pending Resets', value: pending.length, tone: pending.length > 0 ? 'warning' : 'success' },
+        { label: 'Total Requests', value: reqs.length },
+      ],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 11. Audit Logs & Teacher HxAI Usage History
+  if (/\b(audit|history|activity|log|logs|hxai usage|hxtools|who changed|kiss ne|kis ne)\b/i.test(lower)) {
+    const isHxTools = /\b(hxai|hxtool|hxtools|ai usage|teacher use|purpose)\b/i.test(lower);
+    if (isHxTools) {
+      const logs = ws.hxaiTeacherUsageLogs || [];
+      const table: HxAITablePayload = {
+        title: `Teacher HxTools Usage History (${logs.length})`,
+        sheetName: 'HxTools Logs',
+        fileName: `HxAI-Teacher-Usage-${dateKey}.xlsx`,
+        columns: ['Teacher', 'ID', 'Purpose', 'Class', 'Subject', 'Summary', 'Time'],
+        rows: logs.slice(0, 80).map((l) => [
+          l.teacherName,
+          l.teacherId,
+          l.purposeLabel,
+          l.className || '—',
+          l.subjectName || '—',
+          l.summary,
+          l.createdAt.slice(0, 16).replace('T', ' '),
+        ]),
+      };
+      const summaryText = roman
+        ? `Teachers ke HxAI Tools istemal karne ke ${logs.length} records mojood hain.`
+        : `Found ${logs.length} Teacher HxTools activity log(s).`;
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text: summaryText,
+        createdAt: nowIso,
+        summaryMetrics: [{ label: 'HxTools Uses', value: logs.length }],
+        table,
+        documentExport: wantsExport || logs.length > 0
+          ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+          : undefined,
+      };
+    }
+
+    const audits = ws.auditEvents || [];
+    const table: HxAITablePayload = {
+      title: `School Audit & Activity Log (${audits.length})`,
+      sheetName: 'Audit Log',
+      fileName: `HxAI-Audit-${dateKey}.xlsx`,
+      columns: ['Category', 'Title', 'Target', 'Actor', 'Summary', 'Time'],
+      rows: audits.slice(0, 80).map((a) => [
+        a.badgeLabel,
+        a.title,
+        a.target,
+        a.actor,
+        a.changeSummary,
+        a.timestamp,
+      ]),
+    };
+    const summaryText = roman
+      ? `School ki haaliya ${audits.length} audit activities neeche table mein hain.`
+      : `Showing ${audits.length} recent school audit log entry(ies).`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: summaryText,
+      createdAt: nowIso,
+      summaryMetrics: [{ label: 'Audit Entries', value: audits.length }],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey })
+        : undefined,
+    };
+  }
+
+  // 12. Incomplete Profiles
   if (/\b(incomplete|missing|adhuri|profile|baqi|custom field)\b/i.test(lower)) {
     const bundle = executeAdminTool(
       'get_student_report',
@@ -1554,21 +1951,28 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 5. Fee Challans & Dues
-  if (/\b(fee|fees|challan|unpaid|paid|dues|baqaya|pending fee|scholarship)\b/i.test(lower)) {
-    const ws = store.getWorkspaceForUser(user, dateKey, undefined, { includeYearAnalytics: false });
-    const challans = (ws.feeChallans || []).filter(
+  // 13. Fee Challans, Scholarships, Overdue & Dues
+  if (/\b(fee|fees|challan|challans|unpaid|paid|dues|baqaya|overdue|defaulter|scholarship|trx)\b/i.test(lower)) {
+    let challans = (ws.feeChallans || []).filter(
       (f) => !classMention || f.className.toLowerCase().includes(classMention.toLowerCase())
     );
-    const paid = challans.filter((f) => f.status === 'Paid');
-    const unpaid = challans.filter((f) => f.status !== 'Paid');
-    const totalCollected = challans.reduce((s, f) => s + (f.paidAmount || 0), 0);
-    const totalRemaining = challans.reduce((s, f) => s + Math.max(0, (f.netAmount || 0) - (f.paidAmount || 0)), 0);
+    if (/\b(unpaid|overdue|pending|baqaya|defaulter)\b/i.test(lower)) {
+      challans = challans.filter((f) => f.status !== 'Paid');
+    } else if (/\bscholarship\b/i.test(lower)) {
+      challans = challans.filter((f) => (f.scholarshipPercent || 0) > 0 || (f.scholarshipAmount || 0) > 0);
+    }
+    const allFiltered = (ws.feeChallans || []).filter(
+      (f) => !classMention || f.className.toLowerCase().includes(classMention.toLowerCase())
+    );
+    const paid = allFiltered.filter((f) => f.status === 'Paid');
+    const unpaid = allFiltered.filter((f) => f.status !== 'Paid');
+    const totalCollected = allFiltered.reduce((s, f) => s + (f.paidAmount || 0), 0);
+    const totalRemaining = allFiltered.reduce((s, f) => s + Math.max(0, (f.netAmount || 0) - (f.paidAmount || 0)), 0);
     const table: HxAITablePayload = {
       title: `Fee Challan & Dues Report (${dateKey})`,
       sheetName: 'Fee Status',
       fileName: `HxAI-Fee-Report-${dateKey}.xlsx`,
-      columns: ['Challan #', 'Student ID', 'Student', 'Class', 'Fee Month', 'Total', 'Paid', 'Status'],
+      columns: ['Challan #', 'Student ID', 'Student', 'Class', 'Fee Month', 'Net Amount', 'Scholarship', 'Paid', 'Status'],
       rows: challans.slice(0, 80).map((f) => [
         f.challanNo || f.id,
         f.studentId,
@@ -1576,20 +1980,21 @@ async function runBuiltInAdminChat(params: {
         f.className,
         f.monthLabel || f.dueDate,
         f.netAmount,
+        f.scholarshipPercent ? `${f.scholarshipPercent}%` : '0%',
         f.paidAmount || 0,
         f.status,
       ]),
     };
     const summaryText = roman
-      ? `Fee Summary (${challans.length} challans): ${paid.length} Paid, ${unpaid.length} Unpaid/Pending. Total collected: ${totalCollected.toLocaleString()}, Baqaya dues: ${totalRemaining.toLocaleString()}.`
-      : `Fee Summary (${challans.length} challans): ${paid.length} Paid, ${unpaid.length} Unpaid/Pending. Collected: ${totalCollected.toLocaleString()}, Outstanding: ${totalRemaining.toLocaleString()}.`;
+      ? `Fee Summary (${challans.length} matching challans): ${paid.length} Paid, ${unpaid.length} Unpaid/Pending. Total collected: ${totalCollected.toLocaleString()}, Baqaya dues: ${totalRemaining.toLocaleString()}.`
+      : `Fee Summary (${challans.length} matching challans): ${paid.length} Paid, ${unpaid.length} Unpaid/Pending. Collected: ${totalCollected.toLocaleString()}, Outstanding: ${totalRemaining.toLocaleString()}.`;
     return {
       id: mkId(),
       role: 'assistant',
       text: summaryText,
       createdAt: nowIso,
       summaryMetrics: [
-        { label: 'Total Challans', value: challans.length },
+        { label: 'Matched Challans', value: challans.length },
         { label: 'Paid', value: paid.length, tone: 'success' },
         { label: 'Unpaid / Pending', value: unpaid.length, tone: unpaid.length > 0 ? 'warning' : 'success' },
         { label: 'Outstanding', value: totalRemaining.toLocaleString(), tone: totalRemaining > 0 ? 'danger' : 'success' },
@@ -1605,9 +2010,8 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 6. Leave Requests
-  if (/\b(leave|leaves|darkhwast|chuttiyan)\b/i.test(lower)) {
-    const ws = store.getWorkspaceForUser(user, dateKey, undefined, { includeYearAnalytics: false });
+  // 14. Leave Requests
+  if (/\b(leave|leaves|darkhwast|chuttiyan|chutti)\b/i.test(lower)) {
     const leaves = ws.leaveRequests || [];
     const pendingLeaves = leaves.filter((l) => l.status === 'Pending');
     const approveMatch = message.match(/\b(approve|reject)\b.*\b(LV[-_A-Za-z0-9]+)\b/i);
@@ -1642,8 +2046,17 @@ async function runBuiltInAdminChat(params: {
       title: `Leave Requests Summary (${dateKey})`,
       sheetName: 'Leaves',
       fileName: `HxAI-Leaves-${dateKey}.xlsx`,
-      columns: ['Leave ID', 'Student ID', 'Student Name', 'Class', 'Type', 'Days', 'Status'],
-      rows: leaves.slice(0, 60).map((l) => [l.id, l.studentId, l.studentName, l.gradeSection, l.type, l.days, l.status]),
+      columns: ['Leave ID', 'Applicant ID', 'Name', 'Role', 'Class', 'Type', 'Days', 'Status'],
+      rows: leaves.slice(0, 60).map((l) => [
+        l.id,
+        l.studentId,
+        l.studentName,
+        l.applicantRole || 'student',
+        l.gradeSection,
+        l.type,
+        l.days,
+        l.status,
+      ]),
     };
     const summaryText = roman
       ? `Total ${leaves.length} leave requests mein se ${pendingLeaves.length} Pending hain.`
@@ -1664,9 +2077,19 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 7. Teacher Attendance vs Teacher Report
-  if (/\b(teacher|teachers|faculty|staff|ustad)\b/i.test(lower)) {
-    if (/\b(attendance|hazri|absent|late|present|today|aaj)\b/i.test(lower)) {
+  // 15. Specific Teacher Match (even without the word "teacher") or General Teacher Report
+  const matchedTeacher = store.getUsers().find(
+    (u) =>
+      u.role === 'teacher' &&
+      (lower.includes(u.id.toLowerCase()) ||
+        (u.name.length >= 3 && lower.includes(u.name.toLowerCase())) ||
+        (u.nickname && u.nickname.length >= 3 && lower.includes(u.nickname.toLowerCase())) ||
+        u.name.toLowerCase().split(/\s+/).some((p) => p.length >= 3 && searchTokens.includes(p)) ||
+        (u.subject && u.subject.length >= 3 && lower.includes(u.subject.toLowerCase())))
+  );
+
+  if (matchedTeacher || /\b(teacher|teachers|faculty|staff|ustad|incharge|sir|miss|madam)\b/i.test(lower)) {
+    if (/\b(attendance|hazri|absent|late|present|today|aaj)\b/i.test(lower) && !matchedTeacher) {
       const bundle = executeAdminTool('get_attendance_report', { reportType: 'teacher_attendance', dateKey }, store, dateKey);
       const summaryText = roman
         ? `${dateKey} ki Teacher Attendance report neeche mojood hai.`
@@ -1683,8 +2106,17 @@ async function runBuiltInAdminChat(params: {
           : undefined,
       };
     }
-    const bundle = executeAdminTool('get_teacher_report', { dateKey }, store, dateKey);
-    const summaryText = roman
+    const bundle = executeAdminTool(
+      'get_teacher_report',
+      { teacherQuery: matchedTeacher?.id, dateKey },
+      store,
+      dateKey
+    );
+    const summaryText = matchedTeacher
+      ? roman
+        ? `Teacher **${getSafeUserDisplayName(matchedTeacher)}** (${matchedTeacher.id}) ki assigned classes, subjects aur attendance tafseel neeche hai.`
+        : `Details for teacher **${getSafeUserDisplayName(matchedTeacher)}** (${matchedTeacher.id}) — assigned classes, subjects, and attendance.`
+      : roman
       ? `School mein total ${bundle.result.teacherCount} teachers registered hain. Subjects aur course uploads ki tafseel neeche hai.`
       : `There are ${bundle.result.teacherCount} teacher(s) registered in ${schoolName}. Details and upload metrics are shown below.`;
     return {
@@ -1700,9 +2132,9 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 8. Courses / Assignments / Submissions
-  if (/\b(course|syllabus|assignment|quiz|submission|material|notes)\b/i.test(lower)) {
-    const onlyAssignments = /\b(assignment|quiz|submission)\b/i.test(lower);
+  // 16. Courses / Assignments / Submissions / Subjects
+  if (/\b(course|courses|syllabus|assignment|assignments|quiz|quizzes|submission|submissions|material|notes|subject|subjects)\b/i.test(lower)) {
+    const onlyAssignments = /\b(assignment|assignments|quiz|quizzes|submission|submissions)\b/i.test(lower);
     const bundle = executeAdminTool(
       'get_academic_materials',
       { className: classMention, onlyAssignments },
@@ -1725,7 +2157,7 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 9. Attendance Reports (Absent, Poor, Monthly Trend, Daily Summary)
+  // 17. Attendance Reports (Absent, Poor, Pending Roll Call, Monthly Trend, Class Comparison, Daily Summary)
   if (/\b(absent|ghair hazir|missing today|kon absent)\b/i.test(lower)) {
     const bundle = executeAdminTool(
       'get_attendance_report',
@@ -1750,7 +2182,7 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  if (/\b(poor|low|below|kam hazri|defaulter|short attendance)\b/i.test(lower)) {
+  if (/\b(poor|low|below|kam hazri|short attendance)\b/i.test(lower)) {
     const threshMatch = lower.match(/\b(\d{2})\s*%?/);
     const thresholdPercent = threshMatch ? Number(threshMatch[1]) : 75;
     const bundle = executeAdminTool(
@@ -1773,9 +2205,11 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  if (/\b(monthly|trend|yearly|annual|weekly|compare|comparison|attendance|hazri|present)\b/i.test(lower)) {
+  if (/\b(monthly|trend|yearly|annual|weekly|compare|comparison|attendance|hazri|present|pending class)\b/i.test(lower)) {
     const reportType = /\b(monthly|trend|yearly|annual)\b/i.test(lower)
       ? 'monthly_trend'
+      : /\b(compare|comparison)\b/i.test(lower)
+      ? 'class_comparison'
       : 'daily_summary';
     const bundle = executeAdminTool(
       'get_attendance_report',
@@ -1788,6 +2222,10 @@ async function runBuiltInAdminChat(params: {
         ? roman
           ? `Salana aur mahana attendance trend (${bundle.result.year}) neeche mojood hai.`
           : `Here is the monthly attendance breakdown for ${bundle.result.year}.`
+        : reportType === 'class_comparison'
+        ? roman
+          ? `Tamam classes ki attendance rate comparison neeche table mein mojood hai.`
+          : `Here is the class-by-class attendance rate comparison for ${dateKey}.`
         : roman
         ? `${dateKey} ki attendance report: ${bundle.result.present} Present, ${bundle.result.absent} Absent (Rate: ${bundle.result.rate}).`
         : `Attendance summary for ${dateKey}: ${bundle.result.present} Present, ${bundle.result.absent} Absent (Rate: ${bundle.result.rate}).`;
@@ -1804,15 +2242,17 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 10. Specific Student Match by ID, Name, or Nickname
+  // 18. Specific Student Match by ID, Full Name, Partial Name Token, Nickname, Guardian, or Phone
   const matchedStudent = store.getUsers().find(
     (u) =>
       u.role === 'student' &&
       (lower.includes(u.id.toLowerCase()) ||
         (u.name.length >= 3 && lower.includes(u.name.toLowerCase())) ||
-        (u.nickname && u.nickname.length >= 3 && lower.includes(u.nickname.toLowerCase())))
+        (u.nickname && u.nickname.length >= 3 && lower.includes(u.nickname.toLowerCase())) ||
+        (u.guardianName && u.guardianName.length >= 4 && lower.includes(u.guardianName.toLowerCase())) ||
+        u.name.toLowerCase().split(/\s+/).some((part) => part.length >= 3 && searchTokens.includes(part)))
   );
-  if (matchedStudent || /\b(student|students|bachy|bachay|bacche|roster)\b/i.test(lower)) {
+  if (matchedStudent || /\b(student|students|bachy|bachay|bacche|roster|girl|girls|boy|boys|guardian)\b/i.test(lower)) {
     const bundle = executeAdminTool(
       'get_student_report',
       {
@@ -1842,11 +2282,11 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 11. Class Summary / School Overview / Explicit Export
+  // 19. Class Summary / Sections / School Overview / Explicit Export
   if (
     classMention ||
     wantsExport ||
-    /\b(overview|summary|total|kitne|kitna|class|classes|sections|school|campus|count|stats|report)\b/i.test(lower)
+    /\b(overview|summary|total|kitne|kitna|class|classes|section|sections|school|campus|count|stats|report|enrollment|capacity)\b/i.test(lower)
   ) {
     const bundle = classMention
       ? executeAdminTool('get_class_summary', { className: classMention, dateKey }, store, dateKey)
@@ -1875,13 +2315,64 @@ async function runBuiltInAdminChat(params: {
     };
   }
 
-  // 12. Strict Off-Topic Refusal (No general world/outside info!)
+  // 20. Universal Smart MarkIt Database Search Fallback (matches ANY entity across the school before refusing!)
+  const outsideTopics = /\b(weather|mausam|cricket|football|match|ipl|psl|world cup|movie|song|drama|politics|election|prime minister|president|bitcoin|crypto|stock|recipe|biryani|joke|shayari|python code|javascript code|java code)\b/i;
+  if (searchTokens.length > 0 && !outsideTopics.test(lower)) {
+    const dbHits: Array<Array<string | number>> = [];
+    for (const u of store.getUsers()) {
+      const hay = `${u.id} ${u.name} ${u.nickname || ''} ${u.className || ''} ${u.subject || ''} ${u.guardianName || ''}`.toLowerCase();
+      if (searchTokens.some((t) => hay.includes(t))) {
+        dbHits.push(['User', u.role.toUpperCase(), `${getSafeUserDisplayName(u)} (${u.id})`, u.className || u.subject || '—']);
+      }
+    }
+    for (const m of ws.courseMaterials || []) {
+      const hay = `${m.title} ${m.subjectName} ${m.className} ${m.chapterOrTopic || ''} ${m.description || ''}`.toLowerCase();
+      if (searchTokens.some((t) => hay.includes(t))) {
+        dbHits.push(['Course/Task', m.materialType.toUpperCase(), m.title, `${m.className} · ${m.subjectName}`]);
+      }
+    }
+    for (const f of ws.feeChallans || []) {
+      const hay = `${f.challanNo} ${f.studentName} ${f.studentId} ${f.title} ${f.monthLabel} ${f.status}`.toLowerCase();
+      if (searchTokens.some((t) => hay.includes(t))) {
+        dbHits.push(['Fee Challan', f.status, `${f.studentName} (${f.challanNo})`, `${f.monthLabel} · ${f.netAmount}`]);
+      }
+    }
+    for (const sl of ws.timetableSlots || []) {
+      const hay = `${sl.className} ${sl.subjectName} ${sl.teacherName || ''} ${sl.room}`.toLowerCase();
+      if (searchTokens.some((t) => hay.includes(t))) {
+        dbHits.push(['Timetable', `P${sl.periodNumber}`, `${sl.className} · ${sl.subjectName}`, `${sl.startTime}-${sl.endTime} (${sl.room})`]);
+      }
+    }
+    if (dbHits.length > 0) {
+      const table: HxAITablePayload = {
+        title: `MarkIt Smart Search Results (${dbHits.length})`,
+        sheetName: 'Search Results',
+        fileName: `HxAI-Search-${dateKey}.xlsx`,
+        columns: ['Module', 'Category', 'Title / Record', 'Details'],
+        rows: dbHits.slice(0, 60),
+      };
+      const summaryText = roman
+        ? `Aap ke sawal se mutaliq MarkIt database mein ${dbHits.length} records mile hain:`
+        : `Found ${dbHits.length} matching record(s) across ${schoolName} for your query:`;
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text: summaryText,
+        createdAt: nowIso,
+        summaryMetrics: [{ label: 'Matched Records', value: dbHits.length, tone: 'success' }],
+        table,
+        documentExport: buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText, table, dateKey }),
+      };
+    }
+  }
+
+  // 21. Strict Off-Topic Refusal (Only reached for genuine non-MarkIt questions with 0 DB matches)
   return {
     id: mkId(),
     role: 'assistant',
     text: roman
-      ? `Main **HxAI** hoon, MarkIt School Management System ka intelligent assistant. Main sirf aap ke school ke data (attendance, students, teachers, fees, leaves, courses, aur PDF/Word/Excel reports) mein madad kar sakta hoon — bahar ki general cheezon ka jawab nahi deta. Agar aap kisi website ka **URL link** bhejenge toh Admin ke liye main usay live analyze kar sakta hoon!`
-      : `I'm **HxAI**, the AI assistant of MarkIt. I can only assist you with information, records, reports, and operations inside ${schoolName} (students, teachers, attendance, fees, leaves, and PDF/Word/Excel/PNG exports). For Admins, you may also paste any **https://** web link to analyze it directly.`,
+      ? `Main **HxAI** hoon, MarkIt School Management System ka intelligent assistant. Main sirf aap ke school aur MarkIt app ke data (students, teachers, classes, timetable, exams, attendance, fees, leaves, courses, aur PDF/Word/Excel reports) mein madad kar sakta hoon — bahar ki general cheezon ka jawab nahi deta. Agar aap kisi website ka **URL link** bhejenge toh Admin ke liye main usay live analyze kar sakta hoon!`
+      : `I'm **HxAI**, the AI assistant of MarkIt. I can only assist you with information, records, reports, and operations inside ${schoolName} (students, teachers, classes, timetable, exams, attendance, fees, leaves, and PDF/Word/Excel/PNG exports). For Admins, you may also paste any **https://** web link to analyze it directly.`,
     createdAt: nowIso,
     isRefusal: true,
   };
@@ -1903,11 +2394,14 @@ function runBuiltInTeacherChat(params: {
   const ws = store.getWorkspaceForUser(user, dateKey, undefined, { includeYearAnalytics: false });
   const mySubjects = ws.subjectClasses || [];
   const myMaterials = ws.courseMaterials || [];
+  const myClasses = ws.classes || [];
+  const myTimetable = ws.timetableSlots || [];
+  const myAnns = ws.announcements || [];
 
   // Block Admin-only or External requests for Teacher
   if (
     extractUrlsFromText(message).length > 0 ||
-    /\b(salary|salaries|fee|fees|challan|password|other teacher|all school|principal|weather|cricket|politics|movie|recipe)\b/i.test(lower)
+    /\b(salary|salaries|fee|fees|challan|password|other teacher|all school|principal|weather|cricket|football|politics|movie|recipe)\b/i.test(lower)
   ) {
     return {
       id: mkId(),
@@ -1920,8 +2414,90 @@ function runBuiltInTeacherChat(params: {
     };
   }
 
-  const wantsExport = /\b(pdf|word|doc|docx|excel|xlsx|png|download|export|sheet|report)\b/i.test(lower);
+  const wantsExport = /\b(pdf|word|doc|docx|excel|xlsx|png|download|export|sheet|report|print)\b/i.test(lower);
   const assignments = myMaterials.filter((m) => m.isAssignment);
+
+  if (/\b(timetable|schedule|period|periods|timing|room|aaj ka lecture|class kab)\b/i.test(lower)) {
+    const table: HxAITablePayload = {
+      title: `My Teaching Timetable (${user.name})`,
+      sheetName: 'My Timetable',
+      fileName: `HxAI-Teacher-Timetable-${dateKey}.xlsx`,
+      columns: ['Class', 'Section', 'Period', 'Time', 'Subject', 'Room'],
+      rows: myTimetable.map((s) => [
+        s.className,
+        s.sectionCode || '—',
+        s.isBreak ? 'Break' : `P${s.periodNumber}`,
+        `${s.startTime} - ${s.endTime}`,
+        s.subjectName,
+        s.room || '—',
+      ]),
+    };
+    const text = roman
+      ? `Aap ki timetable mein ${myTimetable.length} periods scheduled hain.`
+      : `You have ${myTimetable.length} timetable period(s) on your schedule.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text,
+      createdAt: nowIso,
+      summaryMetrics: [{ label: 'Scheduled Periods', value: myTimetable.length }],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText: text, table, dateKey })
+        : undefined,
+    };
+  }
+
+  if (/\b(absent|present|attendance|hazri|student|students|bachy|roster)\b/i.test(lower)) {
+    const myStudents = myClasses.flatMap((c) =>
+      c.students.map((st) => ({ ...st, classLabel: c.gradeLabel }))
+    );
+    const onlyAbsent = /\b(absent|ghair hazir|leave)\b/i.test(lower);
+    const filtered = onlyAbsent ? myStudents.filter((s) => s.status !== 'P') : myStudents;
+    const table: HxAITablePayload = {
+      title: onlyAbsent ? `My Absent/Leave Students (${dateKey})` : `My Class Students (${filtered.length})`,
+      sheetName: 'Class Students',
+      fileName: `HxAI-My-Students-${dateKey}.xlsx`,
+      columns: ['Student ID', 'Roll #', 'Name', 'Class', 'Status', 'Remark'],
+      rows: filtered.slice(0, 80).map((s) => [s.id, s.rollCode || s.roll, s.name, s.classLabel, s.status, s.remark || '—']),
+    };
+    const text = roman
+      ? `Aap ki assigned attendance class mein ${filtered.length} ${onlyAbsent ? 'absent/leave ' : ''}students hain (${dateKey}).`
+      : `Found ${filtered.length} ${onlyAbsent ? 'absent/leave ' : ''}student(s) in your assigned class roster for ${dateKey}.`;
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text,
+      createdAt: nowIso,
+      summaryMetrics: [
+        { label: 'Students Listed', value: filtered.length },
+        { label: 'Present Today', value: myStudents.filter((s) => s.status === 'P').length, tone: 'success' },
+      ],
+      table,
+      documentExport: wantsExport
+        ? buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText: text, table, dateKey })
+        : undefined,
+    };
+  }
+
+  if (/\b(announce|announcement|notice|notices)\b/i.test(lower)) {
+    const table: HxAITablePayload = {
+      title: `School Notices for Teachers (${myAnns.length})`,
+      sheetName: 'Notices',
+      fileName: `HxAI-Notices-${dateKey}.xlsx`,
+      columns: ['Title', 'Message', 'By', 'Date'],
+      rows: myAnns.map((a) => [a.title, a.message, a.createdByName, a.createdAt.slice(0, 10)]),
+    };
+    return {
+      id: mkId(),
+      role: 'assistant',
+      text: roman
+        ? `Aap ke liye ${myAnns.length} school notices mojood hain.`
+        : `You have ${myAnns.length} school announcement(s).`,
+      createdAt: nowIso,
+      table,
+    };
+  }
 
   if (/\b(submission|submitted|assignment|quiz|deadline|pending|graded|marks|homework)\b/i.test(lower)) {
     const rows = assignments.map((m) => {
@@ -1969,7 +2545,7 @@ function runBuiltInTeacherChat(params: {
 
   if (
     wantsExport ||
-    /\b(class|classes|subject|subjects|course|outline|material|syllabus|upload|overview|help|hi|hello|salam)\b/i.test(lower)
+    /\b(class|classes|subject|subjects|course|outline|material|syllabus|upload|overview|help|hi|hello|salam|how to|kaise)\b/i.test(lower)
   ) {
     const rows = mySubjects.map((s) => {
       const matCount = myMaterials.filter((m) => m.subjectClassId === s.id).length;
@@ -1983,8 +2559,8 @@ function runBuiltInTeacherChat(params: {
       rows,
     };
     const text = roman
-      ? `Aap ke paas ${mySubjects.length} assigned subjects aur ${myMaterials.length} uploaded course materials hain. Quiz banane ke liye upar "Quiz Builder" tab use karein ya neeche se PDF/Word/Excel export karein.`
-      : `You have ${mySubjects.length} assigned subject(s) and ${myMaterials.length} uploaded course material(s) in ${schoolName}. Use the Quiz Builder tool above or export this sheet below.`;
+      ? `Aap ke paas ${mySubjects.length} assigned subjects aur ${myMaterials.length} uploaded course materials hain. Upar diye gaye tabs se aap **Quiz & Outline Builder**, **Assignment Checker**, **Plagiarism Check**, aur **AI Detection** istemal kar sakte hain, ya neeche se PDF/Word/Excel export karein.`
+      : `You have ${mySubjects.length} assigned subject(s) and ${myMaterials.length} uploaded course material(s) in ${schoolName}. Use the tabs above for **Quiz Builder**, **Assignment Checker**, **Plagiarism Check**, and **AI Detection**, or export this sheet below.`;
     return {
       id: mkId(),
       role: 'assistant',
@@ -2001,12 +2577,50 @@ function runBuiltInTeacherChat(params: {
     };
   }
 
+  // Fallback search across Teacher's own subjects, materials, and class students
+  const tTokens = lower.replace(/[^a-z0-9\s-]/g, ' ').split(/\s+/).filter((t) => t.length >= 3);
+  if (tTokens.length > 0) {
+    const hits: Array<Array<string | number>> = [];
+    for (const m of myMaterials) {
+      if (tTokens.some((t) => `${m.title} ${m.subjectName} ${m.className} ${m.chapterOrTopic || ''}`.toLowerCase().includes(t))) {
+        hits.push(['Material', m.materialType.toUpperCase(), m.title, `${m.className} · ${m.subjectName}`]);
+      }
+    }
+    for (const c of myClasses) {
+      for (const st of c.students) {
+        if (tTokens.some((t) => `${st.id} ${st.name} ${st.nickname || ''}`.toLowerCase().includes(t))) {
+          hits.push(['Student', st.status, `${st.name} (${st.id})`, c.gradeLabel]);
+        }
+      }
+    }
+    if (hits.length > 0) {
+      const table: HxAITablePayload = {
+        title: `Teacher Workspace Search Results (${hits.length})`,
+        sheetName: 'Results',
+        fileName: `HxAI-Teacher-Search-${dateKey}.xlsx`,
+        columns: ['Type', 'Status', 'Title / Student', 'Class / Subject'],
+        rows: hits.slice(0, 40),
+      };
+      const text = roman
+        ? `Aap ki assigned classes aur materials mein ${hits.length} records mile hain:`
+        : `Found ${hits.length} matching item(s) across your assigned classes and materials:`;
+      return {
+        id: mkId(),
+        role: 'assistant',
+        text,
+        createdAt: nowIso,
+        table,
+        documentExport: buildBuiltinDocFromBundle({ title: table.title, subtitle: schoolName, summaryText: text, table, dateKey }),
+      };
+    }
+  }
+
   return {
     id: mkId(),
     role: 'assistant',
     text: roman
-      ? `Main HxAI (MarkIt Teacher Assistant) hoon. Main sirf aap ki assigned classes, course outlines, quizzes, aur student submissions par madad kar sakta hoon.`
-      : `I'm HxAI, the MarkIt Teacher Assistant. I can only assist with your assigned MarkIt classes, course outlines, quizzes, and assignment review.`,
+      ? `Main HxAI (MarkIt Teacher Assistant) hoon. Main sirf aap ki assigned classes, course outlines, quizzes, timetable, aur student submissions par madad kar sakta hoon.`
+      : `I'm HxAI, the MarkIt Teacher Assistant. I can only assist with your assigned MarkIt classes, course outlines, quizzes, timetable, and assignment review.`,
     createdAt: nowIso,
     isRefusal: true,
   };

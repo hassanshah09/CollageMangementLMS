@@ -41,6 +41,7 @@ import {
   AdminTab,
   esc,
   formatCourseBytes,
+  getLaunchCountdownParts,
   OfflineQueuedAction,
   PortalState,
   renderAppShell,
@@ -188,6 +189,7 @@ const state: PortalState = {
   platformLaunchDate: PLATFORM_LAUNCH_DATE,
   postLoginOnboardingOpen: false,
   postLoginSlide: 0,
+  adminLaunchPopupOpen: false,
   feeLockNotice: null,
   invoiceChallanId: null,
   scholarshipModalChallanId: null,
@@ -404,6 +406,7 @@ function handleForcedFeeLock(feeNotice: StudentFeeLockNotice) {
   state.mobileDrawerOpen = false;
   state.notifPanelOpen = false;
   state.postLoginOnboardingOpen = false;
+  state.adminLaunchPopupOpen = false;
   state.activeClassId = null;
   state.teacherReviewStage = false;
   state.schoolLockNotice = null;
@@ -432,11 +435,63 @@ function handleAccountResetForced(reason?: string) {
   state.mobileDrawerOpen = false;
   state.notifPanelOpen = false;
   state.postLoginOnboardingOpen = false;
+  state.adminLaunchPopupOpen = false;
   state.feeLockNotice = null;
   state.schoolLockNotice = null;
   state.loginError = reason || 'Your account was reset by School Admin.';
   void clearDeviceUserInServiceWorker();
   render();
+}
+
+let launchCountdownTimer: number | null = null;
+
+function updateLaunchCountdownDom() {
+  const modal = document.getElementById('admin-launch-countdown-modal');
+  if (!modal || !state.adminLaunchPopupOpen) {
+    if (launchCountdownTimer !== null) {
+      window.clearInterval(launchCountdownTimer);
+      launchCountdownTimer = null;
+    }
+    return;
+  }
+  const parts = getLaunchCountdownParts(state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
+  if (!parts.isBeforeLaunch) {
+    state.adminLaunchPopupOpen = false;
+    if (launchCountdownTimer !== null) {
+      window.clearInterval(launchCountdownTimer);
+      launchCountdownTimer = null;
+    }
+    render();
+    return;
+  }
+  const pad2 = (n: number) => String(Math.max(0, n)).padStart(2, '0');
+  const dEl = modal.querySelector('[data-cd-days]');
+  const hEl = modal.querySelector('[data-cd-hours]');
+  const mEl = modal.querySelector('[data-cd-mins]');
+  const sEl = modal.querySelector('[data-cd-secs]');
+  if (dEl) dEl.textContent = pad2(parts.days);
+  if (hEl) hEl.textContent = pad2(parts.hours);
+  if (mEl) mEl.textContent = pad2(parts.minutes);
+  if (sEl) sEl.textContent = pad2(parts.seconds);
+}
+
+function syncLaunchCountdownTicker() {
+  if (state.adminLaunchPopupOpen && state.isAuthenticated && state.currentUser.role === 'admin') {
+    if (launchCountdownTimer === null) {
+      launchCountdownTimer = window.setInterval(updateLaunchCountdownDom, 1000);
+    }
+  } else if (launchCountdownTimer !== null) {
+    window.clearInterval(launchCountdownTimer);
+    launchCountdownTimer = null;
+  }
+}
+
+function maybeOpenAdminLaunchPopup(role: string, launchDate?: string) {
+  if (role !== 'admin') return;
+  const parts = getLaunchCountdownParts(launchDate || state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
+  if (parts.isBeforeLaunch) {
+    state.adminLaunchPopupOpen = true;
+  }
 }
 
 function maybeOpenPostLoginOnboarding(userId: string) {
@@ -1173,6 +1228,8 @@ async function handleSignOut() {
   state.schoolLockNotice = null;
   state.feeLockNotice = null;
   state.postLoginOnboardingOpen = false;
+  state.adminLaunchPopupOpen = false;
+  syncLaunchCountdownTicker();
   state.invoiceChallanId = null;
   state.scholarshipModalChallanId = null;
   state.editFeeModalChallanId = null;
@@ -1287,7 +1344,9 @@ function bindEvents() {
       state.superAdminTab = 'schools';
       applyWorkspace(res.data);
       maybeOpenPostLoginOnboarding(res.data.user.id);
+      maybeOpenAdminLaunchPopup(res.data.user.role, res.data.workspace?.platformLaunchDate);
       render();
+      syncLaunchCountdownTicker();
       void bindActiveDeviceUser(res.data.user.id);
       if (res.data.user.role === 'admin' && !state.yearAnalytics) {
         void fetchYearAnalytics();
@@ -1378,7 +1437,9 @@ function bindEvents() {
       state.adminTab = 'overview';
       applyWorkspace(res.data);
       maybeOpenPostLoginOnboarding(res.data.user.id);
+      maybeOpenAdminLaunchPopup(res.data.user.role, res.data.workspace?.platformLaunchDate);
       render();
+      syncLaunchCountdownTicker();
       void bindActiveDeviceUser(res.data.user.id);
       if (res.data.user.role === 'admin' && !state.yearAnalytics) {
         void fetchYearAnalytics();
@@ -2531,6 +2592,18 @@ function bindEvents() {
       el.onclick = () => {
         state.postLoginSlide = 0;
         state.postLoginOnboardingOpen = true;
+        render();
+      };
+    } else if (act === 'open-admin-launch-popup') {
+      el.onclick = () => {
+        state.adminLaunchPopupOpen = true;
+        render();
+        syncLaunchCountdownTicker();
+      };
+    } else if (act === 'close-admin-launch-popup') {
+      el.onclick = () => {
+        state.adminLaunchPopupOpen = false;
+        syncLaunchCountdownTicker();
         render();
       };
     } else if (act === 'course-date-filter') {
@@ -3994,6 +4067,8 @@ function bindEvents() {
     const fd = new FormData(e.target as HTMLFormElement);
     const schoolId = String(fd.get('schoolId') || '').trim();
     const lockReason = String(fd.get('lockReason') || '').trim();
+    const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+    const rechargeMessage = String(fd.get('rechargeMessage') || '').trim();
     if (!schoolId) return;
     state.busyAction = 'lock-school';
     render();
@@ -4002,17 +4077,55 @@ function bindEvents() {
       body: JSON.stringify({
         isLocked: true,
         lockReason: lockReason || 'Portal locked by Super Admin.',
+        ...(rechargePhone ? { rechargePhone } : {}),
+        ...(rechargeMessage ? { rechargeMessage } : {}),
       }),
     });
     state.busyAction = null;
     if (res.ok && res.data) {
       state.superAdminOverview = res.data.overview;
       state.lockingSchool = null;
-      showToast('Whole school locked — Admin, Teachers & Students blocked');
+      showToast('Whole school locked & Super Admin recharge number updated!');
     } else {
       showToast(res.data?.error || 'Failed to lock school');
     }
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-print-school-lock]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.printSchoolLock;
+      const school = state.superAdminOverview?.schools.find((s) => s.id === schoolId);
+      if (!school) return;
+      const phone = state.superAdminOverview?.superAdminAccount?.rechargePhone || '+92 300 0000000';
+      const customNote =
+        state.superAdminOverview?.superAdminAccount?.rechargeMessage ||
+        'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
+      triggerPdfExport({
+        title: `Official Portal Lock & Recharge Notice — ${school.name}`,
+        subtitle: `School Code: ${school.code} · Super Admin Contact: ${phone}`,
+        documentType: 'Subscription Renewal & Portal Notice',
+        generatedBy: state.currentUser.name || 'Super Admin',
+        generatedAt: getTodayDateKey(),
+        fileName: `MarkIt-Lock-Notice-${school.name.replace(/[^a-z0-9]+/gi, '-')}`,
+        sections: [
+          {
+            heading: 'Locked School Details',
+            body: `School: ${school.name} (${school.code})\nPrincipal: ${school.principalName}\nLock Notice: ${school.lockReason || 'Subscription paused or expired.'}`,
+          },
+          {
+            heading: 'Recharge & Renewal Instructions',
+            body: customNote,
+            bullets: [
+              `Super Admin WhatsApp / Call: ${phone}`,
+              `Admin ID: ${school.adminId}`,
+              'Send your payment receipt / TRX on WhatsApp above to unlock immediately.',
+            ],
+          },
+        ],
+      });
+      showToast(`Lock & Recharge PDF downloaded for ${school.name}`);
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-toggle-school-lock]').forEach((el) => {
@@ -4259,6 +4372,7 @@ function bindEvents() {
         }
       : null;
 
+    const saRechargePhone = String(fd.get('rechargePhone') || '').trim();
     state.busyAction = 'edit-school';
     render();
     const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
@@ -4273,6 +4387,7 @@ function bindEvents() {
         ...(adminPassword ? { adminPassword } : {}),
         ...(planType ? { planType } : {}),
         lockReason: lockReason || undefined,
+        ...(saRechargePhone ? { rechargePhone: saRechargePhone } : {}),
         ...(maxStudents !== undefined && !Number.isNaN(maxStudents) ? { maxStudents } : {}),
         ...(maxTeachers !== undefined && !Number.isNaN(maxTeachers) ? { maxTeachers } : {}),
         customFirebaseConfig,
@@ -4351,6 +4466,31 @@ function bindEvents() {
         showToast(`Recharge number (${rechargePhone}) & notice saved!`);
       } else {
         showToast(res.data?.error || 'Could not save recharge contact settings.');
+      }
+      render();
+    });
+  }
+
+  const quickRechargeFormEl = document.getElementById('superadmin-quick-recharge-form') as HTMLFormElement | null;
+  if (quickRechargeFormEl) {
+    quickRechargeFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.busyAction === 'superadmin-recharge') return;
+      const fd = new FormData(quickRechargeFormEl);
+      const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+      if (!rechargePhone) return;
+      state.busyAction = 'superadmin-recharge';
+      render();
+      const res = await api('/api/superadmin/recharge-contact', {
+        method: 'POST',
+        body: JSON.stringify({ rechargePhone }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast(`Super Admin recharge number saved: ${rechargePhone}`);
+      } else {
+        showToast(res.data?.error || 'Could not update recharge number.');
       }
       render();
     });

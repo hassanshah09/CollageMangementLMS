@@ -197,6 +197,7 @@ export interface PortalState {
   platformLaunchDate: string;
   postLoginOnboardingOpen: boolean;
   postLoginSlide: number;
+  adminLaunchPopupOpen: boolean;
   feeLockNotice: StudentFeeLockNotice | null;
   invoiceChallanId: string | null;
   scholarshipModalChallanId: string | null;
@@ -591,19 +592,68 @@ export function renderBankLogoSvg(provider: BankProvider, cls = 'w-10 h-10'): st
   return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="Bank"><rect width="48" height="48" rx="12" fill="#0A2463"/><path d="M12 20h24M16 20v12M24 20v12M32 20v12M10 34h28M24 10l12 8H12l12-8z" stroke="#FBBF24" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
-function getLaunchCountdownDays(launchDate = PLATFORM_LAUNCH_DATE): number {
-  const targetMs = Date.parse(`${launchDate}T00:00:00`);
+export function getLaunchCountdownParts(launchDate = PLATFORM_LAUNCH_DATE): {
+  targetDateIso: string;
+  formattedDate: string;
+  isBeforeLaunch: boolean;
+  days: number;
+  hours: number;
+  minutes: number;
+  seconds: number;
+  ceilDays: number;
+} {
+  const targetDateIso = launchDate || PLATFORM_LAUNCH_DATE;
+  const targetMs = Date.parse(`${targetDateIso}T00:00:00`);
   const nowMs = Date.now();
-  if (!Number.isFinite(targetMs) || nowMs >= targetMs) return 0;
-  return Math.max(0, Math.ceil((targetMs - nowMs) / 86_400_000));
+  const parsed = new Date(targetMs);
+  const formattedDate = Number.isFinite(targetMs)
+    ? parsed.toLocaleDateString('en-GB', {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      })
+    : '2 March 2027';
+
+  if (!Number.isFinite(targetMs) || nowMs >= targetMs) {
+    return {
+      targetDateIso,
+      formattedDate,
+      isBeforeLaunch: false,
+      days: 0,
+      hours: 0,
+      minutes: 0,
+      seconds: 0,
+      ceilDays: 0,
+    };
+  }
+  const diffMs = Math.max(0, targetMs - nowMs);
+  const days = Math.floor(diffMs / 86_400_000);
+  const hours = Math.floor((diffMs % 86_400_000) / 3_600_000);
+  const minutes = Math.floor((diffMs % 3_600_000) / 60_000);
+  const seconds = Math.floor((diffMs % 60_000) / 1000);
+  return {
+    targetDateIso,
+    formattedDate,
+    isBeforeLaunch: true,
+    days,
+    hours,
+    minutes,
+    seconds,
+    ceilDays: Math.max(1, Math.ceil(diffMs / 86_400_000)),
+  };
+}
+
+function getLaunchCountdownDays(launchDate = PLATFORM_LAUNCH_DATE): number {
+  return getLaunchCountdownParts(launchDate).ceilDays;
 }
 
 function renderLaunchCountdownBanner(state: PortalState): string {
-  const launch = state.platformLaunchDate || PLATFORM_LAUNCH_DATE;
-  const daysLeft = getLaunchCountdownDays(launch);
+  const parts = getLaunchCountdownParts(state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
+  const daysLeft = parts.ceilDays;
   const label =
-    daysLeft > 0
-      ? `Official Campus Portal Launch: 2nd March 2027 (${daysLeft} days remaining)`
+    parts.isBeforeLaunch
+      ? `Official Campus Portal Launch: 2nd March 2027 (${daysLeft} day${daysLeft === 1 ? '' : 's'} remaining)`
       : 'Official Launch Milestone Active — 2nd March 2027';
   return `
     <div class="mx-3 sm:mx-6 mt-3 px-3.5 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm no-print">
@@ -616,9 +666,16 @@ function renderLaunchCountdownBanner(state: PortalState): string {
           <span class="hidden md:inline text-slate-200 ml-2">· Upcoming Exams, Syllabus &amp; Report Cards unlock on schedule.</span>
         </div>
       </div>
-      <span class="px-2.5 py-0.5 rounded-md bg-white/10 border border-amber-300/40 font-mono text-[11px] font-bold text-amber-300 tabular-nums shrink-0">
-        Target: 02 Mar 2027
-      </span>
+      <div class="flex items-center gap-2 shrink-0">
+        ${
+          state.currentUser.role === 'admin' && parts.isBeforeLaunch
+            ? `<button type="button" data-action="open-admin-launch-popup" class="px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-[#071947] font-display text-[11px] font-bold cursor-pointer">Launch Countdown</button>`
+            : ''
+        }
+        <span class="px-2.5 py-0.5 rounded-md bg-white/10 border border-amber-300/40 font-mono text-[11px] font-bold text-amber-300 tabular-nums shrink-0">
+          Target: 02 Mar 2027
+        </span>
+      </div>
     </div>
   `;
 }
@@ -808,6 +865,111 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
               ${icon('chevron-right', 'w-4 h-4')}
             </button>
           </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderAdminLaunchPopupModal(state: PortalState): string {
+  if (!state.adminLaunchPopupOpen || !state.isAuthenticated || state.currentUser.role !== 'admin') {
+    return '';
+  }
+  const parts = getLaunchCountdownParts(state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
+  if (!parts.isBeforeLaunch) return '';
+
+  const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'Your School Campus';
+  const principalName = state.currentUser.name || 'Principal';
+  const brandLogo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
+  const pad2 = (n: number) => String(Math.max(0, n)).padStart(2, '0');
+  const expiresLabel = state.currentUser.schoolExpiresAt
+    ? new Date(state.currentUser.schoolExpiresAt).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })
+    : null;
+
+  return `
+    <div id="admin-launch-countdown-modal" class="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="relative w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-3xl bg-gradient-to-br from-[#061333] via-[#0b2563] to-[#081b4b] text-white border-2 border-amber-400/50 shadow-2xl p-5 sm:p-7 space-y-5 animate-enter">
+        <div class="flex items-center justify-between gap-2">
+          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-300 text-[11px] font-display font-bold tracking-wide uppercase">
+            ${icon('hxai', 'w-3.5 h-3.5')}
+            <span>Official Campus Launch Countdown</span>
+          </div>
+          <button type="button" data-action="close-admin-launch-popup" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-slate-200 hover:text-white cursor-pointer" title="Close">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <div class="flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-2xl bg-white/8 border border-amber-300/25">
+          <div class="w-16 h-16 rounded-2xl bg-white p-1 border-2 border-amber-400 shadow-lg overflow-hidden shrink-0">
+            <img src="${esc(brandLogo)}" alt="${esc(schoolName)}" class="w-full h-full object-cover rounded-xl" />
+          </div>
+          <div class="min-w-0 space-y-1">
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-amber-300">Principal &amp; Admin Desk</p>
+            <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight truncate">Assalam-o-Alaikum, ${esc(principalName)}</h2>
+            <p class="text-xs text-slate-200 truncate">
+              ${esc(schoolName)}${state.currentUser.campusCode ? ` (${esc(state.currentUser.campusCode)})` : ''}${expiresLabel ? ` · Plan Active Till ${esc(expiresLabel)}` : ''}
+            </p>
+          </div>
+        </div>
+
+        <div class="rounded-2xl bg-gradient-to-b from-amber-400/15 to-amber-500/5 border border-amber-400/40 p-4 sm:p-5 space-y-4 text-center">
+          <div class="space-y-1">
+            <p class="text-[11px] font-bold uppercase tracking-widest text-amber-300">Grand Launch Date</p>
+            <p class="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">2 March 2027</p>
+            <p class="text-xs text-slate-300">${esc(parts.formattedDate)}</p>
+          </div>
+
+          <div class="grid grid-cols-4 gap-2 sm:gap-3" data-launch-countdown-grid="${esc(parts.targetDateIso)}">
+            <div class="rounded-2xl bg-[#05102b]/90 border border-amber-400/35 py-3 px-2 shadow-inner">
+              <p data-cd-days class="font-display text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">${pad2(parts.days)}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-0.5">Days Left</p>
+            </div>
+            <div class="rounded-2xl bg-[#05102b]/90 border border-amber-400/35 py-3 px-2 shadow-inner">
+              <p data-cd-hours class="font-display text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">${pad2(parts.hours)}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-0.5">Hours</p>
+            </div>
+            <div class="rounded-2xl bg-[#05102b]/90 border border-amber-400/35 py-3 px-2 shadow-inner">
+              <p data-cd-mins class="font-display text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">${pad2(parts.minutes)}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-0.5">Minutes</p>
+            </div>
+            <div class="rounded-2xl bg-[#05102b]/90 border border-amber-400/35 py-3 px-2 shadow-inner">
+              <p data-cd-secs class="font-display text-2xl sm:text-3xl font-black text-white tabular-nums">${pad2(parts.seconds)}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-0.5">Seconds</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+          <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-start gap-2.5">
+            <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+              ${icon('check-circle', 'w-4 h-4')}
+            </span>
+            <div>
+              <p class="font-bold text-white">Live Right Now</p>
+              <p class="text-[11px] text-slate-300 mt-0.5">Attendance, Fee Challans (PDF/PNG), Staff, Students, Courses &amp; Timetable.</p>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-start gap-2.5">
+            <span class="w-7 h-7 rounded-lg bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+              ${icon('calendar', 'w-4 h-4')}
+            </span>
+            <div>
+              <p class="font-bold text-white">Unlocking on 2 March 2027</p>
+              <p class="text-[11px] text-slate-300 mt-0.5">Full Academic Board Rollout, Final Exams &amp; Smart Report Cards suite.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <p class="text-[11px] text-slate-300">Shown on Principal login until 2 March 2027 launch.</p>
+          <button type="button" data-action="close-admin-launch-popup" class="h-11 px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center gap-2 shadow-lg cursor-pointer">
+            <span>Enter Principal Portal</span>
+            ${icon('chevron-right', 'w-4 h-4')}
+          </button>
         </div>
       </div>
     </div>
@@ -2134,7 +2296,7 @@ function getNavItems(
       { id: 'schools', label: 'All Schools', shortLabel: 'Schools', iconName: 'overview' },
       { id: 'create', label: 'Add School', shortLabel: 'Add', iconName: 'user-plus' },
       { id: 'hxai', label: 'HxAI Control', shortLabel: 'HxAI', iconName: 'hxai' },
-      { id: 'account', label: 'My ID & Password', shortLabel: 'Account', iconName: 'key' },
+      { id: 'account', label: 'ID, Password & Recharge #', shortLabel: 'Recharge #', iconName: 'key' },
     ];
   }
   if (role === 'admin') {
@@ -2577,6 +2739,7 @@ export function renderAppShell(state: PortalState): string {
       ${renderLockSchoolModal(state)}
       ${renderEditSchoolModal(state)}
       ${renderPostLoginOnboardingModal(state)}
+      ${renderAdminLaunchPopupModal(state)}
       ${renderFamilyInvoiceModal(state)}
       ${renderScholarshipModal(state)}
       ${renderEditFeeModal(state)}
@@ -8043,13 +8206,6 @@ function renderHxAIAssistantScreen(state: PortalState): string {
               <p class="text-xs text-slate-500 dark:text-slate-400">Scoped strictly to your assigned subjects (${state.subjectClasses.length}), uploaded course outlines, and submissions. Activity is logged for Principal review.</p>
             </div>
           </div>
-          <span class="px-3 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold shrink-0">
-            ${
-              access.geminiConfigured && access.engineMode !== 'builtin_only'
-                ? 'Gemini + Built-In Hybrid Active'
-                : 'Zero-API Built-In Engine Active'
-            }
-          </span>
         </div>
 
         <div class="card-surface p-4 sm:p-5 space-y-4">
@@ -8389,20 +8545,11 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             </p>
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2 shrink-0">
-          <span class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 text-[11px] font-semibold">
-            ${
-              access.geminiConfigured && access.engineMode !== 'builtin_only'
-                ? 'Engine: Gemini + Built-In'
-                : 'Engine: Zero-API Built-In'
-            }
-          </span>
-          ${
-            state.hxaiMessages.length > 0
-              ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">New Chat</button>`
-              : ''
-          }
-        </div>
+        ${
+          state.hxaiMessages.length > 0
+            ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">New Chat</button>`
+            : ''
+        }
       </div>
 
       <div class="flex flex-wrap gap-2">
@@ -8990,6 +9137,32 @@ function renderSuperAdminContent(state: PortalState): string {
       </div>
     </div>
 
+    ${(() => {
+      const saPhone = overview?.superAdminAccount?.rechargePhone || '+92 300 0000000';
+      const saMsg =
+        overview?.superAdminAccount?.rechargeMessage ||
+        'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school portal subscription.';
+      return `
+      <form id="superadmin-quick-recharge-form" class="card-surface p-4 border-l-4 border-l-emerald-600 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div class="min-w-0 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-xs font-bold text-slate-900 dark:text-white">Super Admin Recharge / Lock Contact Number</span>
+            <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-mono text-[11px] font-bold">📞 ${esc(saPhone)}</span>
+          </div>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">Shown on locked/expired school screens &amp; recharge notices: "${esc(saMsg)}"</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <input name="rechargePhone" required minlength="5" value="${esc(saPhone)}" placeholder="+92 300 1234567" class="h-9 w-44 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          <button type="submit" ${state.busyAction === 'superadmin-recharge' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
+            ${busyBtnContent(state, 'superadmin-recharge', 'Save Number')}
+          </button>
+          <button type="button" data-nav-tab="account" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer">
+            Message &amp; Print PDF
+          </button>
+        </div>
+      </form>`;
+    })()}
+
     <div class="space-y-3">
       ${schools.length === 0
         ? `
@@ -9008,12 +9181,20 @@ function renderSuperAdminContent(state: PortalState): string {
         : schools
             .map((school) => {
               const status = formatSchoolExpiryLabel(school);
+              const saPhone = overview?.superAdminAccount?.rechargePhone || '+92 300 0000000';
+              const saMsg =
+                overview?.superAdminAccount?.rechargeMessage ||
+                'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school portal subscription.';
               const statusClass =
                 status.tone === 'active'
                   ? 'text-emerald-700 dark:text-emerald-400'
                   : status.tone === 'locked'
                   ? 'text-red-700 dark:text-red-400'
                   : 'text-amber-700 dark:text-amber-400';
+              const waText =
+                school.isLocked || status.tone !== 'active'
+                  ? `Hello ${school.name} Admin (${school.adminId}), your MarkIt portal needs renewal/recharge. ${school.lockReason || saMsg} Contact Super Admin for Recharge: ${saPhone}`
+                  : `Hello ${school.name} Admin (${school.adminId}), this is MarkIt Platform Support regarding your school portal. Official Support / Recharge Contact: ${saPhone}`;
 
               return `
             <div class="card-surface p-5 space-y-4">
@@ -9024,10 +9205,18 @@ function renderSuperAdminContent(state: PortalState): string {
                     <span class="font-mono text-[11px] font-semibold text-slate-500 dark:text-slate-400">${esc(school.code)}</span>
                     <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${status.tone === 'active' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'}">${status.tone === 'active' ? 'Active' : 'Expired / Locked'}</span>
                   </div>
-                  <p class="text-xs text-slate-600 dark:text-slate-300">
-                    Principal: <strong>${esc(school.principalName)}</strong> · Admin Username: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span> · Password: <span class="font-mono font-bold bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded text-slate-800 dark:text-amber-300">${esc(school.adminPasswordVisible || '********')}</span>${school.adminEmail ? ` · Email: <span class="font-mono text-slate-500">${esc(school.adminEmail)}</span>` : ''}
-                    ${school.adminPhone ? ` · WhatsApp: <strong class="text-emerald-700 dark:text-emerald-400 font-mono">${esc(school.adminPhone)}</strong>` : ''}
-                  </p>
+                  <div class="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-1.5">
+                    <span>Principal: <strong>${esc(school.principalName)}</strong></span>
+                    <span>· Admin ID: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span></span>
+                    ${
+                      school.adminPasswordVisible
+                        ? `<span>· Password: <span class="font-mono font-bold bg-amber-50 dark:bg-slate-800 border border-amber-200 dark:border-amber-700/60 px-2 py-0.5 rounded text-[#0a2463] dark:text-amber-300 select-all">${esc(school.adminPasswordVisible)}</span></span>
+                           <button type="button" data-copy-cred="${esc(`${school.adminId} / ${school.adminPasswordVisible}`)}" class="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Copy Admin ID &amp; Password">Copy ID/Pass</button>`
+                        : `<span>· Password: <button type="button" data-edit-school="${esc(school.id)}" class="font-semibold text-amber-700 dark:text-amber-300 underline decoration-dotted cursor-pointer" title="Auto-captures on next Admin login, or click to set password now">Set / Sync Password</button></span>`
+                    }
+                    ${school.adminEmail ? `<span>· Email: <span class="font-mono text-slate-500">${esc(school.adminEmail)}</span></span>` : ''}
+                    ${school.adminPhone ? `<span>· WhatsApp: <strong class="text-emerald-700 dark:text-emerald-400 font-mono">${esc(school.adminPhone)}</strong></span>` : ''}
+                  </div>
                   <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs pt-0.5">
                     <span class="font-semibold ${statusClass}">${esc(status.label)}</span>
                     <span class="text-slate-500 dark:text-slate-400">${esc(status.planSummary)}</span>
@@ -9044,11 +9233,11 @@ function renderSuperAdminContent(state: PortalState): string {
                   ${
                     school.adminPhone
                       ? `<a
-                          href="https://api.whatsapp.com/send?phone=${encodeURIComponent(school.adminPhone.replace(/[^0-9+]/g, ''))}&text=${encodeURIComponent(`Hello ${school.name} Admin (${school.adminId}), this is MarkIt Platform Support regarding your school portal.`)}"
+                          href="https://api.whatsapp.com/send?phone=${encodeURIComponent(school.adminPhone.replace(/[^0-9+]/g, ''))}&text=${encodeURIComponent(waText)}"
                           target="_blank"
                           rel="noopener noreferrer"
                           class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                          title="WhatsApp Admin / Principal"
+                          title="WhatsApp Admin / Principal with Super Admin Recharge Contact"
                         >
                           <svg class="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01-1.87-1.87-4.36-2.9-7.01-2.9zm0 1.67c2.21 0 4.29.86 5.85 2.42 1.56 1.56 2.42 3.64 2.42 5.85 0 4.56-3.71 8.27-8.27 8.27-1.46 0-2.89-.39-4.14-1.13l-.3-.18-3.11.82.83-3.03-.19-.31c-.81-1.28-1.24-2.78-1.24-4.33 0-4.56 3.71-8.27 8.27-8.27zm4.52 6.16c-.19-.1-1.1-.54-1.27-.6-.17-.06-.3-.1-.43.1-.13.19-.5.6-.62.73-.12.13-.24.15-.43.05-.19-.1-.8-.29-1.53-.94-.57-.51-.95-1.14-1.06-1.33-.11-.19-.01-.29.08-.38.08-.08.19-.21.28-.32.1-.11.13-.19.2-.32.07-.13.03-.24-.02-.34-.05-.1-.43-1.04-.59-1.43-.15-.37-.3-.32-.43-.32h-.37c-.13 0-.34.05-.52.24-.18.19-.69.67-.69 1.64s.71 1.91.81 2.04c.1.13 1.39 2.12 3.37 2.97.47.2.84.32 1.13.41.48.15.92.13 1.26.08.39-.06 1.1-.45 1.26-.89.16-.44.16-.82.11-.89-.05-.07-.18-.11-.37-.21z"/></svg>
                           <span>WhatsApp</span>
@@ -9058,6 +9247,15 @@ function renderSuperAdminContent(state: PortalState): string {
                   ${
                     school.isLocked
                       ? `<button
+                          type="button"
+                          data-print-school-lock="${esc(school.id)}"
+                          class="h-9 px-3 rounded-xl border border-red-300 dark:border-red-700 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          title="Download Printable Lock & Recharge Notice PDF"
+                        >
+                          ${icon('download', 'w-3.5 h-3.5')}
+                          <span>Print Notice</span>
+                        </button>
+                        <button
                           type="button"
                           data-toggle-school-lock="${esc(school.id)}"
                           data-next-lock="false"
@@ -9170,8 +9368,9 @@ function renderEditSchoolModal(state: PortalState): string {
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Password</label>
-              <input name="adminPassword" type="text" minlength="4" value="${esc(s.adminPasswordVisible || '')}" placeholder="Admin password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Password (Visible to Super Admin)</label>
+              <input name="adminPassword" type="text" minlength="4" value="${esc(s.adminPasswordVisible || '')}" placeholder="${s.adminPasswordVisible ? 'Admin password' : 'Auto-syncs on Admin login or type new password'}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              ${!s.adminPasswordVisible ? `<p class="text-[10px] text-amber-700 dark:text-amber-300 mt-1">Legacy school: enter a password to reveal it immediately, or it auto-captures on next Admin sign-in.</p>` : ''}
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Email (optional)</label>
@@ -9201,13 +9400,20 @@ function renderEditSchoolModal(state: PortalState): string {
               <input name="maxTeachers" type="number" min="0" value="${s.maxTeachers ?? 0}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
-          <div class="space-y-1.5">
-            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Lock Notice (shown if locked)</label>
-            <input name="lockReason" value="${esc(s.lockReason || '')}" placeholder="e.g. Subscription paused by Super Admin" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
-            <div class="flex flex-wrap gap-1.5">
-              <button type="button" data-lock-suggestion="Aap ki school subscription expire ho chuki hai. Recharge ke liye Super Admin se WhatsApp par rabta karein." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Roman Urdu Recharge</button>
-              <button type="button" data-lock-suggestion="Paid plan completed. Contact Super Admin to renew your school access immediately." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Plan Completed</button>
-              <button type="button" data-lock-suggestion="Portal temporarily locked for pending monthly invoice verification." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Invoice Pending</button>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="space-y-1.5">
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Lock Notice (shown if locked)</label>
+              <input name="lockReason" value="${esc(s.lockReason || '')}" placeholder="e.g. Subscription paused by Super Admin" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <div class="flex flex-wrap gap-1.5">
+                <button type="button" data-lock-suggestion="Aap ki school subscription expire ho chuki hai. Recharge ke liye Super Admin se WhatsApp par rabta karein." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Roman Urdu Recharge</button>
+                <button type="button" data-lock-suggestion="Paid plan completed. Contact Super Admin to renew your school access immediately." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Plan Completed</button>
+                <button type="button" data-lock-suggestion="Portal temporarily locked for pending monthly invoice verification." class="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] hover:border-[#0a2463] cursor-pointer">Invoice Pending</button>
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Super Admin Recharge # (shown when locked)</label>
+              <input name="rechargePhone" value="${esc(state.superAdminOverview?.superAdminAccount?.rechargePhone || '+92 300 0000000')}" placeholder="+92 300 1234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <p class="text-[10px] text-slate-500 mt-1">Updates your official Super Admin WhatsApp/Call recharge number across lock screens.</p>
             </div>
           </div>
 
@@ -9355,12 +9561,16 @@ function renderUserPasswordModal(state: PortalState): string {
 function renderLockSchoolModal(state: PortalState): string {
   const s = state.lockingSchool;
   if (!s) return '';
+  const saPhone = state.superAdminOverview?.superAdminAccount?.rechargePhone || '+92 300 0000000';
+  const saRechargeMsg =
+    state.superAdminOverview?.superAdminAccount?.rechargeMessage ||
+    'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
   const defaultNotice =
     s.lockReason?.trim() ||
     'You are out of your paid plan — your trial or paid access period has completed. Please contact Super Admin to renew.';
   return `
     <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4">
-      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
+      <div class="w-full max-w-lg max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Lock Whole School · ${esc(s.name)}</h3>
@@ -9371,14 +9581,24 @@ function renderLockSchoolModal(state: PortalState): string {
         <form id="superadmin-lock-school-form" class="space-y-3">
           <input type="hidden" name="schoolId" value="${esc(s.id)}" />
           <div>
-            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Notice Message *</label>
-            <textarea name="lockReason" rows="3" required placeholder="Enter notice shown when Admin tries to access..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">${esc(defaultNotice)}</textarea>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Lock Notice Message *</label>
+            <textarea name="lockReason" rows="2" required placeholder="Enter notice shown when Admin tries to access..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">${esc(defaultNotice)}</textarea>
           </div>
           <div class="flex flex-wrap gap-1.5">
             <button type="button" data-lock-preset="Aap ki school subscription expire ho chuki hai. Recharge ke liye Super Admin ke WhatsApp number par payment receipt send karein." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Roman Urdu Recharge</button>
             <button type="button" data-lock-preset="You are out of your paid plan — your trial period has completed. Contact Super Admin to renew." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Trial Completed</button>
             <button type="button" data-lock-preset="You are out of paid subscription time. Renew your school plan with Super Admin to restore access." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Out of Paid Time</button>
             <button type="button" data-lock-preset="Portal temporarily suspended by Super Admin. Contact platform support." class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] cursor-pointer hover:border-[#0a2463]">Admin Suspended</button>
+          </div>
+          <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 space-y-2">
+            <div>
+              <label class="block text-xs font-semibold text-amber-950 dark:text-amber-200 mb-1">Super Admin WhatsApp / Recharge Number (Shown on Lock Screen) *</label>
+              <input name="rechargePhone" required minlength="5" value="${esc(saPhone)}" placeholder="+92 300 1234567" class="w-full h-9 px-3 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-amber-950 dark:text-amber-200 mb-1">Recharge / Payment Instructions *</label>
+              <textarea name="rechargeMessage" rows="2" required minlength="5" class="w-full p-2.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-xs">${esc(saRechargeMsg)}</textarea>
+            </div>
           </div>
           <div class="flex gap-2 pt-1">
             <button type="button" data-action="close-lock-school" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
