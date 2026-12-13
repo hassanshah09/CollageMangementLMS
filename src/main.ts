@@ -47,6 +47,7 @@ import {
   renderAppShell,
   renderDemoSandboxPage,
   renderLoginScreen,
+  renderSchoolMarkazLanding,
   renderSplashScreen,
   StudentTab,
   SuperAdminTab,
@@ -190,6 +191,7 @@ const state: PortalState = {
   postLoginOnboardingOpen: false,
   postLoginSlide: 0,
   adminLaunchPopupOpen: false,
+  schoolMarkazDemoModalOpen: false,
   feeLockNotice: null,
   invoiceChallanId: null,
   scholarshipModalChallanId: null,
@@ -1142,7 +1144,9 @@ function render() {
     ? renderAppShell(state)
     : state.routePath === '/demo' || window.location.pathname.toLowerCase() === '/demo'
     ? renderDemoSandboxPage(state)
-    : renderLoginScreen(state);
+    : state.routePath === '/login' || window.location.pathname.toLowerCase() === '/login'
+    ? renderLoginScreen(state)
+    : renderSchoolMarkazLanding(state);
 
   root.innerHTML =
     content +
@@ -2525,6 +2529,22 @@ function bindEvents() {
     } else if (act === 'section-grade-filter') {
       el.onchange = () => {
         state.sectionGradeFilter = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'goto-login') {
+      el.onclick = () => {
+        state.routePath = '/login';
+        window.history.pushState({}, '', '/login');
+        render();
+      };
+    } else if (act === 'open-school-markaz-demo') {
+      el.onclick = () => {
+        state.schoolMarkazDemoModalOpen = true;
+        render();
+      };
+    } else if (act === 'close-school-markaz-demo') {
+      el.onclick = () => {
+        state.schoolMarkazDemoModalOpen = false;
         render();
       };
     } else if (act === 'timetable-grade-filter') {

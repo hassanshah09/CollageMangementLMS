@@ -198,6 +198,7 @@ export interface PortalState {
   postLoginOnboardingOpen: boolean;
   postLoginSlide: number;
   adminLaunchPopupOpen: boolean;
+  schoolMarkazDemoModalOpen: boolean;
   feeLockNotice: StudentFeeLockNotice | null;
   invoiceChallanId: string | null;
   scholarshipModalChallanId: string | null;
@@ -1935,6 +1936,415 @@ function renderOfflineBanner(state: PortalState): string {
       <button type="button" data-action="sync-offline-now" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold cursor-pointer">
         ${state.isSyncingOffline ? 'Saving...' : 'Sync Now'}
       </button>
+    </div>
+  `;
+}
+
+export function renderSchoolMarkazDemoModal(state: PortalState): string {
+  if (!state.schoolMarkazDemoModalOpen) return '';
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 no-print animate-enter">
+      <div class="w-full max-w-lg rounded-3xl bg-gradient-to-br from-[#061333] via-[#0b2563] to-[#081b4b] text-white border-2 border-amber-400/50 shadow-2xl p-6 sm:p-8 space-y-6">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5">
+            <div class="w-10 h-10 rounded-xl bg-amber-400 text-[#071947] font-extrabold flex items-center justify-center shadow">
+              ${icon('overview', 'w-5 h-5')}
+            </div>
+            <div>
+              <h3 class="font-display text-lg font-bold text-white">Activate 3-Day Free Demo School</h3>
+              <p class="text-xs text-amber-300">Instant access with pre-configured Pakistani school data.</p>
+            </div>
+          </div>
+          <button type="button" data-action="close-school-markaz-demo" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 cursor-pointer">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <div class="p-4 rounded-2xl bg-white/10 border border-white/15 space-y-3 text-xs">
+          <p class="font-semibold text-amber-300">Choose how you want to test School Markaz right now:</p>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+            <button type="button" data-demo-login="admin" class="p-3 rounded-xl bg-[#0a2463] hover:bg-[#13368a] border border-amber-400/40 text-center font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-105">
+              <span class="text-amber-300">👑 Principal Desk</span>
+              <span class="text-[10px] text-slate-300">Full Admin &amp; Reports</span>
+            </button>
+            <button type="button" data-demo-login="teacher" class="p-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 border border-emerald-400/40 text-center font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-105">
+              <span class="text-emerald-200">👩‍🏫 Teacher Desk</span>
+              <span class="text-[10px] text-slate-300">Attendance &amp; Courses</span>
+            </button>
+            <button type="button" data-demo-login="student" class="p-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071947] text-center font-extrabold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-105">
+              <span>🎓 Student Portal</span>
+              <span class="text-[10px] opacity-90">Fees &amp; Timetable</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-3 pt-1 border-t border-white/15">
+          <p class="text-xs font-bold text-slate-200">Or Open Full Interactive Demo Sandbox:</p>
+          <a href="/demo" class="w-full h-11 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer">
+            <span>Launch Full Demo Sandbox Environment</span>
+            ${icon('chevron-right', 'w-4 h-4')}
+          </a>
+        </div>
+
+        <div class="flex items-center justify-between text-[11px] text-slate-300 pt-2">
+          <span>Trial Duration: 3 Days Free</span>
+          <button type="button" data-action="goto-login" class="text-amber-300 hover:underline font-semibold cursor-pointer">Have school credentials? Sign In</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderSchoolMarkazLanding(state: PortalState): string {
+  return `
+    <div class="min-h-screen bg-slate-950 text-white font-sans selection:bg-amber-400 selection:text-slate-950 relative overflow-x-hidden">
+      <!-- Background Glows -->
+      <div class="absolute top-0 left-1/4 w-[700px] h-[700px] rounded-full bg-blue-600/15 blur-[160px] pointer-events-none"></div>
+      <div class="absolute top-1/3 right-10 w-[600px] h-[600px] rounded-full bg-indigo-600/15 blur-[160px] pointer-events-none"></div>
+      <div class="absolute bottom-10 left-10 w-[500px] h-[500px] rounded-full bg-amber-500/10 blur-[140px] pointer-events-none"></div>
+      <div class="absolute inset-0 opacity-10 bg-[radial-gradient(#3b82f6_1px,transparent_1px)] [background-size:32px_32px] pointer-events-none"></div>
+
+      <!-- Top Header / Navbar -->
+      <header class="sticky top-0 z-40 w-full bg-slate-950/80 backdrop-blur-md border-b border-white/10 px-4 sm:px-8 h-20 flex items-center justify-between no-print">
+        <div class="flex items-center gap-3">
+          <div class="w-11 h-11 rounded-2xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-0.5 border border-amber-400/60 shadow-lg flex items-center justify-center">
+            <img src="${ASSETS.logo}" alt="School Markaz Logo" class="w-full h-full object-cover rounded-xl" />
+          </div>
+          <div>
+            <span class="font-display text-lg font-extrabold tracking-tight text-white block">School Markaz</span>
+            <span class="text-[10px] text-amber-300 font-semibold tracking-wider uppercase">Cloud OS for Schools</span>
+          </div>
+        </div>
+
+        <nav class="hidden md:flex items-center gap-8 text-xs font-semibold text-slate-300">
+          <a href="#features" class="hover:text-amber-300 transition-colors">Features</a>
+          <a href="#modules" class="hover:text-amber-300 transition-colors">Modules</a>
+          <a href="#pricing" class="hover:text-amber-300 transition-colors">Pricing</a>
+          <a href="#testimonials" class="hover:text-amber-300 transition-colors">Testimonials</a>
+          <a href="#contact" class="hover:text-amber-300 transition-colors">Contact</a>
+        </nav>
+
+        <div class="flex items-center gap-3">
+          <button type="button" data-action="goto-login" class="h-10 px-4 rounded-xl border border-white/20 bg-white/5 hover:bg-white/10 text-xs font-bold text-white transition-colors cursor-pointer">
+            Login
+          </button>
+          <button type="button" data-action="open-school-markaz-demo" class="h-10 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs shadow-lg transition-transform hover:scale-105 cursor-pointer">
+            Create Demo
+          </button>
+        </div>
+      </header>
+
+      ${renderSchoolMarkazDemoModal(state)}
+
+      <!-- Hero Section -->
+      <main class="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 pt-12 pb-20 space-y-20">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+          <div class="lg:col-span-7 space-y-6">
+            <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 text-xs font-bold tracking-wide">
+              <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+              <span>TRUSTED BY 500+ SCHOOLS IN PAKISTAN</span>
+            </div>
+
+            <h1 class="font-display text-4xl sm:text-6xl font-black tracking-tight text-white leading-[1.1]">
+              Transform Your School with <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-indigo-300 to-amber-300">Smart Cloud Management</span>
+            </h1>
+
+            <p class="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
+              School Markaz is the complete digital operating system for Pakistani schools. Effortlessly manage admissions, attendance, exams, automated fee challans, and parent WhatsApp updates — all in one unified platform.
+            </p>
+
+            <div class="flex flex-wrap items-center gap-3.5 pt-2">
+              <button type="button" data-action="goto-login" class="h-12 px-6 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-display font-bold text-xs inline-flex items-center gap-2 shadow-xl transition-transform hover:scale-105 cursor-pointer">
+                <span>Check Student Result ONLINE</span>
+                ${icon('chevron-right', 'w-4 h-4')}
+              </button>
+              <button type="button" data-action="open-school-markaz-demo" class="h-12 px-6 rounded-2xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-black text-xs inline-flex items-center gap-2 shadow-xl transition-transform hover:scale-105 cursor-pointer">
+                <span>Create Free Demo (3 Days)</span>
+                ${icon('sparkles' as any, 'w-4 h-4')}
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3 pt-2 text-xs text-slate-400">
+              <span class="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 font-medium">💼 Work With Us (Commission)</span>
+              <span class="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 font-medium">🎥 View Demo Video</span>
+              <span class="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 font-medium">📊 Sample Reports</span>
+            </div>
+
+            <div class="flex items-center gap-4 pt-4 border-t border-white/10">
+              <div class="flex -space-x-2">
+                <span class="w-9 h-9 rounded-full bg-blue-600 border-2 border-slate-900 font-bold text-xs flex items-center justify-center">A</span>
+                <span class="w-9 h-9 rounded-full bg-emerald-600 border-2 border-slate-900 font-bold text-xs flex items-center justify-center">B</span>
+                <span class="w-9 h-9 rounded-full bg-indigo-600 border-2 border-slate-900 font-bold text-xs flex items-center justify-center">C</span>
+                <span class="w-9 h-9 rounded-full bg-amber-500 border-2 border-slate-900 font-bold text-xs flex items-center justify-center text-[#071947]">D</span>
+              </div>
+              <div>
+                <div class="flex items-center gap-1 text-amber-400">
+                  <span>★</span><span>★</span><span>★</span><span>★</span><span>★</span>
+                  <span class="text-white font-bold text-xs ml-1">4.9 / 5</span>
+                </div>
+                <p class="text-[11px] text-slate-400">Rated by 500+ Pakistani school principals &amp; admins</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Hero Card / Live Portal Preview -->
+          <div class="lg:col-span-5">
+            <div class="relative rounded-3xl bg-gradient-to-br from-slate-900/90 via-[#0a1b3f]/90 to-slate-900/90 backdrop-blur-2xl border border-white/25 shadow-[0_30px_90px_-20px_rgba(0,0,0,0.8)] p-6 sm:p-7 space-y-6">
+              <div class="absolute -top-4 right-6 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-mono text-[11px] font-bold flex items-center gap-1.5 shadow">
+                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
+                <span>99.9% Uptime Cloud Server</span>
+              </div>
+
+              <div class="space-y-1">
+                <p class="text-[11px] font-semibold tracking-wider text-amber-300 uppercase">Live Portal Preview</p>
+                <h3 class="font-display text-xl font-bold text-white">School Admin Control Center</h3>
+              </div>
+
+              <div class="grid grid-cols-2 gap-3.5">
+                <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
+                  <p class="text-[11px] text-slate-400 font-medium">Total Students</p>
+                  <p class="font-display text-2xl sm:text-3xl font-black text-white tabular-nums">2,458</p>
+                </div>
+                <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
+                  <p class="text-[11px] text-slate-400 font-medium">Active Teachers</p>
+                  <p class="font-display text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">156</p>
+                </div>
+                <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
+                  <p class="text-[11px] text-slate-400 font-medium">Daily Attendance</p>
+                  <p class="font-display text-2xl sm:text-3xl font-black text-emerald-400 tabular-nums">95.8%</p>
+                </div>
+                <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
+                  <p class="text-[11px] text-slate-400 font-medium">Fee Recovered</p>
+                  <p class="font-display text-xl sm:text-2xl font-black text-blue-300 tabular-nums">Rs. 12.5M</p>
+                </div>
+              </div>
+
+              <div class="space-y-2.5">
+                <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-center justify-between text-xs">
+                  <div class="flex items-center gap-2.5">
+                    <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center">✓</span>
+                    <div>
+                      <p class="font-bold text-white">New Online Admission Request</p>
+                      <p class="text-[10px] text-slate-300">Ahmad Ali — Class 6 (Section A)</p>
+                    </div>
+                  </div>
+                  <span class="text-[10px] font-semibold text-emerald-400">Just Now</span>
+                </div>
+
+                <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-center justify-between text-xs">
+                  <div class="flex items-center gap-2.5">
+                    <span class="w-7 h-7 rounded-lg bg-blue-500/20 text-blue-300 flex items-center justify-center">💳</span>
+                    <div>
+                      <p class="font-bold text-white">Fee Challan Paid (JazzCash)</p>
+                      <p class="text-[10px] text-slate-300">Rs. 25,000 — Fatima Khan (Class 9)</p>
+                    </div>
+                  </div>
+                  <span class="text-[10px] font-semibold text-blue-300">2m ago</span>
+                </div>
+              </div>
+
+              <div class="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/70 to-blue-950/70 border border-emerald-500/30 flex items-center gap-3 text-xs">
+                <span class="w-8 h-8 rounded-xl bg-emerald-500 text-slate-950 font-bold flex items-center justify-center shrink-0">📱</span>
+                <div>
+                  <p class="font-bold text-white">WhatsApp &amp; SMS Parent Alerts</p>
+                  <p class="text-[11px] text-emerald-300">Automatic attendance &amp; fee reminder broadcasts active.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Features Section -->
+        <section id="features" class="space-y-12 pt-8">
+          <div class="text-center max-w-2xl mx-auto space-y-3">
+            <span class="px-3 py-1 rounded-full bg-blue-500/15 text-blue-300 font-display font-bold text-xs uppercase tracking-wider">Powerful Core Features</span>
+            <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Everything Your Campus Needs in One Suite</h2>
+            <p class="text-xs sm:text-sm text-slate-300">Designed specifically for Pakistani school boards, matric/intermediate systems, and private academies.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
+            <div class="p-6 rounded-3xl bg-slate-900/80 border border-white/10 space-y-4 hover:border-amber-400/50 transition-all">
+              <div class="w-12 h-12 rounded-2xl bg-blue-600/20 text-blue-400 flex items-center justify-center text-xl font-bold">📋</div>
+              <h3 class="font-display text-lg font-bold text-white">Smart Daily Attendance &amp; Leaves</h3>
+              <p class="text-xs text-slate-300 leading-relaxed">Dedicated class teacher roll call with automatic Leave (L) syncing, attendance trend graphs, and instant SMS alerts for absent students.</p>
+            </div>
+
+            <div class="p-6 rounded-3xl bg-slate-900/80 border border-white/10 space-y-4 hover:border-amber-400/50 transition-all">
+              <div class="w-12 h-12 rounded-2xl bg-emerald-600/20 text-emerald-400 flex items-center justify-center text-xl font-bold">💳</div>
+              <h3 class="font-display text-lg font-bold text-white">Automated Fee Vouchers &amp; Banks</h3>
+              <p class="text-xs text-slate-300 leading-relaxed">Generate PDF/PNG fee challans per class, apply scholarships, track Meezan, NBP, EasyPaisa, &amp; JazzCash transactions, and download monthly statements.</p>
+            </div>
+
+            <div class="p-6 rounded-3xl bg-slate-900/80 border border-white/10 space-y-4 hover:border-amber-400/50 transition-all">
+              <div class="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center text-xl font-bold">📚</div>
+              <h3 class="font-display text-lg font-bold text-white">Syllabus, Courses &amp; Assignments</h3>
+              <p class="text-xs text-slate-300 leading-relaxed">Upload PDF lecture notes and study links per subject. Track daily faculty upload stats and safeguard student credentials easily.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Modules Section -->
+        <section id="modules" class="space-y-12 pt-8">
+          <div class="text-center max-w-2xl mx-auto space-y-3">
+            <span class="px-3 py-1 rounded-full bg-indigo-500/15 text-indigo-300 font-display font-bold text-xs uppercase tracking-wider">Role-Based Portals</span>
+            <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Tailored Workspaces for Every Role</h2>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div class="p-5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
+              <span class="px-2.5 py-1 rounded bg-amber-400/20 text-amber-300 font-bold text-[10px]">PRINCIPAL</span>
+              <h4 class="font-display text-base font-bold text-white">Admin &amp; Control Center</h4>
+              <p class="text-[11px] text-slate-300">Complete campus oversight, staff credentials, fee challan generation, and official announcements.</p>
+            </div>
+
+            <div class="p-5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
+              <span class="px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">FACULTY</span>
+              <h4 class="font-display text-base font-bold text-white">Teacher Desk</h4>
+              <p class="text-[11px] text-slate-300">Daily attendance roll call, leave approvals, course material uploads, and student grade tracking.</p>
+            </div>
+
+            <div class="p-5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
+              <span class="px-2.5 py-1 rounded bg-blue-500/20 text-blue-300 font-bold text-[10px]">STUDENT</span>
+              <h4 class="font-display text-base font-bold text-white">Student Portal</h4>
+              <p class="text-[11px] text-slate-300">Download fee vouchers (PDF/PNG), view daily attendance history, timetable, and class study resources.</p>
+            </div>
+
+            <div class="p-5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
+              <span class="px-2.5 py-1 rounded bg-purple-500/20 text-purple-300 font-bold text-[10px]">SUPER ADMIN</span>
+              <h4 class="font-display text-base font-bold text-white">Multi-School SaaS Tenant</h4>
+              <p class="text-[11px] text-slate-300">Provision multiple school campuses, control global HxAI features, and manage billing &amp; plan expiry.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Pricing Section -->
+        <section id="pricing" class="space-y-12 pt-8">
+          <div class="text-center max-w-2xl mx-auto space-y-3">
+            <span class="px-3 py-1 rounded-full bg-amber-400/15 text-amber-300 font-display font-bold text-xs uppercase tracking-wider">Simple Transparent Pricing</span>
+            <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Invest in Your School's Digital Future</h2>
+            <p class="text-xs sm:text-sm text-slate-300">Choose your plan below. <strong class="text-amber-300">Note:</strong> Accounts are activated manually by Super Admin after payment verification.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-4xl mx-auto">
+            <!-- Monthly Plan -->
+            <div class="p-8 rounded-3xl bg-slate-900 border border-white/15 space-y-6 flex flex-col justify-between">
+              <div class="space-y-4">
+                <div class="flex items-center justify-between">
+                  <h3 class="font-display text-xl font-bold text-white">Monthly Subscription</h3>
+                  <span class="px-3 py-1 rounded-full bg-white/10 text-slate-300 text-xs font-semibold">Flexible</span>
+                </div>
+                <div class="flex items-baseline gap-1">
+                  <span class="font-display text-4xl sm:text-5xl font-extrabold text-white">Rs. 6,000</span>
+                  <span class="text-xs text-slate-400">/ month</span>
+                </div>
+                <p class="text-xs text-slate-300">Ideal for growing schools and private coaching networks looking for month-to-month flexibility.</p>
+                <ul class="space-y-2.5 text-xs text-slate-300 pt-2">
+                  <li class="flex items-center gap-2">✓ Full Attendance &amp; Leave Suite</li>
+                  <li class="flex items-center gap-2">✓ Automated Fee Vouchers &amp; Banks</li>
+                  <li class="flex items-center gap-2">✓ Unlimited Students &amp; Teachers</li>
+                  <li class="flex items-center gap-2">✓ Manual Super Admin Activation</li>
+                </ul>
+              </div>
+              <a href="https://api.whatsapp.com/send?phone=923000000000&text=${encodeURIComponent('Assalam-o-Alaikum Super Admin, I want to buy this School Markaz SaaS Plan (Monthly Rs. 6,000). Please review my request and activate my school account. Need more info.')}" target="_blank" rel="noopener noreferrer" class="w-full h-12 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer">
+                <span>Buy Now (Monthly Rs. 6,000)</span>
+              </a>
+            </div>
+
+            <!-- Yearly Plan -->
+            <div class="relative p-8 rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] border-2 border-amber-400 shadow-2xl space-y-6 flex flex-col justify-between">
+              <div class="absolute -top-3.5 right-8 px-3.5 py-1 rounded-full bg-amber-400 text-[#071947] font-display font-extrabold text-[11px] uppercase tracking-wider shadow">
+                Best Value (Save 72%)
+              </div>
+              <div class="space-y-4">
+                <div class="flex items-center justify-between">
+                  <h3 class="font-display text-xl font-bold text-white">Yearly Subscription</h3>
+                  <span class="px-3 py-1 rounded-full bg-amber-400/20 text-amber-300 text-xs font-bold">Annual Plan</span>
+                </div>
+                <div class="flex items-baseline gap-1">
+                  <span class="font-display text-4xl sm:text-5xl font-extrabold text-white">Rs. 20,000</span>
+                  <span class="text-xs text-amber-300">/ year</span>
+                </div>
+                <p class="text-xs text-slate-200">Our most popular plan for established schools seeking uninterrupted annual cloud operations.</p>
+                <ul class="space-y-2.5 text-xs text-slate-100 pt-2">
+                  <li class="flex items-center gap-2">✓ Everything in Monthly Plan</li>
+                  <li class="flex items-center gap-2">✓ Priority Super Admin Support</li>
+                  <li class="flex items-center gap-2">✓ Custom School Logo &amp; Branding</li>
+                  <li class="flex items-center gap-2">✓ Manual Super Admin Activation</li>
+                </ul>
+              </div>
+              <a href="https://api.whatsapp.com/send?phone=923000000000&text=${encodeURIComponent('Assalam-o-Alaikum Super Admin, I want to buy this School Markaz SaaS Plan (Yearly Rs. 20,000). Please review my request and activate my school account. Need more info.')}" target="_blank" rel="noopener noreferrer" class="w-full h-12 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg transition-transform hover:scale-105 cursor-pointer">
+                <span>Buy Now (Yearly Rs. 20,000)</span>
+              </a>
+            </div>
+          </div>
+        </section>
+
+        <!-- Testimonials Section -->
+        <section id="testimonials" class="space-y-12 pt-8">
+          <div class="text-center max-w-2xl mx-auto space-y-3">
+            <span class="px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-300 font-display font-bold text-xs uppercase tracking-wider">Customer Satisfaction</span>
+            <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Loved by Pakistani School Administrators</h2>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+            <div class="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
+              <div class="text-amber-400 text-sm">★★★★★</div>
+              <p class="text-xs text-slate-300 leading-relaxed">"School Markaz has simplified our daily roll call and fee collection beyond expectations. Parents love the instant WhatsApp updates."</p>
+              <div>
+                <p class="font-bold text-white text-xs">Brig. (R) Tariq Mahmood</p>
+                <p class="text-[10px] text-slate-400">Principal, Cadet Model School Rawalpindi</p>
+              </div>
+            </div>
+
+            <div class="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
+              <div class="text-amber-400 text-sm">★★★★★</div>
+              <p class="text-xs text-slate-300 leading-relaxed">"Generating PDF/PNG fee challans and tracking bank payments used to take days. Now it is done in minutes!"</p>
+              <div>
+                <p class="font-bold text-white text-xs">Mrs. Ayesha Siddiqui</p>
+                <p class="text-[10px] text-slate-400">Administrator, Beacon Light Academy Lahore</p>
+              </div>
+            </div>
+
+            <div class="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
+              <div class="text-amber-400 text-sm">★★★★★</div>
+              <p class="text-xs text-slate-300 leading-relaxed">"The multi-school tenant system allows our entire education network to operate under one secure cloud dashboard."</p>
+              <div>
+                <p class="font-bold text-white text-xs">Prof. M. Akram</p>
+                <p class="text-[10px] text-slate-400">Director, Al-Mustafa Public School System</p>
+              </div>
+            </div>
+
+            <div class="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
+              <div class="text-amber-400 text-sm">★★★★★</div>
+              <p class="text-xs text-slate-300 leading-relaxed">"Very reliable and fast. Even with heavy daily traffic during exam result days, the system remains 100% responsive."</p>
+              <div>
+                <p class="font-bold text-white text-xs">Col. (R) Usman Ghani</p>
+                <p class="text-[10px] text-slate-400">Administrator, Fauji Foundation Campus</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Footer -->
+        <footer id="contact" class="pt-16 pb-12 border-t border-white/10 flex flex-col md:flex-row items-center justify-between gap-6 text-xs text-slate-400">
+          <div class="flex items-center gap-3">
+            <div class="w-8 h-8 rounded-xl bg-slate-800 p-0.5 border border-white/20 overflow-hidden">
+              <img src="${ASSETS.logo}" alt="Logo" class="w-full h-full object-cover rounded-lg" />
+            </div>
+            <div>
+              <span class="font-display font-bold text-white">School Markaz</span>
+              <p class="text-[11px]">Pakistani Campus Digital Operating System © 2027</p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-6">
+            <a href="#features" class="hover:text-white transition-colors">Features</a>
+            <a href="#modules" class="hover:text-white transition-colors">Modules</a>
+            <a href="#pricing" class="hover:text-white transition-colors">Pricing</a>
+            <button type="button" data-action="goto-login" class="text-amber-300 font-bold hover:underline">Principal Login</button>
+          </div>
+        </footer>
+      </main>
     </div>
   `;
 }
