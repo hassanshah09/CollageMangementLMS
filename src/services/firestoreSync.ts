@@ -388,6 +388,10 @@ export async function syncWorkspaceSnapshotToFirestore(params: {
 
 let autoSyncRunning = false;
 export async function autoSyncActiveWorkspaceToFirestore(params: {
+  schoolId?: string;
+  schoolName?: string;
+  schoolCode?: string;
+  schoolFirebaseConfig?: SchoolFirebaseConfig | null;
   dateKey: string;
   classes: ClassSection[];
   leaveRequests: StudentLeaveRequest[];
@@ -397,7 +401,42 @@ export async function autoSyncActiveWorkspaceToFirestore(params: {
   notifications: UserNotification[];
 }) {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-  if (!isFirebaseAdminActive() || autoSyncRunning) return;
+  if (autoSyncRunning) return;
+
+  // If this school has its own Firebase configured, store that school's data exclusively in its own Firebase!
+  const customCfg = params.schoolFirebaseConfig;
+  if (customCfg?.enabled && customCfg.projectId?.trim()) {
+    if (!customCfg.apiKey?.trim() || !customCfg.appId?.trim() || !params.schoolId) {
+      return;
+    }
+    autoSyncRunning = true;
+    try {
+      const handle = await getCustomSchoolFirebase(params.schoolId, customCfg);
+      if (!handle.auth.currentUser || !handle.auth.currentUser.emailVerified) {
+        return;
+      }
+      await syncWorkspaceToCustomSchoolFirestore({
+        schoolId: params.schoolId,
+        schoolName: params.schoolName || 'School Campus',
+        schoolCode: params.schoolCode || 'MK',
+        cfg: customCfg,
+        dateKey: params.dateKey,
+        classes: params.classes,
+        leaveRequests: params.leaveRequests,
+        auditLogs: params.auditLogs,
+        teacherAllocations: params.teacherAllocations,
+        passwordResetRequests: params.passwordResetRequests,
+        notifications: params.notifications,
+      });
+    } catch {
+      // keep background sync silent if popup/rules session expired
+    } finally {
+      autoSyncRunning = false;
+    }
+    return;
+  }
+
+  if (!isFirebaseAdminActive()) return;
   autoSyncRunning = true;
   try {
     const reachable = await testFirestoreConnection();
@@ -438,6 +477,31 @@ export function subscribeFirestoreDailyAttendance(
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
+}
+
+export function parseFirebaseSnippetInput(rawText: string): Partial<SchoolFirebaseConfig> {
+  const txt = (rawText || '').trim();
+  const extract = (key: string): string => {
+    const re = new RegExp(`["']?${key}["']?\\s*[:=]\\s*["']([^"']+)["']`, 'i');
+    const m = re.exec(txt);
+    return m?.[1]?.trim() || '';
+  };
+  const projectId = extract('projectId');
+  const apiKey = extract('apiKey');
+  const appId = extract('appId');
+  const authDomain = extract('authDomain');
+  const storageBucket = extract('storageBucket');
+  const measurementId = extract('measurementId');
+  const firestoreDatabaseId = extract('firestoreDatabaseId') || extract('databaseId');
+  return {
+    ...(projectId ? { projectId } : {}),
+    ...(apiKey ? { apiKey } : {}),
+    ...(appId ? { appId } : {}),
+    ...(authDomain ? { authDomain } : {}),
+    ...(storageBucket ? { storageBucket } : {}),
+    ...(measurementId ? { measurementId } : {}),
+    ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
+  };
 }
 
 export function buildSuggestedSchoolFirestoreRules(ownerEmail?: string): string {

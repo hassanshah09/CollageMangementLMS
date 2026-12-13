@@ -353,9 +353,9 @@ const customSchoolAppPool = new Map<string, CustomSchoolFirebaseHandle>();
 
 function buildSchoolFirebaseSignature(cfg: SchoolFirebaseConfig): string {
   return [
-    cfg.projectId.trim(),
-    cfg.apiKey.trim(),
-    cfg.appId.trim(),
+    (cfg.projectId || '').trim(),
+    (cfg.apiKey || '').trim(),
+    (cfg.appId || '').trim(),
     (cfg.authDomain || '').trim(),
     (cfg.firestoreDatabaseId || '').trim(),
   ].join('|');
@@ -365,6 +365,14 @@ export async function getCustomSchoolFirebase(
   schoolId: string,
   cfg: SchoolFirebaseConfig
 ): Promise<CustomSchoolFirebaseHandle> {
+  const projectId = (cfg.projectId || '').trim();
+  const apiKey = (cfg.apiKey || '').trim();
+  const appId = (cfg.appId || '').trim();
+  if (!projectId || !apiKey || !appId) {
+    throw new Error(
+      `School Firebase Project ID (${projectId || 'not set'}) needs Web API Key and App ID to run live browser sync.`
+    );
+  }
   const safeKey = schoolId.trim().replace(/[^a-zA-Z0-9_-]/g, '_') || 'school';
   const signature = buildSchoolFirebaseSignature(cfg);
   const existing = customSchoolAppPool.get(safeKey);
@@ -384,13 +392,12 @@ export async function getCustomSchoolFirebase(
     }
   }
   const appName = `school-db-${safeKey}-${Date.now().toString(36)}`;
-  const projectId = cfg.projectId.trim();
   const schoolApp = initializeApp(
     {
-      apiKey: cfg.apiKey.trim(),
+      apiKey,
       authDomain: (cfg.authDomain || '').trim() || `${projectId}.firebaseapp.com`,
       projectId,
-      appId: cfg.appId.trim(),
+      appId,
       storageBucket: (cfg.storageBucket || '').trim() || `${projectId}.firebasestorage.app`,
       ...(cfg.measurementId?.trim() ? { measurementId: cfg.measurementId.trim() } : {}),
     },

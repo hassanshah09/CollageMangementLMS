@@ -210,15 +210,25 @@ export interface SchoolFirebaseConfig {
   enabled: boolean;
   ownerEmail?: string;
   projectId: string;
-  apiKey: string;
+  apiKey?: string;
   authDomain?: string;
-  appId: string;
+  appId?: string;
   firestoreDatabaseId?: string;
   storageBucket?: string;
   measurementId?: string;
   updatedAt?: string;
   lastSyncedAt?: string;
 }
+
+export const FIREBASE_10K_QUOTA_LIMITS = {
+  idealUsersTarget: 10_000,
+  targetDurationDays: 365,
+  maxCourseFileBytes: 250 * 1024, // 250 KB hard cap for teacher docs/PDFs
+  maxCourseBase64Chars: 360_000, // ~250 KB base64 payload limit
+  maxStudentSubmissionBytes: 150 * 1024, // 150 KB hard cap for student assignment files
+  maxStudentBase64Chars: 220_000, // ~150 KB base64 payload limit
+  maxImageBase64Chars: 140_000, // ~100 KB compressed image cap (logos/announcements)
+} as const;
 
 export interface SchoolTenant {
   id: string;
@@ -441,6 +451,45 @@ export interface PublicLandingConfig {
 
 export type CustomerPaymentMethod = 'rapid_payfast' | 'bank_raast' | 'direct_inquiry';
 
+export type RapidPaymentPurpose = 'new_subscription' | 'school_recharge';
+export type RapidPaymentStatus = 'pending' | 'paid' | 'failed' | 'expired';
+
+export interface PaymentTransactionRecord {
+  id: string; // e.g. TXN-173...
+  purpose: RapidPaymentPurpose;
+  gateway: 'rapid';
+  mode: 'live' | 'sandbox';
+  schoolId?: string;
+  schoolCode?: string;
+  schoolName: string;
+  customerRequestId?: string;
+  principalName: string;
+  email: string;
+  phone: string;
+  planType: 'monthly' | 'yearly';
+  studentCount: number;
+  amountPkr: number;
+  tierLabel: string;
+  currency: 'PKR';
+  gatewaySessionId?: string;
+  gatewayTransactionId?: string;
+  checkoutUrl?: string;
+  status: RapidPaymentStatus;
+  webhookVerified: boolean;
+  webhookSignatureValid?: boolean;
+  webhookEventId?: string;
+  webhookReceivedAt?: string;
+  paidAt?: string;
+  createdAt: string;
+}
+
+export interface RapidGatewayPublicStatus {
+  configured: boolean;
+  mode: 'live' | 'sandbox';
+  webhookEndpointPath: string;
+  merchantIdMasked?: string;
+}
+
 export interface CustomerSubscriptionRequest {
   id: string;
   schoolName: string;
@@ -459,6 +508,8 @@ export interface CustomerSubscriptionRequest {
   paymentReference?: string;
   paymentVerified: boolean;
   paymentVerifiedAt?: string;
+  rapidGatewayOrderId?: string;
+  rapidGatewayStatus?: RapidPaymentStatus;
   provisionedSchoolId?: string;
   seenBySuperAdmin?: boolean;
   createdAt: string;
@@ -476,6 +527,8 @@ export interface SuperAdminOverviewPayload {
   };
   customerRequests?: CustomerSubscriptionRequest[];
   unseenCustomerCount?: number;
+  paymentTransactions?: PaymentTransactionRecord[];
+  rapidGatewayStatus?: RapidGatewayPublicStatus;
   hxaiConfig?: HxAIConfig;
   superAdminAccount?: {
     id: string;

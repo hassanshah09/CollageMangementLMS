@@ -25,6 +25,7 @@ import {
   FEATURE_ONBOARDING_VERSION,
   FeeChallan,
   FeeChallanStatus,
+  FIREBASE_10K_QUOTA_LIMITS,
   formatSchoolUserId,
   getTodayDateKey,
   GRADE_CATALOG,
@@ -39,9 +40,11 @@ import {
   LockedModuleItem,
   MonthlyCatalogPoint,
   PasswordResetRequest,
+  PaymentTransactionRecord,
   PLATFORM_LAUNCH_DATE,
   ProvisionedUser,
   PublicLandingConfig,
+  RapidGatewayPublicStatus,
   SaasLandingConfig,
   SaasPricingFormula,
   SchoolAnnouncement,
@@ -88,7 +91,7 @@ export type AdminTab =
   | 'profile';
 export type TeacherTab = 'today' | 'courses' | 'leaves' | 'subjects' | 'alerts' | 'hxai' | 'modules' | 'profile';
 export type StudentTab = 'today' | 'courses' | 'classes' | 'fees' | 'leave' | 'hxai' | 'modules' | 'profile';
-export type SuperAdminTab = 'schools' | 'customers' | 'create' | 'saas' | 'hxai' | 'account';
+export type SuperAdminTab = 'schools' | 'customers' | 'firebase' | 'create' | 'saas' | 'hxai' | 'account';
 
 export interface OfflineQueuedAction {
   id: string;
@@ -224,6 +227,15 @@ export interface PortalState {
   subPaymentReference: string;
   subPaymentConfirmed: boolean;
   subSubmittedRequest: CustomerSubscriptionRequest | null;
+  rapidPendingOrder: PaymentTransactionRecord | null;
+  rapidRechargeNotice: {
+    schoolName: string;
+    orderId: string;
+    amountPkr: number;
+    verified: boolean;
+    expiresAt?: string | null;
+  } | null;
+  rapidGatewayStatus: RapidGatewayPublicStatus | null;
   saasSimStudents: string;
   customerSearch: string;
   customerSortBy: 'newest' | 'verified' | 'amount' | 'students' | 'name';
@@ -2310,6 +2322,9 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
 
   if (state.subSubmittedRequest) {
     const req = state.subSubmittedRequest;
+    const waFollowupText = encodeURIComponent(
+      `Assalam-o-Alaikum Super Admin Team, I have submitted my School Markaz order (${req.id}) for "${req.schoolName}" (${req.planType.toUpperCase()} · Rs. ${req.calculatedPrice.toLocaleString()}). Please connect with me to set up our school ID.`
+    );
     return `
       <div class="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-sans flex flex-col">
         <header class="sticky top-0 z-40 w-full bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-4 sm:px-8 h-16 flex items-center justify-between gap-4 no-print">
@@ -2332,12 +2347,31 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               </div>
               <div class="min-w-0 space-y-1">
                 <span class="inline-block px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase ${req.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-400/20 dark:text-amber-300'}">
-                  ${req.paymentVerified ? '100% Payment Verified Request Sent' : 'Request Sent to Super Admin'}
+                  ${req.paymentVerified ? '100% Payment Verified · Sent to Super Admin' : 'Request Sent to Super Admin'}
                 </span>
-                <h1 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">Your Campus Request Has Been Submitted</h1>
+                <h1 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">Payment &amp; Campus Order Received</h1>
                 <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Super Admin has received your details in the <strong>Customers</strong> portal and will review and activate your school account shortly.
+                  Super Admin has received your verified order in the <strong>Customers</strong> portal and has queued your school account provisioning.
                 </p>
+              </div>
+            </div>
+
+            <div class="p-4 rounded-2xl bg-[#0a2463] text-white border border-amber-400/60 space-y-2.5 shadow-md">
+              <p class="font-display text-sm sm:text-base font-extrabold text-amber-300">
+                Our Admin Team Will Contact You Within 24 Hours
+              </p>
+              <p class="text-xs text-slate-100 leading-relaxed">
+                Our team will reach out within <strong>24 hours</strong> to configure your dedicated School ID, Firebase database setup, and Principal login access. If you prefer to message us immediately on WhatsApp, use the official Super Admin number below:
+              </p>
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div class="flex items-center gap-2 font-mono text-sm font-bold text-white">
+                  ${whatsappAppLogoSvg('w-6 h-6 shrink-0')}
+                  <span>Super Admin WhatsApp: ${esc(pricing.rechargePhone)}</span>
+                </div>
+                <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${waFollowupText}" target="_blank" rel="noopener noreferrer" class="h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071947] font-bold text-xs inline-flex items-center gap-1.5 shrink-0">
+                  ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
+                  <span>Chat on WhatsApp</span>
+                </a>
               </div>
             </div>
 
@@ -2514,16 +2548,31 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                       <p class="text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
                         ${esc(saas.rapidPaymentNote || DEFAULT_SAAS_LANDING_CONFIG.rapidPaymentNote || '')}
                       </p>
+                      ${
+                        selectedPaymentMethod === 'rapid_payfast'
+                          ? `<div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 space-y-2">
+                              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                <div class="min-w-0">
+                                  <p class="text-xs font-bold text-emerald-900 dark:text-emerald-200">Pay Online via Rapid Gateway</p>
+                                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Supports Card, JazzCash, EasyPaisa &amp; Raast — 100% Webhook Verified in Green.</p>
+                                </div>
+                                <button type="button" data-action="rapid-pay-now" ${state.busyAction === 'rapid-checkout' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 cursor-pointer">
+                                  ${busyBtnContent(state, 'rapid-checkout', `Pay Rs. ${quote.price.toLocaleString()} Online`)}
+                                </button>
+                              </div>
+                            </div>`
+                          : ''
+                      }
                       <div class="space-y-1">
                         <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                          ${selectedPaymentMethod === 'rapid_payfast' ? 'Rapid / PayFast Transaction Reference ID *' : 'Bank / Raast / JazzCash / EasyPaisa TRX ID *'}
+                          ${selectedPaymentMethod === 'rapid_payfast' ? 'Or Enter Rapid / PayFast Transaction Reference ID' : 'Bank / Raast / JazzCash / EasyPaisa TRX ID *'}
                         </label>
                         <input
                           type="text"
                           name="paymentReference"
-                          ${requirePayment ? 'required' : ''}
+                          ${requirePayment && selectedPaymentMethod !== 'rapid_payfast' ? 'required' : ''}
                           value="${esc(state.subPaymentReference)}"
-                          placeholder="e.g. PF-98234105 or TRX-78451209"
+                          placeholder="e.g. RPD-TRX-982341 or PF-78451209"
                           class="w-full h-10 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-950 text-xs font-mono"
                         />
                       </div>
@@ -2598,6 +2647,43 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
             </div>
           </div>
         </form>
+        ${
+          state.rapidPendingOrder
+            ? `<div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+                <div class="w-full max-w-md card-surface p-6 space-y-4 border-2 border-emerald-500 animate-enter">
+                  <div class="flex items-center justify-between gap-2">
+                    <div>
+                      <span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold uppercase">Rapid Payment Gateway</span>
+                      <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white mt-1">Complete Online Payment</h3>
+                    </div>
+                    <button type="button" data-action="rapid-sandbox-cancel" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+                  </div>
+                  <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
+                    <div class="flex justify-between"><span class="text-slate-500">Order ID</span><span class="font-mono font-bold">${esc(state.rapidPendingOrder.id)}</span></div>
+                    <div class="flex justify-between"><span class="text-slate-500">School</span><span class="font-bold">${esc(state.rapidPendingOrder.schoolName)}</span></div>
+                    <div class="flex justify-between"><span class="text-slate-500">Total Amount</span><span class="font-mono font-extrabold text-emerald-700 dark:text-emerald-300">Rs. ${state.rapidPendingOrder.amountPkr.toLocaleString()}</span></div>
+                  </div>
+                  <div class="space-y-1.5">
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Select Payment Channel</label>
+                    <select id="rapid-channel-select" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold">
+                      <option value="Rapid Wallet / Raast">Rapid Wallet / Raast</option>
+                      <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
+                      <option value="Visa / MasterCard / UnionPay">Visa / MasterCard / UnionPay</option>
+                    </select>
+                  </div>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                    On verification, your payment is marked 100% green and our Admin team will contact you within 24 hours. Super Admin WhatsApp: <strong class="font-mono">${esc(pricing.rechargePhone)}</strong>
+                  </p>
+                  <div class="flex gap-2">
+                    <button type="button" data-action="rapid-sandbox-cancel" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+                    <button type="button" data-action="rapid-sandbox-pay" ${state.busyAction === 'rapid-sandbox-pay' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                      ${busyBtnContent(state, 'rapid-sandbox-pay', 'Verify &amp; Pay Now')}
+                    </button>
+                  </div>
+                </div>
+              </div>`
+            : ''
+        }
       </main>
     </div>
   `;
@@ -3111,6 +3197,29 @@ export function renderLoginScreen(state: PortalState): string {
                         : `<p class="text-[11px] font-semibold text-red-700 dark:text-red-300">Please pay at the School Accounts Office and contact Principal to unlock your portal.</p>`
                     }
                   </div>`
+                : state.rapidRechargeNotice
+                ? (() => {
+                    const rn = state.rapidRechargeNotice;
+                    const phoneRaw = state.schoolLockNotice?.rechargePhone || state.publicPricing.rechargePhone || '+92 300 0000000';
+                    const digits = phoneRaw.replace(/\D/g, '') || '923000000000';
+                    return `<div class="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border-2 border-emerald-500 text-emerald-950 dark:text-emerald-100 space-y-2.5 animate-enter">
+                      <div class="flex items-center gap-2 font-display text-sm font-bold">
+                        ${icon('check-circle', 'w-4 h-4 text-emerald-600 shrink-0')}
+                        <span>Rapid Payment Verified · School Reactivated</span>
+                      </div>
+                      <p class="text-xs leading-relaxed">
+                        Payment of <strong>Rs. ${rn.amountPkr.toLocaleString()}</strong> (Order <span class="font-mono font-bold">${esc(rn.orderId)}</span>) for <strong>${esc(rn.schoolName)}</strong> is verified.
+                      </p>
+                      <div class="p-3 rounded-xl bg-[#0a2463] text-white text-xs space-y-1.5">
+                        <p class="font-bold text-amber-300">Admin Team Will Contact You Within 24 Hours</p>
+                        <p class="text-[11px] text-slate-100">Need direct assistance? Talk to Super Admin on WhatsApp: <strong class="font-mono">${esc(phoneRaw)}</strong></p>
+                        <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(digits)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-emerald-500 text-[#071947] font-bold text-[11px] inline-flex items-center gap-1.5">
+                          ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
+                          <span>WhatsApp Super Admin</span>
+                        </a>
+                      </div>
+                    </div>`;
+                  })()
                 : state.schoolLockNotice
                 ? `<div data-school-lock-notice class="p-4 rounded-xl ${
                     state.schoolLockNotice.isAdmin
@@ -3151,9 +3260,15 @@ export function renderLoginScreen(state: PortalState): string {
                                 <p class="text-[11px] text-amber-900 dark:text-amber-300 leading-relaxed">${esc(customNote)}</p>
                                 <a href="tel:${esc(phoneRaw.replace(/[^0-9+]/g, ''))}" class="inline-block font-mono font-bold text-xs text-[#0a2463] dark:text-amber-300 underline mt-1">📞 ${esc(phoneRaw)}</a>
                               </div>
-                              <a href="${waHref}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5 shrink-0 cursor-pointer">
-                                <span>WhatsApp Recharge</span>
-                              </a>
+                              <div class="flex flex-col gap-1.5 shrink-0">
+                                <button type="button" data-action="rapid-recharge-now" ${state.busyAction === 'rapid-recharge' ? 'disabled' : ''} class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                                  ${busyBtnContent(state, 'rapid-recharge', 'Pay Online (Rapid)')}
+                                </button>
+                                <a href="${waHref}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                                  ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
+                                  <span>WhatsApp Recharge</span>
+                                </a>
+                              </div>
                             </div>
                           </div>
                           <div class="pt-2 border-t border-amber-300/60 dark:border-amber-700/60 flex flex-wrap items-center justify-between gap-2">
@@ -3308,6 +3423,40 @@ export function renderLoginScreen(state: PortalState): string {
       `
           : ''
       }
+      ${
+        state.rapidPendingOrder && state.routePath !== '/subscribe'
+          ? `<div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+              <div class="w-full max-w-md card-surface p-6 space-y-4 border-2 border-emerald-500 animate-enter">
+                <div class="flex items-center justify-between gap-2">
+                  <div>
+                    <span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold uppercase">Rapid Recharge Gateway</span>
+                    <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white mt-1">Renew School Subscription</h3>
+                  </div>
+                  <button type="button" data-action="rapid-sandbox-cancel" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+                </div>
+                <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
+                  <div class="flex justify-between"><span class="text-slate-500">Order ID</span><span class="font-mono font-bold">${esc(state.rapidPendingOrder.id)}</span></div>
+                  <div class="flex justify-between"><span class="text-slate-500">School</span><span class="font-bold">${esc(state.rapidPendingOrder.schoolName)}</span></div>
+                  <div class="flex justify-between"><span class="text-slate-500">Recharge Amount</span><span class="font-mono font-extrabold text-emerald-700 dark:text-emerald-300">Rs. ${state.rapidPendingOrder.amountPkr.toLocaleString()}</span></div>
+                </div>
+                <div class="space-y-1.5">
+                  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Select Payment Channel</label>
+                  <select id="rapid-channel-select" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold">
+                    <option value="Rapid Wallet / Raast">Rapid Wallet / Raast</option>
+                    <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
+                    <option value="Visa / MasterCard / UnionPay">Visa / MasterCard / UnionPay</option>
+                  </select>
+                </div>
+                <div class="flex gap-2">
+                  <button type="button" data-action="rapid-sandbox-cancel" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+                  <button type="button" data-action="rapid-sandbox-pay" ${state.busyAction === 'rapid-sandbox-pay' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                    ${busyBtnContent(state, 'rapid-sandbox-pay', 'Verify &amp; Unlock Now')}
+                  </button>
+                </div>
+              </div>
+            </div>`
+          : ''
+      }
       ${renderFamilyInvoiceModal(state)}
     </div>
   `;
@@ -3321,6 +3470,7 @@ function getNavItems(
     return [
       { id: 'schools', label: 'All Schools', shortLabel: 'Schools', iconName: 'overview' },
       { id: 'customers', label: 'Customers', shortLabel: 'Customers', iconName: 'roster' },
+      { id: 'firebase', label: 'Firebase DBs', shortLabel: 'Firebase', iconName: 'shield' },
       { id: 'create', label: 'Add School', shortLabel: 'Add', iconName: 'user-plus' },
       { id: 'saas', label: 'SaaS', shortLabel: 'SaaS', iconName: 'grid' },
       { id: 'hxai', label: 'HxAI Control', shortLabel: 'HxAI', iconName: 'hxai' },
@@ -6740,9 +6890,9 @@ function renderAdminContent(state: PortalState): string {
       </div>
 
       <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
-        <p><strong>How it works on your Gmail:</strong></p>
-        <p>1. Open <span class="font-mono">console.firebase.google.com</span> on the school's Gmail &rarr; Create Project &rarr; enable <strong>Firestore Database</strong> + <strong>Authentication (Google Sign-In)</strong>.</p>
-        <p>2. Add a <strong>Web App (&lt;/&gt;)</strong> to copy <span class="font-mono">projectId</span>, <span class="font-mono">apiKey</span>, and <span class="font-mono">appId</span> below, then paste <strong>Copy Firestore Rules</strong> in Firestore &rarr; Rules.${fbCfg?.lastSyncedAt ? ` · Last synced: <span class="font-mono font-semibold">${esc(fbCfg.lastSyncedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}</p>
+        <p><strong>1-Year Free Spark Quota Guard (10,000 Ideal Users):</strong></p>
+        <p>1. Open <span class="font-mono">console.firebase.google.com</span> on the school's Gmail &rarr; Create Project &rarr; enable <strong>Firestore Database</strong>. Enter just <span class="font-mono font-bold">projectId</span> below (minimum required), or add <span class="font-mono">apiKey</span> + <span class="font-mono">appId</span> for live browser sync.</p>
+        <p>2. Course files cap at <strong>250 KB</strong>, student uploads at <strong>150 KB</strong>, images at <strong>100 KB</strong> — large media uses Google Drive links so zero heavy blobs hit Node or Firebase.${fbCfg?.lastSyncedAt ? ` · Last synced: <span class="font-mono font-semibold">${esc(fbCfg.lastSyncedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}</p>
       </div>
 
       <form id="school-firebase-config-form" class="space-y-3">
@@ -6752,19 +6902,19 @@ function renderAdminContent(state: PortalState): string {
         </label>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School Owner Gmail</label>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School Owner Gmail (optional)</label>
             <input name="ownerEmail" type="email" value="${esc(fbCfg?.ownerEmail || state.currentUser.email || '')}" placeholder="school.admin@gmail.com" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
           </div>
           <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID</label>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID (Minimum Required) *</label>
             <input name="projectId" value="${esc(fbCfg?.projectId || '')}" placeholder="e.g. al-noor-school-db" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
           </div>
           <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key</label>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key (optional)</label>
             <input name="apiKey" value="${esc(fbCfg?.apiKey || '')}" placeholder="AIzaSy..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
           </div>
           <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID</label>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID (optional)</label>
             <input name="appId" value="${esc(fbCfg?.appId || '')}" placeholder="1:123456:web:abcd..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
           </div>
           <div>
@@ -7155,7 +7305,7 @@ function renderTeacherContent(state: PortalState): string {
                           <textarea name="textContent" rows="4" placeholder="Write lesson summary, exercise questions, or revision notes directly here..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">${esc(state.courseDraftTextContent || '')}</textarea>
                         </div>
                         <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional File Attachment (.pdf, .doc, .docx, .ppt, .pptx, Max 5MB)</label>
+                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional File Attachment (.pdf, .doc, .docx, .ppt, .pptx · Max ${Math.round(FIREBASE_10K_QUOTA_LIMITS.maxCourseFileBytes / 1024)} KB Quota Guard)</label>
                           <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
                           ${
                             state.courseDraftPdfDataUrl
@@ -7204,21 +7354,21 @@ function renderTeacherContent(state: PortalState): string {
                               <input name="latePenaltyPercent" type="number" min="5" max="90" value="20" class="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
                             </div>
                             <div>
-                              <label class="block text-[11px] text-slate-600 dark:text-slate-400 mb-0.5">Max File Size Limit</label>
-                              <div class="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-mono flex items-center text-amber-700 dark:text-amber-300 font-bold">5 MB Max (or Google Drive Link)</div>
+                              <label class="block text-[11px] text-slate-600 dark:text-slate-400 mb-0.5">Max File Size Limit (1-Yr Quota)</label>
+                              <div class="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-mono flex items-center text-amber-700 dark:text-amber-300 font-bold">250 KB Max (or Drive Link)</div>
                             </div>
                           </div>
                         </div>
                         <div class="p-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
-                          <p class="font-bold">File Size Notice &amp; Google Drive Guide</p>
-                          <p>Attachments must be under 5MB (PDF, DOCX, ZIP, JPG, PNG). For heavy recordings or large files, upload to Google Drive or OneDrive, set permission to "Anyone with link can view", and paste the link below.</p>
+                          <p class="font-bold">1-Year 10,000-User Firebase Spark Quota Guard</p>
+                          <p>Direct uploads are capped at <strong>250 KB</strong> (zero Node bloat). For larger PDFs, videos, or bundles, upload to Google Drive or OneDrive, set "Anyone with link can view", and paste the link below.</p>
                         </div>
                         <div>
-                          <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (Optional for heavy files)</label>
+                          <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (Recommended for heavy files)</label>
                           <input name="externalUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
                         </div>
                         <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-                          <label class="block font-semibold text-slate-700 dark:text-slate-200">Upload Assignment Question Paper / File (Max 5MB)</label>
+                          <label class="block font-semibold text-slate-700 dark:text-slate-200">Upload Assignment Question Paper / File (Max 250 KB)</label>
                           <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
                           ${
                             state.courseDraftPdfDataUrl
@@ -7234,8 +7384,8 @@ function renderTeacherContent(state: PortalState): string {
                         <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
                           <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${
                             state.courseDraftType === 'ppt'
-                              ? 'Select PowerPoint File (.ppt / .pptx, Max 5 MB) *'
-                              : 'Select PDF or Word File (.pdf / .doc / .docx, Max 5 MB) *'
+                              ? 'Select PowerPoint File (.ppt / .pptx, Max 250 KB) *'
+                              : 'Select PDF or Word File (.pdf / .doc / .docx, Max 250 KB) *'
                           }</label>
                           <input id="teacher-course-pdf-input" type="file" accept="${
                             state.courseDraftType === 'ppt'
@@ -10403,6 +10553,133 @@ function renderSuperAdminCustomers(state: PortalState): string {
   `;
 }
 
+function renderSuperAdminFirebaseControl(state: PortalState, schools: SchoolTenant[]): string {
+  const configuredCount = schools.filter((s) => s.customFirebaseConfig?.enabled && s.customFirebaseConfig?.projectId).length;
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Per-School Firebase Databases &amp; 1-Year Quota Guard</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Attach a customer school's Firebase account (Minimum: <strong>Project ID</strong> only) and push that particular school's data directly into their own Firebase — keeping Node light and lasting 1 full year for 10,000 ideal users.
+          </p>
+        </div>
+        <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+          ${icon('arrow-left', 'w-4 h-4')}
+          <span>All Schools</span>
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        <div class="card-surface p-4 border-l-4 border-l-emerald-500 space-y-1">
+          <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">1-Year Spark Quota Target</p>
+          <p class="font-display text-lg font-extrabold text-slate-900 dark:text-white">${FIREBASE_10K_QUOTA_LIMITS.idealUsersTarget.toLocaleString()} Ideal Users / 365 Days</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Metadata-only Firestore sync prevents daily read/write &amp; storage exhaustion.</p>
+        </div>
+        <div class="card-surface p-4 border-l-4 border-l-[#0a2463] space-y-1">
+          <p class="text-[11px] font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">Hard File Caps (Zero Node Load)</p>
+          <p class="font-display text-lg font-extrabold text-slate-900 dark:text-white">250 KB Course · 150 KB Student</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Logos &amp; popups auto-compressed &le; 100 KB; heavy media routed to Drive links.</p>
+        </div>
+        <div class="card-surface p-4 border-l-4 border-l-amber-400 space-y-1">
+          <p class="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">Dedicated School DBs Linked</p>
+          <p class="font-display text-lg font-extrabold text-slate-900 dark:text-white">${configuredCount} / ${schools.length} Schools</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Each linked school writes directly to its own Firebase project.</p>
+        </div>
+      </div>
+
+      <div class="space-y-4">
+        ${
+          schools.length === 0
+            ? `<div class="card-surface p-8 text-center text-xs text-slate-500">No schools provisioned yet. Use Add School to create one.</div>`
+            : schools
+                .map((s) => {
+                  const fb = s.customFirebaseConfig;
+                  const linked = Boolean(fb?.enabled && fb?.projectId);
+                  const canLiveSync = Boolean(linked && fb?.apiKey && fb?.appId);
+                  return `
+                <div class="card-surface p-5 space-y-3.5 border ${linked ? 'border-emerald-300 dark:border-emerald-800' : 'border-slate-200 dark:border-slate-800'}">
+                  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3">
+                    <div class="min-w-0">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <h3 class="font-display text-base font-bold text-slate-900 dark:text-white truncate">${esc(s.name)}</h3>
+                        <span class="font-mono text-[11px] text-slate-500">${esc(s.code)}</span>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold ${linked ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">
+                          ${linked ? `Firebase Linked: ${esc(fb?.projectId)}` : 'Minimum Config Not Set'}
+                        </span>
+                      </div>
+                      <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Admin ID: <strong class="font-mono">${esc(s.adminId)}</strong> · Students: <strong>${s.studentCount ?? 0}</strong> · Teachers: <strong>${s.teacherCount ?? 0}</strong>${fb?.lastSyncedAt ? ` · Last Synced: <span class="font-mono">${esc(fb.lastSyncedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}
+                      </p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                      ${
+                        canLiveSync
+                          ? `<button type="button" data-sa-fb-test="${esc(s.id)}" class="h-8 px-3 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold cursor-pointer">Test Connection</button>
+                             <button type="button" data-sa-fb-sync="${esc(s.id)}" ${state.busyAction === `sa-fb-sync-${s.id}` ? 'disabled' : ''} class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Store School Data in Its Firebase</button>`
+                          : linked
+                          ? `<span class="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">Add API Key &amp; App ID to push live data</span>`
+                          : ''
+                      }
+                      <button type="button" data-sa-fb-copy-rules="${esc(fb?.ownerEmail || s.adminEmail || '')}" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold cursor-pointer">Copy Rules</button>
+                    </div>
+                  </div>
+
+                  <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <label class="text-[11px] font-bold text-slate-700 dark:text-slate-200">Quick Auto-Fill: Paste Firebase Web Config Snippet</label>
+                      <button type="button" data-sa-fb-autofill="${esc(s.id)}" class="h-7 px-2.5 rounded-lg bg-[#0a2463] text-white text-[10px] font-bold cursor-pointer">Extract Fields</button>
+                    </div>
+                    <textarea data-sa-fb-snippet="${esc(s.id)}" rows="2" placeholder="Paste const firebaseConfig = { apiKey: '...', projectId: '...', appId: '...' } from Firebase Console" class="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono"></textarea>
+                  </div>
+
+                  <form data-sa-fb-form="${esc(s.id)}" class="space-y-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID (Minimum Required) *</label>
+                        <input name="projectId" required value="${esc(fb?.projectId || '')}" placeholder="school-firebase-project" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Customer Gmail (optional)</label>
+                        <input name="ownerEmail" type="email" value="${esc(fb?.ownerEmail || s.adminEmail || '')}" placeholder="customer@gmail.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firestore Database ID (optional)</label>
+                        <input name="firestoreDatabaseId" value="${esc(fb?.firestoreDatabaseId || '')}" placeholder="(default)" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key (for live sync)</label>
+                        <input name="apiKey" value="${esc(fb?.apiKey || '')}" placeholder="AIzaSy..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID (for live sync)</label>
+                        <input name="appId" value="${esc(fb?.appId || '')}" placeholder="1:123:web:abc..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Auth Domain (optional)</label>
+                        <input name="authDomain" value="${esc(fb?.authDomain || '')}" placeholder="project.firebaseapp.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <button type="submit" ${state.busyAction === `sa-fb-save-${s.id}` ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
+                        ${busyBtnContent(state, `sa-fb-save-${s.id}`, 'Save Firebase Config')}
+                      </button>
+                      ${
+                        linked
+                          ? `<button type="button" data-sa-fb-clear="${esc(s.id)}" class="h-9 px-3 rounded-xl border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 text-xs font-semibold cursor-pointer">Reset to Platform</button>`
+                          : ''
+                      }
+                    </div>
+                  </form>
+                </div>`;
+                })
+                .join('')
+        }
+      </div>
+    </div>
+  `;
+}
+
 function renderSuperAdminContent(state: PortalState): string {
   const overview = state.superAdminOverview;
   const schools = overview?.schools || [];
@@ -10417,6 +10694,10 @@ function renderSuperAdminContent(state: PortalState): string {
 
   if (state.superAdminTab === 'customers') {
     return renderSuperAdminCustomers(state);
+  }
+
+  if (state.superAdminTab === 'firebase') {
+    return renderSuperAdminFirebaseControl(state, schools);
   }
 
   if (state.superAdminTab === 'saas') {
@@ -10643,6 +10924,31 @@ function renderSuperAdminContent(state: PortalState): string {
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Teachers Capacity (0 = Unlimited)</label>
               <input name="maxTeachers" type="number" min="0" value="${pf ? pf.teacherCount : 0}" placeholder="0 = Unlimited, or any number" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2.5">
+            <label class="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input type="checkbox" name="fbEnabled" class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
+              <span>Attach Dedicated Firebase for This School (Optional · Minimum: Project ID)</span>
+            </label>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID (Minimum Required if enabled)</label>
+                <input name="fbProjectId" placeholder="school-firebase-project" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Customer Gmail (optional)</label>
+                <input name="fbOwnerEmail" type="email" value="${esc(pf?.email || '')}" placeholder="customer@gmail.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key (optional)</label>
+                <input name="fbApiKey" placeholder="AIzaSy..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID (optional)</label>
+                <input name="fbAppId" placeholder="1:123:web:..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              </div>
             </div>
           </div>
 
@@ -11075,21 +11381,25 @@ function renderEditSchoolModal(state: PortalState): string {
               <input type="checkbox" name="fbEnabled" ${fb?.enabled ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
               <span>Use School's Own Gmail Firebase Database (Zero Owner DB Load)</span>
             </label>
+            <div class="flex items-center gap-2">
+              <input type="text" data-sa-edit-fb-snippet placeholder="Paste firebaseConfig snippet to auto-fill..." class="flex-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono" />
+              <button type="button" data-sa-edit-fb-autofill class="h-8 px-2.5 rounded-lg bg-[#0a2463] text-white text-[10px] font-bold cursor-pointer shrink-0">Auto-Fill</button>
+            </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div>
-                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School Owner Gmail</label>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School Owner Gmail (optional)</label>
                 <input name="fbOwnerEmail" type="email" value="${esc(fb?.ownerEmail || s.adminEmail || '')}" placeholder="school@gmail.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
               </div>
               <div>
-                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID</label>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID (Minimum Required) *</label>
                 <input name="fbProjectId" value="${esc(fb?.projectId || '')}" placeholder="school-firebase-id" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
               </div>
               <div>
-                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key</label>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key (optional)</label>
                 <input name="fbApiKey" value="${esc(fb?.apiKey || '')}" placeholder="AIzaSy..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
               </div>
               <div>
-                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID</label>
+                <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID (optional)</label>
                 <input name="fbAppId" value="${esc(fb?.appId || '')}" placeholder="1:123:web:..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
               </div>
               <div>
@@ -11395,18 +11705,18 @@ function renderTeacherAssignmentsView(
         <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
           <div class="flex items-center gap-1.5 font-bold">
             ${icon('link', 'w-3.5 h-3.5 text-blue-600 dark:text-blue-400')}
-            <span>Upload Guidelines (Max 5MB Cap)</span>
+            <span>Upload Guidelines (Max 250 KB · 1-Yr 10,000-User Quota)</span>
           </div>
-          <p class="leading-relaxed">Direct attachment supports <strong>.pdf, .doc, .docx, .zip, .jpg, .png</strong> up to 5MB. For files heavier than 5MB (video/audio/large bundles), upload to Google Drive or OneDrive, set sharing to <em>"Anyone with link can view"</em>, and paste the link below.</p>
+          <p class="leading-relaxed">Direct attachment supports <strong>.pdf, .doc, .docx, .zip, .jpg, .png</strong> up to <strong>250 KB</strong> (zero server overload). For larger files, upload to Google Drive or OneDrive, set sharing to <em>"Anyone with link can view"</em>, and paste the link below.</p>
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (For large files)</label>
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (Recommended for files &gt; 250 KB)</label>
           <input name="externalUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
         </div>
 
         <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional Question Paper / Worksheet File (Max 5MB)</label>
+          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional Question Paper / Worksheet File (Max 250 KB)</label>
           <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
           ${
             state.courseDraftPdfDataUrl
@@ -11729,17 +12039,17 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
           </div>
 
           <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
-            <p class="font-bold">File Upload Guidelines (5MB Cap)</p>
-            <p>Upload your solution file (.pdf, .doc, .docx, .zip, .jpg, .png) up to <strong>5MB</strong>. If your file or recording is heavier than 5MB, upload it to Google Drive or OneDrive, set permission to "Anyone with link can view", and paste the link below.</p>
+            <p class="font-bold">File Upload Guidelines (Max 150 KB · 1-Yr 10,000-User Quota)</p>
+            <p>Upload your solution file (.pdf, .doc, .docx, .zip, .jpg, .png) up to <strong>150 KB</strong>. If your file or recording is heavier than 150 KB, upload it to Google Drive or OneDrive, set permission to "Anyone with link can view", and paste the link below.</p>
           </div>
 
           <div>
-            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (For large files &gt; 5MB)</label>
+            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (For files &gt; 150 KB)</label>
             <input name="fileUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
           </div>
 
           <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Solution File (Max 5MB)</label>
+            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Solution File (Max 150 KB)</label>
             <input id="student-submission-file-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
             <div id="student-file-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
               <span id="student-file-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>

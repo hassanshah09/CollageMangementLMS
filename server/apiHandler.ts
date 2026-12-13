@@ -38,6 +38,13 @@ import {
 } from './multiTenant.ts';
 import { MarkItStore, type PersistedSession, type StoredUserRecord } from './store.ts';
 import {
+  createRapidGatewaySession,
+  getRapidGatewayConfig,
+  getRapidPublicStatus,
+  signRapidWebhookPayload,
+  verifyRapidWebhookSignature,
+} from './rapidGateway.ts';
+import {
   generateVapidKeys,
   sendWebPushNotification,
   type VapidKeyPair,
@@ -522,6 +529,286 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ ok: true, request: result.request }, 201, cors);
   }
 
+  if (method === 'GET' && path === '/api/payments/rapid/config') {
+    return jsonResponse({ ok: true, rapid: getRapidPublicStatus() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/payments/rapid/checkout') {
+    const body = await readJsonBody<{
+      purpose?: 'new_subscription' | 'school_recharge';
+      schoolId?: string;
+      schoolCode?: string;
+      schoolName?: string;
+      principalName?: string;
+      email?: string;
+      phone?: string;
+      location?: string;
+      studentCount?: number;
+      teacherCount?: number;
+      planType?: 'monthly' | 'yearly';
+      selectedModules?: string[];
+      notes?: string;
+    }>(req);
+
+    const purpose = body.purpose === 'school_recharge' ? 'school_recharge' : 'new_subscription';
+    let authorizedSchoolId = typeof body.schoolId === 'string' ? body.schoolId.trim() : '';
+    const authHeader = req.headers.get('authorization');
+    if (purpose === 'school_recharge' && authHeader?.startsWith('Bearer ')) {
+      const tok = authHeader.slice(7).trim();
+      const sess = tok ? manager.getSession(tok) : null;
+      if (sess && sess.role === 'admin' && sess.schoolId) {
+        authorizedSchoolId = sess.schoolId;
+      }
+    }
+
+    const cfg = getRapidGatewayConfig();
+    const created = manager.createRapidCheckoutRecord({
+      purpose,
+      mode: cfg.mode,
+      schoolId: authorizedSchoolId || undefined,
+      schoolCode: typeof body.schoolCode === 'string' ? body.schoolCode : undefined,
+      schoolName: typeof body.schoolName === 'string' ? body.schoolName : undefined,
+      principalName: typeof body.principalName === 'string' ? body.principalName : undefined,
+      email: typeof body.email === 'string' ? body.email : undefined,
+      phone: typeof body.phone === 'string' ? body.phone : undefined,
+      location: typeof body.location === 'string' ? body.location : undefined,
+      studentCount: body.studentCount,
+      teacherCount: body.teacherCount,
+      planType: body.planType === 'yearly' ? 'yearly' : 'monthly',
+      selectedModules: Array.isArray(body.selectedModules) ? body.selectedModules.map(String) : [],
+      notes: typeof body.notes === 'string' ? body.notes : undefined,
+    });
+
+    if (!created.ok || !created.transaction) {
+      return jsonResponse({ error: created.error || 'Could not initiate Rapid checkout.' }, 400, cors);
+    }
+
+    const publicBase =
+      appUrlEnv && /^https?:\/\//i.test(appUrlEnv.trim())
+        ? appUrlEnv.trim().replace(/\/+$/, '')
+        : url.origin;
+    const returnPath = purpose === 'school_recharge' ? '/login' : '/subscribe';
+    const sessionRes = await createRapidGatewaySession({
+      orderId: created.transaction.id,
+      amountPkr: created.transaction.amountPkr,
+      purpose,
+      schoolName: created.transaction.schoolName,
+      customerEmail: created.transaction.email,
+      customerPhone: created.transaction.phone,
+      customerName: created.transaction.principalName,
+      returnUrl: `${publicBase}${returnPath}?rapid_order=${encodeURIComponent(created.transaction.id)}`,
+      webhookUrl: `${publicBase}/api/payments/rapid/webhook`,
+    });
+
+    if (!sessionRes.ok) {
+      return jsonResponse(
+        { error: sessionRes.error || 'Rapid Gateway checkout session failed.' },
+        502,
+        cors
+      );
+    }
+
+    const updatedTxn = manager.attachRapidGatewaySession(created.transaction.id, {
+      sessionId: sessionRes.sessionId,
+      checkoutUrl: sessionRes.checkoutUrl,
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        mode: sessionRes.mode,
+        orderId: created.transaction.id,
+        amountPkr: created.transaction.amountPkr,
+        sessionId: sessionRes.sessionId,
+        checkoutUrl: sessionRes.checkoutUrl,
+        transaction: updatedTxn || created.transaction,
+        customerRequest: created.customerRequest,
+      },
+      201,
+      cors
+    );
+  }
+
+  if (method === 'GET' && path.startsWith('/api/payments/rapid/status/')) {
+    const orderId = decodeURIComponent(path.slice('/api/payments/rapid/status/'.length));
+    const txn = manager.getPaymentTransaction(orderId);
+    if (!txn) {
+      return jsonResponse({ error: 'Rapid payment order not found.' }, 404, cors);
+    }
+    const linkedCustomer = txn.customerRequestId
+      ? manager.getCustomerRequests().find((r) => r.id === txn.customerRequestId)
+      : undefined;
+    return jsonResponse(
+      {
+        ok: true,
+        orderId: txn.id,
+        purpose: txn.purpose,
+        mode: txn.mode,
+        status: txn.status,
+        amountPkr: txn.amountPkr,
+        planType: txn.planType,
+        schoolName: txn.schoolName,
+        webhookVerified: txn.webhookVerified,
+        gatewayTransactionId: txn.gatewayTransactionId,
+        paidAt: txn.paidAt,
+        customerRequest: linkedCustomer,
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/payments/rapid/webhook') {
+    const rawBody = await req.text();
+    const signatureHeader =
+      req.headers.get('x-rapid-signature') ||
+      req.headers.get('x-webhook-signature') ||
+      req.headers.get('x-payfast-signature') ||
+      req.headers.get('x-signature');
+    const timestampHeader = req.headers.get('x-rapid-timestamp') || req.headers.get('x-webhook-timestamp');
+
+    const sigCheck = verifyRapidWebhookSignature({
+      rawBody,
+      signatureHeader,
+      timestampHeader,
+    });
+    if (!sigCheck.valid) {
+      return jsonResponse({ error: sigCheck.reason || 'Invalid webhook signature.' }, 401, cors);
+    }
+
+    let payload: Record<string, unknown>;
+    try {
+      payload = JSON.parse(rawBody || '{}') as Record<string, unknown>;
+    } catch {
+      return jsonResponse({ error: 'Invalid webhook JSON payload.' }, 400, cors);
+    }
+
+    const orderId = String(payload.orderId || payload.order_id || payload.basket_id || '').trim();
+    if (!orderId) {
+      return jsonResponse({ error: 'Webhook payload missing orderId.' }, 400, cors);
+    }
+
+    const rawStatus = String(payload.status || payload.payment_status || payload.event || '').trim().toLowerCase();
+    const normalizedStatus: 'paid' | 'failed' | 'expired' | 'pending' =
+      rawStatus === 'paid' ||
+      rawStatus === 'succeeded' ||
+      rawStatus === 'success' ||
+      rawStatus === 'completed' ||
+      rawStatus === 'payment.succeeded'
+        ? 'paid'
+        : rawStatus === 'expired'
+        ? 'expired'
+        : rawStatus === 'pending'
+        ? 'pending'
+        : 'failed';
+
+    const amountVal = Number(payload.amountPkr ?? payload.amount ?? payload.tx_amount);
+    const gatewayTransactionId = String(
+      payload.gatewayTransactionId || payload.transactionId || payload.transaction_id || payload.trx_id || ''
+    ).trim();
+    const eventId = String(payload.eventId || payload.event_id || payload.id || '').trim();
+
+    const settled = manager.processVerifiedRapidWebhook({
+      orderId,
+      eventId: eventId || undefined,
+      gatewayTransactionId: gatewayTransactionId || undefined,
+      status: normalizedStatus,
+      amountPkr: Number.isFinite(amountVal) && amountVal > 0 ? amountVal : undefined,
+      signatureValid: true,
+    });
+
+    if (!settled.ok) {
+      return jsonResponse({ error: settled.error || 'Could not settle webhook payment.' }, 400, cors);
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        verified: true,
+        alreadySettled: Boolean(settled.alreadySettled),
+        orderId,
+        status: settled.transaction?.status,
+        webhookVerified: Boolean(settled.transaction?.webhookVerified),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/payments/rapid/sandbox-complete') {
+    const cfg = getRapidGatewayConfig();
+    if (cfg.mode === 'live') {
+      return jsonResponse(
+        { error: 'Sandbox completion is disabled in live Rapid payment mode.' },
+        403,
+        cors
+      );
+    }
+    const body = await readJsonBody<{ orderId?: string; paymentChannel?: string }>(req);
+    const orderId = String(body.orderId || '').trim();
+    if (!orderId) {
+      return jsonResponse({ error: 'orderId is required.' }, 400, cors);
+    }
+    const txn = manager.getPaymentTransaction(orderId);
+    if (!txn) {
+      return jsonResponse({ error: 'Rapid transaction not found.' }, 404, cors);
+    }
+
+    const channel = String(body.paymentChannel || 'Rapid Wallet / Card').trim().slice(0, 40);
+    const ts = String(Date.now());
+    const gatewayTrxId = `RPD-TRX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    const eventId = `evt_${crypto.randomBytes(6).toString('hex')}`;
+    const rawWebhookBody = JSON.stringify({
+      eventId,
+      orderId: txn.id,
+      transactionId: gatewayTrxId,
+      status: 'paid',
+      amountPkr: txn.amountPkr,
+      currency: 'PKR',
+      channel,
+    });
+    const hmacSig = signRapidWebhookPayload(rawWebhookBody, cfg.webhookSecret, ts);
+    const verifyRes = verifyRapidWebhookSignature({
+      rawBody: rawWebhookBody,
+      signatureHeader: `sha256=${hmacSig}`,
+      timestampHeader: ts,
+    });
+    if (!verifyRes.valid) {
+      return jsonResponse({ error: verifyRes.reason || 'Webhook verification failed.' }, 401, cors);
+    }
+
+    const settled = manager.processVerifiedRapidWebhook({
+      orderId: txn.id,
+      eventId,
+      gatewayTransactionId: gatewayTrxId,
+      status: 'paid',
+      amountPkr: txn.amountPkr,
+      signatureValid: true,
+    });
+    if (!settled.ok) {
+      return jsonResponse({ error: settled.error || 'Could not verify sandbox payment.' }, 400, cors);
+    }
+
+    return jsonResponse(
+      {
+        ok: true,
+        verified: true,
+        transaction: settled.transaction,
+        customerRequest: settled.customerRequest,
+        rechargedSchool: settled.rechargedSchool
+          ? {
+              id: settled.rechargedSchool.id,
+              name: settled.rechargedSchool.name,
+              expiresAt: settled.rechargedSchool.expiresAt,
+              isLocked: settled.rechargedSchool.isLocked,
+            }
+          : undefined,
+      },
+      200,
+      cors
+    );
+  }
+
   if (method === 'POST' && path === '/api/auth/login') {
     const body = await readJsonBody<{
       userId?: string;
@@ -583,6 +870,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       const userMessage = isAdminUser
         ? result.error
         : `Portal access for ${result.tenant.name} is locked. Neither students nor teachers can access the portal right now. Contact your School Admin.`;
+      const adminStudentCount = isAdminUser
+        ? manager.getSchoolStore(result.tenant.id)?.getUsers().filter((u) => u.role === 'student').length ||
+          result.tenant.maxStudents ||
+          500
+        : undefined;
       return jsonResponse(
         {
           error: userMessage,
@@ -591,6 +883,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
           schoolExpired: result.expired,
           blockedRole: result.userRole,
           schoolName: result.tenant.name,
+          ...(isAdminUser
+            ? {
+                schoolId: result.tenant.id,
+                schoolCode: result.tenant.code,
+                planType: result.tenant.planType === 'monthly' ? 'monthly' : 'yearly',
+                studentCount: adminStudentCount,
+              }
+            : {}),
           rechargePhone: manager.getRechargePhone(),
           rechargeMessage: manager.getRechargeMessage(),
         },
@@ -1038,6 +1338,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       maxStudents?: number;
       maxTeachers?: number;
       seedMode?: 'empty' | 'demo';
+      customFirebaseConfig?: SchoolFirebaseConfig | null;
     }>(req);
 
     const planType: SchoolPlanType =
@@ -1060,6 +1361,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       maxStudents: typeof body.maxStudents === 'number' ? body.maxStudents : undefined,
       maxTeachers: typeof body.maxTeachers === 'number' ? body.maxTeachers : undefined,
       seedMode: body.seedMode === 'demo' ? 'demo' : 'empty',
+      customFirebaseConfig: body.customFirebaseConfig ?? null,
       gmailAccessToken: gmail.gmailAccessToken,
       gmailFromEmail: gmail.gmailFromEmail,
     });
@@ -1182,6 +1484,71 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         cors
       );
     }
+  }
+
+  const superSchoolFbSnapMatch = /^\/api\/superadmin\/schools\/([^/]+)\/firebase-snapshot$/.exec(path);
+  if (method === 'GET' && superSchoolFbSnapMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const schoolId = decodeURIComponent(superSchoolFbSnapMatch[1]);
+    const snapshot = manager.getSchoolFirebaseSnapshot(schoolId);
+    if (!snapshot) {
+      return jsonResponse({ error: 'School snapshot not found.' }, 404, cors);
+    }
+    return jsonResponse({ ok: true, snapshot }, 200, cors);
+  }
+
+  const superSchoolFbCfgMatch = /^\/api\/superadmin\/schools\/([^/]+)\/firebase-config$/.exec(path);
+  if (method === 'POST' && superSchoolFbCfgMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const schoolId = decodeURIComponent(superSchoolFbCfgMatch[1]);
+    const body = await readJsonBody<{ config?: SchoolFirebaseConfig | null }>(req);
+    const res = manager.updateSchoolFirebaseConfig(schoolId, body.config ?? null);
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    const store = manager.getSchoolStore(schoolId);
+    if (store) {
+      broadcastForSchool(schoolId, store, {
+        kind: 'cloud_db:updated',
+        message: res.school.customFirebaseConfig?.enabled
+          ? `Firebase configured by Super Admin (${res.school.customFirebaseConfig.projectId})`
+          : 'School Firebase DB reset to platform',
+      });
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        school: res.school,
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
+  }
+
+  const superSchoolFbSyncedMatch = /^\/api\/superadmin\/schools\/([^/]+)\/firebase-synced$/.exec(path);
+  if (method === 'POST' && superSchoolFbSyncedMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const schoolId = decodeURIComponent(superSchoolFbSyncedMatch[1]);
+    const body = await readJsonBody<{ ownerEmail?: string }>(req);
+    manager.markSchoolFirebaseSynced(schoolId, body.ownerEmail);
+    return jsonResponse(
+      {
+        ok: true,
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
   }
 
   if (method === 'GET' && path === '/api/superadmin/emails') {

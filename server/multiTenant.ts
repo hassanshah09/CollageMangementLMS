@@ -11,8 +11,11 @@ import {
   type HxAIEngineMode,
   type HxAIResolvedAccess,
   type HxAISchoolOverride,
+  type PaymentTransactionRecord,
   PLATFORM_LAUNCH_DATE,
   type PublicLandingConfig,
+  type RapidPaymentPurpose,
+  type RapidPaymentStatus,
   type SaasLandingConfig,
   type SaasPricingFormula,
   type SchoolFirebaseConfig,
@@ -24,6 +27,7 @@ import {
   type UserProfile,
   type UserRole,
 } from '../src/types/markit.ts';
+import { getRapidPublicStatus } from './rapidGateway.ts';
 import {
   buildAdminAccessEmailHtml,
   buildAdminOtpEmailHtml,
@@ -82,6 +86,7 @@ interface TenantRegistryState {
   pricingFormula?: SaasPricingFormula;
   demoLeads?: DemoAccessLead[];
   customerRequests?: CustomerSubscriptionRequest[];
+  paymentTransactions?: PaymentTransactionRecord[];
 }
 
 export function createDefaultHxAIConfig(): HxAIConfig {
@@ -964,6 +969,306 @@ export class MarkItMultiTenantManager {
     return true;
   }
 
+  public getPaymentTransactions(): PaymentTransactionRecord[] {
+    if (!Array.isArray(this.registry.paymentTransactions)) {
+      this.registry.paymentTransactions = [];
+    }
+    return this.registry.paymentTransactions;
+  }
+
+  public getPaymentTransaction(orderId: string): PaymentTransactionRecord | null {
+    const clean = orderId.trim();
+    if (!clean) return null;
+    return this.getPaymentTransactions().find((t) => t.id === clean) || null;
+  }
+
+  public createRapidCheckoutRecord(params: {
+    purpose: RapidPaymentPurpose;
+    mode: 'live' | 'sandbox';
+    schoolId?: string;
+    schoolCode?: string;
+    schoolName?: string;
+    principalName?: string;
+    email?: string;
+    phone?: string;
+    location?: string;
+    studentCount?: number;
+    teacherCount?: number;
+    planType: 'monthly' | 'yearly';
+    selectedModules?: string[];
+    notes?: string;
+  }): {
+    ok: boolean;
+    transaction?: PaymentTransactionRecord;
+    customerRequest?: CustomerSubscriptionRequest;
+    error?: string;
+  } {
+    const planType: 'monthly' | 'yearly' = params.planType === 'yearly' ? 'yearly' : 'monthly';
+    const formula = this.getSaasPricingFormula();
+
+    if (params.purpose === 'school_recharge') {
+      const targetSchool =
+        (params.schoolId ? this.getSchoolById(params.schoolId) : undefined) ||
+        (params.schoolCode
+          ? this.registry.schools.find(
+              (s) => s.code.toLowerCase() === params.schoolCode!.trim().toLowerCase()
+            )
+          : undefined);
+      if (!targetSchool) {
+        return { ok: false, error: 'School account not found for recharge.' };
+      }
+      const store = this.getSchoolStore(targetSchool.id);
+      const actualStudents = store
+        ? store.getUsers().filter((u) => u.role === 'student').length
+        : 0;
+      const studentCount = Math.max(
+        1,
+        actualStudents || targetSchool.maxStudents || Math.round(Number(params.studentCount) || 500)
+      );
+      const quote = calculateSaasSubscriptionQuote(planType, studentCount, formula);
+      const orderId = `RPD-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const txn: PaymentTransactionRecord = {
+        id: orderId,
+        purpose: 'school_recharge',
+        gateway: 'rapid',
+        mode: params.mode,
+        schoolId: targetSchool.id,
+        schoolCode: targetSchool.code,
+        schoolName: targetSchool.name,
+        principalName: params.principalName?.trim() || targetSchool.principalName,
+        email: params.email?.trim() || targetSchool.adminEmail || `${targetSchool.adminId}@school.local`,
+        phone: params.phone?.trim() || targetSchool.adminPhone || this.getRechargePhone(),
+        planType,
+        studentCount,
+        amountPkr: quote.price,
+        tierLabel: quote.tierLabel,
+        currency: 'PKR',
+        status: 'pending',
+        webhookVerified: false,
+        createdAt: new Date().toISOString(),
+      };
+      this.getPaymentTransactions().unshift(txn);
+      this.registry.paymentTransactions = this.getPaymentTransactions().slice(0, 200);
+      this.saveRegistry();
+      return { ok: true, transaction: txn };
+    }
+
+    // New subscription checkout
+    const schoolName = (params.schoolName || '').trim();
+    const principalName = (params.principalName || '').trim();
+    const email = (params.email || '').trim();
+    const phone = (params.phone || '').trim();
+    const location = (params.location || '').trim() || 'Pakistan';
+    const studentCount = Math.max(1, Math.round(Number(params.studentCount) || 0));
+    const teacherCount = Math.max(1, Math.round(Number(params.teacherCount) || 0));
+
+    if (!schoolName || !principalName || !email || !phone) {
+      return { ok: false, error: 'School name, principal name, email, and phone are required.' };
+    }
+
+    const quote = calculateSaasSubscriptionQuote(planType, studentCount, formula);
+    const orderId = `RPD-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const customerReq: CustomerSubscriptionRequest = {
+      id: `cust-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      schoolName,
+      principalName,
+      email,
+      phone,
+      location,
+      studentCount,
+      teacherCount,
+      planType,
+      calculatedPrice: quote.price,
+      tierLabel: quote.tierLabel,
+      selectedModules: Array.isArray(params.selectedModules) ? params.selectedModules : [],
+      notes: params.notes?.trim() || undefined,
+      paymentMethod: 'rapid_payfast',
+      paymentReference: orderId,
+      paymentVerified: false,
+      rapidGatewayOrderId: orderId,
+      rapidGatewayStatus: 'pending',
+      seenBySuperAdmin: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    this.getCustomerRequests().unshift(customerReq);
+    const txn: PaymentTransactionRecord = {
+      id: orderId,
+      purpose: 'new_subscription',
+      gateway: 'rapid',
+      mode: params.mode,
+      schoolName,
+      customerRequestId: customerReq.id,
+      principalName,
+      email,
+      phone,
+      planType,
+      studentCount,
+      amountPkr: quote.price,
+      tierLabel: quote.tierLabel,
+      currency: 'PKR',
+      status: 'pending',
+      webhookVerified: false,
+      createdAt: new Date().toISOString(),
+    };
+    this.getPaymentTransactions().unshift(txn);
+    this.registry.paymentTransactions = this.getPaymentTransactions().slice(0, 200);
+    this.saveRegistry();
+    return { ok: true, transaction: txn, customerRequest: customerReq };
+  }
+
+  public attachRapidGatewaySession(
+    orderId: string,
+    sessionInfo: { sessionId: string; checkoutUrl?: string }
+  ): PaymentTransactionRecord | null {
+    const txn = this.getPaymentTransaction(orderId);
+    if (!txn) return null;
+    txn.gatewaySessionId = sessionInfo.sessionId;
+    if (sessionInfo.checkoutUrl) {
+      txn.checkoutUrl = sessionInfo.checkoutUrl;
+    }
+    this.saveRegistry();
+    return txn;
+  }
+
+  public processVerifiedRapidWebhook(params: {
+    orderId: string;
+    eventId?: string;
+    gatewayTransactionId?: string;
+    status: RapidPaymentStatus;
+    amountPkr?: number;
+    signatureValid: boolean;
+  }): {
+    ok: boolean;
+    alreadySettled?: boolean;
+    transaction?: PaymentTransactionRecord;
+    customerRequest?: CustomerSubscriptionRequest;
+    rechargedSchool?: SchoolTenant;
+    error?: string;
+  } {
+    const txn = this.getPaymentTransaction(params.orderId);
+    if (!txn) {
+      return { ok: false, error: `Transaction order "${params.orderId}" not found.` };
+    }
+
+    // Idempotent duplicate webhook handling
+    if (txn.status === 'paid' && txn.webhookVerified) {
+      const linkedReq = txn.customerRequestId
+        ? this.getCustomerRequests().find((r) => r.id === txn.customerRequestId)
+        : undefined;
+      const linkedSchool = txn.schoolId ? this.getSchoolById(txn.schoolId) : undefined;
+      return {
+        ok: true,
+        alreadySettled: true,
+        transaction: txn,
+        customerRequest: linkedReq,
+        rechargedSchool: linkedSchool,
+      };
+    }
+
+    if (
+      typeof params.amountPkr === 'number' &&
+      Number.isFinite(params.amountPkr) &&
+      params.amountPkr > 0 &&
+      Math.round(params.amountPkr) < txn.amountPkr
+    ) {
+      txn.status = 'failed';
+      txn.webhookSignatureValid = params.signatureValid;
+      txn.webhookReceivedAt = new Date().toISOString();
+      this.saveRegistry();
+      return {
+        ok: false,
+        error: `Paid amount PKR ${params.amountPkr} is less than required PKR ${txn.amountPkr}.`,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    txn.webhookReceivedAt = nowIso;
+    txn.webhookSignatureValid = params.signatureValid;
+    if (params.eventId) txn.webhookEventId = params.eventId;
+    if (params.gatewayTransactionId) txn.gatewayTransactionId = params.gatewayTransactionId;
+
+    if (params.status !== 'paid') {
+      txn.status = params.status;
+      if (txn.customerRequestId) {
+        const linked = this.getCustomerRequests().find((r) => r.id === txn.customerRequestId);
+        if (linked) {
+          linked.rapidGatewayStatus = params.status;
+        }
+      }
+      this.saveRegistry();
+      return { ok: true, transaction: txn };
+    }
+
+    txn.status = 'paid';
+    txn.webhookVerified = true;
+    txn.paidAt = nowIso;
+
+    let linkedCustomer: CustomerSubscriptionRequest | undefined;
+    let rechargedSchool: SchoolTenant | undefined;
+
+    if (txn.purpose === 'new_subscription' && txn.customerRequestId) {
+      linkedCustomer = this.getCustomerRequests().find((r) => r.id === txn.customerRequestId);
+      if (linkedCustomer) {
+        linkedCustomer.paymentVerified = true;
+        linkedCustomer.paymentVerifiedAt = nowIso;
+        linkedCustomer.rapidGatewayStatus = 'paid';
+        linkedCustomer.paymentReference =
+          params.gatewayTransactionId || txn.gatewayTransactionId || txn.id;
+      }
+    } else if (txn.purpose === 'school_recharge' && txn.schoolId) {
+      const tenant = this.getSchoolById(txn.schoolId);
+      if (tenant) {
+        const extendDays = txn.planType === 'yearly' ? 365 : 30;
+        const baseMs =
+          tenant.expiresAt && Date.parse(tenant.expiresAt) > Date.now()
+            ? Date.parse(tenant.expiresAt)
+            : Date.now();
+        tenant.expiresAt = new Date(baseMs + extendDays * 86_400_000).toISOString();
+        tenant.planType = txn.planType;
+        tenant.isLocked = false;
+        tenant.lockReason = undefined;
+        rechargedSchool = tenant;
+
+        // Also log verified recharge in Customers list so Super Admin sees green verified payment
+        const rechargeLog: CustomerSubscriptionRequest = {
+          id: `cust-rch-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          schoolName: `${tenant.name} (Recharge)`,
+          principalName: txn.principalName,
+          email: txn.email,
+          phone: txn.phone,
+          location: `School Code: ${tenant.code}`,
+          studentCount: txn.studentCount,
+          teacherCount: this.getSchoolStore(tenant.id)?.getUsers().filter((u) => u.role === 'teacher').length || 0,
+          planType: txn.planType,
+          calculatedPrice: txn.amountPkr,
+          tierLabel: `${txn.tierLabel} · Auto-Unlocked (+${extendDays}d)`,
+          selectedModules: ['Subscription Recharge / Auto-Unlock'],
+          notes: `Rapid Gateway Webhook Auto-Recharge. New expiry: ${tenant.expiresAt.slice(0, 10)}`,
+          paymentMethod: 'rapid_payfast',
+          paymentReference: params.gatewayTransactionId || txn.id,
+          paymentVerified: true,
+          paymentVerifiedAt: nowIso,
+          rapidGatewayOrderId: txn.id,
+          rapidGatewayStatus: 'paid',
+          provisionedSchoolId: tenant.id,
+          seenBySuperAdmin: false,
+          createdAt: nowIso,
+        };
+        this.getCustomerRequests().unshift(rechargeLog);
+        linkedCustomer = rechargeLog;
+      }
+    }
+
+    this.saveRegistry();
+    return {
+      ok: true,
+      transaction: txn,
+      customerRequest: linkedCustomer,
+      rechargedSchool,
+    };
+  }
+
   public updateSuperAdminCredentials(params: {
     currentPassword: string;
     newId?: string;
@@ -1080,16 +1385,16 @@ export class MarkItMultiTenantManager {
     const apiKey = (config.apiKey || '').trim();
     const appId = (config.appId || '').trim();
     const authDomain = (config.authDomain || '').trim() || (projectId ? `${projectId}.firebaseapp.com` : '');
-    if (!projectId || !apiKey || !appId) {
-      return { error: 'Firebase Project ID, Web API Key, and App ID are required to connect own database.' };
+    if (!projectId) {
+      return { error: 'Firebase Project ID is required (minimum field) to link a school Firebase database.' };
     }
     tenant.customFirebaseConfig = {
       enabled: true,
       ownerEmail: (config.ownerEmail || '').trim().toLowerCase() || undefined,
       projectId,
-      apiKey,
+      ...(apiKey ? { apiKey } : {}),
       authDomain,
-      appId,
+      ...(appId ? { appId } : {}),
       storageBucket: (config.storageBucket || '').trim() || (projectId ? `${projectId}.firebasestorage.app` : undefined),
       firestoreDatabaseId: (config.firestoreDatabaseId || '').trim() || undefined,
       measurementId: (config.measurementId || '').trim() || undefined,
@@ -1098,6 +1403,55 @@ export class MarkItMultiTenantManager {
     };
     this.saveRegistry();
     return { school: tenant };
+  }
+
+  public getSchoolFirebaseSnapshot(schoolId: string) {
+    const tenant = this.getSchoolById(schoolId);
+    const store = this.getSchoolStore(schoolId);
+    if (!tenant || !store) return null;
+    const dateKey = getTodayDateKey();
+    const adminUser = store.getUsers().find((u) => u.role === 'admin') || {
+      id: tenant.adminId,
+      name: tenant.principalName || 'Principal Admin',
+      role: 'admin' as const,
+      className: 'Campus Administration',
+      sectionCode: 'ADMIN',
+      passwordHash: null,
+    };
+    const ws = store.getWorkspaceForUser(adminUser, dateKey);
+    const classes = ws.classes || [];
+    const leaveRequests = ws.leaveRequests || [];
+    const auditLogs = ws.auditEvents || [];
+    const teacherAllocations = ws.teacherAllocations || [];
+    const passwordResetRequests = ws.passwordResetRequests || [];
+    const notifications = ws.notifications || [];
+    const users = store.getUsers();
+    const studentsCount = users.filter((u) => u.role === 'student').length;
+    const teachersCount = users.filter((u) => u.role === 'teacher').length;
+    const payload = {
+      schoolId: tenant.id,
+      schoolName: tenant.name,
+      schoolCode: tenant.code,
+      school: tenant,
+      dateKey,
+      classes,
+      leaveRequests: leaveRequests.slice(0, 60),
+      auditLogs: auditLogs.slice(0, 40),
+      teacherAllocations: teacherAllocations.slice(0, 120),
+      passwordResetRequests: passwordResetRequests.slice(0, 40),
+      notifications: notifications.slice(0, 40),
+    };
+    const estimatedBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+    return {
+      ...payload,
+      stats: {
+        classesCount: classes.length,
+        usersCount: users.length,
+        studentsCount,
+        teachersCount,
+        estimatedKb: Math.max(1, Math.round(estimatedBytes / 1024)),
+      },
+    };
   }
 
   public markSchoolFirebaseSynced(schoolId: string, ownerEmail?: string) {
@@ -1266,6 +1620,8 @@ export class MarkItMultiTenantManager {
       hxaiConfig: this.getHxAIConfig(),
       customerRequests: this.getCustomerRequests(),
       unseenCustomerCount: this.getCustomerRequests().filter((c) => !c.seenBySuperAdmin).length,
+      paymentTransactions: this.getPaymentTransactions().slice(0, 100),
+      rapidGatewayStatus: getRapidPublicStatus(),
       superAdminAccount: {
         id: this.registry.superAdmin.id,
         name: this.registry.superAdmin.name,
@@ -1879,6 +2235,7 @@ export class MarkItMultiTenantManager {
     maxStudents?: number;
     maxTeachers?: number;
     seedMode?: 'empty' | 'demo';
+    customFirebaseConfig?: SchoolFirebaseConfig | null;
     gmailAccessToken?: string;
     gmailFromEmail?: string;
   }): Promise<{ school: SchoolTenant; emailLog?: DispatchEmailLog } | { error: string }> {
@@ -1985,7 +2342,11 @@ export class MarkItMultiTenantManager {
 
     this.schoolStores.set(schoolId, store);
     this.registry.schools.push(tenant);
-    this.saveRegistry();
+    if (params.customFirebaseConfig?.enabled && params.customFirebaseConfig.projectId?.trim()) {
+      this.updateSchoolFirebaseConfig(schoolId, params.customFirebaseConfig);
+    } else {
+      this.saveRegistry();
+    }
 
     return { school: tenant };
   }

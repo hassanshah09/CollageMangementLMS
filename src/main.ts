@@ -12,6 +12,7 @@ import {
   DEFAULT_SAAS_PRICING_FORMULA,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   FEATURE_ONBOARDING_VERSION,
+  FIREBASE_10K_QUOTA_LIMITS,
   formatSchoolUserId,
   getTodayDateKey,
   HxAIChatMessage,
@@ -64,6 +65,7 @@ import { releaseCustomSchoolFirebase, testFirestoreConnection } from './firebase
 import {
   autoSyncActiveWorkspaceToFirestore,
   buildSuggestedSchoolFirestoreRules,
+  parseFirebaseSnippetInput,
   syncWorkspaceSnapshotToFirestore,
   syncWorkspaceToCustomSchoolFirestore,
   testCustomSchoolFirestoreConnection,
@@ -215,6 +217,9 @@ const state: PortalState = {
   subPaymentReference: '',
   subPaymentConfirmed: false,
   subSubmittedRequest: null,
+  rapidPendingOrder: null,
+  rapidRechargeNotice: null,
+  rapidGatewayStatus: null,
   saasSimStudents: '5000',
   publicPricing: {
     monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder5kPrice,
@@ -572,7 +577,12 @@ async function resizeImageToDataUrl(file: File, maxDim = 260): Promise<string> {
         }
         ctx.drawImage(img, 0, 0, w, h);
         const pngUrl = canvas.toDataURL('image/png');
-        resolve(pngUrl.length > 750_000 ? canvas.toDataURL('image/jpeg', 0.86) : pngUrl);
+        if (pngUrl.length <= 110_000) {
+          resolve(pngUrl);
+        } else {
+          const q = pngUrl.length > 250_000 ? 0.72 : 0.82;
+          resolve(canvas.toDataURL('image/jpeg', q));
+        }
       };
       img.src = String(reader.result || '');
     };
@@ -741,6 +751,10 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
     cacheWorkspaceLocally(payload);
     if (payload.user.role === 'admin' && state.isOnline) {
       autoSyncActiveWorkspaceToFirestore({
+        schoolId: payload.user.schoolId,
+        schoolName: payload.user.schoolName || payload.user.campusName,
+        schoolCode: payload.user.campusCode,
+        schoolFirebaseConfig: state.schoolFirebaseConfig,
         dateKey: state.selectedDate,
         classes: state.classes,
         leaveRequests: state.leaveRequests,
@@ -1572,7 +1586,7 @@ function bindEvents() {
       const file = annImageInput.files?.[0];
       if (!file) return;
       try {
-        state.announcementDraftImageUrl = await resizeImageToDataUrl(file, 1000);
+        state.announcementDraftImageUrl = await resizeImageToDataUrl(file, 560);
         render();
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Failed to load image');
@@ -2844,6 +2858,137 @@ function bindEvents() {
     } else if (act === 'sub-pay-confirmed') {
       el.onchange = () => {
         state.subPaymentConfirmed = (el as HTMLInputElement).checked;
+      };
+    } else if (act === 'rapid-pay-now') {
+      el.onclick = async () => {
+        if (state.busyAction === 'rapid-checkout') return;
+        const subForm = document.getElementById('subscribe-checkout-form') as HTMLFormElement | null;
+        const fd = subForm ? new FormData(subForm) : null;
+        const schoolName = String(fd?.get('schoolName') || state.subSchoolName || '').trim();
+        const principalName = String(fd?.get('principalName') || state.subPrincipalName || '').trim();
+        const email = String(fd?.get('email') || state.subEmail || '').trim();
+        const phone = String(fd?.get('phone') || state.subPhone || '').trim();
+        const location = String(fd?.get('location') || state.subLocation || '').trim();
+        const studentCount = Number(fd?.get('studentCount') || state.subStudentCount) || 0;
+        const teacherCount = Number(fd?.get('teacherCount') || state.subTeacherCount) || 0;
+        const notes = String(fd?.get('notes') || state.subNotes || '').trim();
+
+        if (!schoolName || !email || !phone) {
+          showToast('Please enter School Name, Email, and WhatsApp Phone first.');
+          return;
+        }
+
+        state.busyAction = 'rapid-checkout';
+        render();
+        const res = await api('/api/payments/rapid/checkout', {
+          method: 'POST',
+          body: JSON.stringify({
+            purpose: 'new_subscription',
+            schoolName,
+            principalName,
+            email,
+            phone,
+            location,
+            studentCount,
+            teacherCount,
+            planType: state.subPlanType || 'monthly',
+            selectedModules: state.subSelectedModules,
+            notes,
+          }),
+        });
+        state.busyAction = null;
+        if (res.ok && res.data) {
+          if (res.data.checkoutUrl) {
+            window.location.href = res.data.checkoutUrl;
+            return;
+          }
+          state.rapidPendingOrder = res.data.transaction;
+          render();
+        } else {
+          render();
+          showToast(res.data?.error || 'Could not initiate Rapid Gateway checkout.');
+        }
+      };
+    } else if (act === 'rapid-recharge-now') {
+      el.onclick = async () => {
+        if (state.busyAction === 'rapid-recharge') return;
+        const schoolId = state.selectedLoginSchoolId || state.matchingSchoolsForLogin?.[0]?.id;
+        state.busyAction = 'rapid-recharge';
+        render();
+        const res = await api('/api/payments/rapid/checkout', {
+          method: 'POST',
+          body: JSON.stringify({
+            purpose: 'school_recharge',
+            schoolId,
+          }),
+        });
+        state.busyAction = null;
+        if (res.ok && res.data) {
+          if (res.data.checkoutUrl) {
+            window.location.href = res.data.checkoutUrl;
+            return;
+          }
+          state.rapidPendingOrder = res.data.transaction;
+          render();
+        } else {
+          render();
+          showToast(res.data?.error || 'Could not initiate Rapid recharge.');
+        }
+      };
+    } else if (act === 'rapid-sandbox-pay') {
+      el.onclick = async () => {
+        if (!state.rapidPendingOrder || state.busyAction === 'rapid-sandbox-pay') return;
+        const channelSelect = document.getElementById('rapid-channel-select') as HTMLSelectElement | null;
+        const paymentChannel = channelSelect?.value || 'Rapid Wallet / Raast';
+        const orderId = state.rapidPendingOrder.id;
+        const isRecharge = state.rapidPendingOrder.purpose === 'school_recharge';
+        state.busyAction = 'rapid-sandbox-pay';
+        render();
+        const res = await api('/api/payments/rapid/sandbox-complete', {
+          method: 'POST',
+          body: JSON.stringify({ orderId, paymentChannel }),
+        });
+        state.busyAction = null;
+        if (res.ok && res.data?.verified) {
+          const completedTxn = res.data.transaction || state.rapidPendingOrder;
+          state.rapidPendingOrder = null;
+          if (isRecharge) {
+            state.rapidRechargeNotice = {
+              schoolName: completedTxn.schoolName,
+              orderId: completedTxn.id,
+              amountPkr: completedTxn.amountPkr,
+              verified: true,
+              expiresAt: completedTxn.expiresAt,
+            };
+            state.schoolLockNotice = null;
+            showToast('Recharge payment verified! School subscription has been extended.');
+          } else {
+            state.subSubmittedRequest = res.data.customerRequest || {
+              id: completedTxn.customerRequestId || `REQ-${completedTxn.id}`,
+              schoolName: completedTxn.schoolName,
+              principalName: completedTxn.principalName,
+              email: completedTxn.email,
+              phone: completedTxn.phone,
+              planType: completedTxn.planType,
+              calculatedPrice: completedTxn.amountPkr,
+              paymentVerified: true,
+              paymentMethod: 'rapid_payfast',
+              paymentReference: completedTxn.gatewayTransactionId || completedTxn.id,
+              status: 'pending',
+              createdAt: new Date().toISOString(),
+            };
+            showToast('Rapid payment verified! Request sent to Super Admin.');
+          }
+          render();
+        } else {
+          render();
+          showToast(res.data?.error || 'Payment verification failed.');
+        }
+      };
+    } else if (act === 'rapid-sandbox-cancel') {
+      el.onclick = () => {
+        state.rapidPendingOrder = null;
+        render();
       };
     } else if (act === 'reset-sub-form') {
       el.onclick = () => {
@@ -4625,6 +4770,22 @@ function bindEvents() {
     const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : 0;
     const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : 0;
 
+    const fbEnabled = fd.get('fbEnabled') === 'on';
+    const fbProjectId = String(fd.get('fbProjectId') || '').trim();
+    const fbOwnerEmail = String(fd.get('fbOwnerEmail') || '').trim();
+    const fbApiKey = String(fd.get('fbApiKey') || '').trim();
+    const fbAppId = String(fd.get('fbAppId') || '').trim();
+    const customFirebaseConfig: SchoolFirebaseConfig | null =
+      fbEnabled && fbProjectId
+        ? {
+            enabled: true,
+            projectId: fbProjectId,
+            ownerEmail: fbOwnerEmail || (adminIdOrEmail.includes('@') ? adminIdOrEmail : undefined),
+            ...(fbApiKey ? { apiKey: fbApiKey } : {}),
+            ...(fbAppId ? { appId: fbAppId } : {}),
+          }
+        : null;
+
     state.busyAction = 'create-school';
     render();
     const res = await api('/api/superadmin/schools', {
@@ -4642,6 +4803,7 @@ function bindEvents() {
         customDays,
         maxStudents,
         maxTeachers,
+        customFirebaseConfig,
       }),
     });
     state.busyAction = null;
@@ -4714,8 +4876,8 @@ function bindEvents() {
     const fbAuthDomain = String(fd.get('fbAuthDomain') || '').trim();
     const fbDatabaseId = String(fd.get('fbDatabaseId') || '').trim();
 
-    if (fbEnabled && (!fbProjectId || !fbApiKey || !fbAppId)) {
-      showToast('Enter Firebase Project ID, Web API Key, and App ID to enable own Firebase DB.');
+    if (fbEnabled && !fbProjectId) {
+      showToast('Enter at least the Firebase Project ID (minimum requirement).');
       return;
     }
 
@@ -4724,8 +4886,8 @@ function bindEvents() {
           enabled: true,
           ownerEmail: fbOwnerEmail || adminEmail,
           projectId: fbProjectId,
-          apiKey: fbApiKey,
-          appId: fbAppId,
+          ...(fbApiKey ? { apiKey: fbApiKey } : {}),
+          ...(fbAppId ? { appId: fbAppId } : {}),
           ...(fbAuthDomain ? { authDomain: fbAuthDomain } : {}),
           ...(fbDatabaseId ? { firestoreDatabaseId: fbDatabaseId } : {}),
         }
@@ -4996,8 +5158,8 @@ function bindEvents() {
     const authDomain = String(fd.get('authDomain') || '').trim();
     const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
 
-    if (enabled && (!projectId || !apiKey || !appId)) {
-      showToast('Enter Project ID, Web API Key, and App ID to enable own Firebase DB.');
+    if (enabled && !projectId) {
+      showToast('Enter at least the Firebase Project ID (minimum requirement).');
       return;
     }
 
@@ -5006,8 +5168,8 @@ function bindEvents() {
           enabled: true,
           ownerEmail,
           projectId,
-          apiKey,
-          appId,
+          ...(apiKey ? { apiKey } : {}),
+          ...(appId ? { appId } : {}),
           ...(authDomain ? { authDomain } : {}),
           ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
         }
@@ -5032,6 +5194,198 @@ function bindEvents() {
       showToast(res.data?.error || 'Could not save School Firebase config.');
     }
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-autofill]').forEach((btn) => {
+    btn.onclick = () => {
+      const schoolId = btn.getAttribute('data-sa-fb-autofill') || '';
+      const ta = document.querySelector<HTMLTextAreaElement>(`textarea[data-sa-fb-snippet="${schoolId}"]`);
+      if (!ta || !ta.value.trim()) {
+        showToast('Paste your firebaseConfig snippet first.');
+        return;
+      }
+      const parsed = parseFirebaseSnippetInput(ta.value);
+      const form = document.querySelector<HTMLFormElement>(`form[data-sa-fb-form="${schoolId}"]`);
+      if (form) {
+        if (parsed.projectId) (form.elements.namedItem('projectId') as HTMLInputElement).value = parsed.projectId;
+        if (parsed.apiKey) (form.elements.namedItem('apiKey') as HTMLInputElement).value = parsed.apiKey;
+        if (parsed.appId) (form.elements.namedItem('appId') as HTMLInputElement).value = parsed.appId;
+        if (parsed.authDomain) (form.elements.namedItem('authDomain') as HTMLInputElement).value = parsed.authDomain;
+        if (parsed.firestoreDatabaseId) (form.elements.namedItem('firestoreDatabaseId') as HTMLInputElement).value = parsed.firestoreDatabaseId;
+        showToast(`Auto-filled fields for ${parsed.projectId || 'school project'}!`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-edit-fb-autofill]').forEach((btn) => {
+    btn.onclick = () => {
+      const inp = document.querySelector<HTMLInputElement>('input[data-sa-edit-fb-snippet]');
+      if (!inp || !inp.value.trim()) {
+        showToast('Paste your firebaseConfig snippet first.');
+        return;
+      }
+      const parsed = parseFirebaseSnippetInput(inp.value);
+      const form = document.getElementById('superadmin-edit-school-form') as HTMLFormElement | null;
+      if (form) {
+        if (parsed.projectId) (form.elements.namedItem('fbProjectId') as HTMLInputElement).value = parsed.projectId;
+        if (parsed.apiKey) (form.elements.namedItem('fbApiKey') as HTMLInputElement).value = parsed.apiKey;
+        if (parsed.appId) (form.elements.namedItem('fbAppId') as HTMLInputElement).value = parsed.appId;
+        if (parsed.authDomain) (form.elements.namedItem('fbAuthDomain') as HTMLInputElement).value = parsed.authDomain;
+        if (parsed.firestoreDatabaseId) (form.elements.namedItem('fbDatabaseId') as HTMLInputElement).value = parsed.firestoreDatabaseId;
+        showToast(`Auto-filled fields for ${parsed.projectId || 'school project'}!`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLFormElement>('form[data-sa-fb-form]').forEach((form) => {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const schoolId = form.getAttribute('data-sa-fb-form') || '';
+      if (!schoolId) return;
+      const fd = new FormData(form);
+      const projectId = String(fd.get('projectId') || '').trim();
+      const ownerEmail = String(fd.get('ownerEmail') || '').trim();
+      const apiKey = String(fd.get('apiKey') || '').trim();
+      const appId = String(fd.get('appId') || '').trim();
+      const authDomain = String(fd.get('authDomain') || '').trim();
+      const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
+
+      if (!projectId) {
+        showToast('Firebase Project ID is required (minimum requirement).');
+        return;
+      }
+
+      const config: SchoolFirebaseConfig = {
+        enabled: true,
+        projectId,
+        ...(ownerEmail ? { ownerEmail } : {}),
+        ...(apiKey ? { apiKey } : {}),
+        ...(appId ? { appId } : {}),
+        ...(authDomain ? { authDomain } : {}),
+        ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
+      };
+
+      state.busyAction = `sa-fb-save-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-config`, {
+        method: 'POST',
+        body: JSON.stringify({ config }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        await releaseCustomSchoolFirebase(schoolId);
+        showToast(`Firebase DB configured for school (${projectId})!`);
+      } else {
+        showToast(res.data?.error || 'Could not save Firebase config.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-clear]').forEach((btn) => {
+    btn.onclick = async () => {
+      const schoolId = btn.getAttribute('data-sa-fb-clear') || '';
+      if (!schoolId) return;
+      state.busyAction = `sa-fb-save-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-config`, {
+        method: 'POST',
+        body: JSON.stringify({ config: null }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        await releaseCustomSchoolFirebase(schoolId);
+        showToast('School Firebase disconnected; reverted to platform shared DB.');
+      } else {
+        showToast(res.data?.error || 'Could not reset Firebase config.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-copy-rules]').forEach((btn) => {
+    btn.onclick = async () => {
+      const email = btn.getAttribute('data-sa-fb-copy-rules') || '';
+      const rules = buildSuggestedSchoolFirestoreRules(email);
+      try {
+        await navigator.clipboard.writeText(rules);
+        showToast('Firestore Security Rules copied to clipboard!');
+      } catch {
+        showToast('Rules ready for Firebase Console.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-test]').forEach((btn) => {
+    btn.onclick = async () => {
+      const schoolId = btn.getAttribute('data-sa-fb-test') || '';
+      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
+      const cfg = school?.customFirebaseConfig;
+      if (!cfg || !cfg.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
+        showToast('Please enter and save Project ID, API Key, and App ID to test live connection.');
+        return;
+      }
+      state.busyAction = `sa-fb-save-${schoolId}`;
+      render();
+      const res = await testCustomSchoolFirestoreConnection(schoolId, cfg);
+      state.busyAction = null;
+      render();
+      if (res.ok) {
+        showToast(`Connected cleanly to school Firebase (${res.projectId}) · Email: ${res.email}`);
+      } else {
+        showToast(res.error || 'Connection to school Firebase failed.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-sync]').forEach((btn) => {
+    btn.onclick = async () => {
+      const schoolId = btn.getAttribute('data-sa-fb-sync') || '';
+      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
+      const cfg = school?.customFirebaseConfig;
+      if (!cfg || !cfg.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
+        showToast('Configure API Key and App ID before storing data in school Firebase.');
+        return;
+      }
+      state.busyAction = `sa-fb-sync-${schoolId}`;
+      render();
+      try {
+        const snapRes = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-snapshot`);
+        if (!snapRes.ok || !snapRes.data?.snapshot) {
+          showToast(snapRes.data?.error || 'Could not fetch school workspace snapshot.');
+          return;
+        }
+        const snap = snapRes.data.snapshot;
+        const out = await syncWorkspaceToCustomSchoolFirestore({
+          schoolId,
+          schoolName: snap.schoolName,
+          schoolCode: snap.schoolCode,
+          cfg,
+          dateKey: state.selectedDate,
+          classes: snap.classes,
+          leaveRequests: snap.leaveRequests,
+          auditLogs: snap.auditLogs,
+          teacherAllocations: snap.teacherAllocations,
+          passwordResetRequests: snap.passwordResetRequests,
+          notifications: snap.notifications,
+        });
+        const ack = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-synced`, {
+          method: 'POST',
+          body: JSON.stringify({ ownerEmail: out.email }),
+        });
+        if (ack.ok && ack.data?.overview) {
+          state.superAdminOverview = ack.data.overview;
+        }
+        showToast(`Successfully stored ${out.syncedClasses} classes in school Firebase (${out.projectId})!`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to sync school data to Firebase.');
+      } finally {
+        state.busyAction = null;
+        render();
+      }
+    };
   });
 
   document.getElementById('factory-reset-form')?.addEventListener('submit', async (e) => {
@@ -5131,8 +5485,12 @@ function bindEvents() {
         teacherCoursePdfInput.value = '';
         return;
       }
-      if (file.size > 4.5 * 1024 * 1024) {
-        showToast('File is too large (maximum 4.5 MB)');
+      if (file.size > FIREBASE_10K_QUOTA_LIMITS.maxCourseFileBytes) {
+        showToast(
+          `File exceeds ${Math.round(
+            FIREBASE_10K_QUOTA_LIMITS.maxCourseFileBytes / 1024
+          )} KB quota guard. Please use Google Drive or OneDrive link for heavy files.`
+        );
         teacherCoursePdfInput.value = '';
         return;
       }
@@ -5534,8 +5892,12 @@ function bindEvents() {
     studentFileInput.onchange = () => {
       const file = studentFileInput.files?.[0];
       if (!file) return;
-      if (file.size > 5 * 1024 * 1024) {
-        showToast('File exceeds 5MB limit. Please upload to Google Drive/OneDrive and paste link.');
+      if (file.size > FIREBASE_10K_QUOTA_LIMITS.maxStudentSubmissionBytes) {
+        showToast(
+          `File exceeds ${Math.round(
+            FIREBASE_10K_QUOTA_LIMITS.maxStudentSubmissionBytes / 1024
+          )} KB quota limit. Please upload to Google Drive/OneDrive and paste link.`
+        );
         studentFileInput.value = '';
         return;
       }
@@ -6368,6 +6730,41 @@ async function bootstrap() {
     }
   } else if (statusRes.networkError) {
     state.isOnline = false;
+  }
+
+  void api('/api/payments/rapid/config').then((res) => {
+    if (res.ok && res.data?.rapid) {
+      state.rapidGatewayStatus = res.data.rapid;
+      render();
+    }
+  });
+
+  const searchParams = new URLSearchParams(window.location.search);
+  const rapidOrderParam = searchParams.get('rapid_order');
+  if (rapidOrderParam) {
+    try {
+      const ordRes = await api(`/api/payments/rapid/status/${encodeURIComponent(rapidOrderParam)}`);
+      if (ordRes.ok && ordRes.data) {
+        if (ordRes.data.status === 'paid' && ordRes.data.webhookVerified) {
+          if (ordRes.data.purpose === 'school_recharge') {
+            state.rapidRechargeNotice = {
+              schoolName: ordRes.data.schoolName,
+              orderId: ordRes.data.orderId,
+              amountPkr: ordRes.data.amountPkr,
+              verified: true,
+            };
+            state.routePath = '/login';
+            window.history.replaceState({}, '', '/login');
+          } else if (ordRes.data.customerRequest) {
+            state.subSubmittedRequest = ordRes.data.customerRequest;
+            state.routePath = '/subscribe';
+            window.history.replaceState({}, '', '/subscribe');
+          }
+        }
+      }
+    } catch {
+      // non-fatal
+    }
   }
 
   if (authToken) {

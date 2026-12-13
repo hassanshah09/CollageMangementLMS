@@ -25,6 +25,7 @@ import {
   type ExamStatus,
   type FeeChallan,
   type FeeChallanStatus,
+  FIREBASE_10K_QUOTA_LIMITS,
   formatSchoolUserId,
   getTodayDateKey,
   GRADE_CATALOG,
@@ -3809,8 +3810,11 @@ export class MarkItStore {
       if (!m) {
         return { error: 'Please attach a valid PDF, Word (.doc/.docx), or PowerPoint (.ppt/.pptx) file.' };
       }
-      if (rawData.length > 6_200_000) {
-        return { error: 'Attached file is too large (max ~4.5 MB).' };
+      if (rawData.length > FIREBASE_10K_QUOTA_LIMITS.maxCourseBase64Chars) {
+        return {
+          error:
+            'File exceeds 250 KB limit (1-Year 10,000-user Firebase quota guard). Upload large PDFs/PPTs to Google Drive and paste the link.',
+        };
       }
       const detectedMime = m[1].toLowerCase();
       const fileExt = (rawName || '').toLowerCase();
@@ -4158,6 +4162,16 @@ export class MarkItStore {
     const list = this.state.courseMaterials || [];
     const m = list.find((c) => c.id === params.materialId);
     if (!m) return { error: 'Assignment not found.' };
+    if (
+      params.fileUrl &&
+      params.fileUrl.trim().startsWith('data:') &&
+      params.fileUrl.trim().length > FIREBASE_10K_QUOTA_LIMITS.maxStudentBase64Chars
+    ) {
+      return {
+        error:
+          'Student solution file exceeds 150 KB limit (1-Year 10,000-user Firebase quota guard). Upload to Google Drive/OneDrive and paste link.',
+      };
+    }
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
     let isLate = false;
@@ -6207,8 +6221,8 @@ export class MarkItStore {
       return { error: 'Please enter a title or announcement message.' };
     }
     const cleanImg = params.imageUrl?.trim();
-    if (cleanImg && cleanImg.length > 2_000_000) {
-      return { error: 'Announcement image is too large (max ~1.5 MB).' };
+    if (cleanImg && cleanImg.length > FIREBASE_10K_QUOTA_LIMITS.maxImageBase64Chars) {
+      return { error: 'Announcement image exceeds ~100 KB compressed quota limit.' };
     }
     const ann: SchoolAnnouncement = {
       id: `ANN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
@@ -6435,7 +6449,9 @@ export class MarkItStore {
   }
 
   public setSchoolLogo(logoUrl: string | null, actorId: string) {
-    const clean = logoUrl && logoUrl.trim() ? logoUrl.trim() : undefined;
+    const raw = logoUrl && logoUrl.trim() ? logoUrl.trim() : undefined;
+    const clean =
+      raw && raw.length <= FIREBASE_10K_QUOTA_LIMITS.maxImageBase64Chars ? raw : undefined;
     this.state.schoolLogo = clean;
     this.addAudit({
       category: 'roster',
