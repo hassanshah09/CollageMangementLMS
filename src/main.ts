@@ -6,6 +6,7 @@ import {
   calculateSaasSubscriptionQuote,
   CourseMaterialType,
   CoursePdfAccessMode,
+  CustomerPaymentMethod,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
@@ -210,6 +211,10 @@ const state: PortalState = {
   subTeacherCount: '',
   subSelectedModules: [...SUBSCRIPTION_MODULE_CHOICES],
   subNotes: '',
+  subPaymentMethod: 'rapid_payfast',
+  subPaymentReference: '',
+  subPaymentConfirmed: false,
+  subSubmittedRequest: null,
   saasSimStudents: '5000',
   publicPricing: {
     monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder5kPrice,
@@ -258,6 +263,11 @@ const state: PortalState = {
   editingSchool: null,
   createSchoolPlanType: 'yearly',
   createSchoolCustomDays: 30,
+  customerSearch: '',
+  customerSortBy: 'newest',
+  customerFilterStatus: 'all',
+  expandedCustomerId: null,
+  prefillCustomerSchool: null,
   factoryResetModalOpen: false,
   matchingSchoolsForLogin: [],
   selectedLoginSchoolId: '',
@@ -1161,6 +1171,7 @@ function render() {
     focusAction === 'analytics-student-search' ||
     focusAction === 'registry-class-search' ||
     focusAction === 'inspect-student-search' ||
+    focusAction === 'customer-search' ||
     focusAction === 'login-user-id' ||
     focusAction === 'login-password';
   const selStart = preserveFocus && activeEl ? activeEl.selectionStart : null;
@@ -1909,6 +1920,18 @@ function bindEvents() {
       if (state.currentUser.role === 'admin' && state.adminTab === 'analytics' && !state.yearAnalytics) {
         void fetchYearAnalytics();
       }
+      if (
+        state.currentUser.role === 'superadmin' &&
+        state.superAdminTab === 'customers' &&
+        (state.superAdminOverview?.unseenCustomerCount || 0) > 0
+      ) {
+        void api('/api/superadmin/customer-requests/seen', { method: 'POST' }).then((res) => {
+          if (res.ok && res.data?.overview) {
+            state.superAdminOverview = res.data.overview;
+            render();
+          }
+        });
+      }
       window.scrollTo(0, 0);
     };
   });
@@ -1938,74 +1961,88 @@ function bindEvents() {
     render();
   });
 
-  document.getElementById('subscribe-checkout-form')?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target as HTMLFormElement);
-    const schoolName = String(fd.get('schoolName') || '').trim();
-    const principalName = String(fd.get('principalName') || '').trim();
-    const email = String(fd.get('email') || '').trim();
-    const phone = String(fd.get('phone') || '').trim();
-    const location = String(fd.get('location') || '').trim();
-    const studentCountStr = String(fd.get('studentCount') || '').trim();
-    const teacherCountStr = String(fd.get('teacherCount') || '').trim();
-    const notes = String(fd.get('notes') || '').trim();
+  const subscribeForm = document.getElementById('subscribe-checkout-form') as HTMLFormElement | null;
+  if (subscribeForm) {
+    subscribeForm.querySelector<HTMLInputElement>('input[name="paymentReference"]')?.addEventListener('input', (e) => {
+      state.subPaymentReference = (e.target as HTMLInputElement).value;
+    });
+    subscribeForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.busyAction === 'submit-customer-request') return;
+      const fd = new FormData(subscribeForm);
+      const schoolName = String(fd.get('schoolName') || '').trim();
+      const principalName = String(fd.get('principalName') || '').trim();
+      const email = String(fd.get('email') || '').trim();
+      const phone = String(fd.get('phone') || '').trim();
+      const location = String(fd.get('location') || '').trim();
+      const studentCountStr = String(fd.get('studentCount') || '').trim();
+      const teacherCountStr = String(fd.get('teacherCount') || '').trim();
+      const notes = String(fd.get('notes') || '').trim();
+      const paymentReference = String(fd.get('paymentReference') || state.subPaymentReference || '').trim();
+      const paymentConfirmed =
+        subscribeForm.querySelector<HTMLInputElement>('input[data-action="sub-pay-confirmed"]')?.checked ??
+        state.subPaymentConfirmed;
 
-    state.subSchoolName = schoolName;
-    state.subPrincipalName = principalName;
-    state.subEmail = email;
-    state.subPhone = phone;
-    state.subLocation = location;
-    state.subStudentCount = studentCountStr;
-    state.subTeacherCount = teacherCountStr;
-    state.subNotes = notes;
+      state.subSchoolName = schoolName;
+      state.subPrincipalName = principalName;
+      state.subEmail = email;
+      state.subPhone = phone;
+      state.subLocation = location;
+      state.subStudentCount = studentCountStr;
+      state.subTeacherCount = teacherCountStr;
+      state.subNotes = notes;
+      state.subPaymentReference = paymentReference;
+      state.subPaymentConfirmed = paymentConfirmed;
 
-    const sa = state.superAdminOverview?.superAdminAccount;
-    const formula = {
-      ...DEFAULT_SAAS_PRICING_FORMULA,
-      ...(state.publicPricing?.pricingFormula || {}),
-      ...(sa?.pricingFormula || {}),
-    };
-    const rawPhone = sa?.rechargePhone || state.publicPricing.rechargePhone || '923000000000';
-    const digitsPhone = rawPhone.replace(/\D/g, '') || '923000000000';
-    const planType = state.subPlanType || 'monthly';
-    const studentsNum = Math.max(0, Math.round(Number(studentCountStr) || 0));
-    const quote = calculateSaasSubscriptionQuote(planType, studentsNum, formula);
-    const priceLabel =
-      planType === 'yearly'
-        ? `Rs. ${quote.price.toLocaleString()} / year`
-        : `Rs. ${quote.price.toLocaleString()} / month`;
-    const modulesList =
-      state.subSelectedModules.length > 0 ? state.subSelectedModules.join(', ') : 'All Standard Modules';
-
-    const msg = `Assalam-o-Alaikum Super Admin, I want to buy the School Markaz Plan (${planType.toUpperCase()} - ${priceLabel} · ${quote.tierLabel}). Here are our campus details and requirements:
-- School Name: ${schoolName}
-- Principal / Owner: ${principalName}
-- Email: ${email}
-- Contact / WhatsApp: ${phone}
-- City / Address: ${location}
-- Total Students: ${studentCountStr}
-- Total Teachers: ${teacherCountStr}
-- Required Modules: ${modulesList}
-${notes ? `- Specific Requirements: ${notes}` : ''}
-Please verify our details and activate our school portal. Need more info.`;
-
-    const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(digitsPhone)}&text=${encodeURIComponent(msg)}`;
-    const link = document.createElement('a');
-    link.href = whatsappUrl;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-
-    showToast('Connecting to Super Admin WhatsApp with your school quote & requirements...');
-  });
+      state.busyAction = 'submit-customer-request';
+      render();
+      const res = await api('/api/public/customer-requests', {
+        method: 'POST',
+        body: JSON.stringify({
+          schoolName,
+          principalName,
+          email,
+          phone,
+          location,
+          studentCount: Number(studentCountStr) || 0,
+          teacherCount: Number(teacherCountStr) || 0,
+          planType: state.subPlanType || 'monthly',
+          selectedModules: state.subSelectedModules,
+          notes,
+          paymentMethod: state.subPaymentMethod,
+          paymentReference,
+          paymentConfirmed,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.request) {
+        state.subSubmittedRequest = res.data.request;
+        showToast('Request sent directly to Super Admin Customers portal!');
+      } else {
+        showToast(res.data?.error || 'Could not submit subscription request.');
+      }
+      render();
+    });
+  }
 
   document.querySelectorAll<HTMLElement>('[data-sub-plan]').forEach((btn) => {
     btn.onclick = () => {
       const nextPlan = btn.getAttribute('data-sub-plan') as 'monthly' | 'yearly';
       if (nextPlan === 'monthly' || nextPlan === 'yearly') {
         state.subPlanType = nextPlan;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sub-paymethod]').forEach((btn) => {
+    btn.onclick = () => {
+      const nextMethod = btn.getAttribute('data-sub-paymethod') as CustomerPaymentMethod;
+      if (nextMethod === 'rapid_payfast' || nextMethod === 'bank_raast' || nextMethod === 'direct_inquiry') {
+        state.subPaymentMethod = nextMethod;
+        if (nextMethod === 'direct_inquiry') {
+          state.subPaymentConfirmed = false;
+        }
         render();
       }
     };
@@ -2023,6 +2060,81 @@ Please verify our details and activate our school portal. Need more info.`;
         state.subSelectedModules = state.subSelectedModules.filter((m) => m !== mod);
       }
       render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-customer]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.getAttribute('data-toggle-customer') || '';
+      if (!id) return;
+      state.expandedCustomerId = state.expandedCustomerId === id ? null : id;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-customer-verify]').forEach((btn) => {
+    btn.onclick = async () => {
+      const requestId = btn.getAttribute('data-customer-verify') || '';
+      const nextVerified = btn.getAttribute('data-next-verified') === 'true';
+      if (!requestId) return;
+      state.busyAction = `verify-customer-${requestId}`;
+      render();
+      const res = await api('/api/superadmin/customer-requests/status', {
+        method: 'POST',
+        body: JSON.stringify({ requestId, paymentVerified: nextVerified }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast(nextVerified ? 'Customer payment marked Verified (Green)!' : 'Customer marked Pending Verification.');
+      } else {
+        showToast(res.data?.error || 'Could not update payment status.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-customer]').forEach((btn) => {
+    btn.onclick = async () => {
+      const requestId = btn.getAttribute('data-delete-customer') || '';
+      if (!requestId) return;
+      state.busyAction = `delete-customer-${requestId}`;
+      render();
+      const res = await api(`/api/superadmin/customer-requests/${encodeURIComponent(requestId)}`, {
+        method: 'DELETE',
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        if (state.expandedCustomerId === requestId) state.expandedCustomerId = null;
+        showToast('Customer request deleted.');
+      } else {
+        showToast(res.data?.error || 'Could not delete customer request.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-provision-from-customer]').forEach((btn) => {
+    btn.onclick = () => {
+      const requestId = btn.getAttribute('data-provision-from-customer') || '';
+      const list = state.superAdminOverview?.customerRequests || [];
+      const req = list.find((item) => item.id === requestId);
+      if (!req) return;
+      state.prefillCustomerSchool = {
+        requestId: req.id,
+        schoolName: req.schoolName,
+        principalName: req.principalName,
+        email: req.email,
+        phone: req.phone,
+        planType: req.planType,
+        studentCount: req.studentCount,
+        teacherCount: req.teacherCount,
+      };
+      state.createSchoolPlanType = req.planType;
+      state.superAdminTab = 'create';
+      render();
+      window.scrollTo(0, 0);
     };
   });
 
@@ -2727,6 +2839,41 @@ Please verify our details and activate our school portal. Need more info.`;
     } else if (act === 'saas-sim-students') {
       el.oninput = () => {
         state.saasSimStudents = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'sub-pay-confirmed') {
+      el.onchange = () => {
+        state.subPaymentConfirmed = (el as HTMLInputElement).checked;
+      };
+    } else if (act === 'reset-sub-form') {
+      el.onclick = () => {
+        state.subSubmittedRequest = null;
+        state.subPaymentReference = '';
+        state.subPaymentConfirmed = false;
+        render();
+      };
+    } else if (act === 'mark-customers-seen') {
+      el.onclick = async () => {
+        const res = await api('/api/superadmin/customer-requests/seen', { method: 'POST' });
+        if (res.ok && res.data?.overview) {
+          state.superAdminOverview = res.data.overview;
+          showToast('All customer requests marked as seen.');
+          render();
+        }
+      };
+    } else if (act === 'customer-search') {
+      el.oninput = () => {
+        state.customerSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'customer-filter') {
+      el.onchange = () => {
+        state.customerFilterStatus = (el as HTMLSelectElement).value as PortalState['customerFilterStatus'];
+        render();
+      };
+    } else if (act === 'customer-sort') {
+      el.onchange = () => {
+        state.customerSortBy = (el as HTMLSelectElement).value as PortalState['customerSortBy'];
         render();
       };
     } else if (act === 'timetable-grade-filter') {
@@ -4499,6 +4646,16 @@ Please verify our details and activate our school portal. Need more info.`;
     });
     state.busyAction = null;
     if (res.ok && res.data) {
+      if (state.prefillCustomerSchool?.requestId) {
+        await api('/api/superadmin/customer-requests/status', {
+          method: 'POST',
+          body: JSON.stringify({
+            requestId: state.prefillCustomerSchool.requestId,
+            provisionedSchoolId: res.data.school.id,
+          }),
+        });
+        state.prefillCustomerSchool = null;
+      }
       state.superAdminOverview = res.data.overview;
       state.superAdminTab = 'schools';
       await reloadSuperAdminOverview();
@@ -4719,6 +4876,8 @@ Please verify our details and activate our school portal. Need more info.`;
     const rechargePhone = String(fd.get('rechargePhone') || '').trim();
     const contactEmail = String(fd.get('contactEmail') || '').trim();
     const demoEmailRequired = form.querySelector<HTMLInputElement>('input[name="demoEmailRequired"]')?.checked ?? true;
+    const requirePaymentVerification =
+      form.querySelector<HTMLInputElement>('input[name="requirePaymentVerification"]')?.checked ?? false;
 
     const saasConfig = {
       brandName: String(fd.get('brandName') || '').trim(),
@@ -4742,6 +4901,8 @@ Please verify our details and activate our school portal. Need more info.`;
       contactEmail,
       demoEmailRequired,
       demoAccessLabel: String(fd.get('demoAccessLabel') || '').trim(),
+      requirePaymentVerification,
+      rapidPaymentNote: String(fd.get('rapidPaymentNote') || '').trim(),
     };
 
     const pricingFormula = {

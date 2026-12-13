@@ -485,6 +485,43 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ ok: true, lead }, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/public/customer-requests') {
+    const body = await readJsonBody<{
+      schoolName?: string;
+      principalName?: string;
+      email?: string;
+      phone?: string;
+      location?: string;
+      studentCount?: number;
+      teacherCount?: number;
+      planType?: 'monthly' | 'yearly';
+      selectedModules?: string[];
+      notes?: string;
+      paymentMethod?: 'rapid_payfast' | 'bank_raast' | 'direct_inquiry';
+      paymentReference?: string;
+      paymentConfirmed?: boolean;
+    }>(req);
+    const result = manager.submitCustomerRequest({
+      schoolName: String(body.schoolName || ''),
+      principalName: String(body.principalName || ''),
+      email: String(body.email || ''),
+      phone: String(body.phone || ''),
+      location: String(body.location || ''),
+      studentCount: Number(body.studentCount) || 1,
+      teacherCount: Number(body.teacherCount) || 1,
+      planType: body.planType === 'yearly' ? 'yearly' : 'monthly',
+      selectedModules: Array.isArray(body.selectedModules) ? body.selectedModules.map(String) : [],
+      notes: typeof body.notes === 'string' ? body.notes : undefined,
+      paymentMethod: body.paymentMethod,
+      paymentReference: typeof body.paymentReference === 'string' ? body.paymentReference : undefined,
+      paymentConfirmed: Boolean(body.paymentConfirmed),
+    });
+    if (!result.ok || !result.request) {
+      return jsonResponse({ error: result.error || 'Could not submit request.' }, 400, cors);
+    }
+    return jsonResponse({ ok: true, request: result.request }, 201, cors);
+  }
+
   if (method === 'POST' && path === '/api/auth/login') {
     const body = await readJsonBody<{
       userId?: string;
@@ -866,6 +903,51 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       200,
       cors
     );
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/customer-requests/seen') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    manager.markCustomerRequestsSeen();
+    return jsonResponse({ ok: true, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/customer-requests/status') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      requestId?: string;
+      paymentVerified?: boolean;
+      provisionedSchoolId?: string;
+    }>(req);
+    if (!body.requestId) {
+      return jsonResponse({ error: 'requestId is required.' }, 400, cors);
+    }
+    const updated = manager.updateCustomerRequestStatus(body.requestId, {
+      paymentVerified: typeof body.paymentVerified === 'boolean' ? body.paymentVerified : undefined,
+      provisionedSchoolId: typeof body.provisionedSchoolId === 'string' ? body.provisionedSchoolId : undefined,
+    });
+    if (!updated) {
+      return jsonResponse({ error: 'Customer request not found.' }, 404, cors);
+    }
+    return jsonResponse({ ok: true, request: updated, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'DELETE' && path.startsWith('/api/superadmin/customer-requests/')) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const requestId = decodeURIComponent(path.slice('/api/superadmin/customer-requests/'.length));
+    const ok = manager.deleteCustomerRequest(requestId);
+    if (!ok) {
+      return jsonResponse({ error: 'Customer request not found.' }, 404, cors);
+    }
+    return jsonResponse({ ok: true, overview: manager.getSuperAdminOverview() }, 200, cors);
   }
 
   if (method === 'GET' && path === '/api/superadmin/hxai') {

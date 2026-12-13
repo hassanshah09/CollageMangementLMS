@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
 import {
+  calculateSaasSubscriptionQuote,
+  type CustomerPaymentMethod,
+  type CustomerSubscriptionRequest,
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
   type DispatchEmailLog,
@@ -78,6 +81,7 @@ interface TenantRegistryState {
   saasConfig?: SaasLandingConfig;
   pricingFormula?: SaasPricingFormula;
   demoLeads?: DemoAccessLead[];
+  customerRequests?: CustomerSubscriptionRequest[];
 }
 
 export function createDefaultHxAIConfig(): HxAIConfig {
@@ -261,6 +265,9 @@ export class MarkItMultiTenantManager {
               ? { ...DEFAULT_SAAS_PRICING_FORMULA, ...parsedReg.pricingFormula }
               : { ...DEFAULT_SAAS_PRICING_FORMULA },
             demoLeads: Array.isArray(parsedReg.demoLeads) ? parsedReg.demoLeads : [],
+            customerRequests: Array.isArray(parsedReg.customerRequests)
+              ? parsedReg.customerRequests
+              : [],
           };
 
           const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
@@ -321,6 +328,7 @@ export class MarkItMultiTenantManager {
       saasConfig: { ...DEFAULT_SAAS_LANDING_CONFIG },
       pricingFormula: { ...DEFAULT_SAAS_PRICING_FORMULA },
       demoLeads: [],
+      customerRequests: [],
     };
 
     this.saveRegistry();
@@ -764,6 +772,14 @@ export class MarkItMultiTenantManager {
           typeof s.demoAccessLabel === 'string' && s.demoAccessLabel.trim()
             ? s.demoAccessLabel.trim()
             : curSaas.demoAccessLabel,
+        requirePaymentVerification:
+          typeof s.requirePaymentVerification === 'boolean'
+            ? s.requirePaymentVerification
+            : curSaas.requirePaymentVerification,
+        rapidPaymentNote:
+          typeof s.rapidPaymentNote === 'string' && s.rapidPaymentNote.trim()
+            ? s.rapidPaymentNote.trim()
+            : curSaas.rapidPaymentNote,
       };
     } else if (nextEmail) {
       this.registry.saasConfig = { ...curSaas, contactEmail: nextEmail };
@@ -817,6 +833,135 @@ export class MarkItMultiTenantManager {
     }
     this.saveRegistry();
     return lead;
+  }
+
+  public getCustomerRequests(): CustomerSubscriptionRequest[] {
+    if (!Array.isArray(this.registry.customerRequests)) {
+      this.registry.customerRequests = [];
+    }
+    return this.registry.customerRequests;
+  }
+
+  public submitCustomerRequest(params: {
+    schoolName: string;
+    principalName: string;
+    email: string;
+    phone: string;
+    location: string;
+    studentCount: number;
+    teacherCount: number;
+    planType: 'monthly' | 'yearly';
+    selectedModules: string[];
+    notes?: string;
+    paymentMethod?: CustomerPaymentMethod;
+    paymentReference?: string;
+    paymentConfirmed?: boolean;
+  }): { ok: boolean; request?: CustomerSubscriptionRequest; error?: string } {
+    const schoolName = params.schoolName.trim();
+    const principalName = params.principalName.trim();
+    const email = params.email.trim();
+    const phone = params.phone.trim();
+    const location = params.location.trim();
+    const studentCount = Math.max(1, Math.round(Number(params.studentCount) || 0));
+    const teacherCount = Math.max(1, Math.round(Number(params.teacherCount) || 0));
+
+    if (!schoolName || !principalName || !email || !phone || !location) {
+      return { ok: false, error: 'Please complete all required school and contact fields.' };
+    }
+
+    const planType: 'monthly' | 'yearly' = params.planType === 'yearly' ? 'yearly' : 'monthly';
+    const formula = this.getSaasPricingFormula();
+    const saas = this.getSaasLandingConfig();
+    const quote = calculateSaasSubscriptionQuote(planType, studentCount, formula);
+
+    const paymentMethod: CustomerPaymentMethod =
+      params.paymentMethod === 'rapid_payfast' || params.paymentMethod === 'bank_raast'
+        ? params.paymentMethod
+        : 'direct_inquiry';
+    const paymentReference = (params.paymentReference || '').trim();
+    const paymentVerified =
+      paymentMethod !== 'direct_inquiry' &&
+      Boolean(params.paymentConfirmed) &&
+      paymentReference.length >= 6;
+
+    if (saas.requirePaymentVerification && !paymentVerified) {
+      return {
+        ok: false,
+        error:
+          '100% payment transaction verification (PayFast / Rapid / Raast TRX ID) is required before sending your request.',
+      };
+    }
+
+    const request: CustomerSubscriptionRequest = {
+      id: `cust-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      schoolName,
+      principalName,
+      email,
+      phone,
+      location,
+      studentCount,
+      teacherCount,
+      planType,
+      calculatedPrice: quote.price,
+      tierLabel: quote.tierLabel,
+      selectedModules: Array.isArray(params.selectedModules) ? params.selectedModules : [],
+      notes: params.notes?.trim() || undefined,
+      paymentMethod,
+      paymentReference: paymentReference || undefined,
+      paymentVerified,
+      paymentVerifiedAt: paymentVerified ? new Date().toISOString() : undefined,
+      seenBySuperAdmin: false,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (!Array.isArray(this.registry.customerRequests)) {
+      this.registry.customerRequests = [];
+    }
+    this.registry.customerRequests.unshift(request);
+    this.saveRegistry();
+    return { ok: true, request };
+  }
+
+  public markCustomerRequestsSeen(): CustomerSubscriptionRequest[] {
+    const list = this.getCustomerRequests();
+    let changed = false;
+    for (const item of list) {
+      if (!item.seenBySuperAdmin) {
+        item.seenBySuperAdmin = true;
+        changed = true;
+      }
+    }
+    if (changed) this.saveRegistry();
+    return list;
+  }
+
+  public updateCustomerRequestStatus(
+    requestId: string,
+    updates: { paymentVerified?: boolean; provisionedSchoolId?: string }
+  ): CustomerSubscriptionRequest | null {
+    const list = this.getCustomerRequests();
+    const target = list.find((r) => r.id === requestId);
+    if (!target) return null;
+    if (typeof updates.paymentVerified === 'boolean') {
+      target.paymentVerified = updates.paymentVerified;
+      target.paymentVerifiedAt = updates.paymentVerified ? new Date().toISOString() : undefined;
+      target.seenBySuperAdmin = true;
+    }
+    if (typeof updates.provisionedSchoolId === 'string' && updates.provisionedSchoolId.trim()) {
+      target.provisionedSchoolId = updates.provisionedSchoolId.trim();
+      target.seenBySuperAdmin = true;
+    }
+    this.saveRegistry();
+    return target;
+  }
+
+  public deleteCustomerRequest(requestId: string): boolean {
+    const list = this.getCustomerRequests();
+    const next = list.filter((r) => r.id !== requestId);
+    if (next.length === list.length) return false;
+    this.registry.customerRequests = next;
+    this.saveRegistry();
+    return true;
   }
 
   public updateSuperAdminCredentials(params: {
@@ -1119,6 +1264,8 @@ export class MarkItMultiTenantManager {
         totalStudents,
       },
       hxaiConfig: this.getHxAIConfig(),
+      customerRequests: this.getCustomerRequests(),
+      unseenCustomerCount: this.getCustomerRequests().filter((c) => !c.seenBySuperAdmin).length,
       superAdminAccount: {
         id: this.registry.superAdmin.id,
         name: this.registry.superAdmin.name,

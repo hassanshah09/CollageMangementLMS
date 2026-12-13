@@ -310,6 +310,8 @@ export interface SaasLandingConfig {
   contactEmail: string;
   demoEmailRequired: boolean;
   demoAccessLabel: string;
+  requirePaymentVerification?: boolean;
+  rapidPaymentNote?: string;
 }
 
 export interface SaasPricingFormula {
@@ -354,6 +356,8 @@ export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
   contactEmail: 'admin@schoolmarkaz.com',
   demoEmailRequired: true,
   demoAccessLabel: 'Unlimited Free Interactive Demo Access',
+  requirePaymentVerification: false,
+  rapidPaymentNote: 'Rapid / PayFast instant payment verification ready — enter your paid transaction ID to mark your request 100% verified.',
 };
 
 export const DEFAULT_SAAS_PRICING_FORMULA: SaasPricingFormula = {
@@ -435,6 +439,31 @@ export interface PublicLandingConfig {
   pricingFormula: SaasPricingFormula;
 }
 
+export type CustomerPaymentMethod = 'rapid_payfast' | 'bank_raast' | 'direct_inquiry';
+
+export interface CustomerSubscriptionRequest {
+  id: string;
+  schoolName: string;
+  principalName: string;
+  email: string;
+  phone: string;
+  location: string;
+  studentCount: number;
+  teacherCount: number;
+  planType: 'monthly' | 'yearly';
+  calculatedPrice: number;
+  tierLabel: string;
+  selectedModules: string[];
+  notes?: string;
+  paymentMethod: CustomerPaymentMethod;
+  paymentReference?: string;
+  paymentVerified: boolean;
+  paymentVerifiedAt?: string;
+  provisionedSchoolId?: string;
+  seenBySuperAdmin?: boolean;
+  createdAt: string;
+}
+
 export interface SuperAdminOverviewPayload {
   schools: SchoolTenant[];
   totals: {
@@ -445,6 +474,8 @@ export interface SuperAdminOverviewPayload {
     totalTeachers: number;
     totalStudents: number;
   };
+  customerRequests?: CustomerSubscriptionRequest[];
+  unseenCustomerCount?: number;
   hxaiConfig?: HxAIConfig;
   superAdminAccount?: {
     id: string;

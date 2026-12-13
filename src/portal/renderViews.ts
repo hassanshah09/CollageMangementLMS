@@ -11,6 +11,8 @@ import {
   CourseMaterial,
   CourseMaterialType,
   CoursePdfAccessMode,
+  CustomerPaymentMethod,
+  CustomerSubscriptionRequest,
   CustomProfileField,
   DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
@@ -86,7 +88,7 @@ export type AdminTab =
   | 'profile';
 export type TeacherTab = 'today' | 'courses' | 'leaves' | 'subjects' | 'alerts' | 'hxai' | 'modules' | 'profile';
 export type StudentTab = 'today' | 'courses' | 'classes' | 'fees' | 'leave' | 'hxai' | 'modules' | 'profile';
-export type SuperAdminTab = 'schools' | 'create' | 'saas' | 'hxai' | 'account';
+export type SuperAdminTab = 'schools' | 'customers' | 'create' | 'saas' | 'hxai' | 'account';
 
 export interface OfflineQueuedAction {
   id: string;
@@ -218,7 +220,25 @@ export interface PortalState {
   subTeacherCount: string;
   subSelectedModules: string[];
   subNotes: string;
+  subPaymentMethod: CustomerPaymentMethod;
+  subPaymentReference: string;
+  subPaymentConfirmed: boolean;
+  subSubmittedRequest: CustomerSubscriptionRequest | null;
   saasSimStudents: string;
+  customerSearch: string;
+  customerSortBy: 'newest' | 'verified' | 'amount' | 'students' | 'name';
+  customerFilterStatus: 'all' | 'verified' | 'pending';
+  expandedCustomerId: string | null;
+  prefillCustomerSchool: {
+    requestId: string;
+    schoolName: string;
+    principalName: string;
+    email: string;
+    phone: string;
+    planType: 'monthly' | 'yearly';
+    studentCount: number;
+    teacherCount: number;
+  } | null;
   publicPricing: PublicLandingConfig;
   feeLockNotice: StudentFeeLockNotice | null;
   invoiceChallanId: string | null;
@@ -2090,6 +2110,70 @@ export const SUBSCRIPTION_MODULE_CHOICES = [
   'Attendance Reports, Analytics & Data Backups',
 ] as const;
 
+function whatsappAppLogoSvg(cls = 'w-6 h-6'): string {
+  return `<svg class="${cls}" viewBox="0 0 48 48" aria-hidden="true">
+    <circle cx="24" cy="24" r="22" fill="#25D366"/>
+    <path fill="#FFFFFF" d="M24 11.2c-7.06 0-12.8 5.74-12.8 12.8 0 2.38.65 4.71 1.88 6.73L11.2 37l6.46-1.7a12.74 12.74 0 0 0 6.34 1.68h.01c7.06 0 12.79-5.74 12.79-12.8 0-3.42-1.33-6.64-3.75-9.06A12.7 12.7 0 0 0 24 11.2zm7.48 18.23c-.32.9-1.85 1.72-2.55 1.82-.68.1-1.54.14-2.49-.16-.58-.18-1.32-.43-2.27-.84-4-1.73-6.6-5.78-6.8-6.05-.2-.26-1.63-2.17-1.63-4.14 0-1.97 1.03-2.94 1.4-3.34.36-.4.8-.5 1.06-.5.27 0 .53 0 .76.01.24.01.57-.09.89.68.33.8 1.13 2.75 1.23 2.95.1.2.17.44.03.7-.13.27-.2.43-.4.67-.2.23-.42.52-.6.7-.2.2-.4.41-.17.81.23.4 1.03 1.7 2.21 2.75 1.52 1.35 2.8 1.77 3.2 1.97.4.2.63.17.87-.1.23-.27 1-1.17 1.27-1.57.27-.4.53-.33.9-.2.37.13 2.33 1.1 2.73 1.3.4.2.67.3.77.47.1.17.1.97-.22 1.87z"/>
+  </svg>`;
+}
+
+function emailAppLogoSvg(cls = 'w-6 h-6'): string {
+  return `<svg class="${cls}" viewBox="0 0 48 48" aria-hidden="true">
+    <rect x="4" y="9" width="40" height="30" rx="6" fill="#FFFFFF"/>
+    <path d="M8 14.5v19.5c0 1.1.9 2 2 2h4.5V22.2L24 29.5l9.5-7.3V36H38c1.1 0 2-.9 2-2V14.5l-16 12-16-12z" fill="#EA4335"/>
+    <path d="M4 15v19c0 2.2 1.8 4 4 4h6.5V22.2L4 15z" fill="#4285F4"/>
+    <path d="M44 15v19c0 2.2-1.8 4-4 4h-6.5V22.2L44 15z" fill="#34A853"/>
+    <path d="M4 15c0-2.8 2.2-5 5-5h1.2L24 20.5 37.8 10H39c2.8 0 5 2.2 5 5l-20 15L4 15z" fill="#FBBC05" opacity="0.22"/>
+    <path d="M6.5 10.6C5 11.4 4 13 4 14.8v.6l10.5 7.9V17L6.5 10.6z" fill="#C5221F"/>
+    <path d="M41.5 10.6L33.5 17v6.3L44 15.4v-.6c0-1.8-1-3.4-2.5-4.2z" fill="#1E8E3E"/>
+  </svg>`;
+}
+
+const TESTER_REVIEWS_DATA = [
+  {
+    name: 'Tariq Mahmood',
+    role: 'Principal · Cadet Model School, Rawalpindi',
+    quote: 'Morning roll call across 28 classes used to take half the day. Now teachers finish attendance in two minutes and reports update instantly.',
+    tag: 'Beta Tester #1',
+  },
+  {
+    name: 'Mrs. Ayesha Siddiqui',
+    role: 'Director · Beacon Light Academy, Lahore',
+    quote: 'Daily fee recording and PDF/PNG challan printing saved our accounts office from manual register mistakes.',
+    tag: 'Beta Tester #2',
+  },
+  {
+    name: 'Prof. M. Akram',
+    role: 'Administrator · Al-Mustafa Public School, Multan',
+    quote: 'Issuing Teacher and Student IDs straight from the Principal directory keeps logins secure and organized without confusion.',
+    tag: 'Beta Tester #3',
+  },
+  {
+    name: 'Ms. Hina Javed',
+    role: 'Senior Coordinator · City Horizon Campus, Islamabad',
+    quote: 'Parents and students easily check their fee vouchers, class timetables, and uploaded subject PDFs right from their phones.',
+    tag: 'Beta Tester #4',
+  },
+  {
+    name: 'Usman Ghani',
+    role: 'Campus Head · Millat Grammar School, Faisalabad',
+    quote: 'Leave requests go cleanly from students to teachers and Principal approval, syncing directly into the daily attendance sheet.',
+    tag: 'Beta Tester #5',
+  },
+  {
+    name: 'Sadia Khalid',
+    role: 'Accounts Officer · Al-Falah High School, Karachi',
+    quote: 'Tracking bank transfers and unpaid fee challans with automatic student portal lock notices improved monthly fee recovery fast.',
+    tag: 'Beta Tester #6',
+  },
+  {
+    name: 'Kamran Qureshi',
+    role: 'IT Lead · Peshawar Valley School System',
+    quote: 'Clean layout on mobile browsers, fast timetable switching, and instant CSV/JSON backup exports give us complete peace of mind.',
+    tag: 'Beta Tester #7',
+  },
+] as const;
+
 function getEffectiveLandingPricing(state: PortalState): PublicLandingConfig {
   const sa = state.superAdminOverview?.superAdminAccount;
   const pricingFormula: SaasPricingFormula = {
@@ -2218,6 +2302,69 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
   const parsedStudents = Math.max(0, Math.round(Number(state.subStudentCount) || 0));
   const quote = calculateSaasSubscriptionQuote(planType, parsedStudents, pricing.pricingFormula);
   const phoneDigits = pricing.rechargePhone.replace(/\D/g, '') || '923000000000';
+  const requirePayment = Boolean(saas.requirePaymentVerification);
+  const selectedPaymentMethod: CustomerPaymentMethod =
+    requirePayment && state.subPaymentMethod === 'direct_inquiry'
+      ? 'rapid_payfast'
+      : state.subPaymentMethod || 'rapid_payfast';
+
+  if (state.subSubmittedRequest) {
+    const req = state.subSubmittedRequest;
+    return `
+      <div class="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-sans flex flex-col">
+        <header class="sticky top-0 z-40 w-full bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-4 sm:px-8 h-16 flex items-center justify-between gap-4 no-print">
+          <button type="button" data-action="goto-home" class="flex items-center gap-2.5 min-w-0 cursor-pointer text-left">
+            <div class="w-9 h-9 rounded-xl bg-[#091d4a] p-0.5 border border-amber-400/60 overflow-hidden shrink-0">
+              <img src="${ASSETS.logo}" alt="${esc(saas.brandName)} Logo" class="w-full h-full object-cover rounded-lg" />
+            </div>
+            <span class="font-display text-base font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap truncate">${esc(saas.brandName)}</span>
+          </button>
+          <button type="button" data-action="goto-home" class="h-9 px-3.5 rounded-xl bg-[#0a2463] dark:bg-amber-400 text-white dark:text-[#071947] text-xs font-bold cursor-pointer">
+            Back to Home
+          </button>
+        </header>
+
+        <main class="flex-1 max-w-2xl w-full mx-auto px-4 py-10 sm:py-16">
+          <div class="card-surface p-6 sm:p-8 space-y-5 border-2 ${req.paymentVerified ? 'border-emerald-500 bg-emerald-50/40 dark:bg-emerald-950/20' : 'border-[#0a2463]/30 dark:border-amber-400/40'}">
+            <div class="flex items-start gap-3">
+              <div class="w-11 h-11 rounded-2xl ${req.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-[#0a2463] text-amber-300'} flex items-center justify-center shrink-0">
+                ${icon('check-circle', 'w-6 h-6')}
+              </div>
+              <div class="min-w-0 space-y-1">
+                <span class="inline-block px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase ${req.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-400/20 dark:text-amber-300'}">
+                  ${req.paymentVerified ? '100% Payment Verified Request Sent' : 'Request Sent to Super Admin'}
+                </span>
+                <h1 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">Your Campus Request Has Been Submitted</h1>
+                <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Super Admin has received your details in the <strong>Customers</strong> portal and will review and activate your school account shortly.
+                </p>
+              </div>
+            </div>
+
+            <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+              <table class="w-full text-xs text-left">
+                <tbody class="divide-y divide-slate-200 dark:divide-slate-800">
+                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500 w-40">Request ID</th><td class="px-3.5 py-2.5 font-mono font-bold">${esc(req.id)}</td></tr>
+                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">School Name</th><td class="px-3.5 py-2.5 font-bold">${esc(req.schoolName)}</td></tr>
+                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Plan &amp; Fee</th><td class="px-3.5 py-2.5 font-mono font-bold text-[#0a2463] dark:text-amber-300">${req.planType.toUpperCase()} · Rs. ${req.calculatedPrice.toLocaleString()}</td></tr>
+                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Payment Status</th><td class="px-3.5 py-2.5 font-bold ${req.paymentVerified ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}">${req.paymentVerified ? `Verified (${esc(req.paymentReference || 'TRX')})` : 'Pending Super Admin Review'}</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-3 pt-2">
+              <button type="button" data-action="goto-home" class="flex-1 h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-xs cursor-pointer">
+                Return to Home Page
+              </button>
+              <button type="button" data-action="reset-sub-form" class="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800">
+                Submit Another Campus Request
+              </button>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+  }
 
   return `
     <div class="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-sans flex flex-col">
@@ -2243,26 +2390,26 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
         </div>
       </header>
 
-      <main class="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-8 sm:py-12 space-y-8">
+      <main class="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-8 py-6 sm:py-12 space-y-6 sm:space-y-8">
         <div class="max-w-2xl space-y-2">
           <p class="text-xs font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">School Onboarding &amp; Subscription Setup</p>
           <h1 class="font-display text-2xl sm:text-4xl font-black tracking-tight text-slate-900 dark:text-white">Configure Your Campus Subscription</h1>
           <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Share your school's exact details, student &amp; teacher counts, and required modules below. Your subscription rate adjusts cleanly to your campus size and connects directly to our Admin desk for account activation.
+            Share your school's details, student &amp; teacher counts, required modules, and billing payment confirmation below. Clicking <strong>Send Request</strong> delivers everything directly to Super Admin's Customers portal.
           </p>
         </div>
 
         <form id="subscribe-checkout-form" class="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
           <!-- Left Form Fields -->
-          <div class="lg:col-span-7 card-surface p-5 sm:p-7 space-y-6">
+          <div class="lg:col-span-7 card-surface p-4 sm:p-7 space-y-6">
             <div class="space-y-2">
               <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">1. Choose Subscription Billing Cycle</label>
-              <div class="grid grid-cols-2 gap-2.5 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+              <div class="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
                 <button type="button" data-sub-plan="monthly" class="h-11 rounded-xl text-xs font-bold transition-colors cursor-pointer ${planType === 'monthly' ? 'bg-[#0a2463] text-white shadow-sm' : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'}">
-                  Monthly Subscription
+                  Monthly Plan
                 </button>
                 <button type="button" data-sub-plan="yearly" class="h-11 rounded-xl text-xs font-bold transition-colors cursor-pointer ${planType === 'yearly' ? 'bg-amber-400 text-[#071947] shadow-sm' : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'}">
-                  Yearly Subscription
+                  Yearly Plan
                 </button>
               </div>
             </div>
@@ -2327,14 +2474,79 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
             </div>
 
             <div class="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">5. Custom Requirements / Preferred Payment Method</label>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">5. Custom Requirements / Notes</label>
               <textarea name="notes" rows="3" placeholder="e.g. Need JazzCash/Meezan fee integration, custom campus branding, multi-campus setup..." class="w-full p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs">${esc(state.subNotes)}</textarea>
+            </div>
+
+            <!-- 6. Payment & Billing Method (PayFast / Rapid / Bank / Direct Send) -->
+            <div class="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <p class="text-xs font-bold text-slate-900 dark:text-white">6. Payment &amp; Transaction Verification (PayFast / Rapid)</p>
+                ${
+                  requirePayment
+                    ? `<span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">100% Verification Required</span>`
+                    : `<span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold">Verified Payment Shows Green</span>`
+                }
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button type="button" data-sub-paymethod="rapid_payfast" class="p-3 rounded-xl border text-left text-xs transition-colors cursor-pointer ${selectedPaymentMethod === 'rapid_payfast' ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 font-bold text-emerald-900 dark:text-emerald-200' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}">
+                  <span class="block font-bold">Rapid / PayFast</span>
+                  <span class="block text-[10px] opacity-80">Instant TXN Verification</span>
+                </button>
+                <button type="button" data-sub-paymethod="bank_raast" class="p-3 rounded-xl border text-left text-xs transition-colors cursor-pointer ${selectedPaymentMethod === 'bank_raast' ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 font-bold text-emerald-900 dark:text-emerald-200' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}">
+                  <span class="block font-bold">Raast / Bank / Wallet</span>
+                  <span class="block text-[10px] opacity-80">Verify Transfer TRX ID</span>
+                </button>
+                ${
+                  !requirePayment
+                    ? `<button type="button" data-sub-paymethod="direct_inquiry" class="p-3 rounded-xl border text-left text-xs transition-colors cursor-pointer ${selectedPaymentMethod === 'direct_inquiry' ? 'border-[#0a2463] dark:border-amber-400 bg-blue-50/70 dark:bg-slate-800 font-bold text-[#0a2463] dark:text-amber-300' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}">
+                        <span class="block font-bold">Send Without Pay</span>
+                        <span class="block text-[10px] opacity-80">Super Admin Reviews First</span>
+                      </button>`
+                    : ''
+                }
+              </div>
+
+              ${
+                selectedPaymentMethod !== 'direct_inquiry'
+                  ? `<div class="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3 text-xs">
+                      <p class="text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
+                        ${esc(saas.rapidPaymentNote || DEFAULT_SAAS_LANDING_CONFIG.rapidPaymentNote || '')}
+                      </p>
+                      <div class="space-y-1">
+                        <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                          ${selectedPaymentMethod === 'rapid_payfast' ? 'Rapid / PayFast Transaction Reference ID *' : 'Bank / Raast / JazzCash / EasyPaisa TRX ID *'}
+                        </label>
+                        <input
+                          type="text"
+                          name="paymentReference"
+                          ${requirePayment ? 'required' : ''}
+                          value="${esc(state.subPaymentReference)}"
+                          placeholder="e.g. PF-98234105 or TRX-78451209"
+                          class="w-full h-10 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-950 text-xs font-mono"
+                        />
+                      </div>
+                      <label class="flex items-start gap-2.5 cursor-pointer text-[11px] text-slate-700 dark:text-slate-200">
+                        <input
+                          type="checkbox"
+                          name="paymentConfirmed"
+                          data-action="sub-pay-confirmed"
+                          ${state.subPaymentConfirmed ? 'checked' : ''}
+                          ${requirePayment ? 'required' : ''}
+                          class="mt-0.5 w-4 h-4 rounded text-emerald-600 shrink-0"
+                        />
+                        <span>I confirm this payment has been completed 100% for the quoted subscription amount.</span>
+                      </label>
+                    </div>`
+                  : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Your school request will be sent directly to Super Admin's Customers portal for verification and billing activation.</p>`
+              }
             </div>
           </div>
 
-          <!-- Right Summary & Direct Admin Redirect -->
+          <!-- Right Summary & Direct Send to Super Admin -->
           <div class="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
-            <div class="rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/50 shadow-2xl p-6 space-y-5">
+            <div class="rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/50 shadow-2xl p-5 sm:p-6 space-y-5">
               <div class="space-y-1 border-b border-white/15 pb-4">
                 <p class="text-[11px] font-bold uppercase tracking-wider text-amber-300">Subscription Quote Summary</p>
                 <h2 class="font-display text-xl font-extrabold text-white">${planType === 'yearly' ? 'Yearly Subscription Plan' : 'Monthly Subscription Plan'}</h2>
@@ -2362,22 +2574,24 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               </div>
 
               <div class="space-y-2 text-xs text-slate-200 leading-relaxed pt-1">
-                <p>Clicking below submits your campus requirements directly to our <strong>Admin</strong> WhatsApp desk for verification and immediate school portal activation.</p>
+                <p>Click <strong>Send</strong> below to deliver all entered school information directly to the <strong>Super Admin Customers Portal</strong> (no WhatsApp redirection).</p>
               </div>
 
-              <button type="submit" class="w-full h-12 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-transform hover:scale-[1.01]">
-                <span>Submit Requirements to Admin WhatsApp</span>
+              <button type="submit" ${state.busyAction === 'submit-customer-request' ? 'disabled' : ''} class="w-full h-12 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-transform hover:scale-[1.01]">
+                <span>${busyBtnContent(state, 'submit-customer-request', 'Send Request to Super Admin')}</span>
                 ${icon('send', 'w-4 h-4')}
               </button>
 
-              <div class="pt-3 border-t border-white/15 space-y-2 text-xs">
+              <div class="pt-3 border-t border-white/15 space-y-2.5 text-xs">
                 <p class="font-bold text-amber-300">Connected Admin Support</p>
-                <div class="flex flex-col gap-1.5 font-mono text-[11px]">
-                  <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}" target="_blank" rel="noopener noreferrer" class="text-white hover:text-amber-300 transition-colors">
-                    WhatsApp / Call: ${esc(pricing.rechargePhone)}
+                <div class="flex flex-col gap-2 font-mono text-[11px]">
+                  <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}" target="_blank" rel="noopener noreferrer" class="text-white hover:text-amber-300 transition-colors inline-flex items-center gap-2">
+                    ${whatsappAppLogoSvg('w-5 h-5 shrink-0')}
+                    <span>${esc(pricing.rechargePhone)}</span>
                   </a>
-                  <a href="mailto:${encodeURIComponent(pricing.contactEmail)}" class="text-slate-200 hover:text-amber-300 transition-colors break-all">
-                    Email: ${esc(pricing.contactEmail)}
+                  <a href="mailto:${encodeURIComponent(pricing.contactEmail)}" class="text-slate-200 hover:text-amber-300 transition-colors inline-flex items-center gap-2 break-all">
+                    ${emailAppLogoSvg('w-5 h-5 shrink-0')}
+                    <span>${esc(pricing.contactEmail)}</span>
                   </a>
                 </div>
               </div>
@@ -2649,9 +2863,37 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
           </div>
         </section>
 
-        <!-- Contact Section (Admin Phone & Email Connected Globally) -->
+        <!-- 7 Tester Reviews Section -->
+        <section id="reviews" class="space-y-8 pt-2">
+          <div class="text-center max-w-2xl mx-auto space-y-2.5 px-2">
+            <p class="font-display font-bold text-xs uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Early Pilot Feedback</p>
+            <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">7 Verified School Tester Reviews</h2>
+            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300">Feedback from the 7 school administrators and staff who piloted School Markaz across daily attendance, fees, and portal workflows.</p>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+            ${TESTER_REVIEWS_DATA.map(
+              (r) => `
+              <div class="p-5 rounded-2xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 shadow-xs space-y-3 flex flex-col justify-between min-w-0">
+                <div class="space-y-2.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-amber-500 text-xs tracking-wider" aria-label="5 stars">★★★★★</span>
+                    <span class="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded">${esc(r.tag)}</span>
+                  </div>
+                  <p class="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">"${esc(r.quote)}"</p>
+                </div>
+                <div class="pt-2 border-t border-slate-100 dark:border-white/10">
+                  <p class="font-display text-xs font-bold text-slate-900 dark:text-white truncate">${esc(r.name)}</p>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">${esc(r.role)}</p>
+                </div>
+              </div>`
+            ).join('')}
+          </div>
+        </section>
+
+        <!-- Contact Section (Original App Icons for WhatsApp & Email) -->
         <section id="contact" class="pt-4">
-          <div class="rounded-3xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 shadow-lg p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+          <div class="rounded-3xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 shadow-lg p-5 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
             <div class="lg:col-span-7 space-y-2.5 min-w-0">
               <p class="font-display font-bold text-xs uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Admin Contact Desk</p>
               <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">${esc(saas.contactTitle)}</h2>
@@ -2660,17 +2902,21 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
 
             <div class="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3 min-w-0">
               <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${encodeURIComponent(`Assalam-o-Alaikum Admin, I would like to learn more about ${saas.brandName} for our school.`)}" target="_blank" rel="noopener noreferrer" class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:border-emerald-500 transition-colors flex items-center gap-3 min-w-0">
-                <span class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">📱</span>
+                <span class="w-11 h-11 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0 shadow-xs">
+                  ${whatsappAppLogoSvg('w-7 h-7')}
+                </span>
                 <div class="min-w-0">
-                  <span class="block text-[11px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">Admin WhatsApp / Phone</span>
+                  <span class="block text-[11px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">WhatsApp Support</span>
                   <span class="block font-mono text-sm font-bold text-slate-900 dark:text-white truncate">${esc(pricing.rechargePhone)}</span>
                 </div>
               </a>
 
               <a href="mailto:${encodeURIComponent(pricing.contactEmail)}" class="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:border-blue-500 transition-colors flex items-center gap-3 min-w-0">
-                <span class="w-10 h-10 rounded-xl bg-[#0a2463] text-amber-300 flex items-center justify-center shrink-0">✉️</span>
+                <span class="w-11 h-11 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 flex items-center justify-center shrink-0 shadow-xs">
+                  ${emailAppLogoSvg('w-7 h-7')}
+                </span>
                 <div class="min-w-0">
-                  <span class="block text-[11px] font-bold text-[#0a2463] dark:text-amber-300 uppercase">Admin Email Address</span>
+                  <span class="block text-[11px] font-bold text-[#0a2463] dark:text-amber-300 uppercase">Gmail / Email Support</span>
                   <span class="block font-mono text-sm font-bold text-slate-900 dark:text-white truncate">${esc(pricing.contactEmail)}</span>
                 </div>
               </a>
@@ -3074,6 +3320,7 @@ function getNavItems(
   if (role === 'superadmin') {
     return [
       { id: 'schools', label: 'All Schools', shortLabel: 'Schools', iconName: 'overview' },
+      { id: 'customers', label: 'Customers', shortLabel: 'Customers', iconName: 'roster' },
       { id: 'create', label: 'Add School', shortLabel: 'Add', iconName: 'user-plus' },
       { id: 'saas', label: 'SaaS', shortLabel: 'SaaS', iconName: 'grid' },
       { id: 'hxai', label: 'HxAI Control', shortLabel: 'HxAI', iconName: 'hxai' },
@@ -3368,6 +3615,8 @@ export function renderAppShell(state: PortalState): string {
                   ${
                     item.id === 'alerts' && unreadCount > 0
                       ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-400 text-[#091d4a] tabular-nums">${unreadCount}</span>`
+                      : item.id === 'customers' && (state.superAdminOverview?.unseenCustomerCount || 0) > 0
+                      ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-400 text-[#071947] tabular-nums">${state.superAdminOverview?.unseenCustomerCount}</span>`
                       : ''
                   }
                 </button>
@@ -9763,6 +10012,16 @@ function renderSuperAdminSaasControl(state: PortalState): string {
               <input type="checkbox" name="demoEmailRequired" ${saas.demoEmailRequired ? 'checked' : ''} class="w-4 h-4 rounded text-[#0a2463]" />
             </label>
           </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-center pt-1">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Rapid / PayFast Payment Note on /subscribe</label>
+              <input name="rapidPaymentNote" value="${esc(saas.rapidPaymentNote || DEFAULT_SAAS_LANDING_CONFIG.rapidPaymentNote || '')}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs cursor-pointer mt-4 sm:mt-0">
+              <span class="font-semibold text-emerald-900 dark:text-emerald-200">Require 100% Payment Verification Before Request Can Arrive</span>
+              <input type="checkbox" name="requirePaymentVerification" ${saas.requirePaymentVerification ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-600" />
+            </label>
+          </div>
         </div>
 
         <!-- 3. Billing & Student-Tier Pricing Formula -->
@@ -9864,6 +10123,286 @@ function renderSuperAdminSaasControl(state: PortalState): string {
   `;
 }
 
+function renderSuperAdminCustomers(state: PortalState): string {
+  const overview = state.superAdminOverview;
+  const rawList = overview?.customerRequests || [];
+  const search = state.customerSearch.trim().toLowerCase();
+  const filterStatus = state.customerFilterStatus || 'all';
+  const sortBy = state.customerSortBy || 'newest';
+
+  const filtered = rawList
+    .filter((c) => {
+      if (filterStatus === 'verified' && !c.paymentVerified) return false;
+      if (filterStatus === 'pending' && c.paymentVerified) return false;
+      if (!search) return true;
+      return (
+        c.schoolName.toLowerCase().includes(search) ||
+        c.principalName.toLowerCase().includes(search) ||
+        c.phone.toLowerCase().includes(search) ||
+        c.email.toLowerCase().includes(search) ||
+        c.location.toLowerCase().includes(search)
+      );
+    })
+    .slice()
+    .sort((a, b) => {
+      if (sortBy === 'verified') {
+        if (a.paymentVerified !== b.paymentVerified) return a.paymentVerified ? -1 : 1;
+      } else if (sortBy === 'amount') {
+        if (a.calculatedPrice !== b.calculatedPrice) return b.calculatedPrice - a.calculatedPrice;
+      } else if (sortBy === 'students') {
+        if (a.studentCount !== b.studentCount) return b.studentCount - a.studentCount;
+      } else if (sortBy === 'name') {
+        return a.schoolName.localeCompare(b.schoolName);
+      }
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+
+  const verifiedCount = rawList.filter((r) => r.paymentVerified).length;
+  const unseenCount = rawList.filter((r) => !r.seenBySuperAdmin).length;
+
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Customers &amp; Subscription Requests</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Click any 1-line customer entry to view all answers in a structured table. Green rows indicate 100% verified paid orders.
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          ${
+            unseenCount > 0
+              ? `<button type="button" data-action="mark-customers-seen" class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                  Mark ${unseenCount} New Seen
+                </button>`
+              : ''
+          }
+          <button type="button" data-nav-tab="schools" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('arrow-left', 'w-4 h-4')}
+            <span>All Schools</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Summary & Sort/Filter Controls -->
+      <div class="card-surface p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 tabular-nums">Total: ${rawList.length}</span>
+          <span class="px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/60 font-bold text-emerald-800 dark:text-emerald-300 tabular-nums">Verified Paid (Green): ${verifiedCount}</span>
+          <span class="px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/60 font-bold text-amber-800 dark:text-amber-300 tabular-nums">Pending: ${rawList.length - verifiedCount}</span>
+        </div>
+
+        <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
+          <input
+            type="search"
+            data-action="customer-search"
+            value="${esc(state.customerSearch)}"
+            placeholder="Search school, principal, phone..."
+            class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-full sm:w-52"
+          />
+          <select data-action="customer-filter" class="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+            <option value="all" ${filterStatus === 'all' ? 'selected' : ''}>All Requests</option>
+            <option value="verified" ${filterStatus === 'verified' ? 'selected' : ''}>Verified Paid Only (Green)</option>
+            <option value="pending" ${filterStatus === 'pending' ? 'selected' : ''}>Pending Payment</option>
+          </select>
+          <select data-action="customer-sort" class="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+            <option value="newest" ${sortBy === 'newest' ? 'selected' : ''}>Sort: Newest First</option>
+            <option value="verified" ${sortBy === 'verified' ? 'selected' : ''}>Sort: Verified Paid First</option>
+            <option value="amount" ${sortBy === 'amount' ? 'selected' : ''}>Sort: Highest Fee</option>
+            <option value="students" ${sortBy === 'students' ? 'selected' : ''}>Sort: Largest Students</option>
+            <option value="name" ${sortBy === 'name' ? 'selected' : ''}>Sort: School A–Z</option>
+          </select>
+        </div>
+      </div>
+
+      ${
+        filtered.length === 0
+          ? `<div class="card-surface p-10 text-center text-xs text-slate-500 dark:text-slate-400">
+              No customer subscription requests found yet. When a school fills and sends the /subscribe form, it appears here automatically.
+            </div>`
+          : `<div class="space-y-2">
+              ${filtered
+                .map((c) => {
+                  const isExpanded = state.expandedCustomerId === c.id;
+                  const cleanDigits = c.phone.replace(/\D/g, '');
+                  const waHref = cleanDigits
+                    ? `https://api.whatsapp.com/send?phone=${encodeURIComponent(cleanDigits)}&text=${encodeURIComponent(
+                        `Assalam-o-Alaikum ${c.principalName}, thank you for submitting your ${c.schoolName} subscription request on School Markaz (${c.planType.toUpperCase()} - Rs. ${c.calculatedPrice.toLocaleString()}).`
+                      )}`
+                    : '';
+                  const dateShort = c.createdAt.slice(0, 10);
+                  const payMethodLabel =
+                    c.paymentMethod === 'rapid_payfast'
+                      ? 'Rapid / PayFast'
+                      : c.paymentMethod === 'bank_raast'
+                      ? 'Raast / Bank / Wallet'
+                      : 'Direct Inquiry (Unpaid)';
+
+                  return `
+                    <div class="rounded-2xl border overflow-hidden transition-colors ${
+                      c.paymentVerified
+                        ? 'bg-emerald-50/90 dark:bg-emerald-950/35 border-emerald-400 dark:border-emerald-700'
+                        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                    }">
+                      <!-- Compact 1-Line Row -->
+                      <button
+                        type="button"
+                        data-toggle-customer="${esc(c.id)}"
+                        class="w-full px-3.5 sm:px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-black/5 dark:hover:bg-white/5 transition-colors"
+                      >
+                        <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${c.paymentVerified ? 'bg-emerald-500' : !c.seenBySuperAdmin ? 'bg-amber-500' : 'bg-slate-400'}"></span>
+                          <span class="font-display text-xs sm:text-sm font-bold truncate ${c.paymentVerified ? 'text-emerald-950 dark:text-emerald-100' : 'text-slate-900 dark:text-white'}">
+                            ${esc(c.schoolName)}
+                          </span>
+                          <span class="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 truncate">· ${esc(c.principalName)}</span>
+                        </div>
+
+                        <div class="flex items-center gap-2 shrink-0">
+                          <span class="hidden md:inline font-mono text-[11px] font-bold text-slate-700 dark:text-slate-200 tabular-nums">
+                            ${c.planType.toUpperCase()} · Rs. ${c.calculatedPrice.toLocaleString()}
+                          </span>
+                          <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            c.paymentVerified
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'
+                          }">
+                            ${c.paymentVerified ? 'Paid Verified' : 'Pending'}
+                          </span>
+                          <span class="hidden sm:inline font-mono text-[11px] text-slate-400">${esc(dateShort)}</span>
+                          <span class="text-slate-500 dark:text-slate-300 text-xs font-bold">${isExpanded ? '▾' : '▸'}</span>
+                        </div>
+                      </button>
+
+                      <!-- Tabular Answers Drawer -->
+                      ${
+                        isExpanded
+                          ? `<div class="border-t ${c.paymentVerified ? 'border-emerald-300 dark:border-emerald-800' : 'border-slate-200 dark:border-slate-800'} bg-white dark:bg-slate-950 p-3.5 sm:p-5 space-y-4">
+                              <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                                <table class="w-full text-xs text-left">
+                                  <thead class="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+                                    <tr>
+                                      <th class="px-3.5 py-2.5 font-display font-bold text-slate-600 dark:text-slate-300 w-44 sm:w-56">Field</th>
+                                      <th class="px-3.5 py-2.5 font-display font-bold text-slate-600 dark:text-slate-300">Submitted Answer</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80">
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">School / Academy Name</td>
+                                      <td class="px-3.5 py-2.5 font-bold text-slate-900 dark:text-white">${esc(c.schoolName)}</td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Principal / Owner Name</td>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-900 dark:text-white">${esc(c.principalName)}</td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Official Email</td>
+                                      <td class="px-3.5 py-2.5 font-mono break-all">
+                                        <a href="mailto:${encodeURIComponent(c.email)}" class="text-[#0a2463] dark:text-amber-300 hover:underline inline-flex items-center gap-1.5">
+                                          ${emailAppLogoSvg('w-4 h-4 shrink-0')}
+                                          <span>${esc(c.email)}</span>
+                                        </a>
+                                      </td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">WhatsApp / Phone Number</td>
+                                      <td class="px-3.5 py-2.5">
+                                        <div class="flex flex-wrap items-center gap-2">
+                                          <span class="font-mono font-bold text-slate-900 dark:text-white">${esc(c.phone)}</span>
+                                          ${
+                                            waHref
+                                              ? `<a href="${waHref}" target="_blank" rel="noopener noreferrer" class="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                                                  ${whatsappAppLogoSvg('w-3.5 h-3.5 shrink-0')}
+                                                  <span>Open WhatsApp Chat</span>
+                                                </a>`
+                                              : ''
+                                          }
+                                        </div>
+                                      </td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">City &amp; Address</td>
+                                      <td class="px-3.5 py-2.5 text-slate-800 dark:text-slate-200">${esc(c.location)}</td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Campus Size</td>
+                                      <td class="px-3.5 py-2.5 font-mono font-semibold text-slate-900 dark:text-white tabular-nums">${c.studentCount.toLocaleString()} Students · ${c.teacherCount.toLocaleString()} Teachers</td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Plan &amp; Quoted Amount</td>
+                                      <td class="px-3.5 py-2.5 font-mono font-bold text-[#0a2463] dark:text-amber-300 tabular-nums">
+                                        ${c.planType.toUpperCase()} · Rs. ${c.calculatedPrice.toLocaleString()} (${esc(c.tierLabel)})
+                                      </td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Payment Method &amp; TRX</td>
+                                      <td class="px-3.5 py-2.5">
+                                        <span class="font-semibold">${esc(payMethodLabel)}</span>
+                                        ${c.paymentReference ? ` · TRX: <span class="font-mono font-bold select-all">${esc(c.paymentReference)}</span>` : ''}
+                                        <span class="ml-2 px-2 py-0.5 rounded text-[10px] font-bold ${c.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'}">
+                                          ${c.paymentVerified ? '100% VERIFIED PAID' : 'NOT VERIFIED'}
+                                        </span>
+                                      </td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Selected Modules</td>
+                                      <td class="px-3.5 py-2.5 text-slate-700 dark:text-slate-300">${c.selectedModules.length > 0 ? esc(c.selectedModules.join(' · ')) : 'Standard Full Suite'}</td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Custom Requirements</td>
+                                      <td class="px-3.5 py-2.5 text-slate-700 dark:text-slate-300">${c.notes ? esc(c.notes) : '—'}</td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Submitted At</td>
+                                      <td class="px-3.5 py-2.5 font-mono text-slate-500 dark:text-slate-400">${esc(new Date(c.createdAt).toLocaleString())}</td>
+                                    </tr>
+                                  </tbody>
+                                </table>
+                              </div>
+
+                              <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <div class="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    data-customer-verify="${esc(c.id)}"
+                                    data-next-verified="${c.paymentVerified ? 'false' : 'true'}"
+                                    class="h-9 px-3 rounded-xl text-xs font-bold cursor-pointer ${
+                                      c.paymentVerified
+                                        ? 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                    }"
+                                  >
+                                    ${c.paymentVerified ? 'Mark Unverified' : '✓ Mark Payment Verified (Green)'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-provision-from-customer="${esc(c.id)}"
+                                    class="h-9 px-3 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer"
+                                  >
+                                    ${c.provisionedSchoolId ? 'School Created · Open Form' : '+ Create School Account'}
+                                  </button>
+                                </div>
+                                <button
+                                  type="button"
+                                  data-delete-customer="${esc(c.id)}"
+                                  class="h-9 px-3 rounded-xl border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-semibold cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>`
+                          : ''
+                      }
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>`
+      }
+    </div>
+  `;
+}
+
 function renderSuperAdminContent(state: PortalState): string {
   const overview = state.superAdminOverview;
   const schools = overview?.schools || [];
@@ -9875,6 +10414,10 @@ function renderSuperAdminContent(state: PortalState): string {
     totalTeachers: 0,
     totalStudents: 0,
   };
+
+  if (state.superAdminTab === 'customers') {
+    return renderSuperAdminCustomers(state);
+  }
 
   if (state.superAdminTab === 'saas') {
     return renderSuperAdminSaasControl(state);
@@ -10018,6 +10561,7 @@ function renderSuperAdminContent(state: PortalState): string {
   }
 
   if (state.superAdminTab === 'create') {
+    const pf = state.prefillCustomerSchool;
     return `
       <div class="max-w-2xl space-y-5">
         <div class="flex items-center justify-between gap-3">
@@ -10035,22 +10579,22 @@ function renderSuperAdminContent(state: PortalState): string {
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Name (Required — Sets ID Prefix) *</label>
-              <input name="name" required minlength="2" placeholder="e.g. Al-Noor Model School" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <input name="name" required minlength="2" value="${esc(pf?.schoolName || '')}" placeholder="e.g. Al-Noor Model School" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin ID or Email (for login) *</label>
-              <input name="adminIdOrEmail" required minlength="2" placeholder="e.g. alnoor_admin or admin@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <input name="adminIdOrEmail" required minlength="2" value="${esc(pf?.email || '')}" placeholder="e.g. alnoor_admin or admin@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin / Principal WhatsApp Phone (for alerts &amp; recharge) *</label>
-              <input name="adminPhone" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <input name="adminPhone" value="${esc(pf?.phone || '')}" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal / Admin Name (optional)</label>
-              <input name="principalName" placeholder="e.g. Mrs. Nadia Farooq" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <input name="principalName" value="${esc(pf?.principalName || '')}" placeholder="e.g. Mrs. Nadia Farooq" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
           </div>
 
@@ -10069,8 +10613,8 @@ function renderSuperAdminContent(state: PortalState): string {
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Access Plan Duration *</label>
               <select name="planType" data-action="create-plan-change" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
-                <option value="monthly" ${state.createSchoolPlanType === 'monthly' ? 'selected' : ''}>Monthly (30 Days)</option>
-                <option value="yearly" ${state.createSchoolPlanType === 'yearly' ? 'selected' : ''}>Yearly (365 Days)</option>
+                <option value="monthly" ${(pf?.planType || state.createSchoolPlanType) === 'monthly' ? 'selected' : ''}>Monthly (30 Days)</option>
+                <option value="yearly" ${(pf?.planType || state.createSchoolPlanType) === 'yearly' ? 'selected' : ''}>Yearly (365 Days)</option>
                 <option value="custom" ${state.createSchoolPlanType === 'custom' ? 'selected' : ''}>Custom Days</option>
                 <option value="lifetime" ${state.createSchoolPlanType === 'lifetime' ? 'selected' : ''}>Lifetime (No Expiry)</option>
               </select>
@@ -10094,11 +10638,11 @@ function renderSuperAdminContent(state: PortalState): string {
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Students Capacity (0 = Unlimited)</label>
-              <input name="maxStudents" type="number" min="0" value="0" placeholder="0 = Unlimited, or any number" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <input name="maxStudents" type="number" min="0" value="${pf ? pf.studentCount : 0}" placeholder="0 = Unlimited, or any number" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Teachers Capacity (0 = Unlimited)</label>
-              <input name="maxTeachers" type="number" min="0" value="0" placeholder="0 = Unlimited, or any number" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <input name="maxTeachers" type="number" min="0" value="${pf ? pf.teacherCount : 0}" placeholder="0 = Unlimited, or any number" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
 
@@ -10111,6 +10655,19 @@ function renderSuperAdminContent(state: PortalState): string {
   }
 
   return `
+    ${
+      (overview?.unseenCustomerCount || 0) > 0
+        ? `<div class="card-surface p-3.5 sm:p-4 bg-emerald-50/90 dark:bg-emerald-950/40 border-2 border-emerald-400 dark:border-emerald-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 text-xs text-emerald-950 dark:text-emerald-100">
+              <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
+              <span><strong>${overview?.unseenCustomerCount} New Customer Subscription Request(s)</strong> waiting in your Customers portal.</span>
+            </div>
+            <button type="button" data-nav-tab="customers" class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 cursor-pointer">
+              Open Customers Tab
+            </button>
+          </div>`
+        : ''
+    }
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div>
         <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Multi-School Platform Control</h2>
