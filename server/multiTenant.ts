@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import {
+  DEFAULT_SAAS_LANDING_CONFIG,
+  DEFAULT_SAAS_PRICING_FORMULA,
   type DispatchEmailLog,
   getTodayDateKey,
   type HxAIConfig,
@@ -7,6 +9,9 @@ import {
   type HxAIResolvedAccess,
   type HxAISchoolOverride,
   PLATFORM_LAUNCH_DATE,
+  type PublicLandingConfig,
+  type SaasLandingConfig,
+  type SaasPricingFormula,
   type SchoolFirebaseConfig,
   type SchoolPlanType,
   type SchoolTenant,
@@ -43,6 +48,7 @@ interface SuperAdminRecord {
   passwordHash: string;
   rechargePhone?: string;
   rechargeMessage?: string;
+  contactEmail?: string;
   monthlyPrice?: number;
   yearlyPrice?: number;
 }
@@ -51,6 +57,12 @@ interface PendingAdminOtp {
   otpHash: string;
   expiresAtMs: number;
   email: string;
+}
+
+interface DemoAccessLead {
+  email: string;
+  schoolName?: string;
+  accessedAt: string;
 }
 
 interface TenantRegistryState {
@@ -63,6 +75,9 @@ interface TenantRegistryState {
   purgedLegacyAdmin?: boolean;
   superAdminCustomized?: boolean;
   hxaiConfig?: HxAIConfig;
+  saasConfig?: SaasLandingConfig;
+  pricingFormula?: SaasPricingFormula;
+  demoLeads?: DemoAccessLead[];
 }
 
 export function createDefaultHxAIConfig(): HxAIConfig {
@@ -239,6 +254,13 @@ export class MarkItMultiTenantManager {
             purgedLegacyAdmin: parsedReg.purgedLegacyAdmin,
             superAdminCustomized: Boolean(parsedReg.superAdminCustomized),
             hxaiConfig: parsedReg.hxaiConfig || createDefaultHxAIConfig(),
+            saasConfig: parsedReg.saasConfig
+              ? { ...DEFAULT_SAAS_LANDING_CONFIG, ...parsedReg.saasConfig }
+              : { ...DEFAULT_SAAS_LANDING_CONFIG },
+            pricingFormula: parsedReg.pricingFormula
+              ? { ...DEFAULT_SAAS_PRICING_FORMULA, ...parsedReg.pricingFormula }
+              : { ...DEFAULT_SAAS_PRICING_FORMULA },
+            demoLeads: Array.isArray(parsedReg.demoLeads) ? parsedReg.demoLeads : [],
           };
 
           const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
@@ -296,6 +318,9 @@ export class MarkItMultiTenantManager {
       adminOtps: {},
       purgedLegacyAdmin: true,
       hxaiConfig: createDefaultHxAIConfig(),
+      saasConfig: { ...DEFAULT_SAAS_LANDING_CONFIG },
+      pricingFormula: { ...DEFAULT_SAAS_PRICING_FORMULA },
+      demoLeads: [],
     };
 
     this.saveRegistry();
@@ -569,49 +594,229 @@ export class MarkItMultiTenantManager {
     );
   }
 
+  public getContactEmail(): string {
+    return (
+      (this.registry.superAdmin.contactEmail || this.registry.saasConfig?.contactEmail || '').trim() ||
+      DEFAULT_SAAS_LANDING_CONFIG.contactEmail
+    );
+  }
+
+  public getSaasLandingConfig(): SaasLandingConfig {
+    return {
+      ...DEFAULT_SAAS_LANDING_CONFIG,
+      ...(this.registry.saasConfig || {}),
+      contactEmail: this.getContactEmail(),
+    };
+  }
+
+  public getSaasPricingFormula(): SaasPricingFormula {
+    const base = {
+      ...DEFAULT_SAAS_PRICING_FORMULA,
+      ...(this.registry.pricingFormula || {}),
+    };
+    if (
+      Number.isFinite(this.registry.superAdmin.monthlyPrice) &&
+      Number(this.registry.superAdmin.monthlyPrice) >= 0 &&
+      this.registry.pricingFormula === undefined
+    ) {
+      base.monthlyUnder5kPrice = Number(this.registry.superAdmin.monthlyPrice);
+    }
+    if (
+      Number.isFinite(this.registry.superAdmin.yearlyPrice) &&
+      Number(this.registry.superAdmin.yearlyPrice) >= 0 &&
+      this.registry.pricingFormula === undefined
+    ) {
+      base.yearlyUnder5kPrice = Number(this.registry.superAdmin.yearlyPrice);
+    }
+    return base;
+  }
+
   public getMonthlyPrice(): number {
-    return Number.isFinite(this.registry.superAdmin.monthlyPrice) && Number(this.registry.superAdmin.monthlyPrice) >= 0
-      ? Number(this.registry.superAdmin.monthlyPrice)
-      : 6000;
+    if (
+      Number.isFinite(this.registry.superAdmin.monthlyPrice) &&
+      Number(this.registry.superAdmin.monthlyPrice) >= 0
+    ) {
+      return Number(this.registry.superAdmin.monthlyPrice);
+    }
+    return this.getSaasPricingFormula().monthlyUnder5kPrice;
   }
 
   public getYearlyPrice(): number {
-    return Number.isFinite(this.registry.superAdmin.yearlyPrice) && Number(this.registry.superAdmin.yearlyPrice) >= 0
-      ? Number(this.registry.superAdmin.yearlyPrice)
-      : 20000;
+    if (
+      Number.isFinite(this.registry.superAdmin.yearlyPrice) &&
+      Number(this.registry.superAdmin.yearlyPrice) >= 0
+    ) {
+      return Number(this.registry.superAdmin.yearlyPrice);
+    }
+    return this.getSaasPricingFormula().yearlyUnder5kPrice;
+  }
+
+  public getPublicLandingConfig(): PublicLandingConfig {
+    return {
+      monthlyPrice: this.getMonthlyPrice(),
+      yearlyPrice: this.getYearlyPrice(),
+      rechargePhone: this.getRechargePhone(),
+      contactEmail: this.getContactEmail(),
+      saasConfig: this.getSaasLandingConfig(),
+      pricingFormula: this.getSaasPricingFormula(),
+    };
   }
 
   public updateSuperAdminRechargeContact(params: {
     rechargePhone?: string;
     rechargeMessage?: string;
+    contactEmail?: string;
     monthlyPrice?: number | string;
     yearlyPrice?: number | string;
-  }): { rechargePhone: string; rechargeMessage: string; monthlyPrice: number; yearlyPrice: number } {
+  }): {
+    rechargePhone: string;
+    rechargeMessage: string;
+    contactEmail: string;
+    monthlyPrice: number;
+    yearlyPrice: number;
+  } {
     if (typeof params.rechargePhone === 'string') {
       this.registry.superAdmin.rechargePhone = params.rechargePhone.trim();
     }
     if (typeof params.rechargeMessage === 'string') {
       this.registry.superAdmin.rechargeMessage = params.rechargeMessage.trim();
     }
+    if (typeof params.contactEmail === 'string' && params.contactEmail.trim()) {
+      const cleanEmail = params.contactEmail.trim();
+      this.registry.superAdmin.contactEmail = cleanEmail;
+      this.registry.saasConfig = {
+        ...this.getSaasLandingConfig(),
+        contactEmail: cleanEmail,
+      };
+    }
     if (params.monthlyPrice !== undefined) {
       const parsed = Number(params.monthlyPrice);
       if (Number.isFinite(parsed) && parsed >= 0) {
         this.registry.superAdmin.monthlyPrice = parsed;
+        this.registry.pricingFormula = {
+          ...this.getSaasPricingFormula(),
+          monthlyUnder5kPrice: parsed,
+        };
       }
     }
     if (params.yearlyPrice !== undefined) {
       const parsed = Number(params.yearlyPrice);
       if (Number.isFinite(parsed) && parsed >= 0) {
         this.registry.superAdmin.yearlyPrice = parsed;
+        this.registry.pricingFormula = {
+          ...this.getSaasPricingFormula(),
+          yearlyUnder5kPrice: parsed,
+        };
       }
     }
     this.saveRegistry();
     return {
       rechargePhone: this.getRechargePhone(),
       rechargeMessage: this.getRechargeMessage(),
+      contactEmail: this.getContactEmail(),
       monthlyPrice: this.getMonthlyPrice(),
       yearlyPrice: this.getYearlyPrice(),
     };
+  }
+
+  public updateSaasSettings(params: {
+    rechargePhone?: string;
+    contactEmail?: string;
+    saasConfig?: Partial<SaasLandingConfig>;
+    pricingFormula?: Partial<SaasPricingFormula>;
+  }): PublicLandingConfig {
+    if (typeof params.rechargePhone === 'string' && params.rechargePhone.trim()) {
+      this.registry.superAdmin.rechargePhone = params.rechargePhone.trim();
+    }
+    const nextEmail =
+      (typeof params.contactEmail === 'string' ? params.contactEmail.trim() : '') ||
+      (typeof params.saasConfig?.contactEmail === 'string' ? params.saasConfig.contactEmail.trim() : '');
+    if (nextEmail) {
+      this.registry.superAdmin.contactEmail = nextEmail;
+    }
+
+    const curSaas = this.getSaasLandingConfig();
+    if (params.saasConfig && typeof params.saasConfig === 'object') {
+      const s = params.saasConfig;
+      this.registry.saasConfig = {
+        brandName: typeof s.brandName === 'string' && s.brandName.trim() ? s.brandName.trim() : curSaas.brandName,
+        brandSubtitle: typeof s.brandSubtitle === 'string' && s.brandSubtitle.trim() ? s.brandSubtitle.trim() : curSaas.brandSubtitle,
+        trustLabel: typeof s.trustLabel === 'string' && s.trustLabel.trim() ? s.trustLabel.trim() : curSaas.trustLabel,
+        heroHeadlineStart: typeof s.heroHeadlineStart === 'string' && s.heroHeadlineStart.trim() ? s.heroHeadlineStart.trim() : curSaas.heroHeadlineStart,
+        heroHeadlineHighlight: typeof s.heroHeadlineHighlight === 'string' && s.heroHeadlineHighlight.trim() ? s.heroHeadlineHighlight.trim() : curSaas.heroHeadlineHighlight,
+        heroSubtitle: typeof s.heroSubtitle === 'string' && s.heroSubtitle.trim() ? s.heroSubtitle.trim() : curSaas.heroSubtitle,
+        primaryCtaLabel: typeof s.primaryCtaLabel === 'string' && s.primaryCtaLabel.trim() ? s.primaryCtaLabel.trim() : curSaas.primaryCtaLabel,
+        demoCtaLabel: typeof s.demoCtaLabel === 'string' && s.demoCtaLabel.trim() ? s.demoCtaLabel.trim() : curSaas.demoCtaLabel,
+        featuresTitle: typeof s.featuresTitle === 'string' && s.featuresTitle.trim() ? s.featuresTitle.trim() : curSaas.featuresTitle,
+        featuresSubtitle: typeof s.featuresSubtitle === 'string' && s.featuresSubtitle.trim() ? s.featuresSubtitle.trim() : curSaas.featuresSubtitle,
+        modulesTitle: typeof s.modulesTitle === 'string' && s.modulesTitle.trim() ? s.modulesTitle.trim() : curSaas.modulesTitle,
+        modulesSubtitle: typeof s.modulesSubtitle === 'string' && s.modulesSubtitle.trim() ? s.modulesSubtitle.trim() : curSaas.modulesSubtitle,
+        pricingTitle: typeof s.pricingTitle === 'string' && s.pricingTitle.trim() ? s.pricingTitle.trim() : curSaas.pricingTitle,
+        pricingSubtitle: typeof s.pricingSubtitle === 'string' && s.pricingSubtitle.trim() ? s.pricingSubtitle.trim() : curSaas.pricingSubtitle,
+        monthlyCardHint: typeof s.monthlyCardHint === 'string' && s.monthlyCardHint.trim() ? s.monthlyCardHint.trim() : curSaas.monthlyCardHint,
+        yearlyCardHint: typeof s.yearlyCardHint === 'string' && s.yearlyCardHint.trim() ? s.yearlyCardHint.trim() : curSaas.yearlyCardHint,
+        contactTitle: typeof s.contactTitle === 'string' && s.contactTitle.trim() ? s.contactTitle.trim() : curSaas.contactTitle,
+        contactSubtitle: typeof s.contactSubtitle === 'string' && s.contactSubtitle.trim() ? s.contactSubtitle.trim() : curSaas.contactSubtitle,
+        contactEmail: nextEmail || curSaas.contactEmail,
+        demoEmailRequired:
+          typeof s.demoEmailRequired === 'boolean' ? s.demoEmailRequired : curSaas.demoEmailRequired,
+        demoAccessLabel:
+          typeof s.demoAccessLabel === 'string' && s.demoAccessLabel.trim()
+            ? s.demoAccessLabel.trim()
+            : curSaas.demoAccessLabel,
+      };
+    } else if (nextEmail) {
+      this.registry.saasConfig = { ...curSaas, contactEmail: nextEmail };
+    }
+
+    if (params.pricingFormula && typeof params.pricingFormula === 'object') {
+      const curF = this.getSaasPricingFormula();
+      const pf = params.pricingFormula;
+      const numOr = (val: unknown, fallback: number) => {
+        const n = Number(val);
+        return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
+      };
+      const updatedFormula: SaasPricingFormula = {
+        pricingMode: pf.pricingMode === 'fixed' ? 'fixed' : pf.pricingMode === 'formula' ? 'formula' : curF.pricingMode,
+        monthlyUnder5kPrice: numOr(pf.monthlyUnder5kPrice, curF.monthlyUnder5kPrice),
+        monthlyAround5kPrice: numOr(pf.monthlyAround5kPrice, curF.monthlyAround5kPrice),
+        monthlyAbove5kPrice: numOr(pf.monthlyAbove5kPrice, curF.monthlyAbove5kPrice),
+        monthlyAbove10kPrice: numOr(pf.monthlyAbove10kPrice, curF.monthlyAbove10kPrice),
+        yearlyUnder5kPrice: numOr(pf.yearlyUnder5kPrice, curF.yearlyUnder5kPrice),
+        yearlyAround5kPrice: numOr(pf.yearlyAround5kPrice, curF.yearlyAround5kPrice),
+        yearlyAbove5kPrice: numOr(pf.yearlyAbove5kPrice, curF.yearlyAbove5kPrice),
+        yearlyAbove10kPrice: numOr(pf.yearlyAbove10kPrice, curF.yearlyAbove10kPrice),
+        incrementPerExtra5k: numOr(pf.incrementPerExtra5k, curF.incrementPerExtra5k),
+      };
+      this.registry.pricingFormula = updatedFormula;
+      this.registry.superAdmin.monthlyPrice = updatedFormula.monthlyUnder5kPrice;
+      this.registry.superAdmin.yearlyPrice = updatedFormula.yearlyUnder5kPrice;
+    }
+
+    this.saveRegistry();
+    return this.getPublicLandingConfig();
+  }
+
+  public recordDemoAccessLead(email: string, schoolName?: string): DemoAccessLead {
+    if (!Array.isArray(this.registry.demoLeads)) {
+      this.registry.demoLeads = [];
+    }
+    const lead: DemoAccessLead = {
+      email: email.trim().toLowerCase(),
+      schoolName: schoolName?.trim() || undefined,
+      accessedAt: new Date().toISOString(),
+    };
+    const existingIdx = this.registry.demoLeads.findIndex((l) => l.email === lead.email);
+    if (existingIdx >= 0) {
+      this.registry.demoLeads[existingIdx] = lead;
+    } else {
+      this.registry.demoLeads.unshift(lead);
+      if (this.registry.demoLeads.length > 200) {
+        this.registry.demoLeads.length = 200;
+      }
+    }
+    this.saveRegistry();
+    return lead;
   }
 
   public updateSuperAdminCredentials(params: {
@@ -919,8 +1124,11 @@ export class MarkItMultiTenantManager {
         name: this.registry.superAdmin.name,
         rechargePhone: this.getRechargePhone(),
         rechargeMessage: this.getRechargeMessage(),
+        contactEmail: this.getContactEmail(),
         monthlyPrice: this.getMonthlyPrice(),
         yearlyPrice: this.getYearlyPrice(),
+        saasConfig: this.getSaasLandingConfig(),
+        pricingFormula: this.getSaasPricingFormula(),
       },
     };
   }

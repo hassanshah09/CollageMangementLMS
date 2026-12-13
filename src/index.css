@@ -108,9 +108,24 @@
   overflow-wrap: break-word;
 }
 
+.card-surface > * {
+  min-width: 0;
+}
+
 @media (max-width: 639px) {
   .card-surface {
-    padding: 0.95rem;
+    padding: 0.9rem;
+  }
+
+  .card-surface input:not([type="checkbox"]):not([type="radio"]),
+  .card-surface select,
+  .card-surface textarea {
+    max-width: 100%;
+    font-size: 13px;
+  }
+
+  .card-surface table {
+    font-size: 12px;
   }
 }
 

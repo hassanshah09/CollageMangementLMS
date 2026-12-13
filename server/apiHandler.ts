@@ -468,15 +468,21 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         adminSetupRequired: false,
         multiTenant: true,
-        publicPricing: {
-          monthlyPrice: manager.getMonthlyPrice(),
-          yearlyPrice: manager.getYearlyPrice(),
-          rechargePhone: manager.getRechargePhone(),
-        },
+        publicPricing: manager.getPublicLandingConfig(),
       },
       200,
       cors
     );
+  }
+
+  if (method === 'POST' && path === '/api/public/demo-access') {
+    const body = await readJsonBody<{ email?: string; schoolName?: string }>(req);
+    const email = String(body.email || '').trim();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return jsonResponse({ error: 'Please enter a valid email address to open the interactive demo.' }, 400, cors);
+    }
+    const lead = manager.recordDemoAccessLead(email, typeof body.schoolName === 'string' ? body.schoolName : undefined);
+    return jsonResponse({ ok: true, lead }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/auth/login') {
@@ -811,12 +817,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const body = await readJsonBody<{
       rechargePhone?: string;
       rechargeMessage?: string;
+      contactEmail?: string;
       monthlyPrice?: number | string;
       yearlyPrice?: number | string;
     }>(req);
     const updated = manager.updateSuperAdminRechargeContact({
       rechargePhone: typeof body.rechargePhone === 'string' ? body.rechargePhone : undefined,
       rechargeMessage: typeof body.rechargeMessage === 'string' ? body.rechargeMessage : undefined,
+      contactEmail: typeof body.contactEmail === 'string' ? body.contactEmail : undefined,
       monthlyPrice: body.monthlyPrice,
       yearlyPrice: body.yearlyPrice,
     });
@@ -824,6 +832,35 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         ok: true,
         ...updated,
+        publicPricing: manager.getPublicLandingConfig(),
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/saas') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      rechargePhone?: string;
+      contactEmail?: string;
+      saasConfig?: Record<string, unknown>;
+      pricingFormula?: Record<string, unknown>;
+    }>(req);
+    const publicPricing = manager.updateSaasSettings({
+      rechargePhone: typeof body.rechargePhone === 'string' ? body.rechargePhone : undefined,
+      contactEmail: typeof body.contactEmail === 'string' ? body.contactEmail : undefined,
+      saasConfig: body.saasConfig as Record<string, never> | undefined,
+      pricingFormula: body.pricingFormula as Record<string, never> | undefined,
+    });
+    return jsonResponse(
+      {
+        ok: true,
+        publicPricing,
         overview: manager.getSuperAdminOverview(),
       },
       200,

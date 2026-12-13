@@ -3,9 +3,12 @@ import {
   AnnouncementAudience,
   ASSETS,
   AttendanceStatus,
+  calculateSaasSubscriptionQuote,
   CourseMaterialType,
   CoursePdfAccessMode,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
+  DEFAULT_SAAS_LANDING_CONFIG,
+  DEFAULT_SAAS_PRICING_FORMULA,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   FEATURE_ONBOARDING_VERSION,
   formatSchoolUserId,
@@ -49,7 +52,9 @@ import {
   renderLoginScreen,
   renderSchoolMarkazLanding,
   renderSplashScreen,
+  renderSubscriptionCheckoutPage,
   StudentTab,
+  SUBSCRIPTION_MODULE_CHOICES,
   SuperAdminTab,
   TeacherTab,
 } from './portal/renderViews';
@@ -192,17 +197,27 @@ const state: PortalState = {
   postLoginSlide: 0,
   adminLaunchPopupOpen: false,
   schoolMarkazDemoModalOpen: false,
-  buyNowModalOpen: false,
-  buyNowPlanType: null,
-  buyNowSchoolName: '',
-  buyNowPrincipalName: '',
-  buyNowStudentCount: '',
-  buyNowLocation: '',
-  buyNowNotes: '',
+  demoAccessEmail: '',
+  demoAccessSchoolName: '',
+  demoAccessUnlocked: false,
+  subPlanType: 'monthly',
+  subSchoolName: '',
+  subPrincipalName: '',
+  subEmail: '',
+  subPhone: '',
+  subLocation: '',
+  subStudentCount: '',
+  subTeacherCount: '',
+  subSelectedModules: [...SUBSCRIPTION_MODULE_CHOICES],
+  subNotes: '',
+  saasSimStudents: '5000',
   publicPricing: {
-    monthlyPrice: 6000,
-    yearlyPrice: 20000,
+    monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder5kPrice,
+    yearlyPrice: DEFAULT_SAAS_PRICING_FORMULA.yearlyUnder5kPrice,
     rechargePhone: '+92 300 0000000',
+    contactEmail: DEFAULT_SAAS_LANDING_CONFIG.contactEmail,
+    saasConfig: { ...DEFAULT_SAAS_LANDING_CONFIG },
+    pricingFormula: { ...DEFAULT_SAAS_PRICING_FORMULA },
   },
   feeLockNotice: null,
   invoiceChallanId: null,
@@ -1150,20 +1165,23 @@ function render() {
     focusAction === 'login-password';
   const selStart = preserveFocus && activeEl ? activeEl.selectionStart : null;
 
+  const lowerPath = (state.routePath || window.location.pathname || '/').toLowerCase();
   const content = state.showSplash
     ? renderSplashScreen(state)
     : state.isAuthenticated
     ? renderAppShell(state)
-    : state.routePath === '/demo' || window.location.pathname.toLowerCase() === '/demo'
+    : lowerPath === '/demo'
     ? renderDemoSandboxPage(state)
-    : state.routePath === '/login' || window.location.pathname.toLowerCase() === '/login'
+    : lowerPath === '/subscribe'
+    ? renderSubscriptionCheckoutPage(state)
+    : lowerPath === '/login'
     ? renderLoginScreen(state)
     : renderSchoolMarkazLanding(state);
 
   root.innerHTML =
     content +
     (state.toast
-      ? `<div class="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span>${esc(state.toast)}</span></div>`
+      ? `<div class="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(state.toast)}</span></div>`
       : '');
 
   bindEvents();
@@ -1895,42 +1913,81 @@ function bindEvents() {
     };
   });
 
-  document.getElementById('buy-now-requirements-form')?.addEventListener('submit', (e) => {
+  document.getElementById('demo-email-gate-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const form = e.target as HTMLFormElement;
-    const fd = new FormData(form);
+    if (state.busyAction === 'demo-access') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const email = String(fd.get('email') || '').trim();
+    const schoolName = String(fd.get('schoolName') || '').trim();
+    if (!email) return;
+    state.demoAccessEmail = email;
+    state.demoAccessSchoolName = schoolName;
+    state.busyAction = 'demo-access';
+    render();
+    const res = await api('/api/public/demo-access', {
+      method: 'POST',
+      body: JSON.stringify({ email, schoolName }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.demoAccessUnlocked = true;
+      showToast('Unlimited interactive demo unlocked! Select a portal role to begin.');
+    } else {
+      showToast(res.data?.error || 'Please enter a valid email address.');
+    }
+    render();
+  });
+
+  document.getElementById('subscribe-checkout-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
     const schoolName = String(fd.get('schoolName') || '').trim();
     const principalName = String(fd.get('principalName') || '').trim();
-    const studentCount = String(fd.get('studentCount') || '').trim();
+    const email = String(fd.get('email') || '').trim();
+    const phone = String(fd.get('phone') || '').trim();
     const location = String(fd.get('location') || '').trim();
+    const studentCountStr = String(fd.get('studentCount') || '').trim();
+    const teacherCountStr = String(fd.get('teacherCount') || '').trim();
     const notes = String(fd.get('notes') || '').trim();
 
-    state.buyNowSchoolName = schoolName;
-    state.buyNowPrincipalName = principalName;
-    state.buyNowStudentCount = studentCount;
-    state.buyNowLocation = location;
-    state.buyNowNotes = notes;
-    state.buyNowModalOpen = false;
+    state.subSchoolName = schoolName;
+    state.subPrincipalName = principalName;
+    state.subEmail = email;
+    state.subPhone = phone;
+    state.subLocation = location;
+    state.subStudentCount = studentCountStr;
+    state.subTeacherCount = teacherCountStr;
+    state.subNotes = notes;
 
     const sa = state.superAdminOverview?.superAdminAccount;
-    const monthlyPrice = sa?.monthlyPrice ?? state.publicPricing.monthlyPrice ?? 6000;
-    const yearlyPrice = sa?.yearlyPrice ?? state.publicPricing.yearlyPrice ?? 20000;
+    const formula = {
+      ...DEFAULT_SAAS_PRICING_FORMULA,
+      ...(state.publicPricing?.pricingFormula || {}),
+      ...(sa?.pricingFormula || {}),
+    };
     const rawPhone = sa?.rechargePhone || state.publicPricing.rechargePhone || '923000000000';
     const digitsPhone = rawPhone.replace(/\D/g, '') || '923000000000';
-
-    const planType = state.buyNowPlanType || 'monthly';
+    const planType = state.subPlanType || 'monthly';
+    const studentsNum = Math.max(0, Math.round(Number(studentCountStr) || 0));
+    const quote = calculateSaasSubscriptionQuote(planType, studentsNum, formula);
     const priceLabel =
       planType === 'yearly'
-        ? `Rs. ${yearlyPrice.toLocaleString()} / year`
-        : `Rs. ${monthlyPrice.toLocaleString()} / month`;
+        ? `Rs. ${quote.price.toLocaleString()} / year`
+        : `Rs. ${quote.price.toLocaleString()} / month`;
+    const modulesList =
+      state.subSelectedModules.length > 0 ? state.subSelectedModules.join(', ') : 'All Standard Modules';
 
-    const msg = `Assalam-o-Alaikum Super Admin, I want to buy the School Markaz Plan (${planType.toUpperCase()} - ${priceLabel}). Here are our school details and requirements:
+    const msg = `Assalam-o-Alaikum Super Admin, I want to buy the School Markaz Plan (${planType.toUpperCase()} - ${priceLabel} · ${quote.tierLabel}). Here are our campus details and requirements:
 - School Name: ${schoolName}
-- Principal Name: ${principalName}
-- Students Count: ${studentCount}
-- Location: ${location}
+- Principal / Owner: ${principalName}
+- Email: ${email}
+- Contact / WhatsApp: ${phone}
+- City / Address: ${location}
+- Total Students: ${studentCountStr}
+- Total Teachers: ${teacherCountStr}
+- Required Modules: ${modulesList}
 ${notes ? `- Specific Requirements: ${notes}` : ''}
-Please review our requirements and activate our school account. Need more info.`;
+Please verify our details and activate our school portal. Need more info.`;
 
     const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(digitsPhone)}&text=${encodeURIComponent(msg)}`;
     const link = document.createElement('a');
@@ -1941,8 +1998,32 @@ Please review our requirements and activate our school account. Need more info.`
     link.click();
     link.remove();
 
-    showToast('Opening Super Admin WhatsApp with your school requirements...');
-    render();
+    showToast('Connecting to Super Admin WhatsApp with your school quote & requirements...');
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sub-plan]').forEach((btn) => {
+    btn.onclick = () => {
+      const nextPlan = btn.getAttribute('data-sub-plan') as 'monthly' | 'yearly';
+      if (nextPlan === 'monthly' || nextPlan === 'yearly') {
+        state.subPlanType = nextPlan;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-sub-module]').forEach((chk) => {
+    chk.onchange = () => {
+      const mod = chk.getAttribute('data-sub-module') || '';
+      if (!mod) return;
+      if (chk.checked) {
+        if (!state.subSelectedModules.includes(mod)) {
+          state.subSelectedModules = [...state.subSelectedModules, mod];
+        }
+      } else {
+        state.subSelectedModules = state.subSelectedModules.filter((m) => m !== mod);
+      }
+      render();
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-action]').forEach((el) => {
@@ -2615,16 +2696,37 @@ Please review our requirements and activate our school account. Need more info.`
         state.schoolMarkazDemoModalOpen = false;
         render();
       };
-    } else if (act === 'open-buy-now') {
+    } else if (act === 'goto-subscribe') {
       el.onclick = () => {
         const plan = el.getAttribute('data-plan') as 'monthly' | 'yearly';
-        state.buyNowModalOpen = true;
-        state.buyNowPlanType = plan || 'monthly';
+        state.subPlanType = plan === 'yearly' ? 'yearly' : 'monthly';
+        state.routePath = '/subscribe';
+        window.history.pushState({}, '', '/subscribe');
+        window.scrollTo(0, 0);
         render();
       };
-    } else if (act === 'close-buy-now-modal') {
-      el.onclick = () => {
-        state.buyNowModalOpen = false;
+    } else if (act === 'sub-students-input') {
+      el.oninput = () => {
+        const raw = (el as HTMLInputElement).value;
+        state.subStudentCount = raw;
+        const studentsNum = Math.max(0, Math.round(Number(raw) || 0));
+        const sa = state.superAdminOverview?.superAdminAccount;
+        const formula = {
+          ...DEFAULT_SAAS_PRICING_FORMULA,
+          ...(state.publicPricing?.pricingFormula || {}),
+          ...(sa?.pricingFormula || {}),
+        };
+        const quote = calculateSaasSubscriptionQuote(state.subPlanType || 'monthly', studentsNum, formula);
+        const priceEl = document.querySelector('[data-sub-live-price]');
+        const studEl = document.querySelector('[data-sub-live-students]');
+        const tierEl = document.querySelector('[data-sub-live-tier]');
+        if (priceEl) priceEl.textContent = `Rs. ${quote.price.toLocaleString()}`;
+        if (studEl) studEl.textContent = studentsNum > 0 ? studentsNum.toLocaleString() : 'Not entered yet';
+        if (tierEl) tierEl.textContent = quote.tierLabel;
+      };
+    } else if (act === 'saas-sim-students') {
+      el.oninput = () => {
+        state.saasSimStudents = (el as HTMLInputElement).value;
         render();
       };
     } else if (act === 'timetable-grade-filter') {
@@ -4570,13 +4672,8 @@ Please review our requirements and activate our school account. Need more info.`
       state.busyAction = null;
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
-        const acct = res.data.overview.superAdminAccount;
-        if (acct) {
-          state.publicPricing = {
-            monthlyPrice: acct.monthlyPrice ?? state.publicPricing.monthlyPrice,
-            yearlyPrice: acct.yearlyPrice ?? state.publicPricing.yearlyPrice,
-            rechargePhone: acct.rechargePhone || state.publicPricing.rechargePhone,
-          };
+        if (res.data.publicPricing) {
+          state.publicPricing = res.data.publicPricing;
         }
         showToast(`Recharge number (${rechargePhone}) & pricing saved!`);
       } else {
@@ -4603,13 +4700,8 @@ Please review our requirements and activate our school account. Need more info.`
       state.busyAction = null;
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
-        const acct = res.data.overview.superAdminAccount;
-        if (acct) {
-          state.publicPricing = {
-            monthlyPrice: acct.monthlyPrice ?? state.publicPricing.monthlyPrice,
-            yearlyPrice: acct.yearlyPrice ?? state.publicPricing.yearlyPrice,
-            rechargePhone: acct.rechargePhone || state.publicPricing.rechargePhone,
-          };
+        if (res.data.publicPricing) {
+          state.publicPricing = res.data.publicPricing;
         }
         showToast(`Super Admin recharge number saved: ${rechargePhone}`);
       } else {
@@ -4618,6 +4710,76 @@ Please review our requirements and activate our school account. Need more info.`
       render();
     });
   }
+
+  document.getElementById('superadmin-saas-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'superadmin-saas') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+    const contactEmail = String(fd.get('contactEmail') || '').trim();
+    const demoEmailRequired = form.querySelector<HTMLInputElement>('input[name="demoEmailRequired"]')?.checked ?? true;
+
+    const saasConfig = {
+      brandName: String(fd.get('brandName') || '').trim(),
+      brandSubtitle: String(fd.get('brandSubtitle') || '').trim(),
+      trustLabel: String(fd.get('trustLabel') || '').trim(),
+      heroHeadlineStart: String(fd.get('heroHeadlineStart') || '').trim(),
+      heroHeadlineHighlight: String(fd.get('heroHeadlineHighlight') || '').trim(),
+      heroSubtitle: String(fd.get('heroSubtitle') || '').trim(),
+      primaryCtaLabel: String(fd.get('primaryCtaLabel') || '').trim(),
+      demoCtaLabel: String(fd.get('demoCtaLabel') || '').trim(),
+      featuresTitle: String(fd.get('featuresTitle') || '').trim(),
+      featuresSubtitle: String(fd.get('featuresSubtitle') || '').trim(),
+      modulesTitle: String(fd.get('modulesTitle') || '').trim(),
+      modulesSubtitle: String(fd.get('modulesSubtitle') || '').trim(),
+      pricingTitle: String(fd.get('pricingTitle') || '').trim(),
+      pricingSubtitle: String(fd.get('pricingSubtitle') || '').trim(),
+      monthlyCardHint: String(fd.get('monthlyCardHint') || '').trim(),
+      yearlyCardHint: String(fd.get('yearlyCardHint') || '').trim(),
+      contactTitle: String(fd.get('contactTitle') || '').trim(),
+      contactSubtitle: String(fd.get('contactSubtitle') || '').trim(),
+      contactEmail,
+      demoEmailRequired,
+      demoAccessLabel: String(fd.get('demoAccessLabel') || '').trim(),
+    };
+
+    const pricingFormula = {
+      pricingMode: String(fd.get('pricingMode') || 'formula') === 'fixed' ? 'fixed' : 'formula',
+      monthlyUnder5kPrice: Number(fd.get('monthlyUnder5kPrice') ?? 6000),
+      monthlyAround5kPrice: Number(fd.get('monthlyAround5kPrice') ?? 8500),
+      monthlyAbove5kPrice: Number(fd.get('monthlyAbove5kPrice') ?? 15000),
+      monthlyAbove10kPrice: Number(fd.get('monthlyAbove10kPrice') ?? 30000),
+      yearlyUnder5kPrice: Number(fd.get('yearlyUnder5kPrice') ?? 25000),
+      yearlyAround5kPrice: Number(fd.get('yearlyAround5kPrice') ?? 30000),
+      yearlyAbove5kPrice: Number(fd.get('yearlyAbove5kPrice') ?? 35000),
+      yearlyAbove10kPrice: Number(fd.get('yearlyAbove10kPrice') ?? 40000),
+      incrementPerExtra5k: Number(fd.get('incrementPerExtra5k') ?? 5000),
+    };
+
+    state.busyAction = 'superadmin-saas';
+    render();
+    const res = await api('/api/superadmin/saas', {
+      method: 'POST',
+      body: JSON.stringify({
+        rechargePhone,
+        contactEmail,
+        saasConfig,
+        pricingFormula,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.overview) {
+      state.superAdminOverview = res.data.overview;
+      if (res.data.publicPricing) {
+        state.publicPricing = res.data.publicPricing;
+      }
+      showToast('SaaS landing copy, contact, and pricing formula published!');
+    } else {
+      showToast(res.data?.error || 'Could not save SaaS settings.');
+    }
+    render();
+  });
 
   document.getElementById('superadmin-credentials-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();

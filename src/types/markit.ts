@@ -288,10 +288,151 @@ export interface SchoolAnnouncement {
   acknowledgedBy: string[];
 }
 
+export interface SaasLandingConfig {
+  brandName: string;
+  brandSubtitle: string;
+  trustLabel: string;
+  heroHeadlineStart: string;
+  heroHeadlineHighlight: string;
+  heroSubtitle: string;
+  primaryCtaLabel: string;
+  demoCtaLabel: string;
+  featuresTitle: string;
+  featuresSubtitle: string;
+  modulesTitle: string;
+  modulesSubtitle: string;
+  pricingTitle: string;
+  pricingSubtitle: string;
+  monthlyCardHint: string;
+  yearlyCardHint: string;
+  contactTitle: string;
+  contactSubtitle: string;
+  contactEmail: string;
+  demoEmailRequired: boolean;
+  demoAccessLabel: string;
+}
+
+export interface SaasPricingFormula {
+  pricingMode: 'formula' | 'fixed';
+  monthlyUnder5kPrice: number;
+  monthlyAround5kPrice: number;
+  monthlyAbove5kPrice: number;
+  monthlyAbove10kPrice: number;
+  yearlyUnder5kPrice: number;
+  yearlyAround5kPrice: number;
+  yearlyAbove5kPrice: number;
+  yearlyAbove10kPrice: number;
+  incrementPerExtra5k: number;
+}
+
+export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
+  brandName: 'School Markaz',
+  brandSubtitle: 'Digital School Management System',
+  trustLabel: 'Trusted by 500+ Schools Across Pakistan',
+  heroHeadlineStart: 'Transform Your School with',
+  heroHeadlineHighlight: 'Smart School Management',
+  heroSubtitle:
+    'School Markaz eliminates manual paperwork and daily campus stress. Manage admissions, student & teacher attendance, automated PDF/PNG fee challans, courses, timetables, and parent alerts — all inside one fast platform.',
+  primaryCtaLabel: 'Portal Login (Principal / Teacher / Student)',
+  demoCtaLabel: 'Try Unlimited Free Demo',
+  featuresTitle: 'Everything Your Campus Needs in One Suite',
+  featuresSubtitle:
+    'Built specifically for Pakistani schools, colleges, and academies to replace registers, slow spreadsheets, and manual fee books.',
+  modulesTitle: 'Complete End-to-End School Modules',
+  modulesSubtitle:
+    'Every department in your school works together in one synchronized system with clear role permissions.',
+  pricingTitle: "Invest in Your School's Digital Future",
+  pricingSubtitle:
+    'Flexible subscription plans designed for schools managing 3,000 to 4,000+ students. Click Buy Now to open the campus setup & quote page.',
+  monthlyCardHint:
+    'Manage 3,000 to 4,000 students easily on the standard monthly plan — flexible scaling as your campus grows.',
+  yearlyCardHint:
+    'Annual school operations starting at Rs. 25,000 with full campus setup, bank challans, and priority Admin WhatsApp support.',
+  contactTitle: 'Connect Directly With Admin Support',
+  contactSubtitle:
+    'Have questions about campus onboarding, custom modules, or school billing? Contact our Admin team directly by WhatsApp or Email.',
+  contactEmail: 'admin@schoolmarkaz.com',
+  demoEmailRequired: true,
+  demoAccessLabel: 'Unlimited Free Interactive Demo Access',
+};
+
+export const DEFAULT_SAAS_PRICING_FORMULA: SaasPricingFormula = {
+  pricingMode: 'formula',
+  monthlyUnder5kPrice: 6000,
+  monthlyAround5kPrice: 8500,
+  monthlyAbove5kPrice: 15000,
+  monthlyAbove10kPrice: 30000,
+  yearlyUnder5kPrice: 25000,
+  yearlyAround5kPrice: 30000,
+  yearlyAbove5kPrice: 35000,
+  yearlyAbove10kPrice: 40000,
+  incrementPerExtra5k: 5000,
+};
+
+export function calculateSaasSubscriptionQuote(
+  planType: 'monthly' | 'yearly',
+  studentCountInput: number,
+  formula: SaasPricingFormula = DEFAULT_SAAS_PRICING_FORMULA
+): {
+  price: number;
+  tierLabel: string;
+  isFormulaApplied: boolean;
+} {
+  const f = { ...DEFAULT_SAAS_PRICING_FORMULA, ...formula };
+  const students = Math.max(0, Math.round(Number(studentCountInput) || 0));
+
+  if (f.pricingMode === 'fixed' || students <= 0) {
+    return {
+      price: planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice,
+      tierLabel:
+        f.pricingMode === 'fixed'
+          ? 'Standard Fixed Plan'
+          : 'Base Package (Up to 4,999 Students)',
+      isFormulaApplied: f.pricingMode === 'formula',
+    };
+  }
+
+  if (students < 5000) {
+    return {
+      price: planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice,
+      tierLabel: 'Standard Tier (Under 5,000 Students)',
+      isFormulaApplied: true,
+    };
+  }
+
+  if (students <= 5500) {
+    return {
+      price: planType === 'yearly' ? f.yearlyAround5kPrice : f.monthlyAround5kPrice,
+      tierLabel: '5,000 Students Campus Tier',
+      isFormulaApplied: true,
+    };
+  }
+
+  if (students <= 10000) {
+    return {
+      price: planType === 'yearly' ? f.yearlyAbove5kPrice : f.monthlyAbove5kPrice,
+      tierLabel: '5,501 – 10,000 Students Tier',
+      isFormulaApplied: true,
+    };
+  }
+
+  const extraBlocks = Math.floor((students - 10001) / 5000);
+  const extraAmount = extraBlocks * Math.max(0, f.incrementPerExtra5k);
+  const baseAbove10k = planType === 'yearly' ? f.yearlyAbove10kPrice : f.monthlyAbove10kPrice;
+  return {
+    price: baseAbove10k + extraAmount,
+    tierLabel: `Enterprise 10,000+ Students Tier (${students.toLocaleString()} Students)`,
+    isFormulaApplied: true,
+  };
+}
+
 export interface PublicLandingConfig {
   monthlyPrice: number;
   yearlyPrice: number;
   rechargePhone: string;
+  contactEmail: string;
+  saasConfig: SaasLandingConfig;
+  pricingFormula: SaasPricingFormula;
 }
 
 export interface SuperAdminOverviewPayload {
@@ -310,8 +451,11 @@ export interface SuperAdminOverviewPayload {
     name: string;
     rechargePhone?: string;
     rechargeMessage?: string;
+    contactEmail?: string;
     monthlyPrice?: number;
     yearlyPrice?: number;
+    saasConfig?: SaasLandingConfig;
+    pricingFormula?: SaasPricingFormula;
   };
 }
 
