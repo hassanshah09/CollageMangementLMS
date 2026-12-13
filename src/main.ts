@@ -192,6 +192,18 @@ const state: PortalState = {
   postLoginSlide: 0,
   adminLaunchPopupOpen: false,
   schoolMarkazDemoModalOpen: false,
+  buyNowModalOpen: false,
+  buyNowPlanType: null,
+  buyNowSchoolName: '',
+  buyNowPrincipalName: '',
+  buyNowStudentCount: '',
+  buyNowLocation: '',
+  buyNowNotes: '',
+  publicPricing: {
+    monthlyPrice: 6000,
+    yearlyPrice: 20000,
+    rechargePhone: '+92 300 0000000',
+  },
   feeLockNotice: null,
   invoiceChallanId: null,
   scholarshipModalChallanId: null,
@@ -1883,6 +1895,56 @@ function bindEvents() {
     };
   });
 
+  document.getElementById('buy-now-requirements-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const schoolName = String(fd.get('schoolName') || '').trim();
+    const principalName = String(fd.get('principalName') || '').trim();
+    const studentCount = String(fd.get('studentCount') || '').trim();
+    const location = String(fd.get('location') || '').trim();
+    const notes = String(fd.get('notes') || '').trim();
+
+    state.buyNowSchoolName = schoolName;
+    state.buyNowPrincipalName = principalName;
+    state.buyNowStudentCount = studentCount;
+    state.buyNowLocation = location;
+    state.buyNowNotes = notes;
+    state.buyNowModalOpen = false;
+
+    const sa = state.superAdminOverview?.superAdminAccount;
+    const monthlyPrice = sa?.monthlyPrice ?? state.publicPricing.monthlyPrice ?? 6000;
+    const yearlyPrice = sa?.yearlyPrice ?? state.publicPricing.yearlyPrice ?? 20000;
+    const rawPhone = sa?.rechargePhone || state.publicPricing.rechargePhone || '923000000000';
+    const digitsPhone = rawPhone.replace(/\D/g, '') || '923000000000';
+
+    const planType = state.buyNowPlanType || 'monthly';
+    const priceLabel =
+      planType === 'yearly'
+        ? `Rs. ${yearlyPrice.toLocaleString()} / year`
+        : `Rs. ${monthlyPrice.toLocaleString()} / month`;
+
+    const msg = `Assalam-o-Alaikum Super Admin, I want to buy the School Markaz Plan (${planType.toUpperCase()} - ${priceLabel}). Here are our school details and requirements:
+- School Name: ${schoolName}
+- Principal Name: ${principalName}
+- Students Count: ${studentCount}
+- Location: ${location}
+${notes ? `- Specific Requirements: ${notes}` : ''}
+Please review our requirements and activate our school account. Need more info.`;
+
+    const whatsappUrl = `https://api.whatsapp.com/send?phone=${encodeURIComponent(digitsPhone)}&text=${encodeURIComponent(msg)}`;
+    const link = document.createElement('a');
+    link.href = whatsappUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    showToast('Opening Super Admin WhatsApp with your school requirements...');
+    render();
+  });
+
   document.querySelectorAll<HTMLElement>('[data-action]').forEach((el) => {
     const act = el.dataset.action;
     if (act === 'skip-splash') {
@@ -2537,6 +2599,12 @@ function bindEvents() {
         window.history.pushState({}, '', '/login');
         render();
       };
+    } else if (act === 'goto-home') {
+      el.onclick = () => {
+        state.routePath = '/';
+        window.history.pushState({}, '', '/');
+        render();
+      };
     } else if (act === 'open-school-markaz-demo') {
       el.onclick = () => {
         state.schoolMarkazDemoModalOpen = true;
@@ -2545,6 +2613,18 @@ function bindEvents() {
     } else if (act === 'close-school-markaz-demo') {
       el.onclick = () => {
         state.schoolMarkazDemoModalOpen = false;
+        render();
+      };
+    } else if (act === 'open-buy-now') {
+      el.onclick = () => {
+        const plan = el.getAttribute('data-plan') as 'monthly' | 'yearly';
+        state.buyNowModalOpen = true;
+        state.buyNowPlanType = plan || 'monthly';
+        render();
+      };
+    } else if (act === 'close-buy-now-modal') {
+      el.onclick = () => {
+        state.buyNowModalOpen = false;
         render();
       };
     } else if (act === 'timetable-grade-filter') {
@@ -4474,16 +4554,31 @@ function bindEvents() {
       const fd = new FormData(rechargeFormEl);
       const rechargePhone = String(fd.get('rechargePhone') || '').trim();
       const rechargeMessage = String(fd.get('rechargeMessage') || '').trim();
+      const monthlyPrice = fd.get('monthlyPrice');
+      const yearlyPrice = fd.get('yearlyPrice');
       state.busyAction = 'superadmin-recharge';
       render();
       const res = await api('/api/superadmin/recharge-contact', {
         method: 'POST',
-        body: JSON.stringify({ rechargePhone, rechargeMessage }),
+        body: JSON.stringify({
+          rechargePhone,
+          rechargeMessage,
+          ...(monthlyPrice !== null ? { monthlyPrice } : {}),
+          ...(yearlyPrice !== null ? { yearlyPrice } : {}),
+        }),
       });
       state.busyAction = null;
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
-        showToast(`Recharge number (${rechargePhone}) & notice saved!`);
+        const acct = res.data.overview.superAdminAccount;
+        if (acct) {
+          state.publicPricing = {
+            monthlyPrice: acct.monthlyPrice ?? state.publicPricing.monthlyPrice,
+            yearlyPrice: acct.yearlyPrice ?? state.publicPricing.yearlyPrice,
+            rechargePhone: acct.rechargePhone || state.publicPricing.rechargePhone,
+          };
+        }
+        showToast(`Recharge number (${rechargePhone}) & pricing saved!`);
       } else {
         showToast(res.data?.error || 'Could not save recharge contact settings.');
       }
@@ -4508,6 +4603,14 @@ function bindEvents() {
       state.busyAction = null;
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
+        const acct = res.data.overview.superAdminAccount;
+        if (acct) {
+          state.publicPricing = {
+            monthlyPrice: acct.monthlyPrice ?? state.publicPricing.monthlyPrice,
+            yearlyPrice: acct.yearlyPrice ?? state.publicPricing.yearlyPrice,
+            rechargePhone: acct.rechargePhone || state.publicPricing.rechargePhone,
+          };
+        }
         showToast(`Super Admin recharge number saved: ${rechargePhone}`);
       } else {
         showToast(res.data?.error || 'Could not update recharge number.');
@@ -5937,6 +6040,9 @@ async function bootstrap() {
   const statusRes = await api('/api/auth/status');
   if (statusRes.ok) {
     state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
+    if (statusRes.data?.publicPricing) {
+      state.publicPricing = statusRes.data.publicPricing;
+    }
   } else if (statusRes.networkError) {
     state.isOnline = false;
   }

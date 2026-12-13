@@ -43,6 +43,8 @@ interface SuperAdminRecord {
   passwordHash: string;
   rechargePhone?: string;
   rechargeMessage?: string;
+  monthlyPrice?: number;
+  yearlyPrice?: number;
 }
 
 interface PendingAdminOtp {
@@ -567,20 +569,48 @@ export class MarkItMultiTenantManager {
     );
   }
 
+  public getMonthlyPrice(): number {
+    return Number.isFinite(this.registry.superAdmin.monthlyPrice) && Number(this.registry.superAdmin.monthlyPrice) >= 0
+      ? Number(this.registry.superAdmin.monthlyPrice)
+      : 6000;
+  }
+
+  public getYearlyPrice(): number {
+    return Number.isFinite(this.registry.superAdmin.yearlyPrice) && Number(this.registry.superAdmin.yearlyPrice) >= 0
+      ? Number(this.registry.superAdmin.yearlyPrice)
+      : 20000;
+  }
+
   public updateSuperAdminRechargeContact(params: {
     rechargePhone?: string;
     rechargeMessage?: string;
-  }): { rechargePhone: string; rechargeMessage: string } {
+    monthlyPrice?: number | string;
+    yearlyPrice?: number | string;
+  }): { rechargePhone: string; rechargeMessage: string; monthlyPrice: number; yearlyPrice: number } {
     if (typeof params.rechargePhone === 'string') {
       this.registry.superAdmin.rechargePhone = params.rechargePhone.trim();
     }
     if (typeof params.rechargeMessage === 'string') {
       this.registry.superAdmin.rechargeMessage = params.rechargeMessage.trim();
     }
+    if (params.monthlyPrice !== undefined) {
+      const parsed = Number(params.monthlyPrice);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        this.registry.superAdmin.monthlyPrice = parsed;
+      }
+    }
+    if (params.yearlyPrice !== undefined) {
+      const parsed = Number(params.yearlyPrice);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        this.registry.superAdmin.yearlyPrice = parsed;
+      }
+    }
     this.saveRegistry();
     return {
       rechargePhone: this.getRechargePhone(),
       rechargeMessage: this.getRechargeMessage(),
+      monthlyPrice: this.getMonthlyPrice(),
+      yearlyPrice: this.getYearlyPrice(),
     };
   }
 
@@ -889,6 +919,8 @@ export class MarkItMultiTenantManager {
         name: this.registry.superAdmin.name,
         rechargePhone: this.getRechargePhone(),
         rechargeMessage: this.getRechargeMessage(),
+        monthlyPrice: this.getMonthlyPrice(),
+        yearlyPrice: this.getYearlyPrice(),
       },
     };
   }

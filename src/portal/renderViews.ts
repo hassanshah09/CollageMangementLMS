@@ -37,6 +37,7 @@ import {
   PasswordResetRequest,
   PLATFORM_LAUNCH_DATE,
   ProvisionedUser,
+  PublicLandingConfig,
   SchoolAnnouncement,
   SchoolBankAccount,
   SchoolFirebaseConfig,
@@ -199,6 +200,14 @@ export interface PortalState {
   postLoginSlide: number;
   adminLaunchPopupOpen: boolean;
   schoolMarkazDemoModalOpen: boolean;
+  buyNowModalOpen: boolean;
+  buyNowPlanType: 'monthly' | 'yearly' | null;
+  buyNowSchoolName: string;
+  buyNowPrincipalName: string;
+  buyNowStudentCount: string;
+  buyNowLocation: string;
+  buyNowNotes: string;
+  publicPricing: PublicLandingConfig;
   feeLockNotice: StudentFeeLockNotice | null;
   invoiceChallanId: string | null;
   scholarshipModalChallanId: string | null;
@@ -1940,214 +1949,312 @@ function renderOfflineBanner(state: PortalState): string {
   `;
 }
 
+function getEffectiveLandingPricing(state: PortalState): PublicLandingConfig {
+  const sa = state.superAdminOverview?.superAdminAccount;
+  const monthlyPrice =
+    typeof sa?.monthlyPrice === 'number' && Number.isFinite(sa.monthlyPrice)
+      ? sa.monthlyPrice
+      : state.publicPricing?.monthlyPrice ?? 6000;
+  const yearlyPrice =
+    typeof sa?.yearlyPrice === 'number' && Number.isFinite(sa.yearlyPrice)
+      ? sa.yearlyPrice
+      : state.publicPricing?.yearlyPrice ?? 20000;
+  const rechargePhone = sa?.rechargePhone || state.publicPricing?.rechargePhone || '+92 300 0000000';
+  return { monthlyPrice, yearlyPrice, rechargePhone };
+}
+
 export function renderSchoolMarkazDemoModal(state: PortalState): string {
   if (!state.schoolMarkazDemoModalOpen) return '';
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 no-print animate-enter">
-      <div class="w-full max-w-lg rounded-3xl bg-gradient-to-br from-[#061333] via-[#0b2563] to-[#081b4b] text-white border-2 border-amber-400/50 shadow-2xl p-6 sm:p-8 space-y-6">
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2.5">
-            <div class="w-10 h-10 rounded-xl bg-amber-400 text-[#071947] font-extrabold flex items-center justify-center shadow">
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print animate-enter">
+      <div class="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-3xl bg-white dark:bg-gradient-to-br dark:from-[#061333] dark:via-[#0b2563] dark:to-[#081b4b] text-slate-900 dark:text-white border-2 border-[#0a2463]/20 dark:border-amber-400/50 shadow-2xl p-4 sm:p-7 space-y-5">
+        <div class="flex items-start justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-10 h-10 rounded-xl bg-amber-400 text-[#071947] font-extrabold flex items-center justify-center shadow shrink-0">
               ${icon('overview', 'w-5 h-5')}
             </div>
-            <div>
-              <h3 class="font-display text-lg font-bold text-white">Activate 3-Day Free Demo School</h3>
-              <p class="text-xs text-amber-300">Instant access with pre-configured Pakistani school data.</p>
+            <div class="min-w-0">
+              <h3 class="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-tight">Activate 3-Day Free Demo School</h3>
+              <p class="text-[11px] sm:text-xs text-[#0a2463] dark:text-amber-300 font-medium">Instant preview with pre-configured Pakistani school data.</p>
             </div>
           </div>
-          <button type="button" data-action="close-school-markaz-demo" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 cursor-pointer">
+          <button type="button" data-action="close-school-markaz-demo" class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 flex items-center justify-center text-slate-600 dark:text-slate-200 shrink-0 cursor-pointer">
             ${icon('close', 'w-4 h-4')}
           </button>
         </div>
 
-        <div class="p-4 rounded-2xl bg-white/10 border border-white/15 space-y-3 text-xs">
-          <p class="font-semibold text-amber-300">Choose how you want to test School Markaz right now:</p>
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-white/10 border border-slate-200 dark:border-white/15 space-y-3 text-xs">
+          <p class="font-semibold text-[#0a2463] dark:text-amber-300">Choose a portal role to test School Markaz right now:</p>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-            <button type="button" data-demo-login="admin" class="p-3 rounded-xl bg-[#0a2463] hover:bg-[#13368a] border border-amber-400/40 text-center font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-105">
+            <button type="button" data-demo-login="admin" class="p-3 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white border border-amber-400/40 text-center font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-[1.02]">
               <span class="text-amber-300">👑 Principal Desk</span>
-              <span class="text-[10px] text-slate-300">Full Admin &amp; Reports</span>
+              <span class="text-[10px] text-slate-200">Admin, Fees &amp; IDs</span>
             </button>
-            <button type="button" data-demo-login="teacher" class="p-3 rounded-xl bg-emerald-800 hover:bg-emerald-700 border border-emerald-400/40 text-center font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-105">
-              <span class="text-emerald-200">👩‍🏫 Teacher Desk</span>
-              <span class="text-[10px] text-slate-300">Attendance &amp; Courses</span>
+            <button type="button" data-demo-login="teacher" class="p-3 rounded-xl bg-emerald-700 hover:bg-emerald-600 text-white border border-emerald-400/40 text-center font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-[1.02]">
+              <span class="text-emerald-100">👩‍🏫 Teacher Desk</span>
+              <span class="text-[10px] text-emerald-100/90">Attendance &amp; Courses</span>
             </button>
-            <button type="button" data-demo-login="student" class="p-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071947] text-center font-extrabold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-105">
+            <button type="button" data-demo-login="student" class="p-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-center font-extrabold flex flex-col items-center justify-center gap-1 cursor-pointer transition-transform hover:scale-[1.02]">
               <span>🎓 Student Portal</span>
               <span class="text-[10px] opacity-90">Fees &amp; Timetable</span>
             </button>
           </div>
         </div>
 
-        <div class="space-y-3 pt-1 border-t border-white/15">
-          <p class="text-xs font-bold text-slate-200">Or Open Full Interactive Demo Sandbox:</p>
-          <a href="/demo" class="w-full h-11 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer">
-            <span>Launch Full Demo Sandbox Environment</span>
+        <div class="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
+          <strong class="text-[#0a2463] dark:text-amber-300">How School Accounts Work:</strong> In a live school, the <strong>Principal / Admin</strong> creates and gives Login IDs &amp; Passwords to all Teachers and Students from the School Directory.
+        </div>
+
+        <div class="space-y-2.5 pt-1 border-t border-slate-200 dark:border-white/15">
+          <p class="text-xs font-bold text-slate-700 dark:text-slate-200">Or Open Full Interactive Demo Sandbox:</p>
+          <a href="/demo" class="w-full h-11 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
+            <span>Launch Full Demo Sandbox (3-Day Trial)</span>
             ${icon('chevron-right', 'w-4 h-4')}
           </a>
         </div>
 
-        <div class="flex items-center justify-between text-[11px] text-slate-300 pt-2">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-300 pt-1">
           <span>Trial Duration: 3 Days Free</span>
-          <button type="button" data-action="goto-login" class="text-amber-300 hover:underline font-semibold cursor-pointer">Have school credentials? Sign In</button>
+          <button type="button" data-action="goto-login" class="text-[#0a2463] dark:text-amber-300 hover:underline font-bold cursor-pointer">Have school ID? Sign In</button>
         </div>
       </div>
     </div>
   `;
 }
 
-export function renderSchoolMarkazLanding(state: PortalState): string {
+export function renderSchoolMarkazBuyNowModal(state: PortalState): string {
+  if (!state.buyNowModalOpen) return '';
+  const pricing = getEffectiveLandingPricing(state);
+  const planType = state.buyNowPlanType || 'monthly';
+  const priceLabel =
+    planType === 'yearly'
+      ? `Rs. ${pricing.yearlyPrice.toLocaleString()} / year`
+      : `Rs. ${pricing.monthlyPrice.toLocaleString()} / month`;
+  const planTitle = planType === 'yearly' ? 'Yearly Subscription' : 'Monthly Subscription';
+
   return `
-    <div class="min-h-screen bg-slate-950 text-white font-sans selection:bg-amber-400 selection:text-slate-950 relative overflow-x-hidden">
-      <!-- Background Glows -->
-      <div class="absolute top-0 left-1/4 w-[700px] h-[700px] rounded-full bg-blue-600/15 blur-[160px] pointer-events-none"></div>
-      <div class="absolute top-1/3 right-10 w-[600px] h-[600px] rounded-full bg-indigo-600/15 blur-[160px] pointer-events-none"></div>
-      <div class="absolute bottom-10 left-10 w-[500px] h-[500px] rounded-full bg-amber-500/10 blur-[140px] pointer-events-none"></div>
-      <div class="absolute inset-0 opacity-10 bg-[radial-gradient(#3b82f6_1px,transparent_1px)] [background-size:32px_32px] pointer-events-none"></div>
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print animate-enter">
+      <div class="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-3xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white border-2 border-[#0a2463]/20 dark:border-amber-400/50 shadow-2xl p-4 sm:p-7 space-y-4">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0">
+            <span class="inline-block px-2.5 py-0.5 rounded-md bg-amber-400/20 text-amber-900 dark:text-amber-300 text-[11px] font-bold uppercase tracking-wide">School Requirements &amp; Purchase</span>
+            <h3 class="font-display text-lg sm:text-xl font-extrabold text-slate-900 dark:text-white mt-1 leading-snug">${esc(planTitle)} · ${esc(priceLabel)}</h3>
+          </div>
+          <button type="button" data-action="close-buy-now-modal" class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 flex items-center justify-center text-slate-600 dark:text-slate-300 shrink-0 cursor-pointer" title="Close">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          Before completing payment, tell us your school details and requirements. Your request will open on Super Admin's official WhatsApp (<strong class="font-mono text-[#0a2463] dark:text-amber-300">${esc(pricing.rechargePhone)}</strong>) for manual verification &amp; school activation.
+        </p>
+
+        <form id="buy-now-requirements-form" class="space-y-3.5">
+          <div class="space-y-1">
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">School / Academy Name *</label>
+            <input type="text" name="schoolName" required value="${esc(state.buyNowSchoolName)}" placeholder="e.g. Al-Madina Public School" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0a2463] dark:focus:border-amber-400" />
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div class="space-y-1 min-w-0">
+              <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">Principal / Admin Name *</label>
+              <input type="text" name="principalName" required value="${esc(state.buyNowPrincipalName)}" placeholder="e.g. Mr. Tariq Mahmood" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0a2463] dark:focus:border-amber-400" />
+            </div>
+            <div class="space-y-1 min-w-0">
+              <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">Estimated Students *</label>
+              <input type="text" name="studentCount" required value="${esc(state.buyNowStudentCount)}" placeholder="e.g. 350 Students" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0a2463] dark:focus:border-amber-400" />
+            </div>
+          </div>
+
+          <div class="space-y-1">
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">City / Campus Location *</label>
+            <input type="text" name="location" required value="${esc(state.buyNowLocation)}" placeholder="e.g. Satellite Town, Rawalpindi" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0a2463] dark:focus:border-amber-400" />
+          </div>
+
+          <div class="space-y-1">
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">Your School Requirements / Preferred Payment Method</label>
+            <textarea name="notes" rows="3" placeholder="e.g. Need JazzCash/Meezan fee challans, 3 sections per class, teacher &amp; student IDs setup..." class="w-full p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-[#0a2463] dark:focus:border-amber-400 resize-none">${esc(state.buyNowNotes)}</textarea>
+          </div>
+
+          <div class="pt-2 flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5">
+            <button type="button" data-action="close-buy-now-modal" class="w-full sm:w-auto h-11 px-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+              Cancel
+            </button>
+            <button type="submit" class="w-full sm:w-auto h-11 px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer">
+              <span>Continue to Super Admin WhatsApp</span>
+              ${icon('send', 'w-4 h-4')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+export function renderSchoolMarkazLanding(state: PortalState): string {
+  const pricing = getEffectiveLandingPricing(state);
+  const monthlyPrice = pricing.monthlyPrice;
+  const yearlyPrice = pricing.yearlyPrice;
+  const annualAtMonthlyRate = monthlyPrice * 12;
+  const savingsPct =
+    annualAtMonthlyRate > yearlyPrice && annualAtMonthlyRate > 0
+      ? Math.round(((annualAtMonthlyRate - yearlyPrice) / annualAtMonthlyRate) * 100)
+      : 0;
+
+  return `
+    <div class="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-sans selection:bg-amber-400 selection:text-slate-950 relative transition-colors duration-200">
+      <!-- Background Subtle Accents -->
+      <div class="hidden sm:block absolute top-0 left-1/4 w-[520px] h-[520px] rounded-full bg-blue-500/10 dark:bg-blue-600/15 blur-[140px] pointer-events-none"></div>
+      <div class="hidden sm:block absolute top-1/3 right-0 w-[460px] h-[460px] rounded-full bg-indigo-500/10 dark:bg-indigo-600/15 blur-[140px] pointer-events-none"></div>
 
       <!-- Top Header / Navbar -->
-      <header class="sticky top-0 z-40 w-full bg-slate-950/80 backdrop-blur-md border-b border-white/10 px-4 sm:px-8 h-20 flex items-center justify-between no-print">
-        <div class="flex items-center gap-3">
-          <div class="w-11 h-11 rounded-2xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-0.5 border border-amber-400/60 shadow-lg flex items-center justify-center">
-            <img src="${ASSETS.logo}" alt="School Markaz Logo" class="w-full h-full object-cover rounded-xl" />
+      <header class="sticky top-0 z-40 w-full bg-white/90 dark:bg-slate-950/85 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-3 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-2 no-print">
+        <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div class="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-0.5 border border-amber-400/60 shadow-md flex items-center justify-center shrink-0">
+            <img src="${ASSETS.logo}" alt="School Markaz Logo" class="w-full h-full object-cover rounded-lg sm:rounded-xl" />
           </div>
-          <div>
-            <span class="font-display text-lg font-extrabold tracking-tight text-white block">School Markaz</span>
-            <span class="text-[10px] text-amber-300 font-semibold tracking-wider uppercase">Cloud OS for Schools</span>
+          <div class="min-w-0">
+            <span class="font-display text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white block truncate">School Markaz</span>
+            <span class="hidden sm:block text-[10px] text-[#0a2463] dark:text-amber-300 font-semibold tracking-wider uppercase truncate">Digital School Management System</span>
           </div>
         </div>
 
-        <nav class="hidden md:flex items-center gap-8 text-xs font-semibold text-slate-300">
-          <a href="#features" class="hover:text-amber-300 transition-colors">Features</a>
-          <a href="#modules" class="hover:text-amber-300 transition-colors">Modules</a>
-          <a href="#pricing" class="hover:text-amber-300 transition-colors">Pricing</a>
-          <a href="#testimonials" class="hover:text-amber-300 transition-colors">Testimonials</a>
-          <a href="#contact" class="hover:text-amber-300 transition-colors">Contact</a>
+        <nav class="hidden md:flex items-center gap-7 text-xs font-semibold text-slate-600 dark:text-slate-300">
+          <a href="#features" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors">Features</a>
+          <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors">Modules</a>
+          <a href="#pricing" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors">Pricing</a>
+          <a href="#contact" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors">Contact</a>
         </nav>
 
-        <div class="flex items-center gap-3">
-          <button type="button" data-action="goto-login" class="h-10 px-4 rounded-xl border border-white/20 bg-white/5 hover:bg-white/10 text-xs font-bold text-white transition-colors cursor-pointer">
+        <div class="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <button
+            type="button"
+            data-action="toggle-theme"
+            aria-label="Toggle Light/Dark Theme"
+            class="w-9 h-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl border border-slate-200 dark:border-white/20 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-slate-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+          >
+            ${icon(state.theme === 'light' ? 'moon' : 'sun', 'w-4 h-4')}
+            <span class="hidden lg:inline">${state.theme === 'light' ? 'Dark' : 'Light'}</span>
+          </button>
+          <button type="button" data-action="goto-login" class="h-9 sm:h-10 px-3 sm:px-4 rounded-xl border border-slate-200 dark:border-white/20 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-[11px] sm:text-xs font-bold text-slate-800 dark:text-white transition-colors cursor-pointer">
             Login
           </button>
-          <button type="button" data-action="open-school-markaz-demo" class="h-10 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs shadow-lg transition-transform hover:scale-105 cursor-pointer">
+          <button type="button" data-action="open-school-markaz-demo" class="h-9 sm:h-10 px-3 sm:px-5 rounded-xl bg-[#0a2463] dark:bg-amber-400 hover:bg-[#13368a] dark:hover:bg-amber-300 text-white dark:text-[#071947] font-display font-extrabold text-[11px] sm:text-xs shadow-md transition-transform hover:scale-[1.03] cursor-pointer whitespace-nowrap">
             Create Demo
           </button>
         </div>
       </header>
 
       ${renderSchoolMarkazDemoModal(state)}
+      ${renderSchoolMarkazBuyNowModal(state)}
 
       <!-- Hero Section -->
-      <main class="relative z-10 max-w-7xl mx-auto px-4 sm:px-8 pt-12 pb-20 space-y-20">
-        <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-          <div class="lg:col-span-7 space-y-6">
-            <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 text-xs font-bold tracking-wide">
-              <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
-              <span>TRUSTED BY 500+ SCHOOLS IN PAKISTAN</span>
+      <main class="relative z-10 max-w-7xl mx-auto px-3.5 sm:px-8 pt-8 sm:pt-12 pb-16 sm:pb-20 space-y-14 sm:space-y-20">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
+          <div class="lg:col-span-7 space-y-5 min-w-0">
+            <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0a2463]/10 dark:bg-amber-400/15 border border-[#0a2463]/20 dark:border-amber-400/40 text-[#0a2463] dark:text-amber-300 text-[11px] sm:text-xs font-bold tracking-wide max-w-full">
+              <span class="w-2 h-2 rounded-full bg-emerald-500 dark:bg-amber-400 animate-pulse shrink-0"></span>
+              <span class="truncate">TRUSTED BY 500+ SCHOOLS IN PAKISTAN</span>
             </div>
 
-            <h1 class="font-display text-4xl sm:text-6xl font-black tracking-tight text-white leading-[1.1]">
-              Transform Your School with <span class="text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-indigo-300 to-amber-300">Smart Cloud Management</span>
+            <h1 class="font-display text-3xl sm:text-5xl lg:text-6xl font-black tracking-tight text-slate-900 dark:text-white leading-[1.12] break-words">
+              Transform Your School with <span class="text-transparent bg-clip-text bg-gradient-to-r from-[#0a2463] via-blue-600 to-emerald-600 dark:from-blue-400 dark:via-indigo-300 dark:to-amber-300">Smart School Management</span>
             </h1>
 
-            <p class="text-sm sm:text-base text-slate-300 leading-relaxed max-w-xl">
-              School Markaz is the complete digital operating system for Pakistani schools. Effortlessly manage admissions, attendance, exams, automated fee challans, and parent WhatsApp updates — all in one unified platform.
+            <p class="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
+              School Markaz eliminates manual paperwork and daily campus stress. Manage admissions, student &amp; teacher attendance, automated PDF/PNG fee challans, courses, timetables, and parent alerts — all inside one fast platform.
             </p>
 
-            <div class="flex flex-wrap items-center gap-3.5 pt-2">
-              <button type="button" data-action="goto-login" class="h-12 px-6 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-display font-bold text-xs inline-flex items-center gap-2 shadow-xl transition-transform hover:scale-105 cursor-pointer">
-                <span>Check Student Result ONLINE</span>
-                ${icon('chevron-right', 'w-4 h-4')}
+            <div class="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 pt-1">
+              <button type="button" data-action="goto-login" class="h-12 px-5 sm:px-6 rounded-2xl bg-gradient-to-r from-[#0a2463] to-blue-700 hover:from-[#13368a] hover:to-blue-600 text-white font-display font-bold text-xs inline-flex items-center justify-center gap-2 shadow-lg transition-transform hover:scale-[1.02] cursor-pointer">
+                <span>Portal Login (Principal / Teacher / Student)</span>
+                ${icon('chevron-right', 'w-4 h-4 shrink-0')}
               </button>
-              <button type="button" data-action="open-school-markaz-demo" class="h-12 px-6 rounded-2xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-black text-xs inline-flex items-center gap-2 shadow-xl transition-transform hover:scale-105 cursor-pointer">
+              <button type="button" data-action="open-school-markaz-demo" class="h-12 px-5 sm:px-6 rounded-2xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-black text-xs inline-flex items-center justify-center gap-2 shadow-lg transition-transform hover:scale-[1.02] cursor-pointer">
                 <span>Create Free Demo (3 Days)</span>
-                ${icon('sparkles' as any, 'w-4 h-4')}
+                ${icon('hxai', 'w-4 h-4 shrink-0')}
               </button>
             </div>
 
-            <div class="flex flex-wrap items-center gap-3 pt-2 text-xs text-slate-400">
-              <span class="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 font-medium">💼 Work With Us (Commission)</span>
-              <span class="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 font-medium">🎥 View Demo Video</span>
-              <span class="px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 font-medium">📊 Sample Reports</span>
+            <div class="p-3.5 rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 shadow-xs space-y-2 text-xs">
+              <p class="font-bold text-[#0a2463] dark:text-amber-300 flex items-center gap-1.5">
+                ${icon('key', 'w-4 h-4 shrink-0')}
+                <span>Login IDs &amp; Passwords Policy</span>
+              </p>
+              <p class="text-slate-600 dark:text-slate-300 leading-relaxed">
+                Teachers and Students do not need to create accounts themselves. Your <strong>School Principal / Admin</strong> creates and gives Login IDs &amp; Passwords to all staff and students directly from the school directory.
+              </p>
             </div>
 
-            <div class="flex items-center gap-4 pt-4 border-t border-white/10">
-              <div class="flex -space-x-2">
-                <span class="w-9 h-9 rounded-full bg-blue-600 border-2 border-slate-900 font-bold text-xs flex items-center justify-center">A</span>
-                <span class="w-9 h-9 rounded-full bg-emerald-600 border-2 border-slate-900 font-bold text-xs flex items-center justify-center">B</span>
-                <span class="w-9 h-9 rounded-full bg-indigo-600 border-2 border-slate-900 font-bold text-xs flex items-center justify-center">C</span>
-                <span class="w-9 h-9 rounded-full bg-amber-500 border-2 border-slate-900 font-bold text-xs flex items-center justify-center text-[#071947]">D</span>
-              </div>
-              <div>
-                <div class="flex items-center gap-1 text-amber-400">
-                  <span>★</span><span>★</span><span>★</span><span>★</span><span>★</span>
-                  <span class="text-white font-bold text-xs ml-1">4.9 / 5</span>
-                </div>
-                <p class="text-[11px] text-slate-400">Rated by 500+ Pakistani school principals &amp; admins</p>
-              </div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
+              <span class="px-3 py-2 rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold text-slate-800 dark:text-amber-300">✓ Principal Issues Staff &amp; Student IDs</span>
+              <span class="px-3 py-2 rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold text-slate-800 dark:text-blue-300">✓ PDF/PNG Fee Challans &amp; Banks</span>
+              <span class="px-3 py-2 rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold text-slate-800 dark:text-emerald-300">✓ Daily Attendance &amp; Alerts</span>
             </div>
           </div>
 
           <!-- Right Hero Card / Live Portal Preview -->
-          <div class="lg:col-span-5">
-            <div class="relative rounded-3xl bg-gradient-to-br from-slate-900/90 via-[#0a1b3f]/90 to-slate-900/90 backdrop-blur-2xl border border-white/25 shadow-[0_30px_90px_-20px_rgba(0,0,0,0.8)] p-6 sm:p-7 space-y-6">
-              <div class="absolute -top-4 right-6 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 font-mono text-[11px] font-bold flex items-center gap-1.5 shadow">
-                <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-                <span>99.9% Uptime Cloud Server</span>
+          <div class="lg:col-span-5 min-w-0">
+            <div class="relative rounded-3xl bg-white dark:bg-gradient-to-br dark:from-slate-900/95 dark:via-[#0a1b3f]/95 dark:to-slate-900/95 border border-slate-200 dark:border-white/20 shadow-2xl p-4 sm:p-7 space-y-5 overflow-hidden">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="text-[11px] font-semibold tracking-wider text-[#0a2463] dark:text-amber-300 uppercase">Live Portal Preview</p>
+                  <h3 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">School Admin Control Center</h3>
+                </div>
+                <div class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/20 border border-emerald-200 dark:border-emerald-400/40 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-bold flex items-center gap-1.5 shrink-0">
+                  <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+                  <span>99.9% Uptime</span>
+                </div>
               </div>
 
-              <div class="space-y-1">
-                <p class="text-[11px] font-semibold tracking-wider text-amber-300 uppercase">Live Portal Preview</p>
-                <h3 class="font-display text-xl font-bold text-white">School Admin Control Center</h3>
-              </div>
-
-              <div class="grid grid-cols-2 gap-3.5">
-                <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
-                  <p class="text-[11px] text-slate-400 font-medium">Total Students</p>
-                  <p class="font-display text-2xl sm:text-3xl font-black text-white tabular-nums">2,458</p>
+              <div class="grid grid-cols-2 gap-3">
+                <div class="p-3.5 sm:p-4 rounded-2xl bg-indigo-50/70 dark:bg-white/5 border border-indigo-100 dark:border-white/10 space-y-1 min-w-0">
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">Total Students</p>
+                  <p class="font-display text-2xl sm:text-3xl font-black text-[#0a2463] dark:text-white tabular-nums">2,458</p>
                 </div>
-                <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
-                  <p class="text-[11px] text-slate-400 font-medium">Active Teachers</p>
-                  <p class="font-display text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">156</p>
+                <div class="p-3.5 sm:p-4 rounded-2xl bg-amber-50/80 dark:bg-white/5 border border-amber-100 dark:border-white/10 space-y-1 min-w-0">
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">Active Teachers</p>
+                  <p class="font-display text-2xl sm:text-3xl font-black text-amber-600 dark:text-amber-300 tabular-nums">156</p>
                 </div>
-                <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
-                  <p class="text-[11px] text-slate-400 font-medium">Daily Attendance</p>
-                  <p class="font-display text-2xl sm:text-3xl font-black text-emerald-400 tabular-nums">95.8%</p>
+                <div class="p-3.5 sm:p-4 rounded-2xl bg-emerald-50/80 dark:bg-white/5 border border-emerald-100 dark:border-white/10 space-y-1 min-w-0">
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">Daily Attendance</p>
+                  <p class="font-display text-2xl sm:text-3xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">95.8%</p>
                 </div>
-                <div class="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-1">
-                  <p class="text-[11px] text-slate-400 font-medium">Fee Recovered</p>
-                  <p class="font-display text-xl sm:text-2xl font-black text-blue-300 tabular-nums">Rs. 12.5M</p>
+                <div class="p-3.5 sm:p-4 rounded-2xl bg-blue-50/80 dark:bg-white/5 border border-blue-100 dark:border-white/10 space-y-1 min-w-0">
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400 font-medium truncate">Fee Recovered</p>
+                  <p class="font-display text-xl sm:text-2xl font-black text-blue-700 dark:text-blue-300 tabular-nums">Rs. 12.5M</p>
                 </div>
               </div>
 
               <div class="space-y-2.5">
-                <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-center justify-between text-xs">
-                  <div class="flex items-center gap-2.5">
-                    <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center">✓</span>
-                    <div>
-                      <p class="font-bold text-white">New Online Admission Request</p>
-                      <p class="text-[10px] text-slate-300">Ahmad Ali — Class 6 (Section A)</p>
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-white/8 border border-slate-200 dark:border-white/12 flex items-center justify-between gap-2 text-xs">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-7 h-7 rounded-lg bg-emerald-100 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">✓</span>
+                    <div class="min-w-0">
+                      <p class="font-bold text-slate-900 dark:text-white truncate">Principal Issued Student ID</p>
+                      <p class="text-[10px] text-slate-500 dark:text-slate-300 truncate">Ahmad Ali — Class 6 (Section A)</p>
                     </div>
                   </div>
-                  <span class="text-[10px] font-semibold text-emerald-400">Just Now</span>
+                  <span class="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">Just Now</span>
                 </div>
 
-                <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-center justify-between text-xs">
-                  <div class="flex items-center gap-2.5">
-                    <span class="w-7 h-7 rounded-lg bg-blue-500/20 text-blue-300 flex items-center justify-center">💳</span>
-                    <div>
-                      <p class="font-bold text-white">Fee Challan Paid (JazzCash)</p>
-                      <p class="text-[10px] text-slate-300">Rs. 25,000 — Fatima Khan (Class 9)</p>
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-white/8 border border-slate-200 dark:border-white/12 flex items-center justify-between gap-2 text-xs">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-7 h-7 rounded-lg bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">💳</span>
+                    <div class="min-w-0">
+                      <p class="font-bold text-slate-900 dark:text-white truncate">Fee Challan Paid (JazzCash)</p>
+                      <p class="text-[10px] text-slate-500 dark:text-slate-300 truncate">Rs. 25,000 — Fatima Khan (Class 9)</p>
                     </div>
                   </div>
-                  <span class="text-[10px] font-semibold text-blue-300">2m ago</span>
+                  <span class="text-[10px] font-semibold text-blue-600 dark:text-blue-300 shrink-0">2m ago</span>
                 </div>
               </div>
 
-              <div class="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-950/70 to-blue-950/70 border border-emerald-500/30 flex items-center gap-3 text-xs">
-                <span class="w-8 h-8 rounded-xl bg-emerald-500 text-slate-950 font-bold flex items-center justify-center shrink-0">📱</span>
-                <div>
-                  <p class="font-bold text-white">WhatsApp &amp; SMS Parent Alerts</p>
-                  <p class="text-[11px] text-emerald-300">Automatic attendance &amp; fee reminder broadcasts active.</p>
+              <div class="p-3.5 rounded-2xl bg-emerald-50 dark:bg-gradient-to-r dark:from-emerald-950/70 dark:to-blue-950/70 border border-emerald-200 dark:border-emerald-500/30 flex items-center gap-3 text-xs">
+                <span class="w-8 h-8 rounded-xl bg-emerald-600 text-white font-bold flex items-center justify-center shrink-0">📱</span>
+                <div class="min-w-0">
+                  <p class="font-bold text-slate-900 dark:text-white">WhatsApp &amp; Parent Alerts</p>
+                  <p class="text-[11px] text-emerald-800 dark:text-emerald-300 leading-snug">Instant attendance, leave &amp; fee reminder broadcasts active.</p>
                 </div>
               </div>
             </div>
@@ -2155,193 +2262,209 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
         </div>
 
         <!-- Features Section -->
-        <section id="features" class="space-y-12 pt-8">
-          <div class="text-center max-w-2xl mx-auto space-y-3">
-            <span class="px-3 py-1 rounded-full bg-blue-500/15 text-blue-300 font-display font-bold text-xs uppercase tracking-wider">Powerful Core Features</span>
-            <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Everything Your Campus Needs in One Suite</h2>
-            <p class="text-xs sm:text-sm text-slate-300">Designed specifically for Pakistani school boards, matric/intermediate systems, and private academies.</p>
+        <section id="features" class="space-y-8 sm:space-y-10 pt-4 sm:pt-8">
+          <div class="text-center max-w-2xl mx-auto space-y-2.5 px-2">
+            <span class="inline-block px-3 py-1 rounded-lg bg-blue-100 dark:bg-blue-500/15 text-[#0a2463] dark:text-blue-300 font-display font-bold text-xs uppercase tracking-wider">Daily School Work Made Easy</span>
+            <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">Everything Your Campus Needs in One Suite</h2>
+            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300">Built specifically for Pakistani schools, colleges, and academies to replace registers, slow spreadsheets, and manual fee books.</p>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-            <div class="p-6 rounded-3xl bg-slate-900/80 border border-white/10 space-y-4 hover:border-amber-400/50 transition-all">
-              <div class="w-12 h-12 rounded-2xl bg-blue-600/20 text-blue-400 flex items-center justify-center text-xl font-bold">📋</div>
-              <h3 class="font-display text-lg font-bold text-white">Smart Daily Attendance &amp; Leaves</h3>
-              <p class="text-xs text-slate-300 leading-relaxed">Dedicated class teacher roll call with automatic Leave (L) syncing, attendance trend graphs, and instant SMS alerts for absent students.</p>
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
+            <div class="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-3 hover:border-[#0a2463] dark:hover:border-amber-400/50 transition-all shadow-xs min-w-0">
+              <div class="w-11 h-11 rounded-2xl bg-blue-100 dark:bg-blue-600/20 text-blue-700 dark:text-blue-400 flex items-center justify-center text-xl">📋</div>
+              <h3 class="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">Daily Attendance &amp; Leaves</h3>
+              <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">Class Teachers mark roll call in seconds with 1-Teacher = 1-Class control. Student leaves automatically mark Leave (L) and update yearly attendance charts.</p>
             </div>
 
-            <div class="p-6 rounded-3xl bg-slate-900/80 border border-white/10 space-y-4 hover:border-amber-400/50 transition-all">
-              <div class="w-12 h-12 rounded-2xl bg-emerald-600/20 text-emerald-400 flex items-center justify-center text-xl font-bold">💳</div>
-              <h3 class="font-display text-lg font-bold text-white">Automated Fee Vouchers &amp; Banks</h3>
-              <p class="text-xs text-slate-300 leading-relaxed">Generate PDF/PNG fee challans per class, apply scholarships, track Meezan, NBP, EasyPaisa, &amp; JazzCash transactions, and download monthly statements.</p>
+            <div class="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-3 hover:border-[#0a2463] dark:hover:border-amber-400/50 transition-all shadow-xs min-w-0">
+              <div class="w-11 h-11 rounded-2xl bg-emerald-100 dark:bg-emerald-600/20 text-emerald-700 dark:text-emerald-400 flex items-center justify-center text-xl">💳</div>
+              <h3 class="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">Fee Challans (PDF/PNG) &amp; Banks</h3>
+              <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">Launch fees per class, section, or student. Apply scholarships, attach Meezan, NBP, UBL, EasyPaisa &amp; JazzCash accounts, verify TRX IDs, and download official PDF/PNG challans.</p>
             </div>
 
-            <div class="p-6 rounded-3xl bg-slate-900/80 border border-white/10 space-y-4 hover:border-amber-400/50 transition-all">
-              <div class="w-12 h-12 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center text-xl font-bold">📚</div>
-              <h3 class="font-display text-lg font-bold text-white">Syllabus, Courses &amp; Assignments</h3>
-              <p class="text-xs text-slate-300 leading-relaxed">Upload PDF lecture notes and study links per subject. Track daily faculty upload stats and safeguard student credentials easily.</p>
+            <div class="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-3 hover:border-[#0a2463] dark:hover:border-amber-400/50 transition-all shadow-xs min-w-0">
+              <div class="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400 flex items-center justify-center text-xl">📚</div>
+              <h3 class="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">Courses, Syllabus &amp; Assignments</h3>
+              <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">Teachers upload PDF notes, Word files, slides, and links for Nursery to Class 12. Principal tracks daily teacher upload counts and sets Open-Only or Download permissions.</p>
+            </div>
+
+            <div class="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-3 hover:border-[#0a2463] dark:hover:border-amber-400/50 transition-all shadow-xs min-w-0">
+              <div class="w-11 h-11 rounded-2xl bg-indigo-100 dark:bg-indigo-600/20 text-indigo-700 dark:text-indigo-400 flex items-center justify-center text-xl">🕒</div>
+              <h3 class="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">Sections A–C &amp; Bell Timetable</h3>
+              <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">Enable sections A, B, or C per grade, assign dedicated Class Incharges, swap teachers when absent, and publish your complete Pakistani bell schedule.</p>
+            </div>
+
+            <div class="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-3 hover:border-[#0a2463] dark:hover:border-amber-400/50 transition-all shadow-xs min-w-0">
+              <div class="w-11 h-11 rounded-2xl bg-purple-100 dark:bg-purple-600/20 text-purple-700 dark:text-purple-400 flex items-center justify-center text-xl">🔐</div>
+              <h3 class="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">Principal-Issued IDs &amp; Security</h3>
+              <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">Principal issues all Teacher &amp; Student IDs in bulk or individually, manages passwords and reset approvals, and locks fee-defaulter student portals automatically.</p>
+            </div>
+
+            <div class="p-5 sm:p-6 rounded-3xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-3 hover:border-[#0a2463] dark:hover:border-amber-400/50 transition-all shadow-xs min-w-0">
+              <div class="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-600/20 text-rose-700 dark:text-rose-400 flex items-center justify-center text-xl">📢</div>
+              <h3 class="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-white">Noticeboard, Popups &amp; Reports</h3>
+              <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">Send campus announcements and image popups to teachers or students, export attendance CSVs, and download full campus database backups anytime.</p>
             </div>
           </div>
         </section>
 
         <!-- Modules Section -->
-        <section id="modules" class="space-y-12 pt-8">
-          <div class="text-center max-w-2xl mx-auto space-y-3">
-            <span class="px-3 py-1 rounded-full bg-indigo-500/15 text-indigo-300 font-display font-bold text-xs uppercase tracking-wider">Role-Based Portals</span>
-            <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Tailored Workspaces for Every Role</h2>
+        <section id="modules" class="space-y-8 sm:space-y-10 pt-4 sm:pt-8">
+          <div class="text-center max-w-2xl mx-auto space-y-2.5 px-2">
+            <span class="inline-block px-3 py-1 rounded-lg bg-indigo-100 dark:bg-indigo-500/15 text-[#0a2463] dark:text-indigo-300 font-display font-bold text-xs uppercase tracking-wider">Detailed System Modules</span>
+            <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">Complete End-to-End School Modules</h2>
+            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300">Every department in your school works together in one synchronized system with clear role permissions.</p>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            <div class="p-5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
-              <span class="px-2.5 py-1 rounded bg-amber-400/20 text-amber-300 font-bold text-[10px]">PRINCIPAL</span>
-              <h4 class="font-display text-base font-bold text-white">Admin &amp; Control Center</h4>
-              <p class="text-[11px] text-slate-300">Complete campus oversight, staff credentials, fee challan generation, and official announcements.</p>
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+            <div class="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 space-y-3 shadow-xs min-w-0">
+              <span class="inline-block px-2.5 py-1 rounded bg-amber-100 dark:bg-amber-400/20 text-amber-900 dark:text-amber-300 font-bold text-[10px] uppercase">Module 01 · Principal</span>
+              <h4 class="font-display text-base font-bold text-slate-900 dark:text-white">Principal &amp; Admin Control Center</h4>
+              <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li>• Full live campus attendance &amp; pending class tracker</li>
+                <li>• Create &amp; distribute Teacher and Student Login IDs &amp; Passwords</li>
+                <li>• Approve student/teacher leave requests &amp; password resets</li>
+                <li>• Upload custom school emblem &amp; publish campus announcements</li>
+              </ul>
             </div>
 
-            <div class="p-5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
-              <span class="px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 font-bold text-[10px]">FACULTY</span>
-              <h4 class="font-display text-base font-bold text-white">Teacher Desk</h4>
-              <p class="text-[11px] text-slate-300">Daily attendance roll call, leave approvals, course material uploads, and student grade tracking.</p>
+            <div class="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 space-y-3 shadow-xs min-w-0">
+              <span class="inline-block px-2.5 py-1 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-bold text-[10px] uppercase">Module 02 · Faculty</span>
+              <h4 class="font-display text-base font-bold text-slate-900 dark:text-white">Teacher Attendance &amp; Syllabus Desk</h4>
+              <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li>• Fast mobile &amp; desktop roll call for assigned class section</li>
+                <li>• Auto-sync approved student leaves directly into register</li>
+                <li>• Upload PDFs, notes, links &amp; homework assignments per subject</li>
+                <li>• Review student submissions and check own bell timetable</li>
+              </ul>
             </div>
 
-            <div class="p-5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
-              <span class="px-2.5 py-1 rounded bg-blue-500/20 text-blue-300 font-bold text-[10px]">STUDENT</span>
-              <h4 class="font-display text-base font-bold text-white">Student Portal</h4>
-              <p class="text-[11px] text-slate-300">Download fee vouchers (PDF/PNG), view daily attendance history, timetable, and class study resources.</p>
+            <div class="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 space-y-3 shadow-xs min-w-0">
+              <span class="inline-block px-2.5 py-1 rounded bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 font-bold text-[10px] uppercase">Module 03 · Students</span>
+              <h4 class="font-display text-base font-bold text-slate-900 dark:text-white">Student &amp; Parent Portal</h4>
+              <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li>• Sign in using Principal-provided Student ID &amp; Password</li>
+                <li>• Download official Fee Vouchers (PDF / PNG) &amp; submit TRX proof</li>
+                <li>• Read class PDFs, syllabus links &amp; submit assignments online</li>
+                <li>• Track attendance %, yearly summary &amp; submit leave requests</li>
+              </ul>
             </div>
 
-            <div class="p-5 rounded-2xl bg-slate-900/70 border border-white/10 space-y-3">
-              <span class="px-2.5 py-1 rounded bg-purple-500/20 text-purple-300 font-bold text-[10px]">SUPER ADMIN</span>
-              <h4 class="font-display text-base font-bold text-white">Multi-School SaaS Tenant</h4>
-              <p class="text-[11px] text-slate-300">Provision multiple school campuses, control global HxAI features, and manage billing &amp; plan expiry.</p>
+            <div class="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 space-y-3 shadow-xs min-w-0">
+              <span class="inline-block px-2.5 py-1 rounded bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300 font-bold text-[10px] uppercase">Module 04 · Accounts</span>
+              <h4 class="font-display text-base font-bold text-slate-900 dark:text-white">Fee Billing &amp; Bank Verification</h4>
+              <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li>• Launch monthly/term challans for whole school or individual class</li>
+                <li>• Apply % scholarships and track Paid vs Overdue balances</li>
+                <li>• Support Meezan, UBL, NBP, JazzCash &amp; EasyPaisa bank details</li>
+                <li>• Automatic unpaid-fee student portal lock with invoice access</li>
+              </ul>
+            </div>
+
+            <div class="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 space-y-3 shadow-xs min-w-0">
+              <span class="inline-block px-2.5 py-1 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300 font-bold text-[10px] uppercase">Module 05 · Academics</span>
+              <h4 class="font-display text-base font-bold text-slate-900 dark:text-white">Classes, Sections &amp; Timetable</h4>
+              <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li>• Supports PG, Nursery, Prep, and Class 1 to Class 12</li>
+                <li>• Enable Sections A, B, C &amp; promote students at year-end</li>
+                <li>• Assign multiple subject teachers &amp; swap absent teachers</li>
+                <li>• Visual class timetable builder with custom bell timings</li>
+              </ul>
+            </div>
+
+            <div class="p-5 sm:p-6 rounded-2xl bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-white/10 space-y-3 shadow-xs min-w-0">
+              <span class="inline-block px-2.5 py-1 rounded bg-teal-100 dark:bg-teal-500/20 text-teal-800 dark:text-teal-300 font-bold text-[10px] uppercase">Module 06 · Analytics</span>
+              <h4 class="font-display text-base font-bold text-slate-900 dark:text-white">Reports, Audits &amp; Backups</h4>
+              <ul class="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <li>• 12-month campus attendance &amp; student risk watchlist</li>
+                <li>• Daily faculty course upload &amp; teacher attendance logs</li>
+                <li>• Complete JSON backup export &amp; offline-ready action queue</li>
+                <li>• Printable family invoices and CSV attendance reports</li>
+              </ul>
             </div>
           </div>
         </section>
 
         <!-- Pricing Section -->
-        <section id="pricing" class="space-y-12 pt-8">
-          <div class="text-center max-w-2xl mx-auto space-y-3">
-            <span class="px-3 py-1 rounded-full bg-amber-400/15 text-amber-300 font-display font-bold text-xs uppercase tracking-wider">Simple Transparent Pricing</span>
-            <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Invest in Your School's Digital Future</h2>
-            <p class="text-xs sm:text-sm text-slate-300">Choose your plan below. <strong class="text-amber-300">Note:</strong> Accounts are activated manually by Super Admin after payment verification.</p>
+        <section id="pricing" class="space-y-8 sm:space-y-10 pt-4 sm:pt-8">
+          <div class="text-center max-w-2xl mx-auto space-y-2.5 px-2">
+            <span class="inline-block px-3 py-1 rounded-lg bg-amber-100 dark:bg-amber-400/15 text-amber-900 dark:text-amber-300 font-display font-bold text-xs uppercase tracking-wider">Simple Transparent Pricing</span>
+            <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">Invest in Your School's Digital Future</h2>
+            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
+              Choose your plan below. When you click <strong>Buy Now</strong>, we collect your school requirements and connect you directly to Super Admin for manual verification and account activation.
+            </p>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-8 max-w-4xl mx-auto">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8 max-w-4xl mx-auto">
             <!-- Monthly Plan -->
-            <div class="p-8 rounded-3xl bg-slate-900 border border-white/15 space-y-6 flex flex-col justify-between">
+            <div class="p-5 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/15 shadow-lg space-y-6 flex flex-col justify-between min-w-0">
               <div class="space-y-4">
-                <div class="flex items-center justify-between">
-                  <h3 class="font-display text-xl font-bold text-white">Monthly Subscription</h3>
-                  <span class="px-3 py-1 rounded-full bg-white/10 text-slate-300 text-xs font-semibold">Flexible</span>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">Monthly Subscription</h3>
+                  <span class="px-3 py-1 rounded-lg bg-slate-100 dark:bg-white/10 text-slate-700 dark:text-slate-300 text-xs font-semibold">Flexible</span>
                 </div>
-                <div class="flex items-baseline gap-1">
-                  <span class="font-display text-4xl sm:text-5xl font-extrabold text-white">Rs. 6,000</span>
-                  <span class="text-xs text-slate-400">/ month</span>
+                <div class="flex items-baseline gap-1.5 flex-wrap">
+                  <span class="font-display text-3xl sm:text-5xl font-extrabold text-slate-900 dark:text-white tabular-nums">Rs. ${monthlyPrice.toLocaleString()}</span>
+                  <span class="text-xs text-slate-500 dark:text-slate-400">/ month</span>
                 </div>
-                <p class="text-xs text-slate-300">Ideal for growing schools and private coaching networks looking for month-to-month flexibility.</p>
-                <ul class="space-y-2.5 text-xs text-slate-300 pt-2">
-                  <li class="flex items-center gap-2">✓ Full Attendance &amp; Leave Suite</li>
-                  <li class="flex items-center gap-2">✓ Automated Fee Vouchers &amp; Banks</li>
-                  <li class="flex items-center gap-2">✓ Unlimited Students &amp; Teachers</li>
-                  <li class="flex items-center gap-2">✓ Manual Super Admin Activation</li>
+                <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">Ideal for growing schools and private academies looking for month-to-month flexibility.</p>
+                <ul class="space-y-2.5 text-xs text-slate-700 dark:text-slate-300 pt-2">
+                  <li class="flex items-start gap-2">✓ <span>Full Attendance, Timetable &amp; Leave Suite</span></li>
+                  <li class="flex items-start gap-2">✓ <span>Automated PDF/PNG Fee Vouchers &amp; Banks</span></li>
+                  <li class="flex items-start gap-2">✓ <span>Principal-Managed Teacher &amp; Student IDs</span></li>
+                  <li class="flex items-start gap-2">✓ <span>Manual Super Admin Verification &amp; Activation</span></li>
                 </ul>
               </div>
-              <a href="https://api.whatsapp.com/send?phone=923000000000&text=${encodeURIComponent('Assalam-o-Alaikum Super Admin, I want to buy this School Markaz SaaS Plan (Monthly Rs. 6,000). Please review my request and activate my school account. Need more info.')}" target="_blank" rel="noopener noreferrer" class="w-full h-12 rounded-xl bg-white/10 hover:bg-white/20 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer">
-                <span>Buy Now (Monthly Rs. 6,000)</span>
-              </a>
+              <button type="button" data-action="open-buy-now" data-plan="monthly" class="w-full h-12 px-4 rounded-xl bg-[#0a2463] dark:bg-white/10 hover:bg-[#13368a] dark:hover:bg-white/20 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer">
+                <span>Buy Now (Monthly Rs. ${monthlyPrice.toLocaleString()})</span>
+              </button>
             </div>
 
             <!-- Yearly Plan -->
-            <div class="relative p-8 rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] border-2 border-amber-400 shadow-2xl space-y-6 flex flex-col justify-between">
-              <div class="absolute -top-3.5 right-8 px-3.5 py-1 rounded-full bg-amber-400 text-[#071947] font-display font-extrabold text-[11px] uppercase tracking-wider shadow">
-                Best Value (Save 72%)
+            <div class="relative p-5 sm:p-8 rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border-2 border-amber-400 shadow-2xl space-y-6 flex flex-col justify-between min-w-0">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="font-display text-lg sm:text-xl font-bold text-white">Yearly Subscription</h3>
+                <span class="px-3 py-1 rounded-lg bg-amber-400 text-[#071947] font-display font-extrabold text-[11px] uppercase tracking-wider shadow">
+                  ${savingsPct > 0 ? `Best Value (Save ${savingsPct}%)` : 'Annual Plan'}
+                </span>
               </div>
               <div class="space-y-4">
-                <div class="flex items-center justify-between">
-                  <h3 class="font-display text-xl font-bold text-white">Yearly Subscription</h3>
-                  <span class="px-3 py-1 rounded-full bg-amber-400/20 text-amber-300 text-xs font-bold">Annual Plan</span>
-                </div>
-                <div class="flex items-baseline gap-1">
-                  <span class="font-display text-4xl sm:text-5xl font-extrabold text-white">Rs. 20,000</span>
+                <div class="flex items-baseline gap-1.5 flex-wrap">
+                  <span class="font-display text-3xl sm:text-5xl font-extrabold text-white tabular-nums">Rs. ${yearlyPrice.toLocaleString()}</span>
                   <span class="text-xs text-amber-300">/ year</span>
                 </div>
-                <p class="text-xs text-slate-200">Our most popular plan for established schools seeking uninterrupted annual cloud operations.</p>
+                <p class="text-xs text-slate-200 leading-relaxed">Our most popular plan for established schools seeking uninterrupted annual operations.</p>
                 <ul class="space-y-2.5 text-xs text-slate-100 pt-2">
-                  <li class="flex items-center gap-2">✓ Everything in Monthly Plan</li>
-                  <li class="flex items-center gap-2">✓ Priority Super Admin Support</li>
-                  <li class="flex items-center gap-2">✓ Custom School Logo &amp; Branding</li>
-                  <li class="flex items-center gap-2">✓ Manual Super Admin Activation</li>
+                  <li class="flex items-start gap-2">✓ <span>Everything in Monthly Plan</span></li>
+                  <li class="flex items-start gap-2">✓ <span>Priority WhatsApp Setup &amp; Support</span></li>
+                  <li class="flex items-start gap-2">✓ <span>Custom School Logo &amp; Campus Branding</span></li>
+                  <li class="flex items-start gap-2">✓ <span>Manual Super Admin Verification &amp; Activation</span></li>
                 </ul>
               </div>
-              <a href="https://api.whatsapp.com/send?phone=923000000000&text=${encodeURIComponent('Assalam-o-Alaikum Super Admin, I want to buy this School Markaz SaaS Plan (Yearly Rs. 20,000). Please review my request and activate my school account. Need more info.')}" target="_blank" rel="noopener noreferrer" class="w-full h-12 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg transition-transform hover:scale-105 cursor-pointer">
-                <span>Buy Now (Yearly Rs. 20,000)</span>
-              </a>
-            </div>
-          </div>
-        </section>
-
-        <!-- Testimonials Section -->
-        <section id="testimonials" class="space-y-12 pt-8">
-          <div class="text-center max-w-2xl mx-auto space-y-3">
-            <span class="px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-300 font-display font-bold text-xs uppercase tracking-wider">Customer Satisfaction</span>
-            <h2 class="font-display text-3xl sm:text-4xl font-extrabold text-white">Loved by Pakistani School Administrators</h2>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
-            <div class="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
-              <div class="text-amber-400 text-sm">★★★★★</div>
-              <p class="text-xs text-slate-300 leading-relaxed">"School Markaz has simplified our daily roll call and fee collection beyond expectations. Parents love the instant WhatsApp updates."</p>
-              <div>
-                <p class="font-bold text-white text-xs">Brig. (R) Tariq Mahmood</p>
-                <p class="text-[10px] text-slate-400">Principal, Cadet Model School Rawalpindi</p>
-              </div>
-            </div>
-
-            <div class="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
-              <div class="text-amber-400 text-sm">★★★★★</div>
-              <p class="text-xs text-slate-300 leading-relaxed">"Generating PDF/PNG fee challans and tracking bank payments used to take days. Now it is done in minutes!"</p>
-              <div>
-                <p class="font-bold text-white text-xs">Mrs. Ayesha Siddiqui</p>
-                <p class="text-[10px] text-slate-400">Administrator, Beacon Light Academy Lahore</p>
-              </div>
-            </div>
-
-            <div class="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
-              <div class="text-amber-400 text-sm">★★★★★</div>
-              <p class="text-xs text-slate-300 leading-relaxed">"The multi-school tenant system allows our entire education network to operate under one secure cloud dashboard."</p>
-              <div>
-                <p class="font-bold text-white text-xs">Prof. M. Akram</p>
-                <p class="text-[10px] text-slate-400">Director, Al-Mustafa Public School System</p>
-              </div>
-            </div>
-
-            <div class="p-6 rounded-2xl bg-slate-900/80 border border-white/10 space-y-4">
-              <div class="text-amber-400 text-sm">★★★★★</div>
-              <p class="text-xs text-slate-300 leading-relaxed">"Very reliable and fast. Even with heavy daily traffic during exam result days, the system remains 100% responsive."</p>
-              <div>
-                <p class="font-bold text-white text-xs">Col. (R) Usman Ghani</p>
-                <p class="text-[10px] text-slate-400">Administrator, Fauji Foundation Campus</p>
-              </div>
+              <button type="button" data-action="open-buy-now" data-plan="yearly" class="w-full h-12 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg transition-transform hover:scale-[1.02] cursor-pointer">
+                <span>Buy Now (Yearly Rs. ${yearlyPrice.toLocaleString()})</span>
+              </button>
             </div>
           </div>
         </section>
 
         <!-- Footer -->
-        <footer id="contact" class="pt-16 pb-12 border-t border-white/10 flex flex-col md:flex-row items-center justify-between gap-6 text-xs text-slate-400">
-          <div class="flex items-center gap-3">
-            <div class="w-8 h-8 rounded-xl bg-slate-800 p-0.5 border border-white/20 overflow-hidden">
+        <footer id="contact" class="pt-10 sm:pt-14 pb-8 border-t border-slate-200 dark:border-white/10 flex flex-col md:flex-row items-center justify-between gap-5 text-xs text-slate-500 dark:text-slate-400">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-8 h-8 rounded-xl bg-[#091d4a] p-0.5 border border-amber-400/50 overflow-hidden shrink-0">
               <img src="${ASSETS.logo}" alt="Logo" class="w-full h-full object-cover rounded-lg" />
             </div>
-            <div>
-              <span class="font-display font-bold text-white">School Markaz</span>
-              <p class="text-[11px]">Pakistani Campus Digital Operating System © 2027</p>
+            <div class="min-w-0">
+              <span class="font-display font-bold text-slate-900 dark:text-white">School Markaz</span>
+              <p class="text-[11px] truncate">Pakistani Campus Digital Management System © 2027</p>
             </div>
           </div>
 
-          <div class="flex items-center gap-6">
-            <a href="#features" class="hover:text-white transition-colors">Features</a>
-            <a href="#modules" class="hover:text-white transition-colors">Modules</a>
-            <a href="#pricing" class="hover:text-white transition-colors">Pricing</a>
-            <button type="button" data-action="goto-login" class="text-amber-300 font-bold hover:underline">Principal Login</button>
+          <div class="flex flex-wrap items-center justify-center gap-4 sm:gap-6">
+            <a href="#features" class="hover:text-[#0a2463] dark:hover:text-white transition-colors">Features</a>
+            <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-white transition-colors">Modules</a>
+            <a href="#pricing" class="hover:text-[#0a2463] dark:hover:text-white transition-colors">Pricing</a>
+            <button type="button" data-action="goto-login" class="text-[#0a2463] dark:text-amber-300 font-bold hover:underline cursor-pointer">Portal Login</button>
           </div>
         </footer>
       </main>
@@ -2356,29 +2479,37 @@ export function renderLoginScreen(state: PortalState): string {
     ? 'Verify Admin Email & Set Password'
     : isAdminRoute
     ? 'Admin & Principal Login'
-    : 'Sign in to MarkIt';
+    : 'Sign in to School Markaz';
 
   return `
-    <div class="min-h-screen bg-white dark:bg-[#070d1b] flex flex-col">
-      <header class="topbar-suited px-4 sm:px-8 h-16 flex items-center justify-between">
-        <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-[#091d4a] p-0.5 border border-amber-400/50 overflow-hidden shadow-sm">
-            <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-lg" />
+    <div class="min-h-screen w-full max-w-full overflow-x-clip bg-white dark:bg-[#070d1b] flex flex-col">
+      <header class="topbar-suited px-3 sm:px-8 h-16 flex items-center justify-between gap-2">
+        <button type="button" data-action="goto-home" class="flex items-center gap-2.5 sm:gap-3 min-w-0 text-left cursor-pointer">
+          <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#091d4a] p-0.5 border border-amber-400/50 overflow-hidden shadow-sm shrink-0">
+            <img src="${ASSETS.logo}" alt="School Markaz Logo" class="w-full h-full object-cover rounded-lg" />
           </div>
-          <div class="leading-tight">
-            <span class="font-display font-bold text-base text-slate-900 dark:text-white block">MarkIt</span>
-            <span class="text-[11px] text-slate-500 dark:text-slate-400">School Attendance Portal</span>
+          <div class="leading-tight min-w-0">
+            <span class="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white block truncate">School Markaz</span>
+            <span class="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 block truncate">Digital School Portal</span>
           </div>
-        </div>
-        <div class="flex items-center gap-2">
+        </button>
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            data-action="goto-home"
+            class="h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            ${icon('arrow-left', 'w-3.5 h-3.5')}
+            <span class="hidden sm:inline">Home</span>
+          </button>
           <button
             type="button"
             data-action="toggle-theme"
             aria-label="Toggle theme"
-            class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            class="h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
           >
             ${icon(state.theme === 'light' ? 'moon' : 'sun', 'w-4 h-4')}
-            <span>${state.theme === 'light' ? 'Dark Mode' : 'Light Mode'}</span>
+            <span class="hidden sm:inline">${state.theme === 'light' ? 'Dark Mode' : 'Light Mode'}</span>
           </button>
         </div>
       </header>
@@ -2392,34 +2523,44 @@ export function renderLoginScreen(state: PortalState): string {
           : ''
       }
 
-      <main class="flex-1 relative overflow-hidden flex items-center justify-center p-4 sm:p-8 bg-gradient-to-br from-slate-100 via-slate-200/60 to-slate-300/40 dark:from-slate-950 dark:via-[#061633] dark:to-[#040a17] text-slate-900 dark:text-white">
-        <div class="absolute -top-40 -left-40 w-[500px] h-[500px] rounded-full bg-blue-500/10 dark:bg-blue-600/25 blur-[120px] pointer-events-none"></div>
-        <div class="absolute top-1/2 -translate-y-1/2 left-1/2 -translate-x-1/2 w-[600px] h-[600px] rounded-full bg-indigo-500/10 dark:bg-indigo-600/20 blur-[150px] pointer-events-none"></div>
-        <div class="absolute -bottom-40 -right-40 w-[500px] h-[500px] rounded-full bg-amber-500/10 dark:bg-amber-500/20 blur-[120px] pointer-events-none"></div>
-        <div class="absolute inset-0 opacity-10 dark:opacity-15 bg-[radial-gradient(#3b82f6_1px,transparent_1px)] [background-size:28px_28px] pointer-events-none"></div>
+      <main class="flex-1 relative overflow-hidden flex items-center justify-center p-3.5 sm:p-8 bg-gradient-to-br from-slate-100 via-slate-200/60 to-slate-300/40 dark:from-slate-950 dark:via-[#061633] dark:to-[#040a17] text-slate-900 dark:text-white">
+        <div class="hidden sm:block absolute -top-40 -left-40 w-[500px] h-[500px] rounded-full bg-blue-500/10 dark:bg-blue-600/25 blur-[120px] pointer-events-none"></div>
+        <div class="hidden sm:block absolute -bottom-40 -right-40 w-[500px] h-[500px] rounded-full bg-amber-500/10 dark:bg-amber-500/20 blur-[120px] pointer-events-none"></div>
 
-        <div class="relative z-10 w-full max-w-[460px] space-y-5">
-        <div class="w-full rounded-3xl bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-2xl border border-white/20 dark:border-slate-800 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.7)] overflow-hidden transition-all duration-300 text-slate-900 dark:text-white">
+        <div class="relative z-10 w-full max-w-[460px] min-w-0 space-y-4">
+        <div class="w-full rounded-3xl bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden transition-all duration-300 text-slate-900 dark:text-white">
           <div class="h-2 bg-gradient-to-r from-[#0a2463] via-[#13368a] to-amber-400"></div>
-          <div class="p-5 sm:p-10 space-y-6 sm:space-y-7">
-            <div class="text-center space-y-3">
-              <div class="w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-1 mx-auto shadow-xl border-2 border-amber-400/80 flex items-center justify-center">
-                <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
+          <div class="p-4 sm:p-9 space-y-5">
+            <div class="text-center space-y-2.5">
+              <div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-1 mx-auto shadow-xl border-2 border-amber-400/80 flex items-center justify-center">
+                <img src="${ASSETS.logo}" alt="School Markaz Logo" class="w-full h-full object-cover rounded-xl" />
               </div>
               <div class="space-y-1">
-                <span class="px-3 py-1 rounded-full bg-amber-400/15 text-amber-800 dark:text-amber-300 font-display font-bold text-[11px] uppercase tracking-widest inline-block border border-amber-400/30">
+                <span class="px-3 py-1 rounded-lg bg-amber-400/15 text-amber-800 dark:text-amber-300 font-display font-bold text-[10px] sm:text-[11px] uppercase tracking-widest inline-block border border-amber-400/30">
                   ${otp ? '2-Step Verification' : isAdminRoute ? 'Principal & Admin Portal' : 'Campus Management Suite'}
                 </span>
-                <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white">${title}</h1>
+                <h1 class="font-display text-xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white break-words">${title}</h1>
                 <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 max-w-sm mx-auto leading-relaxed">
                   ${
                     otp
                       ? `Enter the 6-digit verification code sent to ${esc(otp.maskedEmail)} to secure your portal.`
-                      : 'Sign in with your School ID or Admin Email to access daily attendance, fees, and courses.'
+                      : 'Sign in with your School ID or Admin ID to access daily attendance, fees, and courses.'
                   }
                 </p>
               </div>
             </div>
+
+            ${
+              !otp
+                ? `<div class="p-3 rounded-xl bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/80 text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed flex items-start gap-2.5">
+                    <span class="text-[#0a2463] dark:text-amber-300 shrink-0 mt-0.5">${icon('key', 'w-4 h-4')}</span>
+                    <div class="min-w-0">
+                      <strong class="text-[#0a2463] dark:text-amber-300 block">Teacher &amp; Student Login IDs:</strong>
+                      <span>Your <strong>School Principal / Admin</strong> creates and provides the Login ID and Password for every Teacher and Student. Ask your Principal if you need your ID.</span>
+                    </div>
+                  </div>`
+                : ''
+            }
 
             ${
               state.feeLockNotice
@@ -9349,8 +9490,19 @@ function renderSuperAdminContent(state: PortalState): string {
             <p class="font-mono font-bold text-[#0a2463] dark:text-amber-300" data-recharge-preview-phone>📞 ${esc(rechargePhone)}</p>
           </div>
 
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Monthly Plan Price (Rs.) *</label>
+              <input name="monthlyPrice" type="number" min="0" required value="${acct.monthlyPrice ?? 6000}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Yearly Plan Price (Rs.) *</label>
+              <input name="yearlyPrice" type="number" min="0" required value="${acct.yearlyPrice ?? 20000}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+
           <button type="submit" ${state.busyAction === 'superadmin-recharge' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
-            ${busyBtnContent(state, 'superadmin-recharge', 'Save Recharge Number &amp; Message')}
+            ${busyBtnContent(state, 'superadmin-recharge', 'Save Recharge Number, Notice &amp; Pricing')}
           </button>
         </form>
 
@@ -9554,20 +9706,20 @@ function renderSuperAdminContent(state: PortalState): string {
         'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school portal subscription.';
       return `
       <form id="superadmin-quick-recharge-form" class="card-surface p-4 border-l-4 border-l-emerald-600 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div class="min-w-0 space-y-0.5">
+        <div class="min-w-0 flex-1 space-y-0.5">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-xs font-bold text-slate-900 dark:text-white">Super Admin Recharge / Lock Contact Number</span>
             <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-mono text-[11px] font-bold">📞 ${esc(saPhone)}</span>
           </div>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">Shown on locked/expired school screens &amp; recharge notices: "${esc(saMsg)}"</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 break-words">Shown on locked/expired school screens &amp; recharge notices: "${esc(saMsg)}"</p>
         </div>
-        <div class="flex flex-wrap items-center gap-2 shrink-0">
-          <input name="rechargePhone" required minlength="5" value="${esc(saPhone)}" placeholder="+92 300 1234567" class="h-9 w-44 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+        <div class="flex flex-wrap items-center gap-2 w-full lg:w-auto lg:shrink-0">
+          <input name="rechargePhone" required minlength="5" value="${esc(saPhone)}" placeholder="+92 300 1234567" class="h-9 w-full sm:w-44 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
           <button type="submit" ${state.busyAction === 'superadmin-recharge' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
             ${busyBtnContent(state, 'superadmin-recharge', 'Save Number')}
           </button>
           <button type="button" data-nav-tab="account" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer">
-            Message &amp; Print PDF
+            Message, Pricing &amp; PDF
           </button>
         </div>
       </form>`;

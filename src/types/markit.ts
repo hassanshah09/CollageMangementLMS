@@ -288,6 +288,12 @@ export interface SchoolAnnouncement {
   acknowledgedBy: string[];
 }
 
+export interface PublicLandingConfig {
+  monthlyPrice: number;
+  yearlyPrice: number;
+  rechargePhone: string;
+}
+
 export interface SuperAdminOverviewPayload {
   schools: SchoolTenant[];
   totals: {
@@ -304,6 +310,8 @@ export interface SuperAdminOverviewPayload {
     name: string;
     rechargePhone?: string;
     rechargeMessage?: string;
+    monthlyPrice?: number;
+    yearlyPrice?: number;
   };
 }
 

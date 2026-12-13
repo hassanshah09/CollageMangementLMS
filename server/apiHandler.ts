@@ -464,7 +464,19 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   }
 
   if (method === 'GET' && path === '/api/auth/status') {
-    return jsonResponse({ adminSetupRequired: false, multiTenant: true }, 200, cors);
+    return jsonResponse(
+      {
+        adminSetupRequired: false,
+        multiTenant: true,
+        publicPricing: {
+          monthlyPrice: manager.getMonthlyPrice(),
+          yearlyPrice: manager.getYearlyPrice(),
+          rechargePhone: manager.getRechargePhone(),
+        },
+      },
+      200,
+      cors
+    );
   }
 
   if (method === 'POST' && path === '/api/auth/login') {
@@ -799,10 +811,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const body = await readJsonBody<{
       rechargePhone?: string;
       rechargeMessage?: string;
+      monthlyPrice?: number | string;
+      yearlyPrice?: number | string;
     }>(req);
     const updated = manager.updateSuperAdminRechargeContact({
       rechargePhone: typeof body.rechargePhone === 'string' ? body.rechargePhone : undefined,
       rechargeMessage: typeof body.rechargeMessage === 'string' ? body.rechargeMessage : undefined,
+      monthlyPrice: body.monthlyPrice,
+      yearlyPrice: body.yearlyPrice,
     });
     return jsonResponse(
       {

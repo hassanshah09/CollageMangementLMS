@@ -38,6 +38,12 @@
     --topbar-bg: rgba(11, 20, 40, 0.94);
   }
 
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   html,
   body {
     max-width: 100%;
@@ -60,6 +66,8 @@
   textarea {
     color: #0f172a;
     background-color: #ffffff;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .dark input:not([type="checkbox"]):not([type="radio"]),
@@ -67,6 +75,8 @@
   .dark textarea {
     color: #f8fafc;
     background-color: #0f172a;
+    max-width: 100%;
+    min-width: 0;
   }
 
   input::placeholder,
@@ -93,6 +103,15 @@
   border-radius: 0.95rem;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.035);
   transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+@media (max-width: 639px) {
+  .card-surface {
+    padding: 0.95rem;
+  }
 }
 
 .dark .card-surface {
