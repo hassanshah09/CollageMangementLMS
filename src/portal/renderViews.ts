@@ -2835,12 +2835,12 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
       <div class="hidden sm:block absolute top-1/3 right-0 w-[460px] h-[460px] rounded-full bg-indigo-500/10 dark:bg-indigo-600/15 blur-[140px] pointer-events-none"></div>
 
       <!-- Top Header / Navbar -->
-      <header class="sticky top-0 z-40 w-full bg-white/90 dark:bg-slate-950/85 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-3 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-4 sm:gap-8 no-print">
-        <a href="/" class="flex items-center gap-2.5 min-w-0 shrink-0">
-          <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-0.5 border border-amber-400/60 shadow-md flex items-center justify-center shrink-0">
+      <header class="sticky top-0 z-40 w-full bg-white/90 dark:bg-slate-950/85 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-2 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-2 sm:gap-8 no-print">
+        <a href="/" class="flex items-center gap-2 min-w-0 shrink-0">
+          <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-0.5 border border-amber-400/60 shadow-md flex items-center justify-center shrink-0">
             <img src="${ASSETS.logo}" alt="${esc(saas.brandName)} Logo" class="w-full h-full object-cover rounded-lg" />
           </div>
-          <span class="font-display text-base sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">${esc(saas.brandName)}</span>
+          <span class="font-display text-sm sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white truncate max-w-[110px] sm:max-w-none">${esc(saas.brandName)}</span>
         </a>
 
         <nav class="hidden md:flex items-center gap-6 text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -2850,21 +2850,22 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
           <a href="#contact" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Contact</a>
         </nav>
 
-        <div class="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+        <div class="flex items-center gap-1 sm:gap-2.5 shrink-0">
           <button
             type="button"
             data-action="toggle-theme"
             aria-label="Toggle Light/Dark Theme"
-            class="w-9 h-9 sm:w-auto sm:h-10 sm:px-3 rounded-xl border border-slate-200 dark:border-white/20 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-slate-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            class="w-8 h-8 sm:w-auto sm:h-10 sm:px-3 rounded-xl border border-slate-200 dark:border-white/20 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-slate-800 dark:text-amber-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
-            ${icon(state.theme === 'light' ? 'moon' : 'sun', 'w-4 h-4')}
+            ${icon(state.theme === 'light' ? 'moon' : 'sun', 'w-3.5 h-3.5 sm:w-4 sm:h-4')}
             <span class="hidden lg:inline">${state.theme === 'light' ? 'Dark' : 'Light'}</span>
           </button>
-          <button type="button" data-action="goto-login" class="h-9 sm:h-10 px-3 sm:px-4 rounded-xl border border-slate-200 dark:border-white/20 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-[11px] sm:text-xs font-bold text-slate-800 dark:text-white transition-colors cursor-pointer whitespace-nowrap">
+          <button type="button" data-action="goto-login" class="h-8 sm:h-10 px-2.5 sm:px-4 rounded-xl border border-slate-200 dark:border-white/20 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-[11px] sm:text-xs font-bold text-slate-800 dark:text-white transition-colors cursor-pointer whitespace-nowrap">
             Login
           </button>
-          <button type="button" data-action="open-school-markaz-demo" class="h-9 sm:h-10 px-3 sm:px-5 rounded-xl bg-[#0a2463] dark:bg-amber-400 hover:bg-[#13368a] dark:hover:bg-amber-300 text-white dark:text-[#071947] font-display font-extrabold text-[11px] sm:text-xs shadow-md transition-transform hover:scale-[1.03] cursor-pointer whitespace-nowrap">
-            Create Demo Account
+          <button type="button" data-action="open-school-markaz-demo" class="h-8 sm:h-10 px-2.5 sm:px-5 rounded-xl bg-[#0a2463] dark:bg-amber-400 hover:bg-[#13368a] dark:hover:bg-amber-300 text-white dark:text-[#071947] font-display font-extrabold text-[10px] sm:text-xs shadow-md transition-transform hover:scale-[1.03] cursor-pointer whitespace-nowrap">
+            <span class="sm:hidden">Demo</span>
+            <span class="hidden sm:inline">Create Demo Account</span>
           </button>
         </div>
       </header>
