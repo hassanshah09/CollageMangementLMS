@@ -92,8 +92,8 @@ fun TeacherPortalScreen(
                     NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { onTabChange(3) },
-                        icon = { Icon(Icons.Rounded.Lock, contentDescription = "More") },
-                        label = { Text("More", maxLines = 1) },
+                        icon = { Icon(Icons.Rounded.Assignment, contentDescription = "Exams") },
+                        label = { Text("Exams", maxLines = 1) },
                         colors = navColors
                     )
                     NavigationBarItem(
@@ -276,9 +276,7 @@ fun TeacherPortalScreen(
                     }
                 }
 
-                3 -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
-                    item { LockedModulesGrid(onOpenModule = { vm.openLockedModule(it) }) }
-                }
+                3 -> TeacherExamsAndDutiesTab(ui, vm)
 
                 else -> LazyColumn(contentPadding = PaddingValues(0.dp)) {
                     item { ProfileEditorTab(ui, vm) }
@@ -396,13 +394,19 @@ private fun TeacherRollCallFlow(
             it.id.contains(search, ignoreCase = true)
     }
 
+    val isPastLocked = selectedDate < todayDateKey()
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text("${cls.gradeLabel} · Daily Roll Call", style = MaterialTheme.typography.titleMedium)
-                        Text("Date: $selectedDate", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            if (isPastLocked) "Date: $selectedDate (Locked)" else "Date: $selectedDate",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isPastLocked) AmberWarning else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 },
                 navigationIcon = {
@@ -411,7 +415,7 @@ private fun TeacherRollCallFlow(
                     }
                 },
                 actions = {
-                    if (!isReviewStage) {
+                    if (!isReviewStage && !isPastLocked) {
                         TextButton(onClick = { onBatchStatus(AttendanceStatus.P) }) { Text("All P") }
                         TextButton(onClick = { onBatchStatus(AttendanceStatus.A) }) { Text("All A") }
                     }
@@ -421,7 +425,17 @@ private fun TeacherRollCallFlow(
         bottomBar = {
             Surface(tonalElevation = 3.dp) {
                 Box(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-                    if (!isReviewStage) {
+                    if (isPastLocked) {
+                        OutlinedButton(
+                            onClick = onExit,
+                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Previous-Day Attendance Locked")
+                        }
+                    } else if (!isReviewStage) {
                         Button(
                             onClick = onProceedReview,
                             modifier = Modifier.fillMaxWidth().height(50.dp),
@@ -461,7 +475,24 @@ private fun TeacherRollCallFlow(
                         shape = RoundedCornerShape(14.dp)
                     )
                 }
+                if (isPastLocked) {
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = AmberSoft)
+                        ) {
+                            Text(
+                                "Past date ($selectedDate) attendance is read-only locked for teachers.",
+                                modifier = Modifier.padding(12.dp),
+                                color = AmberWarning,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
                 items(filteredStudents, key = { it.id }) { stu ->
+                    val stuLocked = isPastLocked || stu.acceptedLeaveLocked == true
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -480,7 +511,14 @@ private fun TeacherRollCallFlow(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (stu.status == AttendanceStatus.L && !stu.leaveReason.isNullOrBlank()) {
+                                    if (stu.acceptedLeaveLocked == true) {
+                                        Text(
+                                            "Accepted Leave Locked (${stu.leaveReason ?: "Approved Leave"})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = EmeraldSuccess,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    } else if (stu.status == AttendanceStatus.L && !stu.leaveReason.isNullOrBlank()) {
                                         Text(
                                             "Leave: ${stu.leaveReason}${if (!stu.remark.isNullOrBlank()) " (${stu.remark})" else ""}",
                                             style = MaterialTheme.typography.labelSmall,
@@ -499,6 +537,7 @@ private fun TeacherRollCallFlow(
                                         val selected = stu.status == st
                                         FilterChip(
                                             selected = selected,
+                                            enabled = !stuLocked,
                                             onClick = {
                                                 if (st == AttendanceStatus.L) {
                                                     noteInput = stu.remark ?: ""
@@ -608,6 +647,96 @@ private fun StatSummaryBox(
         Column(modifier = Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(value, style = MaterialTheme.typography.headlineMedium, color = color, fontWeight = FontWeight.Bold)
             Text(label, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
+private fun TeacherExamsAndDutiesTab(ui: MarkItUiState, vm: MarkItViewModel) {
+    var paperTitle by remember { mutableStateOf("") }
+    var paperClass by remember { mutableStateOf(ui.subjectClasses.firstOrNull()?.className ?: "Class 8") }
+    var paperSubject by remember { mutableStateOf(ui.subjectClasses.firstOrNull()?.subjectName ?: "Mathematics") }
+    var paperDate by remember { mutableStateOf(todayDateKey()) }
+    var paperMarks by remember { mutableStateOf("100") }
+    var paperInstructions by remember { mutableStateOf("") }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("My Invigilation Duties (${ui.teacherDuties.size})", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        }
+        if (ui.teacherDuties.isEmpty()) {
+            item {
+                Card(shape = RoundedCornerShape(14.dp)) {
+                    Text("No exam invigilation duties assigned yet.", modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        } else {
+            items(ui.teacherDuties, key = { it.entryId }) { duty ->
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = CardDefaults.outlinedCardBorder()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${duty.examTitle} · ${duty.dateKey}", fontWeight = FontWeight.Bold)
+                        Text("${duty.startTime} – ${duty.endTime} · Room: ${duty.roomName}", style = MaterialTheme.typography.bodySmall, color = NavyPrimary)
+                        Text("${duty.className} — ${duty.subjectName}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = CardDefaults.outlinedCardBorder()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Add Exam Paper", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(value = paperTitle, onValueChange = { paperTitle = it }, label = { Text("Paper Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = paperClass, onValueChange = { paperClass = it }, label = { Text("Class") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = paperSubject, onValueChange = { paperSubject = it }, label = { Text("Subject") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = paperDate, onValueChange = { paperDate = it }, label = { Text("Date") }, singleLine = true, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = paperMarks, onValueChange = { paperMarks = it.filter { c -> c.isDigit() } }, label = { Text("Total Marks") }, singleLine = true, modifier = Modifier.weight(1f))
+                    }
+                    OutlinedTextField(value = paperInstructions, onValueChange = { paperInstructions = it }, label = { Text("Questions / Instructions") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    Button(
+                        enabled = paperTitle.trim().length >= 2 && paperClass.isNotBlank() && paperSubject.isNotBlank(),
+                        onClick = {
+                            vm.createExamPaper(
+                                title = paperTitle.trim(),
+                                className = paperClass.trim(),
+                                subjectName = paperSubject.trim(),
+                                examDate = paperDate.trim(),
+                                totalMarks = paperMarks.toIntOrNull() ?: 100,
+                                instructions = paperInstructions.trim().ifBlank { null },
+                                onSuccess = {
+                                    paperTitle = ""
+                                    paperInstructions = ""
+                                }
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Save Exam Paper") }
+                }
+            }
+        }
+
+        if (ui.examPapers.isNotEmpty()) {
+            item { Text("Saved Exam Papers (${ui.examPapers.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            items(ui.examPapers, key = { it.id }) { p ->
+                Card(shape = RoundedCornerShape(14.dp), border = CardDefaults.outlinedCardBorder()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${p.title} · ${p.className} (${p.subjectName})", fontWeight = FontWeight.Bold)
+                        Text("Date: ${p.examDate} · Total Marks: ${p.totalMarks}", style = MaterialTheme.typography.bodySmall)
+                        if (!p.instructions.isNullOrBlank()) {
+                            Text(p.instructions, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
         }
     }
 }

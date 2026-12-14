@@ -22,6 +22,11 @@ import {
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   deriveSchoolPrefix,
   diffDaysDateKeys,
+  ExamCycle,
+  ExamMarkRow,
+  ExamPaperRecord,
+  ExamResultSubmission,
+  ExamRoomConfig,
   FEATURE_ONBOARDING_VERSION,
   FeeChallan,
   FeeChallanStatus,
@@ -39,12 +44,11 @@ import {
   LOCKED_MODULES,
   LockedModuleItem,
   MonthlyCatalogPoint,
+  PAKISTANI_BANKS_CATALOG,
   PasswordResetRequest,
-  PaymentTransactionRecord,
   PLATFORM_LAUNCH_DATE,
   ProvisionedUser,
   PublicLandingConfig,
-  RapidGatewayPublicStatus,
   SaasLandingConfig,
   SaasPricingFormula,
   SchoolAnnouncement,
@@ -53,6 +57,8 @@ import {
   SchoolPlanType,
   SchoolTenant,
   SectionLetter,
+  StudentExamResultsSummary,
+  StudentExamSeatView,
   StudentFeeLockNotice,
   StudentLeaveRequest,
   StudentRecentDay,
@@ -63,6 +69,7 @@ import {
   TeacherAllocation,
   TeacherAttendanceRecord,
   TeacherCourseUploadStat,
+  TeacherDutyItem,
   TeacherSubstitution,
   ThemeMode,
   TimetableSlot,
@@ -80,6 +87,7 @@ export type AdminTab =
   | 'registry'
   | 'analytics'
   | 'fees'
+  | 'exams'
   | 'courses'
   | 'announcements'
   | 'incharges'
@@ -89,8 +97,8 @@ export type AdminTab =
   | 'hxai'
   | 'modules'
   | 'profile';
-export type TeacherTab = 'today' | 'courses' | 'leaves' | 'subjects' | 'alerts' | 'hxai' | 'modules' | 'profile';
-export type StudentTab = 'today' | 'courses' | 'classes' | 'fees' | 'leave' | 'hxai' | 'modules' | 'profile';
+export type TeacherTab = 'today' | 'courses' | 'exams' | 'leaves' | 'subjects' | 'alerts' | 'hxai' | 'modules' | 'profile';
+export type StudentTab = 'today' | 'courses' | 'exams' | 'classes' | 'fees' | 'leave' | 'hxai' | 'modules' | 'profile';
 export type SuperAdminTab = 'schools' | 'customers' | 'firebase' | 'create' | 'saas' | 'hxai' | 'account';
 
 export interface OfflineQueuedAction {
@@ -226,16 +234,11 @@ export interface PortalState {
   subPaymentMethod: CustomerPaymentMethod;
   subPaymentReference: string;
   subPaymentConfirmed: boolean;
+  subReceiptImageUrl: string;
+  subBankUsed: string;
+  subIncludeHxAI: boolean;
+  subExistingRequest: CustomerSubscriptionRequest | null;
   subSubmittedRequest: CustomerSubscriptionRequest | null;
-  rapidPendingOrder: PaymentTransactionRecord | null;
-  rapidRechargeNotice: {
-    schoolName: string;
-    orderId: string;
-    amountPkr: number;
-    verified: boolean;
-    expiresAt?: string | null;
-  } | null;
-  rapidGatewayStatus: RapidGatewayPublicStatus | null;
   saasSimStudents: string;
   customerSearch: string;
   customerSortBy: 'newest' | 'verified' | 'amount' | 'students' | 'name';
@@ -305,6 +308,10 @@ export interface PortalState {
   subjAssignTeacherId: string;
   subjAssignClass: string;
   courseDraftTextContent: string;
+  voiceLogRecording: boolean;
+  voiceLogLang: 'en-US' | 'ur-PK';
+  voiceLogTranscript: string;
+  voiceLogBulletsText: string;
   teacherCourseSubTab: 'syllabus' | 'assignments';
   assignmentModalMaterial: CourseMaterial | null;
   studentSubmittingMaterial: CourseMaterial | null;
@@ -324,6 +331,25 @@ export interface PortalState {
   hxaiUsageTeacherFilter: string;
   hxaiTeacherUsageLogs: HxAITeacherUsageLog[];
   schoolFirebaseConfig: SchoolFirebaseConfig | null;
+  examRooms: ExamRoomConfig[];
+  examCycles: ExamCycle[];
+  examPapers: ExamPaperRecord[];
+  examResultSubmissions: ExamResultSubmission[];
+  teacherDuties: TeacherDutyItem[];
+  studentExamSeats: StudentExamSeatView[];
+  studentExamResults: StudentExamResultsSummary | null;
+  adminExamSubTab: 'rooms' | 'scheduler' | 'seating' | 'results';
+  teacherExamSubTab: 'duty' | 'papers' | 'ocr';
+  studentExamSubTab: 'datesheet' | 'results';
+  selectedExamCycleId: string;
+  selectedExamSlotId: string;
+  ocrMarksRows: ExamMarkRow[];
+  ocrSourceImageUrl: string;
+  ocrClassName: string;
+  ocrSubjectName: string;
+  ocrExamId: string;
+  ocrMaxMarks: number;
+  previewReceiptImageUrl: string | null;
 }
 
 export function esc(val: unknown): string {
@@ -357,17 +383,52 @@ export function formatCourseBytes(bytes?: number): string {
   return `${(b / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function renderMaterialBulletsHtml(m: CourseMaterial): string {
+  const bullets = Array.isArray(m.voiceBullets) ? m.voiceBullets.filter(Boolean) : [];
+  if (bullets.length === 0) return '';
+  return `<div class="p-3 rounded-xl bg-emerald-50/75 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
+    <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Daily Lecture Summary (${bullets.length} Key Points)</p>
+    <ul class="list-disc pl-4 space-y-1 text-xs text-slate-800 dark:text-slate-100 leading-relaxed">
+      ${bullets.map((b) => `<li>${esc(b)}</li>`).join('')}
+    </ul>
+  </div>`;
+}
+
+function groupCourseMaterialsByDate(list: CourseMaterial[]): Array<{ dateKey: string; label: string; items: CourseMaterial[] }> {
+  const today = getTodayDateKey();
+  const map = new Map<string, CourseMaterial[]>();
+  for (const item of list) {
+    const dk = item.uploadDateKey || today;
+    const arr = map.get(dk) || [];
+    arr.push(item);
+    map.set(dk, arr);
+  }
+  return Array.from(map.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([dateKey, items]) => ({
+      dateKey,
+      label: dateKey === today ? `Today · ${dateKey}` : dateKey,
+      items: items.slice().sort((x, y) => (y.createdAt || '').localeCompare(x.createdAt || '')),
+    }));
+}
+
 function getCourseBadgeInfo(m: CourseMaterial): { label: string; cls: string } {
+  if (m.materialType === 'voice_log' || m.isVoiceLog) {
+    return {
+      label: 'Voice Teaching Diary',
+      cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-bold',
+    };
+  }
   if (m.isAssignment || m.materialType === 'assignment') {
     return {
       label: 'Assignment / Homework',
       cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 font-extrabold',
     };
   }
-  if (m.materialType === 'quiz') {
+  if (m.materialType === 'photo' || (m.hasPdf && (m.attachmentMimeType || '').startsWith('image/'))) {
     return {
-      label: 'Quiz / Test Paper',
-      cls: 'bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300 font-extrabold',
+      label: 'Class Photo Note',
+      cls: 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 font-bold',
     };
   }
   if (m.materialType === 'notes') {
@@ -382,26 +443,8 @@ function getCourseBadgeInfo(m: CourseMaterial): { label: string; cls: string } {
       cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300',
     };
   }
-  if (m.materialType === 'ppt') {
-    return {
-      label: 'PowerPoint Slides',
-      cls: 'bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300',
-    };
-  }
-  if (m.materialType === 'doc') {
-    return {
-      label: 'Word Document',
-      cls: 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300',
-    };
-  }
-  if (m.pdfAccessMode === 'open_only') {
-    return {
-      label: 'PDF · Open Only',
-      cls: 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300',
-    };
-  }
   return {
-    label: 'PDF · View & Download',
+    label: 'Lesson Attachment',
     cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
   };
 }
@@ -634,6 +677,15 @@ export function renderBankLogoSvg(provider: BankProvider, cls = 'w-10 h-10'): st
   if (provider === 'jazzcash') {
     return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="JazzCash"><rect width="48" height="48" rx="12" fill="#8B0000"/><circle cx="24" cy="19" r="9" fill="#F59E0B"/><path d="M24 13v8a3 3 0 0 1-3 3h-2" stroke="#8B0000" stroke-width="2.5" fill="none" stroke-linecap="round"/><text x="24" y="39" text-anchor="middle" font-size="8.5" font-weight="800" fill="#FDE68A" font-family="sans-serif">JazzCash</text></svg>`;
   }
+  if (provider === 'raast') {
+    return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="Raast"><rect width="48" height="48" rx="12" fill="#047857"/><path d="M13 21h18l-4-5m4 11H13l4 5" stroke="#34D399" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><text x="24" y="40" text-anchor="middle" font-size="8" font-weight="800" fill="#ffffff" font-family="sans-serif">RAAST</text></svg>`;
+  }
+  if (provider === 'hbl') {
+    return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="HBL"><rect width="48" height="48" rx="12" fill="#006847"/><rect x="10" y="11" width="28" height="17" rx="4" fill="#ffffff" opacity="0.16"/><text x="24" y="24" text-anchor="middle" font-size="11.5" font-weight="900" fill="#ffffff" font-family="sans-serif">HBL</text><text x="24" y="40" text-anchor="middle" font-size="7" font-weight="700" fill="#A7F3D0" font-family="sans-serif">HABIB BANK</text></svg>`;
+  }
+  if (provider === 'alfalah') {
+    return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="Bank Alfalah"><rect width="48" height="48" rx="12" fill="#B91C1C"/><path d="M24 10 34 26H14L24 10Z" fill="#ffffff" opacity="0.9"/><text x="24" y="40" text-anchor="middle" font-size="7.5" font-weight="800" fill="#FEE2E2" font-family="sans-serif">ALFALAH</text></svg>`;
+  }
   if (provider === 'ubl') {
     return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="UBL"><rect width="48" height="48" rx="12" fill="#00529B"/><circle cx="24" cy="20" r="10" fill="none" stroke="#38BDF8" stroke-width="2.5"/><text x="24" y="24" text-anchor="middle" font-size="11" font-weight="900" fill="#ffffff" font-family="sans-serif">UBL</text><text x="24" y="40" text-anchor="middle" font-size="7" font-weight="700" fill="#BAE6FD" font-family="sans-serif">BANK</text></svg>`;
   }
@@ -643,7 +695,7 @@ export function renderBankLogoSvg(provider: BankProvider, cls = 'w-10 h-10'): st
   if (provider === 'nbp') {
     return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="NBP"><rect width="48" height="48" rx="12" fill="#065F46"/><polygon points="24,9 35,20 24,31 13,20" fill="none" stroke="#34D399" stroke-width="2.2"/><text x="24" y="23.5" text-anchor="middle" font-size="9.5" font-weight="900" fill="#ffffff" font-family="sans-serif">NBP</text><text x="24" y="40" text-anchor="middle" font-size="7" font-weight="700" fill="#A7F3D0" font-family="sans-serif">NATIONAL</text></svg>`;
   }
-  return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="Bank"><rect width="48" height="48" rx="12" fill="#0A2463"/><path d="M12 20h24M16 20v12M24 20v12M32 20v12M10 34h28M24 10l12 8H12l12-8z" stroke="#FBBF24" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  return `<svg viewBox="0 0 48 48" class="${cls} shrink-0" aria-label="Pakistani Bank"><rect width="48" height="48" rx="12" fill="#0A2463"/><path d="M12 20h24M16 20v12M24 20v12M32 20v12M10 34h28M24 10l12 8H12l12-8z" stroke="#FBBF24" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
 export function getLaunchCountdownParts(launchDate = PLATFORM_LAUNCH_DATE): {
@@ -2002,38 +2054,38 @@ export const LANDING_FEATURES: Array<{
   {
     icon: '📋',
     toneClass: 'bg-blue-100 dark:bg-blue-600/20 text-blue-700 dark:text-blue-400',
-    title: 'Daily Attendance & Leaves',
-    desc: 'Class Teachers mark roll call in seconds with 1-Teacher = 1-Class control. Approved student leaves automatically mark Leave (L) and update yearly attendance charts.',
+    title: 'Real-Time Attendance & Locked Leaves',
+    desc: 'Class Teachers submit roll call with real device timestamps and locked previous days. Multi-day accepted leaves auto-lock as Leave (L) across future rosters.',
+  },
+  {
+    icon: '📝',
+    toneClass: 'bg-indigo-100 dark:bg-indigo-600/20 text-indigo-700 dark:text-indigo-400',
+    title: 'AI Exam Scheduler, Seating & OCR Results',
+    desc: 'Build date sheets from room row capacity, auto-mix different classes per hall row, assign confidential invigilator duties, and scan handwritten mark sheets via OCR.',
   },
   {
     icon: '💵',
     toneClass: 'bg-emerald-100 dark:bg-emerald-600/20 text-emerald-700 dark:text-emerald-400',
-    title: 'Daily Fee & Automated Challans',
-    desc: 'Collect daily fee payments or launch monthly/term challans per class or student. Apply scholarships, attach Meezan, NBP, UBL, EasyPaisa & JazzCash accounts, and verify TRX receipts.',
+    title: 'Daily Fee & Pakistani Bank Challans',
+    desc: 'Collect daily fee payments or launch monthly/term challans per class. Support Meezan, NBP, UBL, EasyPaisa, JazzCash & Raast with instant receipt verification.',
   },
   {
-    icon: '📚',
+    icon: '🎙️',
     toneClass: 'bg-amber-100 dark:bg-amber-500/20 text-amber-700 dark:text-amber-400',
-    title: 'Courses, Syllabus & Assignments',
-    desc: 'Teachers upload PDF notes, Word files, slides, and study links from PG to Class 12. Principal tracks daily teacher upload counts and sets Open-Only or Download permissions.',
-  },
-  {
-    icon: '🕒',
-    toneClass: 'bg-indigo-100 dark:bg-indigo-600/20 text-indigo-700 dark:text-indigo-400',
-    title: 'Sections A–C & Bell Timetable',
-    desc: 'Enable sections A, B, or C per grade, assign dedicated Class Incharges, swap substitute teachers when absent, and publish your complete Pakistani bell schedule.',
+    title: 'Voice Diary, Photos & Homework',
+    desc: 'Teachers dictate daily lessons in English, Urdu, or Roman Urdu—auto-formatted into date-wise student bullets—alongside class board photos and graded homework.',
   },
   {
     icon: '🔐',
     toneClass: 'bg-purple-100 dark:bg-purple-600/20 text-purple-700 dark:text-purple-400',
-    title: 'Principal-Issued IDs & Security',
-    desc: 'Principal creates and distributes all Teacher & Student Login IDs in bulk or individually, manages passwords and reset approvals, and locks unpaid-fee portals automatically.',
+    title: 'Principal-Issued IDs & Sections A–C',
+    desc: 'Principal issues all Teacher & Student IDs, enables Sections A–C across PG–Class 12, swaps substitute teachers seamlessly, and controls unpaid-fee portal access.',
   },
   {
     icon: '📢',
     toneClass: 'bg-rose-100 dark:bg-rose-600/20 text-rose-700 dark:text-rose-400',
-    title: 'Noticeboard, Popups & Reports',
-    desc: 'Send campus announcements and image popups to teachers or students, export attendance CSVs, and download full campus database backups anytime.',
+    title: 'Noticeboard, Timetables & Backups',
+    desc: 'Send campus announcements and popups, publish custom bell schedules, export CSV/PDF reports, and sync isolated backups to each school’s own Firebase.',
   },
 ];
 
@@ -2048,63 +2100,63 @@ export const LANDING_MODULES: Array<{
     badgeClass: 'bg-amber-100 dark:bg-amber-400/20 text-amber-900 dark:text-amber-300',
     title: 'Principal & Admin Control Center',
     bullets: [
-      'Full live campus attendance & pending class tracker',
+      'Live campus attendance with real submission clock timestamps',
       'Create & distribute Teacher and Student Login IDs & Passwords',
-      'Approve student/teacher leave requests & password resets',
-      'Upload custom school emblem & publish campus announcements',
+      'Approve multi-day student & teacher leave requests (locked)',
+      'Manage Faculty Present / Late / Leave tracking & substitutions',
     ],
   },
   {
-    badge: '02 · Faculty Desk',
-    badgeClass: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300',
-    title: 'Teacher Attendance & Syllabus Desk',
+    badge: '02 · Exam & Results Engine',
+    badgeClass: 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300',
+    title: 'Exam Scheduler, Seating & OCR Desk',
     bullets: [
-      'Fast mobile & desktop roll call for assigned class section',
-      'Auto-sync approved student leaves directly into register',
-      'Upload PDFs, notes, links & homework assignments per subject',
-      'Review student submissions and check own bell timetable',
+      'Auto/manual Date Sheet generator sized to Room Row capacity',
+      'Mixed-Class Row Seating (e.g. Row A Grade 1, Row B Grade 2)',
+      'Confidential Invigilator Duties (hidden from Student Portal)',
+      'Handwritten & computerized marks sheet OCR result publishing',
     ],
   },
   {
-    badge: '03 · Students & Parents',
+    badge: '03 · Faculty Desk',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300',
+    title: 'Teacher Voice Diary & Roll Call Desk',
+    bullets: [
+      'Fast roll call with locked past dates & real-time sync',
+      'Speak daily lessons into clean date-wise student bullet points',
+      'Upload board/notes photos & review graded homework turn-ins',
+      'View assigned Invigilator Exam Duty & upload Exam Papers',
+    ],
+  },
+  {
+    badge: '04 · Students & Parents',
     badgeClass: 'bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300',
     title: 'Student & Parent Portal',
     bullets: [
-      'Sign in using Principal-provided Student ID & Password',
-      'Download official Fee Vouchers (PDF / PNG) & submit TRX proof',
-      'Read class PDFs, syllabus links & submit assignments online',
-      'Track attendance %, yearly summary & submit leave requests',
+      'Check Date Sheet, Room/Row Seat Roll No & published Result Card',
+      'Read daily teacher Voice Diary bullets & download homework photos',
+      'Download Fee Vouchers (PDF / PNG) & submit bank receipt proof',
+      'Apply single or multi-day leaves & track yearly attendance %',
     ],
   },
   {
-    badge: '04 · Daily Fee & Accounts',
+    badge: '05 · Daily Fee & Accounts',
     badgeClass: 'bg-rose-100 dark:bg-rose-500/20 text-rose-800 dark:text-rose-300',
     title: 'Daily Fee, Billing & Bank Verification',
     bullets: [
       'Record daily fee receipts or launch monthly/term challans',
       'Apply % scholarships and track Paid vs Overdue balances',
-      'Support Meezan, UBL, NBP, JazzCash & EasyPaisa bank details',
+      'Support Meezan, UBL, NBP, JazzCash, EasyPaisa & Raast',
       'Automatic unpaid-fee student portal lock with invoice access',
-    ],
-  },
-  {
-    badge: '05 · Academics',
-    badgeClass: 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300',
-    title: 'Classes, Sections & Timetable',
-    bullets: [
-      'Supports PG, Nursery, Prep, and Class 1 to Class 12',
-      'Enable Sections A, B, C & promote students at year-end',
-      'Assign multiple subject teachers & swap absent teachers',
-      'Visual class timetable builder with custom bell timings',
     ],
   },
   {
     badge: '06 · Analytics & Backups',
     badgeClass: 'bg-teal-100 dark:bg-teal-500/20 text-teal-800 dark:text-teal-300',
-    title: 'Reports, Audits & Backups',
+    title: 'Reports, Custom DB & Backups',
     bullets: [
       '12-month campus attendance & student risk watchlist',
-      'Daily faculty course upload & teacher attendance logs',
+      'Per-school isolated Firebase sync (1k–10k+ students ready)',
       'Complete JSON backup export & offline-ready action queue',
       'Printable family invoices and CSV attendance reports',
     ],
@@ -2113,12 +2165,12 @@ export const LANDING_MODULES: Array<{
 
 export const SUBSCRIPTION_MODULE_CHOICES = [
   'Daily Student & Teacher Attendance',
+  'Exam Scheduler, Mixed Seating & OCR Results',
   'Daily Fee Collection & Monthly Challans',
   'Bank & Wallet Verification (JazzCash / EasyPaisa / Meezan)',
   'Principal-Issued Teacher & Student IDs',
-  'Courses, Syllabus & Homework Assignments',
+  'Voice Diary Syllabus & Homework Grading',
   'Classes (PG–12), Sections A–C & Timetable',
-  'Campus Noticeboard & WhatsApp Parent Alerts',
   'Attendance Reports, Analytics & Data Backups',
 ] as const;
 
@@ -2310,21 +2362,28 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
 export function renderSubscriptionCheckoutPage(state: PortalState): string {
   const pricing = getEffectiveLandingPricing(state);
   const saas = pricing.saasConfig;
+  const platformBank = saas.platformBank || DEFAULT_SAAS_LANDING_CONFIG.platformBank!;
   const planType = state.subPlanType || 'monthly';
   const parsedStudents = Math.max(0, Math.round(Number(state.subStudentCount) || 0));
-  const quote = calculateSaasSubscriptionQuote(planType, parsedStudents, pricing.pricingFormula);
+  const includeHxAI = Boolean(state.subIncludeHxAI);
+  const quote = calculateSaasSubscriptionQuote(planType, parsedStudents, pricing.pricingFormula, includeHxAI);
   const phoneDigits = pricing.rechargePhone.replace(/\D/g, '') || '923000000000';
   const requirePayment = Boolean(saas.requirePaymentVerification);
   const selectedPaymentMethod: CustomerPaymentMethod =
-    requirePayment && state.subPaymentMethod === 'direct_inquiry'
-      ? 'rapid_payfast'
-      : state.subPaymentMethod || 'rapid_payfast';
+    requirePayment || state.subPaymentMethod !== 'direct_inquiry' ? 'bank_raast' : 'direct_inquiry';
+
+  const buildSmartWhatsAppHref = (schoolLabel: string, hasPaidOrReceipt: boolean) => {
+    const cleanSchool = schoolLabel.trim() || 'our school';
+    const text = hasPaidOrReceipt
+      ? `Assalam-o-Alaikum Admin Team, I have submitted our subscription request and payment receipt for ${cleanSchool} (${planType.toUpperCase()} · Rs. ${quote.price.toLocaleString()}). How much time will it take to activate our school portal?`
+      : `Assalam-o-Alaikum Admin Team, I want to subscribe to ${saas.brandName} for ${cleanSchool}. How can I pay? Please guide me on the payment procedure and how much time it will take to activate our school portal?`;
+    return `https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${encodeURIComponent(text)}`;
+  };
 
   if (state.subSubmittedRequest) {
     const req = state.subSubmittedRequest;
-    const waFollowupText = encodeURIComponent(
-      `Assalam-o-Alaikum Super Admin Team, I have submitted my School Markaz order (${req.id}) for "${req.schoolName}" (${req.planType.toUpperCase()} · Rs. ${req.calculatedPrice.toLocaleString()}). Please connect with me to set up our school ID.`
-    );
+    const hasReceiptOrPaid = Boolean(req.paymentVerified || req.receiptImageUrl || req.paymentReference);
+    const waFollowupHref = buildSmartWhatsAppHref(req.schoolName, hasReceiptOrPaid);
     return `
       <div class="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-sans flex flex-col">
         <header class="sticky top-0 z-40 w-full bg-white/95 dark:bg-slate-950/90 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-4 sm:px-8 h-16 flex items-center justify-between gap-4 no-print">
@@ -2347,11 +2406,11 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               </div>
               <div class="min-w-0 space-y-1">
                 <span class="inline-block px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase ${req.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-400/20 dark:text-amber-300'}">
-                  ${req.paymentVerified ? '100% Payment Verified · Sent to Super Admin' : 'Request Sent to Super Admin'}
+                  ${req.paymentVerified ? 'Payment Receipt &amp; Order Sent (Verified)' : 'Request Sent to Super Admin'}
                 </span>
-                <h1 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">Payment &amp; Campus Order Received</h1>
+                <h1 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">Campus Request Delivered</h1>
                 <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Super Admin has received your verified order in the <strong>Customers</strong> portal and has queued your school account provisioning.
+                  Super Admin has received your request${req.receiptImageUrl ? ' along with your payment receipt screenshot' : ''} in the <strong>Customers</strong> portal.
                 </p>
               </div>
             </div>
@@ -2361,16 +2420,16 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                 Our Admin Team Will Contact You Within 24 Hours
               </p>
               <p class="text-xs text-slate-100 leading-relaxed">
-                Our team will reach out within <strong>24 hours</strong> to configure your dedicated School ID, Firebase database setup, and Principal login access. If you prefer to message us immediately on WhatsApp, use the official Super Admin number below:
+                Contact With Admin directly on WhatsApp to ask activation time or payment guidance:
               </p>
               <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div class="flex items-center gap-2 font-mono text-sm font-bold text-white">
                   ${whatsappAppLogoSvg('w-6 h-6 shrink-0')}
-                  <span>Super Admin WhatsApp: ${esc(pricing.rechargePhone)}</span>
+                  <span>Admin WhatsApp: ${esc(pricing.rechargePhone)}</span>
                 </div>
-                <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${waFollowupText}" target="_blank" rel="noopener noreferrer" class="h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071947] font-bold text-xs inline-flex items-center gap-1.5 shrink-0">
+                <a href="${waFollowupHref}" target="_blank" rel="noopener noreferrer" class="h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071947] font-bold text-xs inline-flex items-center gap-1.5 shrink-0">
                   ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
-                  <span>Chat on WhatsApp</span>
+                  <span>Contact With Admin</span>
                 </a>
               </div>
             </div>
@@ -2380,18 +2439,27 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                 <tbody class="divide-y divide-slate-200 dark:divide-slate-800">
                   <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500 w-40">Request ID</th><td class="px-3.5 py-2.5 font-mono font-bold">${esc(req.id)}</td></tr>
                   <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">School Name</th><td class="px-3.5 py-2.5 font-bold">${esc(req.schoolName)}</td></tr>
-                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Plan &amp; Fee</th><td class="px-3.5 py-2.5 font-mono font-bold text-[#0a2463] dark:text-amber-300">${req.planType.toUpperCase()} · Rs. ${req.calculatedPrice.toLocaleString()}</td></tr>
-                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Payment Status</th><td class="px-3.5 py-2.5 font-bold ${req.paymentVerified ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}">${req.paymentVerified ? `Verified (${esc(req.paymentReference || 'TRX')})` : 'Pending Super Admin Review'}</td></tr>
+                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Plan &amp; Fee</th><td class="px-3.5 py-2.5 font-mono font-bold text-[#0a2463] dark:text-amber-300">${req.planType.toUpperCase()} · Rs. ${req.calculatedPrice.toLocaleString()}${req.includeHxAI ? ' (Includes HxAI)' : ' (Standard Plan)'}</td></tr>
+                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Bank / Payment</th><td class="px-3.5 py-2.5 font-bold ${req.paymentVerified ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}">${req.bankUsed ? `${esc(req.bankUsed)} · ` : ''}${req.receiptImageUrl ? 'Receipt Uploaded' : req.paymentReference ? `TID: ${esc(req.paymentReference)}` : 'Pending Payment Receipt'}</td></tr>
                 </tbody>
               </table>
             </div>
+
+            ${
+              req.receiptImageUrl
+                ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2">
+                    <p class="text-[11px] font-bold text-slate-600 dark:text-slate-300">Uploaded Payment Receipt Screenshot</p>
+                    <img src="${esc(req.receiptImageUrl)}" alt="Payment Receipt" class="max-h-56 rounded-lg border border-slate-200 dark:border-slate-700 object-contain" />
+                  </div>`
+                : ''
+            }
 
             <div class="flex flex-col sm:flex-row gap-3 pt-2">
               <button type="button" data-action="goto-home" class="flex-1 h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-xs cursor-pointer">
                 Return to Home Page
               </button>
               <button type="button" data-action="reset-sub-form" class="flex-1 h-11 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800">
-                Submit Another Campus Request
+                Upload Receipt / Submit Another
               </button>
             </div>
           </div>
@@ -2399,6 +2467,11 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
       </div>
     `;
   }
+
+  const existingReq = state.subExistingRequest;
+  const existingHasReceipt = Boolean(existingReq?.receiptImageUrl);
+  const formHasPaidOrReceipt = Boolean(state.subReceiptImageUrl || state.subPaymentReference.trim());
+  const defaultWaHref = buildSmartWhatsAppHref(state.subSchoolName || existingReq?.schoolName || '', formHasPaidOrReceipt);
 
   return `
     <div class="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-sans flex flex-col">
@@ -2426,12 +2499,75 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
 
       <main class="flex-1 max-w-6xl w-full mx-auto px-3.5 sm:px-8 py-6 sm:py-12 space-y-6 sm:space-y-8">
         <div class="max-w-2xl space-y-2">
-          <p class="text-xs font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">School Onboarding &amp; Subscription Setup</p>
-          <h1 class="font-display text-2xl sm:text-4xl font-black tracking-tight text-slate-900 dark:text-white">Configure Your Campus Subscription</h1>
+          <p class="text-xs font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">School Onboarding &amp; Subscription Checkout</p>
+          <h1 class="font-display text-2xl sm:text-4xl font-black tracking-tight text-slate-900 dark:text-white">Subscribe &amp; Upload Payment Receipt</h1>
           <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Share your school's details, student &amp; teacher counts, required modules, and billing payment confirmation below. Clicking <strong>Send Request</strong> delivers everything directly to Super Admin's Customers portal.
+            Enter your school capacity, select active modules (add HxAI if required), transfer via any Pakistani bank/wallet shown below, and attach your solid receipt screenshot for Super Admin activation.
           </p>
         </div>
+
+        ${
+          existingReq
+            ? `<div class="card-surface p-5 sm:p-6 border-2 border-amber-400 bg-amber-50/80 dark:bg-amber-950/30 space-y-4">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span class="px-2.5 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold uppercase">Already Submitted Request Found</span>
+                    <h2 class="font-display text-base sm:text-lg font-extrabold text-slate-900 dark:text-white mt-1">
+                      ${esc(existingReq.schoolName)} (${esc(existingReq.email)})
+                    </h2>
+                    <p class="text-xs text-slate-700 dark:text-slate-200 mt-0.5">
+                      Your request (<strong>${esc(existingReq.id)}</strong> · Rs. ${existingReq.calculatedPrice.toLocaleString()}) is already with Super Admin. ${
+                        existingHasReceipt
+                          ? 'Your receipt picture is uploaded and under review!'
+                          : 'Just upload a clear picture of your solid payment receipt below to confirm payment.'
+                      }
+                    </p>
+                  </div>
+                  <button type="button" data-action="dismiss-existing-request" class="h-8 px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold cursor-pointer shrink-0">
+                    Use Different Email
+                  </button>
+                </div>
+
+                ${
+                  existingReq.receiptImageUrl
+                    ? `<div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-400 space-y-2">
+                        <p class="text-xs font-bold text-emerald-700 dark:text-emerald-300">✓ Receipt Screenshot Uploaded (${esc(existingReq.bankUsed || 'Pakistani Bank')})</p>
+                        <img src="${esc(existingReq.receiptImageUrl)}" alt="Uploaded Receipt" class="max-h-48 rounded-lg object-contain border border-slate-200 dark:border-slate-700" />
+                      </div>`
+                    : ''
+                }
+
+                <form id="existing-receipt-form" class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <div>
+                    <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Bank / Wallet Used *</label>
+                    <select name="bankUsed" class="w-full h-10 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs">
+                      ${PAKISTANI_BANKS_CATALOG.map(
+                        (b) => `<option value="${esc(b.label)}" ${state.subBankUsed === b.label ? 'selected' : ''}>${esc(b.label)}</option>`
+                      ).join('')}
+                    </select>
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Upload Solid Receipt Picture *</label>
+                    <input type="file" accept="image/*" data-existing-receipt-file class="block w-full text-[11px] text-slate-600 dark:text-slate-300 file:mr-2 file:py-1.5 file:px-2.5 file:rounded-lg file:border-0 file:text-[11px] file:font-bold file:bg-[#0a2463] file:text-white cursor-pointer" />
+                  </div>
+                  <div class="flex gap-2">
+                    <input type="text" name="paymentReference" value="${esc(state.subPaymentReference)}" placeholder="TID (Optional)" class="w-28 h-10 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                    <button type="submit" ${state.busyAction === 'upload-existing-receipt' ? 'disabled' : ''} class="flex-1 h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                      ${busyBtnContent(state, 'upload-existing-receipt', existingHasReceipt ? 'Update Receipt' : 'Send Receipt')}
+                    </button>
+                  </div>
+                </form>
+
+                <div class="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
+                  <span class="font-mono font-bold text-slate-800 dark:text-slate-200">Super Admin WhatsApp: ${esc(pricing.rechargePhone)}</span>
+                  <a href="${buildSmartWhatsAppHref(existingReq.schoolName, existingHasReceipt)}" target="_blank" rel="noopener noreferrer" class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5">
+                    ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
+                    <span>Contact With Admin on WhatsApp</span>
+                  </a>
+                </div>
+              </div>`
+            : ''
+        }
 
         <form id="subscribe-checkout-form" class="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-start">
           <!-- Left Form Fields -->
@@ -2465,7 +2601,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div class="space-y-1 min-w-0">
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Official Email Address *</label>
-                  <input type="email" name="email" required value="${esc(state.subEmail)}" placeholder="e.g. principal@school.edu.pk" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                  <input type="email" name="email" data-action="sub-email-lookup" required value="${esc(state.subEmail)}" placeholder="e.g. principal@school.edu.pk" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
                 </div>
                 <div class="space-y-1 min-w-0">
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">WhatsApp / Contact Number *</label>
@@ -2494,7 +2630,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
             </div>
 
             <div class="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
-              <p class="text-xs font-bold text-slate-900 dark:text-white">4. Select Modules You Need</p>
+              <p class="text-xs font-bold text-slate-900 dark:text-white">4. Select Modules You Need (Live Active Features)</p>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 ${SUBSCRIPTION_MODULE_CHOICES.map((mod) => {
                   const checked = state.subSelectedModules.includes(mod);
@@ -2505,6 +2641,19 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                   </label>`;
                 }).join('')}
               </div>
+
+              <label class="flex items-start gap-3 p-3.5 rounded-2xl border-2 ${includeHxAI ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/35' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950'} cursor-pointer transition-colors">
+                <input type="checkbox" data-sub-hxai-toggle ${includeHxAI ? 'checked' : ''} class="mt-0.5 w-4 h-4 rounded text-emerald-600 shrink-0" />
+                <div class="min-w-0 flex-1 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-display font-bold text-slate-900 dark:text-white">Add HxAI Smart School Assistant</span>
+                    <span class="px-2 py-0.5 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold">
+                      ${planType === 'yearly' ? '+Rs. 10,000 / year' : '+Rs. 1,000 / month'}
+                    </span>
+                  </div>
+                  <p class="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">Includes Teacher AI Quiz Builder, Voice-to-Bullets Diary Formatter &amp; Principal PDF/Excel Analytics. Uncheck for standard subscription price.</p>
+                </div>
+              </label>
             </div>
 
             <div class="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -2512,31 +2661,37 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               <textarea name="notes" rows="3" placeholder="e.g. Need JazzCash/Meezan fee integration, custom campus branding, multi-campus setup..." class="w-full p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs">${esc(state.subNotes)}</textarea>
             </div>
 
-            <!-- 6. Payment & Billing Method (PayFast / Rapid / Bank / Direct Send) -->
-            <div class="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <!-- 6. Pakistani Banks Transfer + Payment Receipt Screenshot -->
+            <div class="space-y-3.5 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="text-xs font-bold text-slate-900 dark:text-white">6. Payment &amp; Transaction Verification (PayFast / Rapid)</p>
-                ${
-                  requirePayment
-                    ? `<span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">100% Verification Required</span>`
-                    : `<span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold">Verified Payment Shows Green</span>`
-                }
+                <p class="text-xs font-bold text-slate-900 dark:text-white">6. Pakistani Bank / Wallet Payment &amp; Receipt Screenshot</p>
+                <span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">
+                  All Pakistani Banks Supported
+                </span>
               </div>
 
-              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button type="button" data-sub-paymethod="rapid_payfast" class="p-3 rounded-xl border text-left text-xs transition-colors cursor-pointer ${selectedPaymentMethod === 'rapid_payfast' ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 font-bold text-emerald-900 dark:text-emerald-200' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}">
-                  <span class="block font-bold">Rapid / PayFast</span>
-                  <span class="block text-[10px] opacity-80">Instant TXN Verification</span>
-                </button>
+              <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-start gap-3.5">
+                ${renderBankLogoSvg(platformBank.provider || 'easypaisa', 'w-12 h-12')}
+                <div class="min-w-0 flex-1 text-xs space-y-1">
+                  <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Super Admin Preferred Account</p>
+                  <p class="font-display text-sm font-extrabold text-slate-900 dark:text-white">${esc(platformBank.bankName || 'EasyPaisa Mobile Account')}</p>
+                  <p class="text-slate-700 dark:text-slate-200">Account Title: <strong>${esc(platformBank.accountTitle)}</strong></p>
+                  <p class="font-mono font-bold text-sm text-[#0a2463] dark:text-amber-300 select-all">Account / Mobile: ${esc(platformBank.accountNumber)}</p>
+                  ${platformBank.iban ? `<p class="font-mono text-[11px] text-slate-500 select-all">IBAN: ${esc(platformBank.iban)}</p>` : ''}
+                  ${platformBank.instructions ? `<p class="text-[11px] text-slate-500 dark:text-slate-400 pt-0.5">${esc(platformBank.instructions)}</p>` : ''}
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 ${!requirePayment ? 'sm:grid-cols-2' : ''} gap-2">
                 <button type="button" data-sub-paymethod="bank_raast" class="p-3 rounded-xl border text-left text-xs transition-colors cursor-pointer ${selectedPaymentMethod === 'bank_raast' ? 'border-emerald-600 bg-emerald-50/70 dark:bg-emerald-950/40 font-bold text-emerald-900 dark:text-emerald-200' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}">
-                  <span class="block font-bold">Raast / Bank / Wallet</span>
-                  <span class="block text-[10px] opacity-80">Verify Transfer TRX ID</span>
+                  <span class="block font-bold">Upload Bank / Wallet Receipt</span>
+                  <span class="block text-[10px] opacity-80">EasyPaisa, JazzCash, Raast, Meezan, HBL, UBL...</span>
                 </button>
                 ${
                   !requirePayment
                     ? `<button type="button" data-sub-paymethod="direct_inquiry" class="p-3 rounded-xl border text-left text-xs transition-colors cursor-pointer ${selectedPaymentMethod === 'direct_inquiry' ? 'border-[#0a2463] dark:border-amber-400 bg-blue-50/70 dark:bg-slate-800 font-bold text-[#0a2463] dark:text-amber-300' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}">
-                        <span class="block font-bold">Send Without Pay</span>
-                        <span class="block text-[10px] opacity-80">Super Admin Reviews First</span>
+                        <span class="block font-bold">Send Request First (Pay Later)</span>
+                        <span class="block text-[10px] opacity-80">Super Admin guides you on WhatsApp</span>
                       </button>`
                     : ''
                 }
@@ -2545,37 +2700,39 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               ${
                 selectedPaymentMethod !== 'direct_inquiry'
                   ? `<div class="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3 text-xs">
-                      <p class="text-[11px] text-emerald-900 dark:text-emerald-200 leading-relaxed">
-                        ${esc(saas.rapidPaymentNote || DEFAULT_SAAS_LANDING_CONFIG.rapidPaymentNote || '')}
-                      </p>
-                      ${
-                        selectedPaymentMethod === 'rapid_payfast'
-                          ? `<div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-300 dark:border-emerald-700 space-y-2">
-                              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                <div class="min-w-0">
-                                  <p class="text-xs font-bold text-emerald-900 dark:text-emerald-200">Pay Online via Rapid Gateway</p>
-                                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Supports Card, JazzCash, EasyPaisa &amp; Raast — 100% Webhook Verified in Green.</p>
-                                </div>
-                                <button type="button" data-action="rapid-pay-now" ${state.busyAction === 'rapid-checkout' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 cursor-pointer">
-                                  ${busyBtnContent(state, 'rapid-checkout', `Pay Rs. ${quote.price.toLocaleString()} Online`)}
-                                </button>
-                              </div>
-                            </div>`
-                          : ''
-                      }
-                      <div class="space-y-1">
-                        <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                          ${selectedPaymentMethod === 'rapid_payfast' ? 'Or Enter Rapid / PayFast Transaction Reference ID' : 'Bank / Raast / JazzCash / EasyPaisa TRX ID *'}
-                        </label>
-                        <input
-                          type="text"
-                          name="paymentReference"
-                          ${requirePayment && selectedPaymentMethod !== 'rapid_payfast' ? 'required' : ''}
-                          value="${esc(state.subPaymentReference)}"
-                          placeholder="e.g. RPD-TRX-982341 or PF-78451209"
-                          class="w-full h-10 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-950 text-xs font-mono"
-                        />
+                      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div class="space-y-1">
+                          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Select Your Pakistani Bank / Wallet *</label>
+                          <select name="bankUsed" data-action="sub-bank-select" class="w-full h-10 px-2.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-950 text-xs font-semibold">
+                            ${PAKISTANI_BANKS_CATALOG.map(
+                              (b) => `<option value="${esc(b.label)}" ${state.subBankUsed === b.label ? 'selected' : ''}>${esc(b.label)}</option>`
+                            ).join('')}
+                          </select>
+                        </div>
+                        <div class="space-y-1">
+                          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Transaction ID / Reference (Optional)</label>
+                          <input type="text" name="paymentReference" value="${esc(state.subPaymentReference)}" placeholder="e.g. TID-98234109" class="w-full h-10 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                        </div>
                       </div>
+
+                      <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-emerald-400 dark:border-emerald-700 space-y-2">
+                        <label class="block text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                          Upload Payment Receipt Screenshot *
+                        </label>
+                        <input type="file" accept="image/*" data-sub-receipt-file class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white cursor-pointer" />
+                        ${
+                          state.subReceiptImageUrl
+                            ? `<div class="space-y-2 pt-1">
+                                <div class="flex items-center justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                                  <span>✓ Solid Receipt Screenshot Ready</span>
+                                  <button type="button" data-action="clear-sub-receipt" class="text-red-600 font-bold cursor-pointer">Remove</button>
+                                </div>
+                                <img src="${esc(state.subReceiptImageUrl)}" alt="Receipt Preview" class="max-h-44 rounded-lg border border-slate-200 dark:border-slate-700 object-contain" />
+                              </div>`
+                            : ''
+                        }
+                      </div>
+
                       <label class="flex items-start gap-2.5 cursor-pointer text-[11px] text-slate-700 dark:text-slate-200">
                         <input
                           type="checkbox"
@@ -2585,15 +2742,15 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                           ${requirePayment ? 'required' : ''}
                           class="mt-0.5 w-4 h-4 rounded text-emerald-600 shrink-0"
                         />
-                        <span>I confirm this payment has been completed 100% for the quoted subscription amount.</span>
+                        <span>I confirm this payment has been sent for the quoted subscription amount and the screenshot above is authentic.</span>
                       </label>
                     </div>`
-                  : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Your school request will be sent directly to Super Admin's Customers portal for verification and billing activation.</p>`
+                  : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Your request will be sent to Super Admin directly. You can upload your payment receipt screenshot anytime using the same email or WhatsApp us below.</p>`
               }
             </div>
           </div>
 
-          <!-- Right Summary & Direct Send to Super Admin -->
+          <!-- Right Summary & Contact With Admin -->
           <div class="lg:col-span-5 space-y-5 lg:sticky lg:top-24">
             <div class="rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/50 shadow-2xl p-5 sm:p-6 space-y-5">
               <div class="space-y-1 border-b border-white/15 pb-4">
@@ -2603,7 +2760,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
 
               <div class="space-y-3">
                 <div class="flex items-baseline justify-between gap-2 flex-wrap">
-                  <span class="text-xs text-slate-200">Estimated Fee</span>
+                  <span class="text-xs text-slate-200">Total Estimated Fee</span>
                   <div class="text-right">
                     <span class="font-display text-3xl sm:text-4xl font-black text-white tabular-nums" data-sub-live-price>Rs. ${quote.price.toLocaleString()}</span>
                     <span class="text-xs text-amber-300 font-semibold"> / ${planType === 'yearly' ? 'year' : 'month'}</span>
@@ -2616,14 +2773,18 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                     <span class="font-mono font-bold text-amber-300 tabular-nums" data-sub-live-students>${parsedStudents > 0 ? parsedStudents.toLocaleString() : 'Not entered yet'}</span>
                   </div>
                   <div class="flex items-center justify-between gap-2">
+                    <span class="text-slate-200">Standard Plan Base</span>
+                    <span class="font-mono font-bold text-white tabular-nums" data-sub-live-base>Rs. ${quote.basePrice.toLocaleString()}</span>
+                  </div>
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-slate-200">HxAI Smart Add-On</span>
+                    <span class="font-mono font-bold ${includeHxAI ? 'text-emerald-300' : 'text-slate-300'} tabular-nums" data-sub-live-hxai>${includeHxAI ? `+Rs. ${quote.hxaiFee.toLocaleString()}` : 'Not Selected (Rs. 0)'}</span>
+                  </div>
+                  <div class="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
                     <span class="text-slate-200">Pricing Tier</span>
                     <span class="font-semibold text-white text-right" data-sub-live-tier>${esc(quote.tierLabel)}</span>
                   </div>
                 </div>
-              </div>
-
-              <div class="space-y-2 text-xs text-slate-200 leading-relaxed pt-1">
-                <p>Click <strong>Send</strong> below to deliver all entered school information directly to the <strong>Super Admin Customers Portal</strong> (no WhatsApp redirection).</p>
               </div>
 
               <button type="submit" ${state.busyAction === 'submit-customer-request' ? 'disabled' : ''} class="w-full h-12 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-transform hover:scale-[1.01]">
@@ -2631,59 +2792,26 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                 ${icon('send', 'w-4 h-4')}
               </button>
 
-              <div class="pt-3 border-t border-white/15 space-y-2.5 text-xs">
-                <p class="font-bold text-amber-300">Connected Admin Support</p>
-                <div class="flex flex-col gap-2 font-mono text-[11px]">
-                  <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}" target="_blank" rel="noopener noreferrer" class="text-white hover:text-amber-300 transition-colors inline-flex items-center gap-2">
-                    ${whatsappAppLogoSvg('w-5 h-5 shrink-0')}
-                    <span>${esc(pricing.rechargePhone)}</span>
-                  </a>
-                  <a href="mailto:${encodeURIComponent(pricing.contactEmail)}" class="text-slate-200 hover:text-amber-300 transition-colors inline-flex items-center gap-2 break-all">
-                    ${emailAppLogoSvg('w-5 h-5 shrink-0')}
-                    <span>${esc(pricing.contactEmail)}</span>
-                  </a>
-                </div>
+              <div class="p-4 rounded-2xl bg-white/10 border border-emerald-400/50 space-y-2.5 text-xs">
+                <p class="font-display font-bold text-amber-300 flex items-center gap-2">
+                  ${whatsappAppLogoSvg('w-5 h-5 shrink-0')}
+                  <span>Contact With Admin (WhatsApp &amp; Email)</span>
+                </p>
+                <p class="text-[11px] text-slate-100 leading-relaxed">
+                  Need payment steps or want to know activation time? Click below to message Super Admin directly with a pre-filled inquiry:
+                </p>
+                <a href="${defaultWaHref}" target="_blank" rel="noopener noreferrer" class="w-full h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-sm">
+                  ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
+                  <span>Chat With Admin: ${esc(pricing.rechargePhone)}</span>
+                </a>
+                <a href="mailto:${encodeURIComponent(pricing.contactEmail)}" class="text-slate-200 hover:text-amber-300 transition-colors inline-flex items-center gap-2 break-all text-[11px] font-mono pt-1">
+                  ${emailAppLogoSvg('w-4 h-4 shrink-0')}
+                  <span>${esc(pricing.contactEmail)}</span>
+                </a>
               </div>
             </div>
           </div>
         </form>
-        ${
-          state.rapidPendingOrder
-            ? `<div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-                <div class="w-full max-w-md card-surface p-6 space-y-4 border-2 border-emerald-500 animate-enter">
-                  <div class="flex items-center justify-between gap-2">
-                    <div>
-                      <span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold uppercase">Rapid Payment Gateway</span>
-                      <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white mt-1">Complete Online Payment</h3>
-                    </div>
-                    <button type="button" data-action="rapid-sandbox-cancel" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
-                  </div>
-                  <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
-                    <div class="flex justify-between"><span class="text-slate-500">Order ID</span><span class="font-mono font-bold">${esc(state.rapidPendingOrder.id)}</span></div>
-                    <div class="flex justify-between"><span class="text-slate-500">School</span><span class="font-bold">${esc(state.rapidPendingOrder.schoolName)}</span></div>
-                    <div class="flex justify-between"><span class="text-slate-500">Total Amount</span><span class="font-mono font-extrabold text-emerald-700 dark:text-emerald-300">Rs. ${state.rapidPendingOrder.amountPkr.toLocaleString()}</span></div>
-                  </div>
-                  <div class="space-y-1.5">
-                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Select Payment Channel</label>
-                    <select id="rapid-channel-select" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold">
-                      <option value="Rapid Wallet / Raast">Rapid Wallet / Raast</option>
-                      <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
-                      <option value="Visa / MasterCard / UnionPay">Visa / MasterCard / UnionPay</option>
-                    </select>
-                  </div>
-                  <p class="text-[11px] text-slate-500 dark:text-slate-400">
-                    On verification, your payment is marked 100% green and our Admin team will contact you within 24 hours. Super Admin WhatsApp: <strong class="font-mono">${esc(pricing.rechargePhone)}</strong>
-                  </p>
-                  <div class="flex gap-2">
-                    <button type="button" data-action="rapid-sandbox-cancel" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
-                    <button type="button" data-action="rapid-sandbox-pay" ${state.busyAction === 'rapid-sandbox-pay' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
-                      ${busyBtnContent(state, 'rapid-sandbox-pay', 'Verify &amp; Pay Now')}
-                    </button>
-                  </div>
-                </div>
-              </div>`
-            : ''
-        }
       </main>
     </div>
   `;
@@ -2718,7 +2846,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
         <nav class="hidden md:flex items-center gap-6 text-xs font-semibold text-slate-600 dark:text-slate-300">
           <a href="#features" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Features</a>
           <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Modules</a>
-          <a href="#pricing" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Pricing</a>
+          <a href="#subscribe-card" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Get School Portal</a>
           <a href="#contact" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Contact</a>
         </nav>
 
@@ -2736,7 +2864,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
             Login
           </button>
           <button type="button" data-action="open-school-markaz-demo" class="h-9 sm:h-10 px-3 sm:px-5 rounded-xl bg-[#0a2463] dark:bg-amber-400 hover:bg-[#13368a] dark:hover:bg-amber-300 text-white dark:text-[#071947] font-display font-extrabold text-[11px] sm:text-xs shadow-md transition-transform hover:scale-[1.03] cursor-pointer whitespace-nowrap">
-            Try Demo
+            Create Demo Account
           </button>
         </div>
       </header>
@@ -2815,7 +2943,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
                   </span>
                   <div class="min-w-0">
                     <p class="font-display text-xs font-bold text-slate-900 dark:text-white">Teacher Daily Desk</p>
-                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Take 1-click daily attendance (P / A / L), approve leaves, upload class syllabus PDFs &amp; links, and manage timetables.</p>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Take 1-click daily attendance, speak lesson notes into bullets, check exam duties &amp; scan marks via OCR.</p>
                   </div>
                 </div>
 
@@ -2825,7 +2953,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
                   </span>
                   <div class="min-w-0">
                     <p class="font-display text-xs font-bold text-slate-900 dark:text-white">Student &amp; Family Portal</p>
-                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Track attendance records, submit leave requests, download PDF/PNG Fee Vouchers with Bank details, and access class courses.</p>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Check exam seating &amp; published results, read daily voice diary bullets, download fee vouchers &amp; submit homework photos.</p>
                   </div>
                 </div>
               </div>
@@ -2886,65 +3014,25 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
           </div>
         </section>
 
-        <!-- Pricing Section -->
-        <section id="pricing" class="space-y-8 sm:space-y-10 pt-2">
-          <div class="text-center max-w-2xl mx-auto space-y-2.5 px-2">
-            <p class="font-display font-bold text-xs uppercase tracking-wider text-amber-800 dark:text-amber-300">Simple Transparent Pricing</p>
-            <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">${esc(saas.pricingTitle)}</h2>
-            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300">${esc(saas.pricingSubtitle)}</p>
-          </div>
-
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-8 max-w-4xl mx-auto">
-            <!-- Monthly Plan -->
-            <div class="p-5 sm:p-8 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/15 shadow-lg space-y-6 flex flex-col justify-between min-w-0">
-              <div class="space-y-4">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <h3 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">Monthly Subscription</h3>
-                  <span class="text-xs font-semibold text-slate-500 dark:text-slate-400">Flexible Capacity</span>
-                </div>
-                <div class="flex items-baseline gap-1.5 flex-wrap">
-                  <span class="font-display text-3xl sm:text-5xl font-extrabold text-slate-900 dark:text-white tabular-nums">Rs. ${monthlyPrice.toLocaleString()}</span>
-                  <span class="text-xs text-slate-500 dark:text-slate-400">/ month</span>
-                </div>
-                <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(saas.monthlyCardHint)}</p>
-                <ul class="space-y-2.5 text-xs text-slate-700 dark:text-slate-300 pt-2">
-                  <li class="flex items-start gap-2">✓ <span>Manages 3,000 – 4,000 Students Standard</span></li>
-                  <li class="flex items-start gap-2">✓ <span>Full Daily Attendance, Daily Fee &amp; Timetable</span></li>
-                  <li class="flex items-start gap-2">✓ <span>Principal-Managed Teacher &amp; Student IDs</span></li>
-                  <li class="flex items-start gap-2">✓ <span>Direct Admin Verification &amp; Activation</span></li>
-                </ul>
-              </div>
-              <button type="button" data-action="goto-subscribe" data-plan="monthly" class="w-full h-12 px-4 rounded-xl bg-[#0a2463] dark:bg-white/10 hover:bg-[#13368a] dark:hover:bg-white/20 text-white font-bold text-xs inline-flex items-center justify-center gap-2 transition-colors cursor-pointer">
-                <span>Buy Now · Monthly</span>
-                ${icon('chevron-right', 'w-4 h-4')}
-              </button>
+        <!-- Get School Markaz & Payment Receipt Onboarding Card -->
+        <section id="subscribe-card" class="pt-2">
+          <div class="rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/50 shadow-2xl p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+            <div class="lg:col-span-7 space-y-3 min-w-0">
+              <p class="font-display font-bold text-xs uppercase tracking-wider text-amber-300">Get School Markaz For Your Campus</p>
+              <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-white">Activate Your School &amp; Upload Payment Receipt</h2>
+              <p class="text-xs sm:text-sm text-slate-200 leading-relaxed max-w-xl">
+                Choose Monthly or Yearly onboarding, calculate your fee based on student strength (with optional HxAI Assistant), pay via any Pakistani bank or wallet (EasyPaisa, JazzCash, Raast, Meezan, HBL, UBL), and submit your solid receipt screenshot.
+              </p>
             </div>
-
-            <!-- Yearly Plan -->
-            <div class="relative p-5 sm:p-8 rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border-2 border-amber-400 shadow-2xl space-y-6 flex flex-col justify-between min-w-0">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <h3 class="font-display text-lg sm:text-xl font-bold text-white">Yearly Subscription</h3>
-                <span class="px-3 py-1 rounded-lg bg-amber-400 text-[#071947] font-display font-extrabold text-[11px] uppercase tracking-wider shadow">
-                  ${savingsPct > 0 ? `Save ${savingsPct}% Annually` : 'Annual Plan'}
-                </span>
-              </div>
-              <div class="space-y-4">
-                <div class="flex items-baseline gap-1.5 flex-wrap">
-                  <span class="font-display text-3xl sm:text-5xl font-extrabold text-white tabular-nums">Rs. ${yearlyPrice.toLocaleString()}</span>
-                  <span class="text-xs text-amber-300">/ year</span>
-                </div>
-                <p class="text-xs text-slate-200 leading-relaxed">${esc(saas.yearlyCardHint)}</p>
-                <ul class="space-y-2.5 text-xs text-slate-100 pt-2">
-                  <li class="flex items-start gap-2">✓ <span>Everything in Monthly Plan</span></li>
-                  <li class="flex items-start gap-2">✓ <span>Priority Admin WhatsApp Setup &amp; Support</span></li>
-                  <li class="flex items-start gap-2">✓ <span>Custom School Logo &amp; Campus Branding</span></li>
-                  <li class="flex items-start gap-2">✓ <span>Direct Admin Verification &amp; Activation</span></li>
-                </ul>
-              </div>
-              <button type="button" data-action="goto-subscribe" data-plan="yearly" class="w-full h-12 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg transition-transform hover:scale-[1.02] cursor-pointer">
-                <span>Buy Now · Yearly</span>
+            <div class="lg:col-span-5 flex flex-col gap-3 min-w-0">
+              <button type="button" data-action="goto-subscribe" data-plan="monthly" class="w-full h-12 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer">
+                <span>Buy Now / Upload Payment Receipt</span>
                 ${icon('chevron-right', 'w-4 h-4')}
               </button>
+              <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${encodeURIComponent(`Assalam-o-Alaikum Admin Team, how can I pay for ${saas.brandName} and how much time will it take to activate our school portal?`)}" target="_blank" rel="noopener noreferrer" class="w-full h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071947] font-bold text-xs inline-flex items-center justify-center gap-2">
+                ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
+                <span>Contact With Admin (${esc(pricing.rechargePhone)})</span>
+              </a>
             </div>
           </div>
         </section>
@@ -3025,7 +3113,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
           <div class="flex flex-wrap items-center justify-center gap-4 sm:gap-6">
             <a href="#features" class="hover:text-[#0a2463] dark:hover:text-white transition-colors">Features</a>
             <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-white transition-colors">Modules</a>
-            <a href="#pricing" class="hover:text-[#0a2463] dark:hover:text-white transition-colors">Pricing</a>
+            <a href="#subscribe-card" class="hover:text-[#0a2463] dark:hover:text-white transition-colors">Get School Portal</a>
             <a href="#contact" class="hover:text-[#0a2463] dark:hover:text-white transition-colors">Contact</a>
             <button type="button" data-action="goto-login" class="text-[#0a2463] dark:text-amber-300 font-bold hover:underline cursor-pointer">Portal Login</button>
           </div>
@@ -3197,29 +3285,6 @@ export function renderLoginScreen(state: PortalState): string {
                         : `<p class="text-[11px] font-semibold text-red-700 dark:text-red-300">Please pay at the School Accounts Office and contact Principal to unlock your portal.</p>`
                     }
                   </div>`
-                : state.rapidRechargeNotice
-                ? (() => {
-                    const rn = state.rapidRechargeNotice;
-                    const phoneRaw = state.schoolLockNotice?.rechargePhone || state.publicPricing.rechargePhone || '+92 300 0000000';
-                    const digits = phoneRaw.replace(/\D/g, '') || '923000000000';
-                    return `<div class="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border-2 border-emerald-500 text-emerald-950 dark:text-emerald-100 space-y-2.5 animate-enter">
-                      <div class="flex items-center gap-2 font-display text-sm font-bold">
-                        ${icon('check-circle', 'w-4 h-4 text-emerald-600 shrink-0')}
-                        <span>Rapid Payment Verified · School Reactivated</span>
-                      </div>
-                      <p class="text-xs leading-relaxed">
-                        Payment of <strong>Rs. ${rn.amountPkr.toLocaleString()}</strong> (Order <span class="font-mono font-bold">${esc(rn.orderId)}</span>) for <strong>${esc(rn.schoolName)}</strong> is verified.
-                      </p>
-                      <div class="p-3 rounded-xl bg-[#0a2463] text-white text-xs space-y-1.5">
-                        <p class="font-bold text-amber-300">Admin Team Will Contact You Within 24 Hours</p>
-                        <p class="text-[11px] text-slate-100">Need direct assistance? Talk to Super Admin on WhatsApp: <strong class="font-mono">${esc(phoneRaw)}</strong></p>
-                        <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(digits)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-emerald-500 text-[#071947] font-bold text-[11px] inline-flex items-center gap-1.5">
-                          ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
-                          <span>WhatsApp Super Admin</span>
-                        </a>
-                      </div>
-                    </div>`;
-                  })()
                 : state.schoolLockNotice
                 ? `<div data-school-lock-notice class="p-4 rounded-xl ${
                     state.schoolLockNotice.isAdmin
@@ -3241,32 +3306,36 @@ export function renderLoginScreen(state: PortalState): string {
                     ${
                       state.schoolLockNotice.isAdmin
                         ? (() => {
-                            const phoneRaw = state.schoolLockNotice.rechargePhone || '+92 300 0000000';
+                            const effPricing = getEffectiveLandingPricing(state);
+                            const pBank = effPricing.saasConfig.platformBank;
+                            const phoneRaw = state.schoolLockNotice.rechargePhone || effPricing.rechargePhone || '+92 300 0000000';
                             const digits = phoneRaw.replace(/\D/g, '');
                             const customNote =
                               state.schoolLockNotice.rechargeMessage ||
                               'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
                             const waHref = digits
-                              ? `https://wa.me/${encodeURIComponent(digits)}?text=${encodeURIComponent(
-                                  `Assalam-o-Alaikum Super Admin, I want to recharge/renew school portal subscription for: ${state.schoolLockNotice.schoolName}`
+                              ? `https://api.whatsapp.com/send?phone=${encodeURIComponent(digits)}&text=${encodeURIComponent(
+                                  `Assalam-o-Alaikum Super Admin, I want to recharge/renew school portal subscription for: ${state.schoolLockNotice.schoolName}. How can I pay and how long will reactivation take?`
                                 )}`
                               : `https://api.whatsapp.com/send?text=${encodeURIComponent(
-                                  `Hello Super Admin, I want to recharge/renew school portal subscription for: ${state.schoolLockNotice.schoolName}`
+                                  `Assalam-o-Alaikum Super Admin, I want to recharge/renew school portal subscription for: ${state.schoolLockNotice.schoolName}`
                                 )}`;
                             return `<div class="p-3 rounded-xl bg-amber-100/90 dark:bg-amber-900/40 border border-amber-300 dark:border-amber-700 text-xs space-y-2.5">
                             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                               <div class="min-w-0">
                                 <p class="font-bold text-amber-950 dark:text-amber-200">Recharge / Renew School Access</p>
                                 <p class="text-[11px] text-amber-900 dark:text-amber-300 leading-relaxed">${esc(customNote)}</p>
+                                ${
+                                  pBank?.accountNumber
+                                    ? `<p class="text-[11px] font-mono font-bold text-slate-900 dark:text-white mt-1">${esc(pBank.bankName || 'Bank')}: ${esc(pBank.accountNumber)} (${esc(pBank.accountTitle)})</p>`
+                                    : ''
+                                }
                                 <a href="tel:${esc(phoneRaw.replace(/[^0-9+]/g, ''))}" class="inline-block font-mono font-bold text-xs text-[#0a2463] dark:text-amber-300 underline mt-1">📞 ${esc(phoneRaw)}</a>
                               </div>
                               <div class="flex flex-col gap-1.5 shrink-0">
-                                <button type="button" data-action="rapid-recharge-now" ${state.busyAction === 'rapid-recharge' ? 'disabled' : ''} class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                                  ${busyBtnContent(state, 'rapid-recharge', 'Pay Online (Rapid)')}
-                                </button>
-                                <a href="${waHref}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                                <a href="${waHref}" target="_blank" rel="noopener noreferrer" class="h-9 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer">
                                   ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
-                                  <span>WhatsApp Recharge</span>
+                                  <span>WhatsApp Admin</span>
                                 </a>
                               </div>
                             </div>
@@ -3423,40 +3492,6 @@ export function renderLoginScreen(state: PortalState): string {
       `
           : ''
       }
-      ${
-        state.rapidPendingOrder && state.routePath !== '/subscribe'
-          ? `<div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-              <div class="w-full max-w-md card-surface p-6 space-y-4 border-2 border-emerald-500 animate-enter">
-                <div class="flex items-center justify-between gap-2">
-                  <div>
-                    <span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold uppercase">Rapid Recharge Gateway</span>
-                    <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white mt-1">Renew School Subscription</h3>
-                  </div>
-                  <button type="button" data-action="rapid-sandbox-cancel" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
-                </div>
-                <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5 text-xs">
-                  <div class="flex justify-between"><span class="text-slate-500">Order ID</span><span class="font-mono font-bold">${esc(state.rapidPendingOrder.id)}</span></div>
-                  <div class="flex justify-between"><span class="text-slate-500">School</span><span class="font-bold">${esc(state.rapidPendingOrder.schoolName)}</span></div>
-                  <div class="flex justify-between"><span class="text-slate-500">Recharge Amount</span><span class="font-mono font-extrabold text-emerald-700 dark:text-emerald-300">Rs. ${state.rapidPendingOrder.amountPkr.toLocaleString()}</span></div>
-                </div>
-                <div class="space-y-1.5">
-                  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Select Payment Channel</label>
-                  <select id="rapid-channel-select" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold">
-                    <option value="Rapid Wallet / Raast">Rapid Wallet / Raast</option>
-                    <option value="JazzCash / EasyPaisa">JazzCash / EasyPaisa</option>
-                    <option value="Visa / MasterCard / UnionPay">Visa / MasterCard / UnionPay</option>
-                  </select>
-                </div>
-                <div class="flex gap-2">
-                  <button type="button" data-action="rapid-sandbox-cancel" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
-                  <button type="button" data-action="rapid-sandbox-pay" ${state.busyAction === 'rapid-sandbox-pay' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
-                    ${busyBtnContent(state, 'rapid-sandbox-pay', 'Verify &amp; Unlock Now')}
-                  </button>
-                </div>
-              </div>
-            </div>`
-          : ''
-      }
       ${renderFamilyInvoiceModal(state)}
     </div>
   `;
@@ -3481,6 +3516,7 @@ function getNavItems(
     const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
       { id: 'overview', label: 'Dashboard', shortLabel: 'Home', iconName: 'overview' },
       { id: 'registry', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
+      { id: 'exams', label: 'Exams & Results', shortLabel: 'Exams', iconName: 'schedule' },
       { id: 'courses', label: 'Courses & Subjects', shortLabel: 'Courses', iconName: 'subjects' },
       { id: 'fees', label: 'Fees & Challans', shortLabel: 'Fees', iconName: 'receipt' },
     ];
@@ -3497,7 +3533,8 @@ function getNavItems(
   if (role === 'teacher') {
     const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
       { id: 'today', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
-      { id: 'courses', label: 'Courses & Upload', shortLabel: 'Courses', iconName: 'subjects' },
+      { id: 'courses', label: 'Courses & Voice Diary', shortLabel: 'Courses', iconName: 'subjects' },
+      { id: 'exams', label: 'Exams, Duty & OCR', shortLabel: 'Exams', iconName: 'schedule' },
       { id: 'leaves', label: 'Leave Requests', shortLabel: 'Leaves', iconName: 'leave' },
     ];
     if (hxaiEnabled) {
@@ -3514,6 +3551,7 @@ function getNavItems(
   const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
     { id: 'today', label: 'My Attendance', shortLabel: 'Home', iconName: 'home' },
     { id: 'courses', label: 'My Class Courses', shortLabel: 'Courses', iconName: 'subjects' },
+    { id: 'exams', label: 'Exams & Results', shortLabel: 'Exams', iconName: 'schedule' },
     { id: 'fees', label: 'Fees & Invoices', shortLabel: 'Fees', iconName: 'receipt' },
     { id: 'classes', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' },
   ];
@@ -4256,6 +4294,9 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
                   .map((t) => {
                     const rec = attMap.get(t.id.toLowerCase());
                     const statusText = rec?.status || 'Unmarked';
+                    const isLeaveLocked = Boolean(
+                      rec?.acceptedLeaveLocked || (rec?.status === 'Leave' && rec?.markedBy === 'leave')
+                    );
                     const subCovering = activeSubs.find(
                       (s) => s.permanentTeacherId.toLowerCase() === t.id.toLowerCase()
                     );
@@ -4275,6 +4316,7 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
                       <div class="flex items-center gap-2 flex-wrap">
                         <p class="font-semibold text-slate-900 dark:text-white truncate">${esc(t.name)} <span class="font-mono text-[11px] text-slate-500">(${esc(t.id)})</span></p>
                         <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}">${esc(statusText)}${rec?.checkInTime ? ` · ${esc(rec.checkInTime)}` : ''}</span>
+                        ${isLeaveLocked ? `<span class="px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-950 dark:text-amber-200 text-[10px] font-extrabold">Accepted Leave · Locked</span>` : ''}
                       </div>
                       ${
                         subCovering
@@ -4285,12 +4327,12 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
                       }
                     </div>
                     <div class="flex items-center gap-1.5 shrink-0">
-                      <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Present" class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer">Present</button>
-                      <button type="button" data-admin-late-alert="${esc(t.id)}" class="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Mark Late &amp; Send Push Notification">
+                      <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Present" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold cursor-pointer">Present</button>
+                      <button type="button" data-admin-late-alert="${esc(t.id)}" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Mark Late &amp; Send Push Notification">
                         ${icon('bell-ring', 'w-3 h-3')}
                         <span>Late Alert</span>
                       </button>
-                      <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Absent" class="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-[11px] font-semibold cursor-pointer">Absent</button>
+                      <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Absent" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer">Absent</button>
                     </div>
                   </div>`;
                   })
@@ -5493,7 +5535,7 @@ function renderAdminContent(state: PortalState): string {
                       }
                     </div>
                     <div class="flex items-center justify-between pt-1 border-t border-slate-200/70 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-300">
-                      <span>PDFs: <strong>${ts.pdfsOnSelectedDate}</strong> · Links: <strong>${ts.linksOnSelectedDate}</strong> · Total: <strong>${ts.totalUploads}</strong></span>
+                      <span>Photos/Docs: <strong>${ts.pdfsOnSelectedDate}</strong> · Links: <strong>${ts.linksOnSelectedDate}</strong> · Total: <strong>${ts.totalUploads}</strong></span>
                       <button type="button" data-course-teacher-pick="${esc(ts.teacherId)}" class="text-[#0a2463] dark:text-amber-300 font-semibold hover:underline cursor-pointer">
                         View &rarr;
                       </button>
@@ -5639,66 +5681,64 @@ function renderAdminContent(state: PortalState): string {
             ${
               filteredMaterials.length === 0
                 ? `<p class="text-xs text-slate-500 py-4 text-center">No course materials uploaded for the active filters.</p>`
-                : `<div class="space-y-2.5">
-                    ${filteredMaterials
-                      .map((m) => {
-                        const safeUrl = safeCourseExternalUrl(m.externalUrl);
-                        const badge = getCourseBadgeInfo(m);
-                        return `
-                      <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-                        <div class="flex flex-wrap items-start justify-between gap-2">
-                          <div class="min-w-0 space-y-1 flex-1">
-                            <div class="flex flex-wrap items-center gap-1.5">
-                              <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)}</span>
-                              <span class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-bold">${esc(m.subjectName)}</span>
-                              <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badge.cls}">
-                                ${esc(badge.label)}
-                              </span>
-                              <span class="text-[11px] font-mono text-slate-500">${esc(m.uploadDateKey)}</span>
-                              ${
-                                m.isSubstitution && m.substituteForTeacherName
-                                  ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Substitution · For ${esc(m.substituteForTeacherName)}</span>`
-                                  : ''
-                              }
-                            </div>
-                            <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
-                            ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
-                            ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
-                            ${m.textContent ? `<div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
-                            <p class="text-[11px] text-slate-500">Uploaded by <strong>${esc(m.teacherName)}</strong> (${esc(m.teacherId)})${m.isSubstitution && m.substituteForTeacherName ? ` · <span class="text-amber-700 dark:text-amber-300 font-semibold">Substituting for ${esc(m.substituteForTeacherName)}</span>` : ''}${m.createdAt ? ` · ${esc(m.createdAt)}` : ''}${m.pdfFileName ? ` · ${esc(m.pdfFileName)} (${formatCourseBytes(m.pdfSizeBytes)})` : ''}</p>
-                          </div>
-                          <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-                            ${
-                              safeUrl
-                                ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5">
-                                    ${icon('link', 'w-3.5 h-3.5')}
-                                    <span>Open Link</span>
-                                  </a>`
-                                : ''
-                            }
-                            ${
-                              m.hasPdf
-                                ? `${
-                                    m.materialType === 'pdf' || !m.materialType || (m.pdfFileName || '').toLowerCase().endsWith('.pdf')
-                                      ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                                          ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
-                                          <span>View PDF</span>
-                                        </button>`
+                : `<div class="space-y-4">
+                    ${groupCourseMaterialsByDate(filteredMaterials)
+                      .map(
+                        (grp) => `
+                      <div class="space-y-2">
+                        <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-[#0a2463] dark:text-amber-300">
+                          <span>📅 ${esc(grp.label)}</span>
+                          <span class="font-mono text-slate-500 dark:text-slate-400">${grp.items.length} item(s)</span>
+                        </div>
+                        <div class="space-y-2">
+                          ${grp.items
+                            .map((m) => {
+                              const safeUrl = safeCourseExternalUrl(m.externalUrl);
+                              const badge = getCourseBadgeInfo(m);
+                              return `
+                            <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                              <div class="flex flex-wrap items-start justify-between gap-2">
+                                <div class="min-w-0 space-y-1.5 flex-1">
+                                  <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)}</span>
+                                    <span class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-bold">${esc(m.subjectName)}</span>
+                                    <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badge.cls}">
+                                      ${esc(badge.label)}
+                                    </span>
+                                    <span class="text-[11px] font-mono text-slate-500">${esc(m.uploadDateKey)}</span>
+                                    ${
+                                      m.isSubstitution && m.substituteForTeacherName
+                                        ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Substitution · For ${esc(m.substituteForTeacherName)}</span>`
+                                        : ''
+                                    }
+                                  </div>
+                                  <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
+                                  ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
+                                  ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
+                                  ${renderMaterialBulletsHtml(m)}
+                                  ${m.textContent ? `<div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
+                                  <p class="text-[11px] text-slate-500">Uploaded by <strong>${esc(m.teacherName)}</strong> (${esc(m.teacherId)})${m.isSubstitution && m.substituteForTeacherName ? ` · <span class="text-amber-700 dark:text-amber-300 font-semibold">Substituting for ${esc(m.substituteForTeacherName)}</span>` : ''}${m.createdAt ? ` · ${esc(m.createdAt)}` : ''}</p>
+                                </div>
+                                <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                                  ${
+                                    safeUrl
+                                      ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                                          ${icon('link', 'w-3.5 h-3.5')}
+                                          <span>Open Link</span>
+                                        </a>`
                                       : ''
                                   }
-                                  <button type="button" data-download-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                                    ${icon('download', 'w-3.5 h-3.5')}
-                                    <span>Save</span>
-                                  </button>`
-                                : ''
-                            }
-                            <button type="button" data-delete-course="${esc(m.id)}" title="Delete Material" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
-                              ${icon('trash', 'w-3.5 h-3.5')}
-                            </button>
-                          </div>
+                                  <button type="button" data-delete-course="${esc(m.id)}" title="Delete Material" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
+                                    ${icon('trash', 'w-3.5 h-3.5')}
+                                  </button>
+                                </div>
+                              </div>
+                            </div>`;
+                            })
+                            .join('')}
                         </div>
-                      </div>`;
-                      })
+                      </div>`
+                      )
                       .join('')}
                   </div>`
             }
@@ -6815,6 +6855,10 @@ function renderAdminContent(state: PortalState): string {
     </div>
   `;
 
+  if (state.adminTab === 'exams') {
+    return renderAdminExamsView(state);
+  }
+
   if (state.adminTab === 'hxai') {
     if (!state.hxaiAccess?.enabled) {
       return `${adminSettingsSubBar('modules')}${renderLockedModulesGrid(state.currentUser.role, state)}`;
@@ -6892,7 +6936,7 @@ function renderAdminContent(state: PortalState): string {
       <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
         <p><strong>1-Year Free Spark Quota Guard (10,000 Ideal Users):</strong></p>
         <p>1. Open <span class="font-mono">console.firebase.google.com</span> on the school's Gmail &rarr; Create Project &rarr; enable <strong>Firestore Database</strong>. Enter just <span class="font-mono font-bold">projectId</span> below (minimum required), or add <span class="font-mono">apiKey</span> + <span class="font-mono">appId</span> for live browser sync.</p>
-        <p>2. Course files cap at <strong>250 KB</strong>, student uploads at <strong>150 KB</strong>, images at <strong>100 KB</strong> — large media uses Google Drive links so zero heavy blobs hit Node or Firebase.${fbCfg?.lastSyncedAt ? ` · Last synced: <span class="font-mono font-semibold">${esc(fbCfg.lastSyncedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}</p>
+        <p>2. Course entries &amp; homework photos up to 2 MB store efficiently in lightweight format; large videos/files can use Google Drive links.${fbCfg?.lastSyncedAt ? ` · Last synced: <span class="font-mono font-semibold">${esc(fbCfg.lastSyncedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}</p>
       </div>
 
       <form id="school-firebase-config-form" class="space-y-3">
@@ -7043,6 +7087,8 @@ function renderAdminContent(state: PortalState): string {
 function renderTeacherContent(state: PortalState): string {
   const activeClass = state.classes.find((c) => c.id === state.activeClassId);
   if (activeClass) {
+    const todayKey = getTodayDateKey();
+    const isPastLocked = state.selectedDate < todayKey;
     const leaveStudent = activeClass.students.find((s) => s.id === state.leaveModalStudentId);
     if (state.teacherReviewStage) {
       const p = activeClass.students.filter((s) => s.status === 'P').length;
@@ -7052,19 +7098,26 @@ function renderTeacherContent(state: PortalState): string {
         <div class="card-surface p-5 flex items-center justify-between gap-3">
           <div>
             <h2 class="font-display text-lg font-bold">Review &amp; Save — ${esc(activeClass.gradeLabel)}</h2>
-            <p class="text-xs text-slate-500 mt-0.5">${esc(state.selectedDate)} · Daily Attendance</p>
+            <p class="text-xs text-slate-500 mt-0.5">${esc(state.selectedDate)} · Daily Attendance${activeClass.submittedTime ? ` · Last saved at ${esc(activeClass.submittedTime)}` : ''}</p>
           </div>
           <button data-action="back-to-mark" class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
             ${icon('arrow-left', 'w-3.5 h-3.5')}
             <span>Back</span>
           </button>
         </div>
+        ${
+          isPastLocked
+            ? `<div class="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-800 dark:text-red-200">
+                🔒 Previous Day Locked (${esc(state.selectedDate)}) — Past attendance records cannot be edited.
+              </div>`
+            : ''
+        }
         <div class="grid grid-cols-3 gap-3 sm:gap-4">
           <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Present</span><p class="font-display text-2xl font-bold text-emerald-600 tabular-nums mt-1">${p}</p></div>
           <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Absent</span><p class="font-display text-2xl font-bold text-red-600 tabular-nums mt-1">${a}</p></div>
           <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Leave</span><p class="font-display text-2xl font-bold text-amber-600 tabular-nums mt-1">${l}</p></div>
         </div>
-        <button data-submit-class="${esc(activeClass.id)}" class="w-full h-12 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
+        <button data-submit-class="${esc(activeClass.id)}" ${isPastLocked ? 'disabled' : ''} class="w-full h-12 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-45 disabled:cursor-not-allowed text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
           ${busyBtnContent(state, 'submit-class', `${icon('send', 'w-4 h-4 text-amber-400')}<span>Save Attendance &amp; Alert Admin</span>`)}
         </button>
       `;
@@ -7074,12 +7127,12 @@ function renderTeacherContent(state: PortalState): string {
       <div class="card-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-lg font-bold">${esc(activeClass.gradeLabel)} · Daily Attendance</h2>
-          <p class="text-xs text-slate-500 mt-0.5">${esc(state.selectedDate)} · ${activeClass.students.length} active students</p>
+          <p class="text-xs text-slate-500 mt-0.5">${esc(state.selectedDate)} · ${activeClass.students.length} active students${activeClass.submittedTime ? ` · Saved at <strong class="text-emerald-700 dark:text-emerald-400">${esc(activeClass.submittedTime)}</strong>` : ''}</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
-          <button data-batch-class="${esc(activeClass.id)}" data-batch-status="P" class="h-10 px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold cursor-pointer">All Present</button>
-          <button data-batch-class="${esc(activeClass.id)}" data-batch-status="A" class="h-10 px-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 text-xs font-semibold cursor-pointer">All Absent</button>
-          <button data-action="proceed-review" class="h-10 px-4 rounded-xl bg-[#0a2463] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+          <button data-batch-class="${esc(activeClass.id)}" data-batch-status="P" ${isPastLocked ? 'disabled' : ''} class="h-10 px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer">All Present</button>
+          <button data-batch-class="${esc(activeClass.id)}" data-batch-status="A" ${isPastLocked ? 'disabled' : ''} class="h-10 px-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer">All Absent</button>
+          <button data-action="proceed-review" ${isPastLocked ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-[#0a2463] disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
             <span>Review &amp; Save</span>
             ${icon('chevron-right', 'w-3.5 h-3.5 text-amber-400')}
           </button>
@@ -7088,7 +7141,15 @@ function renderTeacherContent(state: PortalState): string {
       </div>
 
       ${
-        leaveStudent
+        isPastLocked
+          ? `<div class="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs font-semibold text-red-800 dark:text-red-200">
+              🔒 Previous Day Attendance Locked (${esc(state.selectedDate)}) — Past records are read-only and cannot be modified.
+            </div>`
+          : ''
+      }
+
+      ${
+        !isPastLocked && leaveStudent
           ? `
         <div class="card-surface p-5 space-y-3 border-amber-300 dark:border-amber-700 animate-enter">
           <div class="flex items-center justify-between">
@@ -7109,11 +7170,18 @@ function renderTeacherContent(state: PortalState): string {
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         ${activeClass.students
-          .map(
-            (s) => `
-          <div class="card-surface p-4 flex items-center justify-between gap-3">
+          .map((s) => {
+            const leaveLocked = Boolean(
+              s.acceptedLeaveLocked || (s.status === 'L' && (s.remark === 'Accepted Leave' || s.remark === 'Approved Leave'))
+            );
+            const rowDisabled = isPastLocked || leaveLocked;
+            return `
+          <div class="card-surface p-4 flex items-center justify-between gap-3 ${leaveLocked ? 'border-amber-300 dark:border-amber-700 bg-amber-50/35 dark:bg-amber-950/15' : ''}">
             <div class="min-w-0">
-              <p class="text-sm font-semibold text-slate-900 dark:text-white truncate">${esc(s.name)}</p>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <p class="text-sm font-semibold text-slate-900 dark:text-white truncate">${esc(s.name)}</p>
+                ${leaveLocked ? `<span class="px-1.5 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-950 dark:text-amber-200 text-[10px] font-extrabold">Accepted Leave · Locked</span>` : ''}
+              </div>
               <p class="text-xs font-mono text-slate-500 mt-0.5">${esc(s.id)}${s.remark ? ` · ${esc(s.remark)}` : ''}</p>
               ${s.status === 'L' && s.leaveReason ? `<p class="text-[11px] text-amber-700 dark:text-amber-400 font-medium mt-0.5">${esc(s.leaveReason)}</p>` : ''}
             </div>
@@ -7124,7 +7192,8 @@ function renderTeacherContent(state: PortalState): string {
                 <button
                   data-mark-student="${esc(s.id)}"
                   data-mark-status="${st}"
-                  class="w-11 h-11 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+                  ${rowDisabled ? 'disabled' : ''}
+                  class="w-11 h-11 rounded-xl text-xs font-bold transition-colors ${rowDisabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'} ${
                     s.status === st
                       ? st === 'P'
                         ? 'bg-emerald-600 text-white'
@@ -7139,8 +7208,8 @@ function renderTeacherContent(state: PortalState): string {
                 .join('')}
             </div>
           </div>
-        `
-          )
+        `;
+          })
           .join('')}
       </div>
     `;
@@ -7148,8 +7217,9 @@ function renderTeacherContent(state: PortalState): string {
 
   if (state.teacherTab === 'courses') {
     const mySubjects = state.subjectClasses || [];
-    const selectedSubjectId =
-      mySubjects.find((s) => s.id === state.courseSelectedSubjectId)?.id || mySubjects[0]?.id || '';
+    const selectedSubjectObj =
+      mySubjects.find((s) => s.id === state.courseSelectedSubjectId) || mySubjects[0];
+    const selectedSubjectId = selectedSubjectObj?.id || '';
     const syllabusList = (state.courseMaterials || []).filter((m) => !m.isAssignment);
     const assignmentsList = (state.courseMaterials || []).filter((m) => !!m.isAssignment);
     const myMaterials = syllabusList.filter(
@@ -7162,7 +7232,7 @@ function renderTeacherContent(state: PortalState): string {
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Courses &amp; Syllabus Uploads</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Manage and upload PDFs, web links, assignments &amp; tests for the subjects assigned to you.</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Speak or write today&apos;s lesson topic and upload date-wise bullet points or class photos directly to students.</p>
         </div>
         <div class="flex items-center gap-2 text-xs">
           <span class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200">
@@ -7190,7 +7260,7 @@ function renderTeacherContent(state: PortalState): string {
             : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
         }">
           ${icon('roster', 'w-4 h-4 text-amber-400')}
-          <span>Assignment Upload &amp; Grading</span>
+          <span>Assignments &amp; Homework Grading</span>
           <span class="px-2 py-0.5 rounded-full text-[10px] ${state.teacherCourseSubTab === 'assignments' ? 'bg-amber-400 text-[#071947] font-extrabold' : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold'}">${assignmentsList.length}</span>
         </button>
       </div>
@@ -7204,231 +7274,86 @@ function renderTeacherContent(state: PortalState): string {
                 ${icon('subjects', 'w-5 h-5')}
               </div>
               <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Course Subjects Assigned Yet</h3>
-              <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">Ask your School Admin / Principal to assign a Class &amp; Subject (e.g. Nursery English, Class 2 Science) under <strong>Courses &amp; Syllabus</strong>. Once assigned, it appears here automatically.</p>
+              <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">Ask your School Admin / Principal to assign a Class &amp; Subject under <strong>Courses &amp; Syllabus</strong>. Once assigned, it appears here automatically.</p>
             </div>`
           : `<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
               <form id="teacher-upload-course-form" class="lg:col-span-5 card-surface p-5 space-y-3.5 h-fit">
-                <div>
-                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Upload Course Material</h3>
-                  <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Delivered immediately to students in the matching class (and Admin overview).</p>
+                <div class="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                  <div>
+                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Upload Course Material</h3>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Defaulted to your subject. Tap the mic to speak bullets!</p>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" data-action="voice-lang-select" data-lang="en-US" class="h-8 px-2 rounded-lg text-[10px] font-bold cursor-pointer ${state.voiceLogLang === 'en-US' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">EN</button>
+                    <button type="button" data-action="voice-lang-select" data-lang="ur-PK" class="h-8 px-2 rounded-lg text-[10px] font-bold cursor-pointer ${state.voiceLogLang === 'ur-PK' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">UR</button>
+                    <button type="button" data-action="toggle-course-voice" title="${state.voiceLogRecording ? 'Stop Voice Recording' : 'Speak Today\'s Lesson'}" class="h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm ${
+                      state.voiceLogRecording
+                        ? 'bg-red-600 hover:bg-red-700 text-white animate-pulse'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    }">
+                      <span>${state.voiceLogRecording ? '⏹ Stop' : '🎙️ Speak'}</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div>
-                  <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Assigned Class &amp; Subject *</label>
-                  <select name="subjectClassId" data-action="course-select-subject" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
-                    ${mySubjects
-                      .map((sc) => {
-                        const targetLabel =
-                          sc.targetStudentIds && sc.targetStudentIds.length > 0
-                            ? `${sc.targetStudentIds.length} Assigned Student(s)`
-                            : `All ${sc.className} Students`;
-                        return `<option value="${esc(sc.id)}" ${sc.id === selectedSubjectId ? 'selected' : ''}>${esc(sc.className)} — ${esc(sc.subjectName)}${sc.isSubstitution && sc.substituteForTeacherName ? ` [Sub for ${esc(sc.substituteForTeacherName)}]` : ''} (${esc(targetLabel)})</option>`;
-                      })
-                      .join('')}
-                  </select>
-                </div>
-
-                <div>
-                  <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Course / Lesson Title *</label>
-                  <input name="title" required placeholder="e.g. Unit 2: Phonics &amp; Reading Worksheet" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+                <div class="p-3 rounded-xl bg-blue-50/60 dark:bg-slate-800/70 border border-blue-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs">
+                  <div class="min-w-0">
+                    <span class="text-[10px] uppercase font-bold tracking-wider text-[#0a2463] dark:text-amber-300 block">Default Course &amp; Subject</span>
+                    <p class="font-bold text-slate-900 dark:text-white truncate">${esc(selectedSubjectObj?.className || '')} — ${esc(selectedSubjectObj?.subjectName || '')}</p>
+                  </div>
+                  ${
+                    mySubjects.length > 1
+                      ? `<select name="subjectClassId" data-action="course-select-subject" class="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold max-w-[160px]">
+                          ${mySubjects
+                            .map((sc) => `<option value="${esc(sc.id)}" ${sc.id === selectedSubjectId ? 'selected' : ''}>${esc(sc.className)} · ${esc(sc.subjectName)}</option>`)
+                            .join('')}
+                        </select>`
+                      : `<input type="hidden" name="subjectClassId" value="${esc(selectedSubjectId)}" />
+                         <span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">Auto-Set</span>`
+                  }
                 </div>
 
                 <div class="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Chapter / Topic</label>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Chapter / Unit</label>
                     <input name="chapterOrTopic" placeholder="Chapter 1" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
                   </div>
                   <div>
-                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Upload Date</label>
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Upload Date (Changeable)</label>
                     <input name="uploadDateKey" type="date" value="${esc(todayKey)}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
                   </div>
                 </div>
 
-                <div>
-                  <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Instructions / Description</label>
-                  <textarea name="description" rows="2" placeholder="Optional study instructions for students..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs"></textarea>
-                </div>
+                <div class="p-3.5 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-700 space-y-2.5 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <span class="font-bold text-emerald-900 dark:text-emerald-200">Lesson Description &amp; Bullet Points</span>
+                    <button type="button" data-action="convert-voice-bullets" ${state.busyAction === 'voice-bullets' ? 'disabled' : ''} class="h-7 px-2.5 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[11px] font-bold cursor-pointer">
+                      ${busyBtnContent(state, 'voice-bullets', '✨ Format Bullets')}
+                    </button>
+                  </div>
 
-                <div class="space-y-2">
-                  <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300">Material Type (All Attachments Optional for Notes) *</label>
-                  <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    <button type="button" data-course-draft-type="notes" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                      state.courseDraftType === 'notes'
-                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }">
-                      <span>Lesson Notes</span>
-                    </button>
-                    <button type="button" data-course-draft-type="pdf" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                      state.courseDraftType === 'pdf' || state.courseDraftType === 'doc'
-                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }">
-                      <span>PDF / Word</span>
-                    </button>
-                    <button type="button" data-course-draft-type="ppt" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                      state.courseDraftType === 'ppt'
-                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }">
-                      <span>PowerPoint</span>
-                    </button>
-                    <button type="button" data-course-draft-type="link" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                      state.courseDraftType === 'link'
-                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }">
-                      <span>Web Link</span>
-                    </button>
-                    <button type="button" data-course-draft-type="assignment" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                      state.courseDraftType === 'assignment'
-                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }">
-                      <span>Assignment</span>
-                    </button>
-                    <button type="button" data-course-draft-type="quiz" class="h-10 rounded-xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer ${
-                      state.courseDraftType === 'quiz'
-                        ? 'bg-[#0a2463] text-white border-[#0a2463]'
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                    }">
-                      <span>Quiz Test</span>
-                    </button>
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Voice Notes / Summary (Say &quot;point number 1 ..., point number 2 ...&quot;)</label>
+                    <textarea name="voiceTranscript" data-voice-transcript rows="2" placeholder="Tap Speak above or write: Point number 1 fractions intro, point number 2 solved exercise 3.2..." class="w-full p-2.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs">${esc(state.voiceLogTranscript)}</textarea>
+                  </div>
+
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Formatted Bullets (1 Point Per Line — Shown Date-Wise to Students)</label>
+                    <textarea name="voiceBulletsText" data-voice-bullets rows="4" placeholder="• Covered Chapter 1 concepts&#10;• Solved examples in class&#10;• Practice remaining questions at home" class="w-full p-2.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.voiceLogBulletsText)}</textarea>
                   </div>
                 </div>
 
-                ${
-                  state.courseDraftType === 'notes'
-                    ? `<div class="space-y-3">
-                        <div>
-                          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Lesson / Homework Content (Text Only Allowed)</label>
-                          <textarea name="textContent" rows="4" placeholder="Write lesson summary, exercise questions, or revision notes directly here..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">${esc(state.courseDraftTextContent || '')}</textarea>
-                        </div>
-                        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional File Attachment (.pdf, .doc, .docx, .ppt, .pptx · Max ${Math.round(FIREBASE_10K_QUOTA_LIMITS.maxCourseFileBytes / 1024)} KB Quota Guard)</label>
-                          <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
-                          ${
-                            state.courseDraftPdfDataUrl
-                              ? `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
-                                  <span class="font-semibold text-emerald-800 dark:text-emerald-300 truncate">${esc(state.courseDraftPdfName)} (${formatCourseBytes(state.courseDraftPdfSize)})</span>
-                                  <button type="button" data-action="clear-course-pdf" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
-                                </div>`
-                              : ''
-                          }
-                        </div>
-                        <div>
-                          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Optional Reference Link</label>
-                          <input name="externalUrl" type="url" placeholder="https://example.com/resource (optional)" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
-                        </div>
-                      </div>`
-                    : state.courseDraftType === 'link'
-                    ? `<div>
-                        <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">External Course URL *</label>
-                        <input name="externalUrl" type="url" required placeholder="https://example.com/lesson-notes" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
-                        <p class="text-[11px] text-slate-500 mt-1">Valid http:// or https:// links open in a new tab when students click.</p>
-                      </div>`
-                    : state.courseDraftType === 'assignment' || state.courseDraftType === 'quiz'
-                    ? `<div class="space-y-3.5 p-3.5 rounded-xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 text-xs">
-                        <p class="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
-                          ${icon('roster', 'w-4 h-4 text-amber-600')}
-                          <span>${state.courseDraftType === 'assignment' ? 'Assignment Submission Setup' : 'Quiz Test Paper Setup'}</span>
-                        </p>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          <div>
-                            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Submission Deadline *</label>
-                            <input name="assignmentDeadline" type="datetime-local" required class="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
-                          </div>
-                          <div>
-                            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Maximum Marks *</label>
-                            <input name="maxMarks" type="number" min="1" max="500" value="10" required class="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
-                          </div>
-                        </div>
-                        <div class="space-y-2 pt-1">
-                          <label class="flex items-center gap-2 cursor-pointer font-semibold text-slate-800 dark:text-slate-200">
-                            <input type="checkbox" name="allowLateSubmissions" value="true" checked class="rounded border-slate-400 text-[#0a2463]" />
-                            <span>Allow Late Submissions (with penalty deduction)</span>
-                          </label>
-                          <div class="grid grid-cols-2 gap-2">
-                            <div>
-                              <label class="block text-[11px] text-slate-600 dark:text-slate-400 mb-0.5">Late Penalty (% deduction per day)</label>
-                              <input name="latePenaltyPercent" type="number" min="5" max="90" value="20" class="w-full h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
-                            </div>
-                            <div>
-                              <label class="block text-[11px] text-slate-600 dark:text-slate-400 mb-0.5">Max File Size Limit (1-Yr Quota)</label>
-                              <div class="h-8 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-mono flex items-center text-amber-700 dark:text-amber-300 font-bold">250 KB Max (or Drive Link)</div>
-                            </div>
-                          </div>
-                        </div>
-                        <div class="p-2.5 rounded-lg bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
-                          <p class="font-bold">1-Year 10,000-User Firebase Spark Quota Guard</p>
-                          <p>Direct uploads are capped at <strong>250 KB</strong> (zero Node bloat). For larger PDFs, videos, or bundles, upload to Google Drive or OneDrive, set "Anyone with link can view", and paste the link below.</p>
-                        </div>
-                        <div>
-                          <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (Recommended for heavy files)</label>
-                          <input name="externalUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs font-mono" />
-                        </div>
-                        <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-                          <label class="block font-semibold text-slate-700 dark:text-slate-200">Upload Assignment Question Paper / File (Max 250 KB)</label>
-                          <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
-                          ${
-                            state.courseDraftPdfDataUrl
-                              ? `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
-                                  <span class="font-semibold text-emerald-800 dark:text-emerald-300 truncate">${esc(state.courseDraftPdfName)} (${formatCourseBytes(state.courseDraftPdfSize)})</span>
-                                  <button type="button" data-action="clear-course-pdf" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
-                                </div>`
-                              : ''
-                          }
-                        </div>
-                      </div>`
-                    : `<div class="space-y-3">
-                        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${
-                            state.courseDraftType === 'ppt'
-                              ? 'Select PowerPoint File (.ppt / .pptx, Max 250 KB) *'
-                              : 'Select PDF or Word File (.pdf / .doc / .docx, Max 250 KB) *'
-                          }</label>
-                          <input id="teacher-course-pdf-input" type="file" accept="${
-                            state.courseDraftType === 'ppt'
-                              ? '.ppt,.pptx,application/vnd.ms-powerpoint,application/vnd.openxmlformats-officedocument.presentationml.presentation'
-                              : '.pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-                          }" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
-                          ${
-                            state.courseDraftPdfDataUrl
-                              ? `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
-                                  <span class="font-semibold text-emerald-800 dark:text-emerald-300 truncate">${esc(state.courseDraftPdfName)} (${formatCourseBytes(state.courseDraftPdfSize)})</span>
-                                  <button type="button" data-action="clear-course-pdf" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
-                                </div>`
-                              : ''
-                          }
-                        </div>
-
-                        <div class="space-y-1.5">
-                          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300">Student File Access Rule</label>
-                          <div class="grid grid-cols-2 gap-2">
-                            <button type="button" data-course-access-mode="open_and_download" class="p-2.5 rounded-xl border text-left text-[11px] cursor-pointer ${
-                              state.courseDraftPdfAccessMode === 'open_and_download'
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-900 dark:text-emerald-200 font-bold'
-                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                            }">
-                              <span class="block">Open &amp; Download</span>
-                              <span class="text-[10px] font-normal opacity-80">Students can view &amp; save file</span>
-                            </button>
-                            <button type="button" data-course-access-mode="open_only" class="p-2.5 rounded-xl border text-left text-[11px] cursor-pointer ${
-                              state.courseDraftPdfAccessMode === 'open_only'
-                                ? 'bg-purple-50 dark:bg-purple-950/40 border-purple-500 text-purple-900 dark:text-purple-200 font-bold'
-                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
-                            }">
-                              <span class="block">Open Only (View Only)</span>
-                              <span class="text-[10px] font-normal opacity-80">No student download button</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>`
-                }
-                }
+                <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2 text-xs">
+                  <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Board / Notes Photo (Optional · Max 2 MB)</label>
+                  <input id="teacher-course-photo-input" type="file" accept="image/*" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+                  <div id="teacher-photo-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
+                    <span id="teacher-photo-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
+                    <button type="button" id="teacher-photo-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
+                  </div>
+                </div>
 
                 <button type="submit" ${state.busyAction === 'upload-course' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
-                  ${busyBtnContent(state, 'upload-course', 'Upload &amp; Publish to Students')}
+                  ${busyBtnContent(state, 'upload-course', 'Upload Date-Wise Course Entry')}
                 </button>
               </form>
 
@@ -7469,7 +7394,7 @@ function renderTeacherContent(state: PortalState): string {
 
                 <div class="card-surface p-5 space-y-3">
                   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Uploaded Course Materials (${myMaterials.length})</h3>
+                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Date-Wise Teaching Diary &amp; Course Posts (${myMaterials.length})</h3>
                     <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
                       <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All My Subjects</option>
                       ${mySubjects
@@ -7482,67 +7407,75 @@ function renderTeacherContent(state: PortalState): string {
                   </div>
                   ${
                     myMaterials.length === 0
-                      ? `<p class="text-xs text-slate-500 py-4 text-center">No course materials uploaded yet. Use the form to share Lesson Notes, Documents, or Links.</p>`
-                      : `<div class="space-y-2.5">
-                          ${myMaterials
-                            .map((m) => {
-                              const safeUrl = safeCourseExternalUrl(m.externalUrl);
-                              const badge = getCourseBadgeInfo(m);
-                              return `
-                            <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
-                              <div class="flex flex-wrap items-start justify-between gap-2">
-                                <div class="min-w-0 space-y-1 flex-1">
-                                  <div class="flex flex-wrap items-center gap-1.5">
-                                    <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)}</span>
-                                    <span class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-bold">${esc(m.subjectName)}</span>
-                                    <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badge.cls}">
-                                      ${esc(badge.label)}
-                                    </span>
-                                    ${
-                                      m.isSubstitution && m.substituteForTeacherName
-                                        ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Substitution · By ${esc(m.teacherName)} (For ${esc(m.substituteForTeacherName)})</span>`
-                                        : ''
-                                    }
-                                    <span class="text-[11px] font-mono text-slate-500">${esc(m.uploadDateKey)}</span>
-                                  </div>
-                                  <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
-                                  ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
-                                  ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
-                                  ${m.textContent ? `<div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
-                                  <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Sub for ${esc(m.substituteForTeacherName)})` : ''}${m.pdfFileName ? ` · ${esc(m.pdfFileName)} (${formatCourseBytes(m.pdfSizeBytes)})` : ''}</p>
-                                </div>
-                                <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-                                  ${
-                                    safeUrl
-                                      ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5">
-                                          ${icon('link', 'w-3.5 h-3.5')}
-                                          <span>Open Link</span>
-                                        </a>`
-                                      : ''
-                                  }
-                                  ${
-                                    m.hasPdf
-                                      ? `${
-                                          m.materialType === 'pdf' || !m.materialType || (m.pdfFileName || '').toLowerCase().endsWith('.pdf')
+                      ? `<p class="text-xs text-slate-500 py-4 text-center">No entries yet. Speak or write today's lesson summary on the left to publish date-wise bullets.</p>`
+                      : `<div class="space-y-4">
+                          ${groupCourseMaterialsByDate(myMaterials)
+                            .map(
+                              (grp) => `
+                            <div class="space-y-2">
+                              <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-[#0a2463] dark:text-amber-300">
+                                <span>📅 ${esc(grp.label)}</span>
+                                <span class="font-mono text-slate-500 dark:text-slate-400">${grp.items.length} entry</span>
+                              </div>
+                              <div class="space-y-2">
+                                ${grp.items
+                                  .map((m) => {
+                                    const safeUrl = safeCourseExternalUrl(m.externalUrl);
+                                    const badge = getCourseBadgeInfo(m);
+                                    return `
+                                  <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                                    <div class="flex flex-wrap items-start justify-between gap-2">
+                                      <div class="min-w-0 space-y-1.5 flex-1">
+                                        <div class="flex flex-wrap items-center gap-1.5">
+                                          <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.className)}</span>
+                                          <span class="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-300 text-[10px] font-bold">${esc(m.subjectName)}</span>
+                                          <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badge.cls}">
+                                            ${esc(badge.label)}
+                                          </span>
+                                          ${
+                                            m.isSubstitution && m.substituteForTeacherName
+                                              ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Substitution · By ${esc(m.teacherName)} (For ${esc(m.substituteForTeacherName)})</span>`
+                                              : ''
+                                          }
+                                        </div>
+                                        <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.chapterOrTopic || m.title)}</h4>
+                                        ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
+                                        ${renderMaterialBulletsHtml(m)}
+                                        ${!m.voiceBullets?.length && m.textContent ? `<div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
+                                        <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Sub for ${esc(m.substituteForTeacherName)})` : ''}</p>
+                                      </div>
+                                      <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
+                                        ${
+                                          m.hasPdf
                                             ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                                                 ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
-                                                <span>View PDF</span>
+                                                <span>View Photo</span>
+                                              </button>
+                                              <button type="button" data-download-course-pdf="${esc(m.id)}" class="h-8 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
+                                                ${icon('download', 'w-3.5 h-3.5')}
+                                                <span>Save</span>
                                               </button>`
                                             : ''
                                         }
-                                        <button type="button" data-download-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                                          ${icon('download', 'w-3.5 h-3.5')}
-                                          <span>Save</span>
-                                        </button>`
-                                      : ''
-                                  }
-                                  <button type="button" data-delete-course="${esc(m.id)}" title="Delete Material" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
-                                    ${icon('trash', 'w-3.5 h-3.5')}
-                                  </button>
-                                </div>
+                                        ${
+                                          safeUrl
+                                            ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                                                ${icon('link', 'w-3.5 h-3.5')}
+                                                <span>Open Link</span>
+                                              </a>`
+                                            : ''
+                                        }
+                                        <button type="button" data-delete-course="${esc(m.id)}" title="Delete Material" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
+                                          ${icon('trash', 'w-3.5 h-3.5')}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>`;
+                                  })
+                                  .join('')}
                               </div>
-                            </div>`;
-                            })
+                            </div>`
+                            )
                             .join('')}
                         </div>`
                   }
@@ -7811,6 +7744,10 @@ function renderTeacherContent(state: PortalState): string {
     `;
   }
 
+  if (state.teacherTab === 'exams') {
+    return renderTeacherExamsView(state);
+  }
+
   if (state.teacherTab === 'hxai') {
     if (!state.hxaiAccess?.enabled) {
       return renderLockedModulesGrid(state.currentUser.role, state);
@@ -7936,7 +7873,13 @@ function renderTeacherContent(state: PortalState): string {
         : ''
     }
 
-    <div class="card-surface p-5 space-y-3">
+    ${(() => {
+      const selfPastLocked = state.selectedDate < getTodayDateKey();
+      const selfLeaveLocked = Boolean(
+        mySelfAtt?.acceptedLeaveLocked || (mySelfAtt?.status === 'Leave' && mySelfAtt?.markedBy === 'leave')
+      );
+      const selfDisabled = selfPastLocked || selfLeaveLocked || state.busyAction === 'teacher-self-att';
+      return `<div class="card-surface p-5 space-y-3">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
           <div class="flex items-center gap-2 flex-wrap">
@@ -7952,22 +7895,24 @@ function renderTeacherContent(state: PortalState): string {
             }">
               ${mySelfAtt ? `${esc(mySelfAtt.status)}${mySelfAtt.checkInTime ? ` · ${esc(mySelfAtt.checkInTime)}` : ''}` : 'Not Sent Today'}
             </span>
+            ${selfLeaveLocked ? `<span class="px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-950 dark:text-amber-200 text-[10px] font-extrabold">Accepted Leave · Locked</span>` : selfPastLocked ? `<span class="px-2 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-800 dark:text-red-300 text-[10px] font-bold">Previous Day Locked</span>` : ''}
           </div>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Send your daily attendance to Admin. If you had assigned a substitute, sending Present/Late automatically ends the substitution.
+            Send your daily attendance to Admin using your real-time device clock. If you had assigned a substitute, sending Present/Late automatically ends the substitution.
           </p>
         </div>
         <div class="flex items-center gap-2 flex-wrap shrink-0">
-          <input id="teacher-self-att-note" placeholder="Optional note..." class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs w-40 sm:w-44" />
-          <button type="button" data-teacher-self-att="Present" ${state.busyAction === 'teacher-self-att' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
+          <input id="teacher-self-att-note" ${selfDisabled ? 'disabled' : ''} placeholder="Optional note..." class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 disabled:opacity-50 text-xs w-40 sm:w-44" />
+          <button type="button" data-teacher-self-att="Present" ${selfDisabled ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer">
             ${busyBtnContent(state, 'teacher-self-att', 'Mark Present &amp; Send')}
           </button>
-          <button type="button" data-teacher-self-att="Late" ${state.busyAction === 'teacher-self-att' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold cursor-pointer">
+          <button type="button" data-teacher-self-att="Late" ${selfDisabled ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer">
             Mark Late &amp; Alert
           </button>
         </div>
       </div>
-    </div>
+    </div>`;
+    })()}
 
     ${renderDatePickerBar(state)}
     <div class="flex items-center justify-between gap-3 flex-wrap">
@@ -8204,7 +8149,7 @@ function renderStudentContent(state: PortalState): string {
         <div>
           <span class="px-2.5 py-0.5 rounded-md bg-amber-400 text-[#071947] text-[10px] font-extrabold uppercase tracking-wider inline-block">${esc(myClass)} Courses</span>
           <h2 class="font-display text-xl sm:text-2xl font-bold text-white mt-1.5">My Class Courses &amp; Study Material</h2>
-          <p class="text-xs text-slate-200 mt-0.5">Showing only subjects and PDFs/Links uploaded for ${esc(myClass)}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''}.</p>
+          <p class="text-xs text-slate-200 mt-0.5">Showing date-wise Voice Diary bullets, photos &amp; homework uploaded for ${esc(myClass)}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''}.</p>
         </div>
         <div class="flex items-center gap-3 shrink-0">
           <div class="text-left sm:text-right">
@@ -8248,151 +8193,168 @@ function renderStudentContent(state: PortalState): string {
                 ${icon('subjects', 'w-5 h-5')}
               </div>
               <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Course Material Yet for ${esc(myClass)}</h3>
-              <p class="text-xs text-slate-500 dark:text-slate-400">When your teachers upload PDFs or study links for ${esc(myClass)}, they will appear right here automatically.</p>
+              <p class="text-xs text-slate-500 dark:text-slate-400">When your teachers post Daily Voice Teaching Diaries, notes, or study links for ${esc(myClass)}, they will appear right here date-wise.</p>
             </div>`
-          : `<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              ${myMaterials
-                .map((m) => {
-                  const safeUrl = safeCourseExternalUrl(m.externalUrl);
-                  const badge = getCourseBadgeInfo(m);
-
-                  if (m.isAssignment) {
-                    const dl = formatDeadlineDisplay(m.assignmentDeadline);
-                    const mySub = (m.submissions || []).find(
-                      (s) => s.studentId.toLowerCase() === state.currentUser.id.toLowerCase()
-                    );
-                    const isLateNow = dl.isPast;
-                    const lateAllowed = m.allowLateSubmissions !== false;
-                    const cannotSubmit = isLateNow && !lateAllowed;
-
-                    return `
-                  <div class="card-surface p-5 flex flex-col justify-between gap-4 border-2 border-amber-400/50 dark:border-amber-600/50 bg-gradient-to-b from-white to-amber-50/20 dark:from-slate-900 dark:to-amber-950/10">
-                    <div class="space-y-2 text-xs">
-                      <div class="flex flex-wrap items-center justify-between gap-2">
-                        <div class="flex flex-wrap items-center gap-1.5">
-                          <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.subjectName)}</span>
-                          <span class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-400 text-[#071947]">ASSIGNMENT</span>
-                          <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 text-[10px] font-bold">Total: ${m.maxMarks || 10} Marks</span>
-                        </div>
-                        <span class="font-mono text-[11px] font-bold ${dl.isPast ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-300'}">${esc(dl.label)}</span>
-                      </div>
-
-                      <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.title)}</h3>
-                      ${m.chapterOrTopic ? `<p class="text-xs font-semibold text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
-                      ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
-                      <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong> · Policy: ${lateAllowed ? `Late accepted (-${m.latePenaltyPercent ?? 20}%/day)` : 'Strict deadline (No late turn-in)'}</p>
-
-                      <!-- Student Submission Status & Grade Box -->
-                      ${
-                        mySub?.status === 'Graded'
-                          ? `<div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 space-y-1">
-                              <div class="flex items-center justify-between">
-                                <span class="font-bold text-xs text-emerald-900 dark:text-emerald-200">Graded by Teacher</span>
-                                <span class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-display text-xs font-bold">${mySub.marksObtained} / ${mySub.totalMarks || m.maxMarks || 10} Marks</span>
-                              </div>
-                              ${mySub.teacherFeedback ? `<p class="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">Feedback: ${esc(mySub.teacherFeedback)}</p>` : ''}
-                              ${mySub.isLate ? `<p class="text-[10px] text-red-600 dark:text-red-400 font-semibold">Late penalty of ${mySub.penaltyApplied}% applied.</p>` : ''}
-                            </div>`
-                          : mySub?.status === 'Submitted'
-                          ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center justify-between gap-2">
-                              <div class="text-[11px] text-amber-900 dark:text-amber-200">
-                                <span class="font-bold block">Turned In · Pending Grading</span>
-                                <span class="text-slate-500">${new Date(mySub.submittedAt).toLocaleDateString()}${mySub.fileName ? ` (${esc(mySub.fileName)})` : ''}</span>
-                              </div>
-                              <button type="button" data-open-student-submit="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold cursor-pointer">
-                                Update / Resubmit
-                              </button>
-                            </div>`
-                          : cannotSubmit
-                          ? `<div class="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[11px] text-red-700 dark:text-red-300 font-semibold flex items-center gap-2">
-                              ${icon('alert', 'w-4 h-4 text-red-600 shrink-0')}
-                              <span>Deadline passed · Submissions are closed</span>
-                            </div>`
-                          : `<button type="button" data-open-student-submit="${esc(m.id)}" class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm">
-                              ${icon('roster', 'w-4 h-4 text-amber-300')}
-                              <span>Upload &amp; Submit Assignment</span>
-                            </button>`
-                      }
-                    </div>
-
-                    <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
-                      ${
-                        safeUrl
-                          ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 h-9 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5">
-                              ${icon('link', 'w-3.5 h-3.5')}
-                              <span>Question Resource Link</span>
-                            </a>`
-                          : ''
-                      }
-                      ${
-                        m.hasPdf
-                          ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                              ${icon('eye', 'w-3.5 h-3.5')}
-                              <span>Question Paper</span>
-                            </button>`
-                          : ''
-                      }
-                    </div>
-                  </div>`;
-                  }
-                  return `
-                <div class="card-surface p-5 flex flex-col justify-between gap-4">
-                  <div class="space-y-2 text-xs">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.subjectName)}</span>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badge.cls}">
-                          ${esc(badge.label)}
-                        </span>
-                      </div>
-                      <span class="font-mono text-[11px] text-slate-500">${esc(m.uploadDateKey)}</span>
-                    </div>
-                    <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.title)}</h3>
-                    ${
-                      m.isSubstitution && m.substituteForTeacherName
-                        ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Today's Substitution · Uploaded by ${esc(m.teacherName)} (Covering for ${esc(m.substituteForTeacherName)})</span>`
-                        : ''
-                    }
-                    ${m.chapterOrTopic ? `<p class="text-xs font-semibold text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
-                    ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
-                    ${m.textContent ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
-                    <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Substitute for ${esc(m.substituteForTeacherName)})` : ''}${m.pdfFileName ? ` · ${esc(m.pdfFileName)}${m.pdfSizeBytes ? ` (${formatCourseBytes(m.pdfSizeBytes)})` : ''}` : ''}</p>
+          : `<div class="space-y-5">
+              ${groupCourseMaterialsByDate(myMaterials)
+                .map(
+                  (grp) => `
+                <div class="space-y-3">
+                  <div class="flex items-center justify-between px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-bold text-[#0a2463] dark:text-amber-300">
+                    <span>📅 ${esc(grp.label)}</span>
+                    <span class="font-mono text-slate-500 dark:text-slate-400">${grp.items.length} item(s)</span>
                   </div>
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    ${grp.items
+                      .map((m) => {
+                        const safeUrl = safeCourseExternalUrl(m.externalUrl);
+                        const badge = getCourseBadgeInfo(m);
 
-                  <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
-                    ${
-                      safeUrl
-                        ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 h-10 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2">
-                            ${icon('link', 'w-4 h-4')}
-                            <span>Open Course Link</span>
-                          </a>`
-                        : ''
-                    }
-                    ${
-                      m.hasPdf
-                        ? `${
-                            m.materialType === 'pdf' || !m.materialType || (m.pdfFileName || '').toLowerCase().endsWith('.pdf')
-                              ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
-                                  ${icon('eye', 'w-4 h-4 text-amber-300')}
-                                  <span>View PDF</span>
-                                </button>`
+                        if (m.isAssignment) {
+                          const dl = formatDeadlineDisplay(m.assignmentDeadline);
+                          const mySub = (m.submissions || []).find(
+                            (s) => s.studentId.toLowerCase() === state.currentUser.id.toLowerCase()
+                          );
+                          const isLateNow = dl.isPast;
+                          const lateAllowed = m.allowLateSubmissions !== false;
+                          const cannotSubmit = isLateNow && !lateAllowed;
+
+                          return `
+                        <div class="card-surface p-5 flex flex-col justify-between gap-4 border-2 border-amber-400/50 dark:border-amber-600/50 bg-gradient-to-b from-white to-amber-50/20 dark:from-slate-900 dark:to-amber-950/10">
+                          <div class="space-y-2 text-xs">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.subjectName)}</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-400 text-[#071947]">ASSIGNMENT</span>
+                                <span class="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 text-[10px] font-bold">Total: ${m.maxMarks || 10} Marks</span>
+                              </div>
+                              <span class="font-mono text-[11px] font-bold ${dl.isPast ? 'text-red-600 dark:text-red-400' : 'text-emerald-700 dark:text-emerald-300'}">${esc(dl.label)}</span>
+                            </div>
+
+                            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.chapterOrTopic || m.title)}</h3>
+                            ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
+                            <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong> · Policy: ${lateAllowed ? `Late accepted (-${m.latePenaltyPercent ?? 20}%/day)` : 'Strict deadline (No late turn-in)'}</p>
+
+                            ${
+                              mySub?.status === 'Graded'
+                                ? `<div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 space-y-1">
+                                    <div class="flex items-center justify-between">
+                                      <span class="font-bold text-xs text-emerald-900 dark:text-emerald-200">Graded by Teacher</span>
+                                      <span class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-display text-xs font-bold">${mySub.marksObtained} / ${mySub.totalMarks || m.maxMarks || 10} Marks</span>
+                                    </div>
+                                    ${mySub.teacherFeedback ? `<p class="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">Feedback: ${esc(mySub.teacherFeedback)}</p>` : ''}
+                                    ${mySub.isLate ? `<p class="text-[10px] text-red-600 dark:text-red-400 font-semibold">Late penalty of ${mySub.penaltyApplied}% applied.</p>` : ''}
+                                  </div>`
+                                : mySub?.status === 'Submitted'
+                                ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center justify-between gap-2">
+                                    <div class="text-[11px] text-amber-900 dark:text-amber-200">
+                                      <span class="font-bold block">Turned In · Pending Grading</span>
+                                      <span class="text-slate-500">${new Date(mySub.submittedAt).toLocaleDateString()}${mySub.fileName ? ` (${esc(mySub.fileName)})` : ''}</span>
+                                    </div>
+                                    <button type="button" data-open-student-submit="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold cursor-pointer">
+                                      Update / Resubmit
+                                    </button>
+                                  </div>`
+                                : cannotSubmit
+                                ? `<div class="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-[11px] text-red-700 dark:text-red-300 font-semibold flex items-center gap-2">
+                                    ${icon('alert', 'w-4 h-4 text-red-600 shrink-0')}
+                                    <span>Deadline passed · Submissions are closed</span>
+                                  </div>`
+                                : `<button type="button" data-open-student-submit="${esc(m.id)}" class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm">
+                                    ${icon('roster', 'w-4 h-4 text-amber-300')}
+                                    <span>Upload Homework Photo &amp; Submit</span>
+                                  </button>`
+                            }
+                          </div>
+
+                          <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                            ${
+                              m.hasPdf
+                                ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-9 px-3 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                                    ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
+                                    <span>View Question Photo</span>
+                                  </button>
+                                  ${
+                                    m.pdfAccessMode === 'open_and_download'
+                                      ? `<button type="button" data-download-course-pdf="${esc(m.id)}" class="h-9 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
+                                          ${icon('download', 'w-3.5 h-3.5')}
+                                          <span>Save Photo</span>
+                                        </button>`
+                                      : ''
+                                  }`
+                                : ''
+                            }
+                            ${
+                              safeUrl
+                                ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 h-9 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5">
+                                    ${icon('link', 'w-3.5 h-3.5')}
+                                    <span>Question Resource Link</span>
+                                  </a>`
+                                : ''
+                            }
+                          </div>
+                        </div>`;
+                        }
+                        return `
+                      <div class="card-surface p-5 flex flex-col justify-between gap-4">
+                        <div class="space-y-2.5 text-xs">
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(m.subjectName)}</span>
+                              <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badge.cls}">
+                                ${esc(badge.label)}
+                              </span>
+                            </div>
+                            <span class="font-mono text-[11px] text-slate-500">${esc(m.uploadDateKey)}</span>
+                          </div>
+                          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.chapterOrTopic || m.title)}</h3>
+                          ${
+                            m.isSubstitution && m.substituteForTeacherName
+                              ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Today's Substitution · Uploaded by ${esc(m.teacherName)} (Covering for ${esc(m.substituteForTeacherName)})</span>`
                               : ''
                           }
-                          ${
-                            m.pdfAccessMode === 'open_and_download'
-                              ? `<button type="button" data-download-course-pdf="${esc(m.id)}" class="h-10 px-4 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                                  ${icon('download', 'w-4 h-4')}
-                                  <span>Download</span>
-                                </button>`
-                              : `<span class="px-2.5 py-2 rounded-xl bg-purple-50 dark:bg-purple-950/40 border border-purple-200 dark:border-purple-800 text-[10px] font-semibold text-purple-800 dark:text-purple-300">Open Only</span>`
-                          }`
-                        : !safeUrl && m.materialType !== 'notes'
-                        ? `<span class="text-xs text-slate-400">Resource unavailable</span>`
-                        : ''
-                    }
+                          ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
+                          ${renderMaterialBulletsHtml(m)}
+                          ${!m.voiceBullets?.length && m.textContent ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
+                          <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Substitute for ${esc(m.substituteForTeacherName)})` : ''}</p>
+                        </div>
+
+                        ${
+                          m.hasPdf || safeUrl
+                            ? `<div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2">
+                                ${
+                                  m.hasPdf
+                                    ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
+                                        ${icon('eye', 'w-4 h-4 text-amber-300')}
+                                        <span>View Photo</span>
+                                      </button>
+                                      ${
+                                        m.pdfAccessMode === 'open_and_download'
+                                          ? `<button type="button" data-download-course-pdf="${esc(m.id)}" class="h-10 px-3.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                                              ${icon('download', 'w-4 h-4')}
+                                              <span>Save</span>
+                                            </button>`
+                                          : ''
+                                      }`
+                                    : ''
+                                }
+                                ${
+                                  safeUrl
+                                    ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="flex-1 h-10 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-2">
+                                        ${icon('link', 'w-4 h-4')}
+                                        <span>Open Course Link</span>
+                                      </a>`
+                                    : ''
+                                }
+                              </div>`
+                            : ''
+                        }
+                      </div>`;
+                      })
+                      .join('')}
                   </div>
-                </div>`;
-                })
+                </div>`
+                )
                 .join('')}
             </div>`
       }
@@ -8595,6 +8557,10 @@ function renderStudentContent(state: PortalState): string {
     `;
   }
 
+  if (state.studentTab === 'exams') {
+    return renderStudentExamsView(state);
+  }
+
   if (state.studentTab === 'hxai') {
     if (!state.hxaiAccess?.enabled) {
       return renderLockedModulesGrid(state.currentUser.role, state);
@@ -8709,7 +8675,7 @@ function renderStudentContent(state: PortalState): string {
             <span class="text-[#0a2463] dark:text-amber-400">${icon('subjects', 'w-4 h-4')}</span>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(studentClassLabel)} · My Class Courses (${homeMaterials.length})</h3>
           </div>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Assigned subjects and latest PDFs or study links uploaded for your class</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Assigned subjects and latest Voice Teaching Diaries, photos &amp; links for your class</p>
         </div>
         <button type="button" data-nav-tab="courses" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer self-start sm:self-auto shrink-0">
           Open All Courses →
@@ -8728,7 +8694,7 @@ function renderStudentContent(state: PortalState): string {
       }
       ${
         homeMaterials.length === 0
-          ? `<p class="text-xs text-slate-500 py-2">No course PDFs or study links uploaded for ${esc(studentClassLabel)} yet. Teacher uploads will show right here automatically.</p>`
+          ? `<p class="text-xs text-slate-500 py-2">No course entries uploaded for ${esc(studentClassLabel)} yet. Teacher uploads will show right here automatically.</p>`
           : `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
               ${homeMaterials
                 .slice(0, 4)
@@ -8744,7 +8710,7 @@ function renderStudentContent(state: PortalState): string {
                         ${esc(badge.label)}
                       </span>
                     </div>
-                    <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
+                    <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.chapterOrTopic || m.title)}</h4>
                     ${
                       m.isSubstitution && m.substituteForTeacherName
                         ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Today's Substitution · By ${esc(m.teacherName)} (For ${esc(m.substituteForTeacherName)})</span>`
@@ -8764,14 +8730,10 @@ function renderStudentContent(state: PortalState): string {
                     }
                     ${
                       m.hasPdf
-                        ? `${
-                            m.materialType === 'pdf' || !m.materialType || (m.pdfFileName || '').toLowerCase().endsWith('.pdf')
-                              ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-9 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                                  ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
-                                  <span>View PDF</span>
-                                </button>`
-                              : ''
-                          }
+                        ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="flex-1 h-9 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                            ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
+                            <span>View Photo</span>
+                          </button>
                           ${
                             m.pdfAccessMode === 'open_and_download'
                               ? `<button type="button" data-download-course-pdf="${esc(m.id)}" class="h-9 px-3 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
@@ -9655,14 +9617,15 @@ function renderHxAIAssistantScreen(state: PortalState): string {
   const quickPrompts =
     role === 'admin'
       ? [
+          'How do I use Attendance, Fee Challans, Exam Scheduler & Multi-School setup in School Markaz?',
           'Show school overview and class-wise enrollment',
           'Prepare a formal PDF/Word report of absent students today',
           'Find students below 75% attendance',
           'Find students with incomplete profiles',
-          'Monthly attendance summary report',
           'Teacher course & assignment uploads today',
         ]
       : [
+          'How do I check my daily Voice Diary syllabus, Exam DateSheet & Results?',
           'Show my upcoming assignments & deadlines',
           'Summarize my subject attendance rate',
         ];
@@ -10035,6 +9998,7 @@ function renderSuperAdminSaasControl(state: PortalState): string {
   const simCount = Math.max(0, Math.round(Number(state.saasSimStudents) || 5000));
   const simMonthly = calculateSaasSubscriptionQuote('monthly', simCount, f);
   const simYearly = calculateSaasSubscriptionQuote('yearly', simCount, f);
+  const pb = saas.platformBank || DEFAULT_SAAS_LANDING_CONFIG.platformBank!;
 
   return `
     <div class="max-w-4xl space-y-6">
@@ -10042,7 +10006,7 @@ function renderSuperAdminSaasControl(state: PortalState): string {
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">SaaS Landing Page, Contact &amp; Billing Engine</h2>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Customize public landing copy, connected Admin WhatsApp &amp; Email, unlimited demo access rules, and student-based Monthly &amp; Yearly billing formulas.
+            Update your SuperAdmin WhatsApp, Email, Preferred Pakistani Receiving Bank, public landing copy, and student-tier billing formulas.
           </p>
         </div>
         <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
@@ -10050,6 +10014,62 @@ function renderSuperAdminSaasControl(state: PortalState): string {
           <span>All Schools</span>
         </button>
       </div>
+
+      <!-- Standalone Quick Contact & Preferred Bank Update Form -->
+      <form id="superadmin-saas-contact-form" novalidate class="card-surface p-5 sm:p-6 space-y-4 border-l-4 border-l-emerald-600">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+          <div>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Quick Update: Admin Contact, WhatsApp &amp; Preferred Pakistani Bank</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Save your Phone, Email, and receiving Bank details directly without filling landing page copy fields.</p>
+          </div>
+          <button type="submit" ${state.busyAction === 'superadmin-saas-contact' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer shrink-0">
+            ${busyBtnContent(state, 'superadmin-saas-contact', 'Save Contact &amp; Bank Only')}
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Connected Admin WhatsApp / Recharge Number *</label>
+            <input name="rechargePhone" value="${esc(pricing.rechargePhone)}" placeholder="+92 300 1234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Public Admin Contact Email *</label>
+            <input name="contactEmail" type="email" value="${esc(pricing.contactEmail)}" placeholder="admin@schoolmarkaz.com" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Preferred Receiving Bank / Wallet</label>
+            <select name="platformBankProvider" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+              ${PAKISTANI_BANKS_CATALOG.map((b) => `<option value="${esc(b.provider)}" ${pb.provider === b.provider ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Display Bank Name</label>
+            <input name="platformBankName" value="${esc(pb.bankName || '')}" placeholder="e.g. EasyPaisa / Meezan Bank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Account Title</label>
+            <input name="platformBankTitle" value="${esc(pb.accountTitle || '')}" placeholder="School Markaz Billing" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Account / Wallet Number</label>
+            <input name="platformBankNumber" value="${esc(pb.accountNumber || '')}" placeholder="0300 1234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">IBAN (Optional)</label>
+            <input name="platformBankIban" value="${esc(pb.iban || '')}" placeholder="PK00MEZN..." class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Checkout Bank Payment Instructions</label>
+          <input name="platformBankInstructions" value="${esc(pb.instructions || '')}" placeholder="Send subscription fee via any Pakistani Bank and upload receipt screenshot." class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+        </div>
+      </form>
 
       <form id="superadmin-saas-form" class="space-y-6">
         <!-- 1. Hero & Landing Copy -->
@@ -10132,17 +10152,6 @@ function renderSuperAdminSaasControl(state: PortalState): string {
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Connected Admin WhatsApp / Recharge Number *</label>
-              <input name="rechargePhone" required value="${esc(pricing.rechargePhone)}" placeholder="+92 300 1234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Public Admin Contact Email *</label>
-              <input name="contactEmail" type="email" required value="${esc(pricing.contactEmail)}" placeholder="admin@schoolmarkaz.com" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Contact Section Title</label>
               <input name="contactTitle" required value="${esc(saas.contactTitle)}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
@@ -10162,16 +10171,10 @@ function renderSuperAdminSaasControl(state: PortalState): string {
               <input type="checkbox" name="demoEmailRequired" ${saas.demoEmailRequired ? 'checked' : ''} class="w-4 h-4 rounded text-[#0a2463]" />
             </label>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-center pt-1">
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Rapid / PayFast Payment Note on /subscribe</label>
-              <input name="rapidPaymentNote" value="${esc(saas.rapidPaymentNote || DEFAULT_SAAS_LANDING_CONFIG.rapidPaymentNote || '')}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
-            </div>
-            <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs cursor-pointer mt-4 sm:mt-0">
-              <span class="font-semibold text-emerald-900 dark:text-emerald-200">Require 100% Payment Verification Before Request Can Arrive</span>
-              <input type="checkbox" name="requirePaymentVerification" ${saas.requirePaymentVerification ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-600" />
-            </label>
-          </div>
+          <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-xs cursor-pointer">
+            <span class="font-semibold text-emerald-900 dark:text-emerald-200">Require Payment Receipt Screenshot or Reference Before Request Can Arrive</span>
+            <input type="checkbox" name="requirePaymentVerification" ${saas.requirePaymentVerification ? 'checked' : ''} class="w-4 h-4 rounded text-emerald-600" />
+          </label>
         </div>
 
         <!-- 3. Billing & Student-Tier Pricing Formula -->
@@ -10258,9 +10261,9 @@ function renderSuperAdminSaasControl(state: PortalState): string {
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-4 text-[11px] font-mono">
-              <span>Monthly: <strong class="text-[#0a2463] dark:text-amber-300">Rs. ${simMonthly.price.toLocaleString()}</strong></span>
-              <span>Yearly: <strong class="text-emerald-700 dark:text-emerald-300">Rs. ${simYearly.price.toLocaleString()}</strong></span>
-              <span class="text-slate-500">(${esc(simMonthly.tierLabel)})</span>
+              <span>Monthly: <strong data-saas-sim-monthly class="text-[#0a2463] dark:text-amber-300">Rs. ${simMonthly.price.toLocaleString()}</strong></span>
+              <span>Yearly: <strong data-saas-sim-yearly class="text-emerald-700 dark:text-emerald-300">Rs. ${simYearly.price.toLocaleString()}</strong></span>
+              <span data-saas-sim-tier class="text-slate-500">(${esc(simMonthly.tierLabel)})</span>
             </div>
           </div>
         </div>
@@ -10382,11 +10385,11 @@ function renderSuperAdminCustomers(state: PortalState): string {
                     : '';
                   const dateShort = c.createdAt.slice(0, 10);
                   const payMethodLabel =
-                    c.paymentMethod === 'rapid_payfast'
-                      ? 'Rapid / PayFast'
-                      : c.paymentMethod === 'bank_raast'
-                      ? 'Raast / Bank / Wallet'
-                      : 'Direct Inquiry (Unpaid)';
+                    c.paymentMethod === 'bank_raast'
+                      ? c.bankUsed
+                        ? `Pakistani Bank / Wallet (${c.bankUsed})`
+                        : 'Pakistani Bank / Raast / Wallet'
+                      : 'Direct Inquiry (Receipt Pending)';
 
                   return `
                     <div class="rounded-2xl border overflow-hidden transition-colors ${
@@ -10406,6 +10409,8 @@ function renderSuperAdminCustomers(state: PortalState): string {
                             ${esc(c.schoolName)}
                           </span>
                           <span class="hidden sm:inline text-xs text-slate-500 dark:text-slate-400 truncate">· ${esc(c.principalName)}</span>
+                          ${c.includeHxAI ? '<span class="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 dark:bg-violet-950/70 dark:text-violet-200 text-[9px] font-bold">+HxAI</span>' : ''}
+                          ${c.receiptImageUrl ? '<span class="px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-200 text-[9px] font-bold">Receipt</span>' : ''}
                         </div>
 
                         <div class="flex items-center gap-2 shrink-0">
@@ -10481,7 +10486,7 @@ function renderSuperAdminCustomers(state: PortalState): string {
                                     <tr>
                                       <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Plan &amp; Quoted Amount</td>
                                       <td class="px-3.5 py-2.5 font-mono font-bold text-[#0a2463] dark:text-amber-300 tabular-nums">
-                                        ${c.planType.toUpperCase()} · Rs. ${c.calculatedPrice.toLocaleString()} (${esc(c.tierLabel)})
+                                        ${c.planType.toUpperCase()} · Rs. ${c.calculatedPrice.toLocaleString()} (${esc(c.tierLabel)}) ${c.includeHxAI ? '· Includes HxAI Add-on' : ''}
                                       </td>
                                     </tr>
                                     <tr>
@@ -10492,6 +10497,23 @@ function renderSuperAdminCustomers(state: PortalState): string {
                                         <span class="ml-2 px-2 py-0.5 rounded text-[10px] font-bold ${c.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'}">
                                           ${c.paymentVerified ? '100% VERIFIED PAID' : 'NOT VERIFIED'}
                                         </span>
+                                      </td>
+                                    </tr>
+                                    <tr>
+                                      <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Payment Receipt Screenshot</td>
+                                      <td class="px-3.5 py-2.5">
+                                        ${
+                                          c.receiptImageUrl
+                                            ? `<div class="flex items-center gap-3">
+                                                <button type="button" data-preview-receipt="${esc(c.receiptImageUrl)}" class="group rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 cursor-pointer shrink-0">
+                                                  <img src="${esc(c.receiptImageUrl)}" alt="Receipt Screenshot" class="h-16 w-24 object-cover group-hover:opacity-90" />
+                                                </button>
+                                                <button type="button" data-preview-receipt="${esc(c.receiptImageUrl)}" class="h-8 px-3 rounded-lg border border-blue-200 dark:border-blue-800 text-[#0a2463] dark:text-amber-300 text-[11px] font-bold cursor-pointer">
+                                                  Open Full Screenshot
+                                                </button>
+                                              </div>`
+                                            : `<span class="text-slate-400">No screenshot uploaded yet</span>`
+                                        }
                                       </td>
                                     </tr>
                                     <tr>
@@ -10549,6 +10571,19 @@ function renderSuperAdminCustomers(state: PortalState): string {
                 .join('')}
             </div>`
       }
+      ${
+        state.previewReceiptImageUrl
+          ? `<div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4">
+              <div class="w-full max-w-xl card-surface p-4 space-y-3">
+                <div class="flex items-center justify-between">
+                  <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">Payment Receipt Screenshot</h4>
+                  <button type="button" data-action="close-receipt-preview" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+                </div>
+                <img src="${esc(state.previewReceiptImageUrl)}" alt="Receipt Preview" class="w-full max-h-[70vh] object-contain rounded-xl bg-slate-100 dark:bg-slate-900" />
+              </div>
+            </div>`
+          : ''
+      }
     </div>
   `;
 }
@@ -10577,9 +10612,9 @@ function renderSuperAdminFirebaseControl(state: PortalState, schools: SchoolTena
           <p class="text-[11px] text-slate-500 dark:text-slate-400">Metadata-only Firestore sync prevents daily read/write &amp; storage exhaustion.</p>
         </div>
         <div class="card-surface p-4 border-l-4 border-l-[#0a2463] space-y-1">
-          <p class="text-[11px] font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">Hard File Caps (Zero Node Load)</p>
-          <p class="font-display text-lg font-extrabold text-slate-900 dark:text-white">250 KB Course · 150 KB Student</p>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Logos &amp; popups auto-compressed &le; 100 KB; heavy media routed to Drive links.</p>
+          <p class="text-[11px] font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">Optimized Photo &amp; Cloud Guard</p>
+          <p class="font-display text-lg font-extrabold text-slate-900 dark:text-white">2 MB Photos &amp; Voice Bullets</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Supports homework &amp; notes photos up to 2 MB seamlessly while keeping campus sync fast.</p>
         </div>
         <div class="card-surface p-4 border-l-4 border-l-amber-400 space-y-1">
           <p class="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">Dedicated School DBs Linked</p>
@@ -10980,6 +11015,10 @@ function renderSuperAdminContent(state: PortalState): string {
         <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Grant Admin access via Email + OTP, monitor verification status, and lock or manage schools anytime.</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <button type="button" data-action="download-handover-guide-pdf" class="h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+          ${icon('download', 'w-4 h-4')}
+          <span>Setup &amp; Handover Guide (PDF)</span>
+        </button>
         <button type="button" data-action="superadmin-export-backup" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
           ${icon('download', 'w-4 h-4')}
           <span>Export Backup</span>
@@ -11566,11 +11605,15 @@ function renderCoursePdfViewerModal(state: PortalState): string {
   const isStudentOpenOnly =
     state.currentUser.role === 'student' && item.pdfAccessMode === 'open_only';
   const canDownload = !isStudentOpenOnly;
+  const isImageFile = Boolean(
+    (item.attachmentMimeType && item.attachmentMimeType.startsWith('image/')) ||
+      /\.(jpe?g|png|webp|gif)$/i.test(item.pdfFileName || '')
+  );
   const viewerSrc = isStudentOpenOnly ? `${blobUrl}#toolbar=0&navpanes=0` : blobUrl;
 
   return `
     <div class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-5 no-print">
-      <div class="w-full max-w-5xl h-[90vh] card-surface flex flex-col overflow-hidden animate-enter">
+      <div class="w-full max-w-4xl max-h-[90vh] card-surface flex flex-col overflow-hidden animate-enter">
         <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900">
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
@@ -11583,19 +11626,14 @@ function renderCoursePdfViewerModal(state: PortalState): string {
                 ${isStudentOpenOnly ? 'Open Only (View Only)' : 'View & Download Enabled'}
               </span>
             </div>
-            <h3 class="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate mt-1">${esc(item.title)}</h3>
+            <h3 class="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate mt-1">${esc(item.chapterOrTopic || item.title)}</h3>
           </div>
           <div class="flex items-center gap-2 shrink-0">
-            <a href="${esc(blobUrl)}" target="_blank" rel="noopener noreferrer" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
-              ${icon('eye', 'w-3.5 h-3.5')}
-              <span class="hidden sm:inline">Mobile Fullscreen</span>
-              <span class="sm:hidden">Fullscreen</span>
-            </a>
             ${
               canDownload
                 ? `<button type="button" data-download-course-pdf="${esc(item.id)}" class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                     ${icon('download', 'w-3.5 h-3.5')}
-                    <span>Download PDF</span>
+                    <span>Download Photo</span>
                   </button>`
                 : ''
             }
@@ -11604,11 +11642,12 @@ function renderCoursePdfViewerModal(state: PortalState): string {
             </button>
           </div>
         </div>
-        <div class="flex-1 bg-slate-100 dark:bg-slate-950 p-2 sm:p-3 overflow-hidden flex flex-col">
-          <iframe src="${esc(viewerSrc)}" title="${esc(item.title)}" class="w-full flex-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-white"></iframe>
-          <p class="text-[11px] text-center text-slate-500 dark:text-slate-400 pt-2 sm:hidden">
-            If the PDF preview is blank on mobile, tap <strong>Fullscreen</strong> above to open it cleanly.
-          </p>
+        <div class="flex-1 bg-slate-100 dark:bg-slate-950 p-3 sm:p-4 overflow-auto flex items-center justify-center">
+          ${
+            isImageFile
+              ? `<img src="${esc(blobUrl)}" alt="${esc(item.title)}" class="max-w-full max-h-[75vh] object-contain rounded-xl border border-slate-200 dark:border-slate-800 bg-white shadow-md" />`
+              : `<iframe src="${esc(viewerSrc)}" title="${esc(item.title)}" class="w-full h-[72vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white"></iframe>`
+          }
         </div>
       </div>
     </div>
@@ -11638,8 +11677,8 @@ function renderTeacherAssignmentsView(
             ${icon('roster', 'w-4 h-4')}
           </div>
           <div>
-            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Create New Assignment / Test</h3>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400">Post homework with submission deadlines and auto-late penalties.</p>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Create Homework Assignment</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Post homework with question photos, deadlines &amp; automatic late policy.</p>
           </div>
         </div>
 
@@ -11660,13 +11699,13 @@ function renderTeacherAssignmentsView(
 
         <div>
           <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Assignment Title *</label>
-          <input name="title" required placeholder="e.g. Science Chapter 3 Problem Set or Math Mid Quiz" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+          <input name="title" required placeholder="e.g. Science Chapter 3 Homework" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
         </div>
 
         <div class="grid grid-cols-2 gap-2.5">
           <div>
-            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Topic / Unit</label>
-            <input name="chapterOrTopic" placeholder="e.g. Unit 3: Equations" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Chapter / Unit</label>
+            <input name="chapterOrTopic" placeholder="e.g. Unit 3" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Maximum Marks *</label>
@@ -11697,39 +11736,26 @@ function renderTeacherAssignmentsView(
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Assignment Instructions / Question Details</label>
-          <textarea name="description" rows="3" placeholder="Write question details, format guidelines, or textbook problem references..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs leading-relaxed"></textarea>
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Homework Instructions / Questions</label>
+          <textarea name="description" rows="3" placeholder="Write homework instructions or textbook problem numbers clearly..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs leading-relaxed"></textarea>
         </div>
 
-        <!-- File Cap & Drive notice -->
-        <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
-          <div class="flex items-center gap-1.5 font-bold">
-            ${icon('link', 'w-3.5 h-3.5 text-blue-600 dark:text-blue-400')}
-            <span>Upload Guidelines (Max 250 KB · 1-Yr 10,000-User Quota)</span>
+        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2 text-xs">
+          <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Question / Worksheet Photo (Optional · Max 2 MB)</label>
+          <input id="teacher-assignment-photo-input" type="file" accept="image/*" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+          <div id="teacher-assignment-photo-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
+            <span id="teacher-assignment-photo-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
+            <button type="button" id="teacher-assignment-photo-clear" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
           </div>
-          <p class="leading-relaxed">Direct attachment supports <strong>.pdf, .doc, .docx, .zip, .jpg, .png</strong> up to <strong>250 KB</strong> (zero server overload). For larger files, upload to Google Drive or OneDrive, set sharing to <em>"Anyone with link can view"</em>, and paste the link below.</p>
         </div>
 
         <div>
-          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (Recommended for files &gt; 250 KB)</label>
-          <input name="externalUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
-        </div>
-
-        <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Optional Question Paper / Worksheet File (Max 250 KB)</label>
-          <input id="teacher-course-pdf-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
-          ${
-            state.courseDraftPdfDataUrl
-              ? `<div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
-                  <span class="font-semibold text-emerald-800 dark:text-emerald-300 truncate">${esc(state.courseDraftPdfName)} (${formatCourseBytes(state.courseDraftPdfSize)})</span>
-                  <button type="button" data-action="clear-course-pdf" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
-                </div>`
-              : ''
-          }
+          <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Google Drive / Reference Link (Optional)</label>
+          <input name="externalUrl" type="url" placeholder="https://drive.google.com/..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
         </div>
 
         <button type="submit" ${state.busyAction === 'create-assignment' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-md">
-          ${busyBtnContent(state, 'create-assignment', `${icon('roster', 'w-4 h-4 text-amber-300')} Publish Assignment to Students`)}
+          ${busyBtnContent(state, 'create-assignment', `${icon('roster', 'w-4 h-4 text-amber-300')} Publish Homework to Students`)}
         </button>
       </form>
 
@@ -11738,8 +11764,8 @@ function renderTeacherAssignmentsView(
         <div class="card-surface p-5 space-y-3">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Active Assignments &amp; Tests (${teacherAssignments.length})</h3>
-              <p class="text-[11px] text-slate-500 dark:text-slate-400">Track student turn-ins, evaluate answers, and record marks.</p>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Active Homework Assignments (${teacherAssignments.length})</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Review student homework photos, give feedback &amp; record marks.</p>
             </div>
             <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
               <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All My Assigned Classes</option>
@@ -11756,7 +11782,7 @@ function renderTeacherAssignmentsView(
                     ${icon('roster', 'w-5 h-5')}
                   </div>
                   <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">No Assignments Created Yet</h4>
-                  <p class="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Use the form on the left to publish your first homework or test paper. Students will submit files or drive links, and you can grade them here.</p>
+                  <p class="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Create homework on the left. Students can upload their homework photos directly and you can grade them here.</p>
                 </div>`
               : `<div class="space-y-3">
                   ${teacherAssignments
@@ -11783,7 +11809,7 @@ function renderTeacherAssignmentsView(
                             </span>
                           </div>
                           <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.title)}</h4>
-                          ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Topic: ${esc(m.chapterOrTopic)}</p>` : ''}
+                          ${m.chapterOrTopic ? `<p class="text-[11px] font-medium text-[#0a2463] dark:text-amber-300">Chapter: ${esc(m.chapterOrTopic)}</p>` : ''}
                           ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
@@ -11818,7 +11844,7 @@ function renderTeacherAssignmentsView(
                             safeUrl
                               ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-2.5 rounded-lg bg-sky-600 text-white text-[11px] font-semibold inline-flex items-center gap-1">
                                   ${icon('link', 'w-3 h-3')}
-                                  <span>Drive Link</span>
+                                  <span>Link</span>
                                 </a>`
                               : ''
                           }
@@ -11826,7 +11852,7 @@ function renderTeacherAssignmentsView(
                             m.hasPdf
                               ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
                                   ${icon('eye', 'w-3 h-3')}
-                                  <span>Paper</span>
+                                  <span>Photo</span>
                                 </button>`
                               : ''
                           }
@@ -11890,7 +11916,7 @@ function renderAssignmentReviewModal(state: PortalState): string {
                     ${icon('roster', 'w-5 h-5')}
                   </div>
                   <p class="text-xs font-semibold text-slate-700 dark:text-slate-300">No student submissions received yet.</p>
-                  <p class="text-[11px] text-slate-500">Students enrolled in <strong>${esc(m.className)}</strong> will upload their homework files or Google Drive links from their student portal.</p>
+                  <p class="text-[11px] text-slate-500">Students enrolled in <strong>${esc(m.className)}</strong> will upload their homework photos from their student portal.</p>
                 </div>`
               : `<div class="space-y-3">
                   ${subs
@@ -11928,20 +11954,26 @@ function renderAssignmentReviewModal(state: PortalState): string {
                           : ''
                       }
 
+                      ${
+                        sub.fileUrl && sub.fileUrl.startsWith('data:image/')
+                          ? `<img src="${esc(sub.fileUrl)}" alt="Student Homework Photo" class="max-h-56 rounded-xl border border-slate-200 dark:border-slate-700 object-contain bg-white" />`
+                          : ''
+                      }
+
                       <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                         <div class="flex items-center gap-2">
                           ${
                             sub.fileUrl && sub.fileUrl.startsWith('data:')
-                              ? `<a href="${esc(sub.fileUrl)}" download="${esc(sub.fileName || 'assignment-submission')}" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                              ? `<button type="button" data-download-submission-photo="${esc(m.id)}|${esc(sub.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                                   ${icon('download', 'w-3.5 h-3.5')}
-                                  <span>Download Solution (${esc(sub.fileName || 'file')})</span>
-                                </a>`
+                                  <span>Download Photo (${esc(sub.fileName || 'homework.jpg')})</span>
+                                </button>`
                               : safeSubUrl
                               ? `<a href="${esc(safeSubUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold inline-flex items-center gap-1.5">
                                   ${icon('link', 'w-3.5 h-3.5')}
-                                  <span>Open Student File / Link</span>
+                                  <span>Open Student Link</span>
                                 </a>`
-                              : `<span class="text-[11px] text-slate-400">No file attachment (Text response only)</span>`
+                              : `<span class="text-[11px] text-slate-400">Text response only</span>`
                           }
                         </div>
 
@@ -12028,39 +12060,34 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
               ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 space-y-1">
                   <p class="font-bold text-slate-900 dark:text-white">Previous Submission on File:</p>
                   <p class="text-[11px]">Submitted at ${esc(new Date(mySub.submittedAt).toLocaleString())}${mySub.fileName ? ` · ${esc(mySub.fileName)}` : ''} · Status: <strong>${esc(mySub.status)}</strong></p>
-                  <p class="text-[11px] text-slate-500">Submitting again will replace your previous solution.</p>
+                  <p class="text-[11px] text-slate-500">Submitting again will replace your previous homework.</p>
                 </div>`
               : ''
           }
 
           <div>
             <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Your Solution Text / Comments</label>
-            <textarea name="submissionText" rows="3" placeholder="Type your answers, write notes, or describe your attached solution..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed"></textarea>
-          </div>
-
-          <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 space-y-1">
-            <p class="font-bold">File Upload Guidelines (Max 150 KB · 1-Yr 10,000-User Quota)</p>
-            <p>Upload your solution file (.pdf, .doc, .docx, .zip, .jpg, .png) up to <strong>150 KB</strong>. If your file or recording is heavier than 150 KB, upload it to Google Drive or OneDrive, set permission to "Anyone with link can view", and paste the link below.</p>
-          </div>
-
-          <div>
-            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Google Drive / OneDrive Link (For files &gt; 150 KB)</label>
-            <input name="fileUrl" type="url" placeholder="https://drive.google.com/file/d/..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            <textarea name="submissionText" rows="3" placeholder="Write answers or notes about your homework..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed"></textarea>
           </div>
 
           <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Solution File (Max 150 KB)</label>
-            <input id="student-submission-file-input" type="file" accept=".pdf,.doc,.docx,.zip,.jpg,.jpeg,.png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/zip,image/jpeg,image/png" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Homework Photo (JPG / PNG / WebP · Max 2 MB)</label>
+            <input id="student-submission-file-input" type="file" accept="image/*" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
             <div id="student-file-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
               <span id="student-file-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
               <button type="button" id="student-file-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
             </div>
           </div>
 
+          <div>
+            <label class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Optional Google Drive / Resource Link</label>
+            <input name="fileUrl" type="url" placeholder="https://drive.google.com/..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+
           <div class="flex gap-2 pt-2">
             <button type="button" data-action="close-student-submit" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
             <button type="submit" ${cannotSubmit || state.busyAction === 'submit-assignment' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer disabled:opacity-50">
-              ${busyBtnContent(state, 'submit-assignment', 'Turn In Assignment')}
+              ${busyBtnContent(state, 'submit-assignment', 'Turn In Homework')}
             </button>
           </div>
         </form>
@@ -12164,4 +12191,884 @@ export function renderDemoSandboxPage(state: PortalState): string {
     </div>
   `;
 }
+
+// ==================== EXAM SCHEDULER, SEATING PLAN & OCR RESULTS VIEWS ====================
+
+function renderAdminExamsView(state: PortalState): string {
+  const sub = state.adminExamSubTab || 'rooms';
+  const rooms = state.examRooms || [];
+  const cycles = state.examCycles || [];
+  const selectedCycle = cycles.find((c) => c.id === state.selectedExamCycleId) || cycles[0] || null;
+  const activeRooms = rooms.filter((r) => r.active);
+  const totalSeats = activeRooms.reduce((acc, r) => acc + r.rowsCount * r.seatsPerRow, 0);
+  const allStudents = state.directory.filter((u) => u.role === 'student' && u.isActive !== false);
+  const teachers = state.directory.filter((u) => u.role === 'teacher' && u.isActive !== false);
+  const submissions = state.examResultSubmissions || [];
+  const pendingResults = submissions.filter((s) => s.status === 'pending_approval').length;
+  const classNames = Array.from(new Set(allStudents.map((s) => s.className))).filter(Boolean);
+  if (classNames.length === 0) {
+    classNames.push('Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5');
+  }
+
+  const subBar = `
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Exam Scheduler, Mixed Seating &amp; Result Approvals</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Configure Rooms/Halls, generate AI or manual datesheets, arrange mixed-class rows &amp; invigilators, and publish verified results.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
+        <button type="button" data-admin-exam-subtab="rooms" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'rooms' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">1. Rooms &amp; Halls (${activeRooms.length})</button>
+        <button type="button" data-admin-exam-subtab="scheduler" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'scheduler' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">2. DateSheet Scheduler (${cycles.length})</button>
+        <button type="button" data-admin-exam-subtab="seating" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'seating' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">3. Seating &amp; Invigilators</button>
+        <button type="button" data-admin-exam-subtab="results" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'results' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">4. Result Approvals${pendingResults > 0 ? ` (${pendingResults})` : ''}</button>
+      </div>
+    </div>
+  `;
+
+  if (sub === 'rooms') {
+    return `
+      <div class="space-y-5">
+        ${subBar}
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div class="card-surface p-4">
+            <span class="text-[11px] font-semibold text-slate-500">Active Rooms &amp; Halls</span>
+            <p class="font-display text-2xl font-bold text-[#0a2463] dark:text-amber-300 mt-1 tabular-nums">${activeRooms.length}</p>
+          </div>
+          <div class="card-surface p-4">
+            <span class="text-[11px] font-semibold text-slate-500">Total Seating Capacity</span>
+            <p class="font-display text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">${totalSeats} Seats</p>
+          </div>
+          <div class="card-surface p-4">
+            <span class="text-[11px] font-semibold text-slate-500">Enrolled Students</span>
+            <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${allStudents.length}</p>
+          </div>
+          <div class="card-surface p-4">
+            <span class="text-[11px] font-semibold text-slate-500">Capacity Check</span>
+            <p class="font-display text-sm font-bold mt-2 ${totalSeats >= allStudents.length ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-600'}">
+              ${totalSeats >= allStudents.length ? '✓ Ready for Full Strength' : 'Add Rooms / Enable Hall'}
+            </p>
+          </div>
+        </div>
+
+        <form id="exam-room-form" class="card-surface p-5 space-y-4">
+          <div class="border-b border-slate-100 dark:border-slate-800 pb-2.5">
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Add or Configure Exam Room / Examination Hall</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Example: Classroom with 4 rows &times; 6–7 seats per row, or Exam Hall with 8+ rows &times; 10 seats.</p>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-5 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Room / Hall # *</label>
+              <input name="roomNumber" required placeholder="e.g. 104 or HALL-B" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Display Name</label>
+              <input name="name" placeholder="e.g. Science Block 104" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Rows in Room *</label>
+              <input name="rowsCount" type="number" min="1" max="30" value="4" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Seats per Row *</label>
+              <input name="seatsPerRow" type="number" min="1" max="40" value="6" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div class="flex items-end gap-2">
+              <label class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                <input type="checkbox" name="isHall" class="w-4 h-4 rounded" />
+                <span>Big Hall</span>
+              </label>
+              <button type="submit" ${state.busyAction === 'exam-room' ? 'disabled' : ''} class="flex-1 h-10 px-3 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
+                ${busyBtnContent(state, 'exam-room', 'Save Room')}
+              </button>
+            </div>
+          </div>
+        </form>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+          ${rooms
+            .map(
+              (r) => `
+            <div class="card-surface p-4 space-y-3 border ${r.active ? 'border-emerald-300 dark:border-emerald-800' : 'border-slate-200 dark:border-slate-800 opacity-75'}">
+              <div class="flex items-start justify-between gap-2">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <span class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(r.name)}</span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${r.isHall ? 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300' : 'bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200'}">${r.isHall ? 'Exam Hall' : 'Classroom'}</span>
+                  </div>
+                  <p class="text-[11px] font-mono text-slate-500 mt-0.5">Code: ${esc(r.roomNumber)} · ${r.rowsCount} Rows &times; ${r.seatsPerRow} Seats = <strong>${r.totalCapacity} Seats</strong></p>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button type="button" data-toggle-exam-room="${esc(r.id)}" class="h-7 px-2.5 rounded-lg text-[10px] font-bold cursor-pointer ${r.active ? 'bg-emerald-600 text-white' : 'border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'}">${r.active ? 'Active' : 'Disabled'}</button>
+                  <button type="button" data-delete-exam-room="${esc(r.id)}" class="h-7 px-2 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-300 text-[10px] font-bold cursor-pointer">Del</button>
+                </div>
+              </div>
+              <div class="grid grid-cols-4 gap-1 text-[10px] text-center font-mono">
+                ${Array.from({ length: Math.min(4, r.rowsCount) })
+                  .map((_, i) => `<div class="p-1.5 rounded bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">Row ${String.fromCharCode(65 + i)} (${r.seatsPerRow})</div>`)
+                  .join('')}
+              </div>
+            </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  if (sub === 'scheduler') {
+    return `
+      <div class="space-y-5">
+        ${subBar}
+        <form id="exam-generate-form" class="card-surface p-5 space-y-4 border-l-4 border-l-[#0a2463]">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+            <div>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Auto / AI Exam DateSheet &amp; Seating Generator</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Measures active Room/Hall capacity (${totalSeats} seats across ${activeRooms.length} room(s)) vs student strength (${allStudents.length}) and builds the datesheet + mixed seating rows.</p>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Exam Name *</label>
+              <input name="title" required value="Mid-Term Examinations 2027" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Start Date *</label>
+              <input name="startDate" type="date" required value="${esc(state.selectedDate)}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">End Date (Optional)</label>
+              <input name="endDate" type="date" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Paper Start Time</label>
+              <input name="startTime" type="time" value="09:00" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Paper End Time</label>
+              <input name="endTime" type="time" value="12:00" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Generation Mode</label>
+              <select name="mode" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+                <option value="auto_with_seating">DateSheet + Mixed Seating Plan (AI &amp; Capacity)</option>
+                <option value="datesheet_only">DateSheet Only (Timing &amp; Subjects)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Default Max Marks</label>
+              <input name="defaultMaxMarks" type="number" min="10" value="100" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input type="checkbox" name="autoPublish" checked class="w-4 h-4 rounded" />
+              <span>Publish Immediately to Teachers (Duties) &amp; Students (Seats)</span>
+            </label>
+            <button type="submit" ${state.busyAction === 'exam-generate' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
+              ${busyBtnContent(state, 'exam-generate', 'Generate DateSheet &amp; Mixed Seating')}
+            </button>
+          </div>
+        </form>
+
+        ${
+          selectedCycle
+            ? `<div class="card-surface p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(selectedCycle.title)}</h3>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${selectedCycle.status === 'published' ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-800'}">${esc(selectedCycle.status)}</span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 mt-0.5">${esc(selectedCycle.aiSummary || `${selectedCycle.slots.length} paper slots`)}</p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <select data-select-exam-cycle class="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+                      ${cycles.map((c) => `<option value="${esc(c.id)}" ${c.id === selectedCycle.id ? 'selected' : ''}>${esc(c.title)} (${c.slots.length})</option>`).join('')}
+                    </select>
+                    <button type="button" data-toggle-exam-status="${esc(selectedCycle.id)}" class="h-9 px-3 rounded-xl text-xs font-bold cursor-pointer ${selectedCycle.status === 'published' ? 'border border-amber-300 text-amber-700 dark:text-amber-300' : 'bg-emerald-600 text-white'}">${selectedCycle.status === 'published' ? 'Set Draft' : 'Publish DateSheet'}</button>
+                    <button type="button" data-admin-exam-subtab="seating" class="h-9 px-3 rounded-xl bg-[#0a2463] text-white text-xs font-bold cursor-pointer">Adjust Seating &amp; Duties &rarr;</button>
+                    <button type="button" data-delete-exam-cycle="${esc(selectedCycle.id)}" class="h-9 px-3 rounded-xl border border-red-200 text-red-600 text-xs font-bold cursor-pointer">Delete</button>
+                  </div>
+                </div>
+
+                <form id="exam-manual-slot-form" class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 grid grid-cols-1 sm:grid-cols-6 gap-2.5 items-end">
+                  <input type="hidden" name="cycleId" value="${esc(selectedCycle.id)}" />
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Add Manual Paper Date</label>
+                    <input name="dateKey" type="date" required value="${esc(selectedCycle.startDate)}" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Class</label>
+                    <input name="className" required placeholder="Class 1" list="exam-classes-list" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                    <datalist id="exam-classes-list">${classNames.map((cn) => `<option value="${esc(cn)}"></option>`).join('')}</datalist>
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Subject</label>
+                    <input name="subjectName" required placeholder="Mathematics" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Start – End</label>
+                    <div class="flex gap-1">
+                      <input name="startTime" type="time" value="09:00" class="w-1/2 h-9 px-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono" />
+                      <input name="endTime" type="time" value="12:00" class="w-1/2 h-9 px-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono" />
+                    </div>
+                  </div>
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-500 mb-1">Max Marks</label>
+                    <input name="maxMarks" type="number" value="100" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+                  </div>
+                  <button type="submit" class="h-9 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-bold cursor-pointer">+ Add Slot</button>
+                </form>
+
+                <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                  <table class="w-full text-xs text-left">
+                    <thead class="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+                      <tr>
+                        <th class="px-3 py-2 font-bold">Date</th>
+                        <th class="px-3 py-2 font-bold">Timing</th>
+                        <th class="px-3 py-2 font-bold">Class</th>
+                        <th class="px-3 py-2 font-bold">Subject</th>
+                        <th class="px-3 py-2 font-bold">Rooms &amp; Mixed Rows</th>
+                        <th class="px-3 py-2 font-bold text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                      ${selectedCycle.slots
+                        .map(
+                          (sl) => `
+                        <tr>
+                          <td class="px-3 py-2 font-mono">${esc(sl.dateKey)}</td>
+                          <td class="px-3 py-2 font-mono">${esc(sl.startTime)} – ${esc(sl.endTime)}</td>
+                          <td class="px-3 py-2 font-bold">${esc(sl.className)}</td>
+                          <td class="px-3 py-2">${esc(sl.subjectName)} <span class="text-[10px] text-slate-400">(${sl.maxMarks}m)</span></td>
+                          <td class="px-3 py-2 text-[11px]">${
+                            sl.allocations.length > 0
+                              ? sl.allocations
+                                  .map((a) => `${esc(a.roomNumber)} (${a.rows.filter((r) => r.className === sl.className).map((r) => r.rowLabel).join(', ')})`)
+                                  .join(' · ')
+                              : '<span class="text-slate-400">DateSheet Only</span>'
+                          }</td>
+                          <td class="px-3 py-2 text-right">
+                            <button type="button" data-remove-exam-slot="${esc(sl.id)}" class="text-red-600 hover:underline text-[11px] font-semibold cursor-pointer">Remove</button>
+                          </td>
+                        </tr>`
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>`
+            : `<div class="card-surface p-8 text-center text-xs text-slate-500">No exam datesheet generated yet. Fill the generator form above to build an automatic or manual exam schedule.</div>`
+        }
+      </div>
+    `;
+  }
+
+  if (sub === 'seating') {
+    const dayGroups = new Map<string, { dateKey: string; shiftLabel: string; allocations: Array<{ slotId: string; alloc: ExamCycle['slots'][number]['allocations'][number] }> }>();
+    if (selectedCycle) {
+      for (const sl of selectedCycle.slots) {
+        for (const al of sl.allocations) {
+          const gKey = `${sl.dateKey}::${al.roomId}`;
+          if (!dayGroups.has(gKey)) {
+            dayGroups.set(gKey, {
+              dateKey: sl.dateKey,
+              shiftLabel: sl.shiftLabel,
+              allocations: [{ slotId: sl.id, alloc: al }],
+            });
+          }
+        }
+      }
+    }
+
+    return `
+      <div class="space-y-5">
+        ${subBar}
+        ${
+          !selectedCycle
+            ? `<div class="card-surface p-8 text-center text-xs text-slate-500">Create or generate an Exam Cycle first under DateSheet Scheduler.</div>`
+            : `<div class="card-surface p-5 space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+                  <div>
+                    <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Mixed-Class Seating Grid &amp; Invigilator Duties — ${esc(selectedCycle.title)}</h3>
+                    <p class="text-[11px] text-slate-500">Adjust which class sits in Row A / Row B / Row C / Row D per room, or reassign the Room Invigilator Teacher (hidden from Students).</p>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <select data-select-exam-cycle class="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+                      ${cycles.map((c) => `<option value="${esc(c.id)}" ${c.id === selectedCycle.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
+                    </select>
+                    <button type="button" data-action="save-exam-cycle-edits" class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">Save Seating &amp; Duties</button>
+                  </div>
+                </div>
+
+                ${
+                  dayGroups.size === 0
+                    ? `<div class="p-6 text-center text-xs text-slate-500">This exam cycle was generated in DateSheet-Only mode or has no room allocations yet. Regenerate with "DateSheet + Mixed Seating Plan".</div>`
+                    : `<div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                        ${Array.from(dayGroups.values())
+                          .map((grp) => {
+                            const item = grp.allocations[0];
+                            const al = item.alloc;
+                            return `
+                              <div class="rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/60 dark:bg-slate-900/50">
+                                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+                                  <div>
+                                    <span class="font-display text-sm font-bold text-[#0a2463] dark:text-amber-300">${esc(al.roomName)} (${esc(al.roomNumber)})</span>
+                                    <p class="text-[11px] font-mono text-slate-500">${esc(grp.dateKey)} · ${esc(grp.shiftLabel)}</p>
+                                  </div>
+                                  <div class="flex items-center gap-1.5">
+                                    <label class="text-[10px] font-bold text-slate-500">Invigilator:</label>
+                                    <select data-invigilator-date="${esc(grp.dateKey)}" data-invigilator-room="${esc(al.roomId)}" class="h-8 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-semibold">
+                                      <option value="">-- Unassigned --</option>
+                                      ${teachers.map((t) => `<option value="${esc(t.id)}" ${al.invigilatorTeacherId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+                                    </select>
+                                  </div>
+                                </div>
+                                <div class="space-y-1.5">
+                                  ${al.rows
+                                    .map(
+                                      (row, rIdx) => `
+                                    <div class="flex items-center justify-between gap-2 p-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                                      <span class="font-mono font-bold text-slate-700 dark:text-slate-200 w-16">${esc(row.rowLabel)}</span>
+                                      <select data-row-date="${esc(grp.dateKey)}" data-row-room="${esc(al.roomId)}" data-row-idx="${rIdx}" class="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs font-semibold">
+                                        ${classNames.map((cn) => `<option value="${esc(cn)}" ${row.className === cn ? 'selected' : ''}>${esc(cn)}</option>`).join('')}
+                                      </select>
+                                      <span class="font-mono text-[11px] text-slate-500">Seats ${row.seatStart}–${row.seatEnd} (${row.seatCount})</span>
+                                    </div>`
+                                    )
+                                    .join('')}
+                                </div>
+                              </div>`;
+                          })
+                          .join('')}
+                      </div>`
+                }
+              </div>`
+        }
+      </div>
+    `;
+  }
+
+  // 'results' sub-tab: Admin reviews Teacher OCR/manual result submissions & approves
+  return `
+    <div class="space-y-5">
+      ${subBar}
+      ${
+        submissions.length === 0
+          ? `<div class="card-surface p-10 text-center text-xs text-slate-500">No exam result lists submitted by teachers yet. When a teacher scans/submits marks, they appear here for Admin approval.</div>`
+          : `<div class="space-y-4">
+              ${submissions
+                .map(
+                  (subItem) => `
+                <div class="card-surface p-5 space-y-3.5 border ${subItem.status === 'approved' ? 'border-emerald-300 dark:border-emerald-800' : subItem.status === 'rejected' ? 'border-red-300 dark:border-red-800' : 'border-amber-300 dark:border-amber-700'}">
+                  <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
+                    <div>
+                      <div class="flex items-center gap-2">
+                        <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(subItem.examTitle)} · ${esc(subItem.className)} (${esc(subItem.subjectName)})</h3>
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${subItem.status === 'approved' ? 'bg-emerald-600 text-white' : subItem.status === 'rejected' ? 'bg-red-600 text-white' : 'bg-amber-100 text-amber-900'}">${esc(subItem.status.replace('_', ' '))}</span>
+                      </div>
+                      <p class="text-[11px] text-slate-500 mt-0.5">Submitted by: <strong>${esc(subItem.teacherName)}</strong> · ${subItem.rows.length} Student(s) · Max Marks: ${subItem.maxMarks}</p>
+                    </div>
+                    <div class="flex items-center gap-2">
+                      ${
+                        subItem.status !== 'approved'
+                          ? `<button type="button" data-approve-result="${esc(subItem.id)}" class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">✓ Approve &amp; Publish to Students</button>
+                             <button type="button" data-reject-result="${esc(subItem.id)}" class="h-9 px-3 rounded-xl border border-red-200 text-red-600 text-xs font-semibold cursor-pointer">Return</button>`
+                          : `<span class="text-xs font-bold text-emerald-700 dark:text-emerald-400">✓ Published &amp; Saved</span>`
+                      }
+                    </div>
+                  </div>
+                  <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 max-h-64">
+                    <table class="w-full text-xs text-left">
+                      <thead class="bg-slate-50 dark:bg-slate-900">
+                        <tr>
+                          <th class="px-3 py-2 font-bold">Student ID</th>
+                          <th class="px-3 py-2 font-bold">Name</th>
+                          <th class="px-3 py-2 font-bold">Obtained / Max</th>
+                          <th class="px-3 py-2 font-bold">Grade</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                        ${subItem.rows
+                          .map(
+                            (r) => `
+                          <tr>
+                            <td class="px-3 py-1.5 font-mono">${esc(r.studentId)}</td>
+                            <td class="px-3 py-1.5 font-semibold">${esc(r.studentName)}</td>
+                            <td class="px-3 py-1.5 font-mono font-bold">${r.obtainedMarks} / ${r.maxMarks}</td>
+                            <td class="px-3 py-1.5 font-bold">${esc(r.grade)}</td>
+                          </tr>`
+                          )
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>`
+                )
+                .join('')}
+            </div>`
+      }
+    </div>
+  `;
+}
+
+function renderTeacherExamsView(state: PortalState): string {
+  const sub = state.teacherExamSubTab || 'duty';
+  const duties = state.teacherDuties || [];
+  const cycles = state.examCycles || [];
+  const papers = state.examPapers || [];
+  const submissions = state.examResultSubmissions || [];
+  const classOptions = Array.from(new Set((state.subjectClasses || []).map((s) => s.className)));
+  const subjectOptions = Array.from(new Set((state.subjectClasses || []).map((s) => s.subjectName)));
+
+  const subBar = `
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Exams, Invigilator Duty &amp; Handwritten Marks OCR</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Check your exam duty days, create Exam Papers, or snap a handwritten/printed marks sheet photo to digitize &amp; submit results.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
+        <button type="button" data-teacher-exam-subtab="duty" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'duty' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">My Duty &amp; DateSheet (${duties.length})</button>
+        <button type="button" data-teacher-exam-subtab="papers" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'papers' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Exam Papers (${papers.length})</button>
+        <button type="button" data-teacher-exam-subtab="ocr" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'ocr' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Marks OCR Scanner</button>
+      </div>
+    </div>
+  `;
+
+  if (sub === 'duty') {
+    const dutyBySlotKey = new Set(duties.map((d) => `${d.dateKey}::${d.roomNumber}`));
+    return `
+      <div class="space-y-5">
+        ${subBar}
+        ${
+          duties.length > 0
+            ? `<div class="card-surface p-4 border-l-4 border-l-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/30 space-y-2">
+                <p class="text-xs font-bold text-emerald-900 dark:text-emerald-200">✓ You have ${duties.length} Invigilator Duty assignment(s) on Exam Days:</p>
+                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  ${duties
+                    .map(
+                      (d) => `<div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 text-xs">
+                        <p class="font-bold text-slate-900 dark:text-white">${esc(d.dateKey)} · ${esc(d.startTime)}–${esc(d.endTime)}</p>
+                        <p class="text-[11px] text-emerald-700 dark:text-emerald-300 font-semibold">${esc(d.roomName)} (${esc(d.roomNumber)})</p>
+                        <p class="text-[10px] text-slate-500">Classes: ${esc(d.classesInRoom.join(', '))}</p>
+                      </div>`
+                    )
+                    .join('')}
+                </div>
+              </div>`
+            : `<div class="card-surface p-4 border-l-4 border-l-slate-300 text-xs text-slate-600 dark:text-slate-300">
+                No invigilator duty is currently assigned to your ID on upcoming published exam days.
+              </div>`
+        }
+
+        ${
+          cycles.length === 0
+            ? `<div class="card-surface p-8 text-center text-xs text-slate-500">No published exam datesheets yet.</div>`
+            : cycles
+                .map(
+                  (c) => `<div class="card-surface p-5 space-y-3">
+                    <div class="flex items-center justify-between">
+                      <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(c.title)} (${esc(c.startDate)} – ${esc(c.endDate)})</h3>
+                      <span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold uppercase">${c.slots.length} Papers</span>
+                    </div>
+                    <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                      <table class="w-full text-xs text-left">
+                        <thead class="bg-slate-50 dark:bg-slate-900">
+                          <tr>
+                            <th class="px-3 py-2 font-bold">Date</th>
+                            <th class="px-3 py-2 font-bold">Timing</th>
+                            <th class="px-3 py-2 font-bold">Class &amp; Subject</th>
+                            <th class="px-3 py-2 font-bold">Your Duty Status</th>
+                          </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                          ${c.slots
+                            .map((sl) => {
+                              const myAlloc = sl.allocations.find((a) => dutyBySlotKey.has(`${sl.dateKey}::${a.roomNumber}`) && a.invigilatorTeacherId);
+                              return `<tr>
+                                <td class="px-3 py-2 font-mono">${esc(sl.dateKey)}</td>
+                                <td class="px-3 py-2 font-mono">${esc(sl.startTime)}–${esc(sl.endTime)}</td>
+                                <td class="px-3 py-2"><strong>${esc(sl.className)}</strong> · ${esc(sl.subjectName)}</td>
+                                <td class="px-3 py-2">${
+                                  myAlloc
+                                    ? `<span class="px-2 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold">✓ Duty in ${esc(myAlloc.roomName)} (${esc(myAlloc.roomNumber)})</span>`
+                                    : `<span class="text-slate-400">No Duty on this paper</span>`
+                                }</td>
+                              </tr>`;
+                            })
+                            .join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>`
+                )
+                .join('')
+        }
+      </div>
+    `;
+  }
+
+  if (sub === 'papers') {
+    return `
+      <div class="space-y-5">
+        ${subBar}
+        <form id="teacher-exam-paper-form" class="card-surface p-5 space-y-4">
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-2">Create Exam Question Paper Blueprint</h3>
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Exam Title / Cycle</label>
+              <select name="examId" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                ${cycles.map((c) => `<option value="${esc(c.id)}">${esc(c.title)}</option>`).join('')}
+                <option value="custom">Term Assessment</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Class *</label>
+              <input name="className" required value="${esc(classOptions[0] || 'Class 1')}" placeholder="Class 1" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Subject *</label>
+              <input name="subjectName" required value="${esc(subjectOptions[0] || 'Mathematics')}" placeholder="Mathematics" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Max Marks *</label>
+              <input name="maxMarks" type="number" min="10" value="100" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="sm:col-span-2">
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Paper Heading *</label>
+              <input name="title" required placeholder="e.g. Mid-Term Paper — Algebra & Geometry" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Duration (Minutes)</label>
+              <input name="durationMinutes" type="number" min="15" value="120" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Paper Questions / Sections *</label>
+            <textarea name="questionsText" rows="5" required placeholder="Section A (20 Marks): Attempt all MCQs...&#10;Section B (40 Marks): Short Questions...&#10;Section C (40 Marks): Long Questions..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed"></textarea>
+          </div>
+          <button type="submit" ${state.busyAction === 'exam-paper' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#0a2463] text-white text-xs font-bold cursor-pointer">
+            ${busyBtnContent(state, 'exam-paper', 'Save Exam Paper')}
+          </button>
+        </form>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          ${papers
+            .map(
+              (p) => `<div class="card-surface p-4 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(p.title)}</span>
+                  <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 text-[10px] font-bold">${p.maxMarks} Marks</span>
+                </div>
+                <p class="text-[11px] text-slate-500">${esc(p.className)} · ${esc(p.subjectName)} · ${p.durationMinutes} mins</p>
+                <div class="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl">${p.sections.map((sec) => `${sec.heading}: ${sec.questionText}`).join('\n')}</div>
+              </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  // 'ocr' sub-tab: Handwritten Marks Sheet Scanner -> Editable Table -> Send to Admin
+  const ocrRows = state.ocrMarksRows || [];
+  return `
+    <div class="space-y-5">
+      ${subBar}
+      <div class="card-surface p-5 space-y-4 border-l-4 border-l-violet-600">
+        <div>
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Handwritten / Printed Marks List OCR Scanner</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Upload a photo of your handwritten marks sheet (or paste a marks list) — AI reads every student's marks, computerizes them into a table, and lets you send the final list to Admin for approval.</p>
+        </div>
+
+        <form id="teacher-ocr-scan-form" class="space-y-3.5">
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Exam Title</label>
+              <select name="examId" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                ${cycles.map((c) => `<option value="${esc(c.id)}" ${state.ocrExamId === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
+                <option value="Mid-Term Exam" ${state.ocrExamId === 'Mid-Term Exam' ? 'selected' : ''}>Mid-Term Exam</option>
+                <option value="Final Exam" ${state.ocrExamId === 'Final Exam' ? 'selected' : ''}>Final Exam</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Class *</label>
+              <input name="className" required value="${esc(state.ocrClassName || classOptions[0] || 'Class 1')}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Subject *</label>
+              <input name="subjectName" required value="${esc(state.ocrSubjectName || subjectOptions[0] || 'Mathematics')}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Max Marks *</label>
+              <input name="maxMarks" type="number" min="1" value="${state.ocrMaxMarks || 100}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-violet-300 dark:border-violet-700 space-y-2">
+              <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Option A: Upload Handwritten / Printed Marks Sheet Photo</label>
+              <input type="file" accept="image/*" data-action="ocr-marks-image-input" class="block w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-violet-600 file:text-white file:text-xs file:font-bold cursor-pointer" />
+              ${state.ocrSourceImageUrl ? `<img src="${esc(state.ocrSourceImageUrl)}" alt="Marks Sheet" class="h-24 rounded-lg border border-slate-200 object-contain" />` : ''}
+            </div>
+            <div class="space-y-1.5">
+              <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Option B: Or Paste Typed Marks Lines</label>
+              <textarea name="rawText" rows="3" placeholder="Ali Raza - 84&#10;Fatima Noor - 92&#10;S003 Hamza - 76" class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"></textarea>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <button type="submit" ${state.busyAction === 'ocr-scan' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer">
+              ${busyBtnContent(state, 'ocr-scan', 'Detect &amp; Computerize Marks List')}
+            </button>
+            <button type="button" data-action="add-ocr-row" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">+ Add Manual Row</button>
+          </div>
+        </form>
+
+        ${
+          ocrRows.length > 0
+            ? `<div class="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-slate-900 dark:text-white">Computerized Marks Preview (${ocrRows.length} Student(s))</span>
+                  <button type="button" data-action="submit-ocr-results" ${state.busyAction === 'submit-ocr-results' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                    ${busyBtnContent(state, 'submit-ocr-results', 'Send Marks List to Admin for Approval')}
+                  </button>
+                </div>
+                <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                  <table class="w-full text-xs text-left">
+                    <thead class="bg-slate-50 dark:bg-slate-900">
+                      <tr>
+                        <th class="px-3 py-2 font-bold">Student ID / Roll</th>
+                        <th class="px-3 py-2 font-bold">Student Name</th>
+                        <th class="px-3 py-2 font-bold w-28">Obtained</th>
+                        <th class="px-3 py-2 font-bold">Max</th>
+                        <th class="px-3 py-2 font-bold">Grade</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                      ${ocrRows
+                        .map(
+                          (row, idx) => `
+                        <tr>
+                          <td class="px-3 py-1.5"><input data-ocr-field="studentId" data-ocr-idx="${idx}" value="${esc(row.studentId)}" class="w-28 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" /></td>
+                          <td class="px-3 py-1.5"><input data-ocr-field="studentName" data-ocr-idx="${idx}" value="${esc(row.studentName)}" class="w-full min-w-36 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" /></td>
+                          <td class="px-3 py-1.5"><input data-ocr-field="obtainedMarks" data-ocr-idx="${idx}" type="number" min="0" max="${row.maxMarks}" value="${row.obtainedMarks}" class="w-20 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold" /></td>
+                          <td class="px-3 py-1.5 font-mono">${row.maxMarks}</td>
+                          <td class="px-3 py-1.5 font-bold">${esc(row.grade)}</td>
+                        </tr>`
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>`
+            : ''
+        }
+      </div>
+
+      ${
+        submissions.length > 0
+          ? `<div class="card-surface p-5 space-y-3">
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Your Submitted Result Lists</h3>
+              <div class="space-y-2">
+                ${submissions
+                  .map(
+                    (s) => `<div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div>
+                        <strong>${esc(s.examTitle)} · ${esc(s.className)} (${esc(s.subjectName)})</strong>
+                        <p class="text-[11px] text-slate-500">${s.rows.length} Student(s) · Submitted ${esc(s.submittedAt.slice(0, 10))}</p>
+                      </div>
+                      <span class="px-2.5 py-0.5 rounded text-[10px] font-bold uppercase ${s.status === 'approved' ? 'bg-emerald-600 text-white' : s.status === 'rejected' ? 'bg-red-600 text-white' : 'bg-amber-100 text-amber-800'}">${esc(s.status.replace('_', ' '))}</span>
+                    </div>`
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function renderStudentExamsView(state: PortalState): string {
+  const sub = state.studentExamSubTab || 'datesheet';
+  const seats = state.studentExamSeats || [];
+  const cycles = state.examCycles || [];
+  const summary = state.studentExamResults;
+
+  const subBar = `
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">My Exams, Seating &amp; Results</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">View your official exam datesheet, assigned Room &amp; Row seat, and Overall, Course-wise &amp; Progress-wise results.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
+        <button type="button" data-student-exam-subtab="datesheet" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'datesheet' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">DateSheet &amp; My Seat</button>
+        <button type="button" data-student-exam-subtab="results" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'results' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Approved Results (${summary?.totalGradedEntries || 0})</button>
+      </div>
+    </div>
+  `;
+
+  if (sub === 'datesheet') {
+    const allSlots = cycles.flatMap((c) => c.slots.map((sl) => ({ examTitle: c.title, sl })));
+    return `
+      <div class="space-y-5">
+        ${subBar}
+        ${
+          seats.length > 0
+            ? `<div class="card-surface p-5 space-y-3 border-l-4 border-l-[#0a2463]">
+                <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">My Exam Room &amp; Seat Assignments</h3>
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  ${seats
+                    .map(
+                      (st) => `<div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1 text-xs">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="font-bold text-[#0a2463] dark:text-amber-300">${esc(st.subjectName)}</span>
+                          <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 font-mono text-[10px] font-bold">${esc(st.roomNumber)}</span>
+                        </div>
+                        <p class="font-mono text-[11px] text-slate-600 dark:text-slate-300">${esc(st.dateKey)} · ${esc(st.startTime)}–${esc(st.endTime)}</p>
+                        <p class="font-semibold text-emerald-700 dark:text-emerald-400">${esc(st.roomName)} · ${esc(st.rowLabel)} · Seat #${st.seatNumber}</p>
+                      </div>`
+                    )
+                    .join('')}
+                </div>
+              </div>`
+            : ''
+        }
+
+        ${
+          allSlots.length === 0
+            ? `<div class="card-surface p-8 text-center text-xs text-slate-500">No published exam datesheet for ${esc(state.currentUser.className || 'your class')} yet.</div>`
+            : `<div class="card-surface p-5 space-y-3">
+                <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Published Class DateSheet</h3>
+                <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                  <table class="w-full text-xs text-left">
+                    <thead class="bg-slate-50 dark:bg-slate-900">
+                      <tr>
+                        <th class="px-3 py-2 font-bold">Exam</th>
+                        <th class="px-3 py-2 font-bold">Date</th>
+                        <th class="px-3 py-2 font-bold">Time</th>
+                        <th class="px-3 py-2 font-bold">Subject</th>
+                        <th class="px-3 py-2 font-bold">Max Marks</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                      ${allSlots
+                        .map(
+                          ({ examTitle, sl }) => `<tr>
+                            <td class="px-3 py-2 font-semibold">${esc(examTitle)}</td>
+                            <td class="px-3 py-2 font-mono">${esc(sl.dateKey)}</td>
+                            <td class="px-3 py-2 font-mono">${esc(sl.startTime)}–${esc(sl.endTime)}</td>
+                            <td class="px-3 py-2 font-bold">${esc(sl.subjectName)}</td>
+                            <td class="px-3 py-2 font-mono">${sl.maxMarks}</td>
+                          </tr>`
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>`
+        }
+      </div>
+    `;
+  }
+
+  // Student Approved Results: Overall + Course-wise + Progress-wise
+  if (!summary || summary.totalGradedEntries === 0) {
+    return `
+      <div class="space-y-5">
+        ${subBar}
+        <div class="card-surface p-10 text-center text-xs text-slate-500">No Admin-approved exam results are published for your ID yet. Once your teacher submits marks and Principal/Admin approves them, your Overall, Course-wise, and Progress-wise results appear here.</div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="space-y-5">
+      ${subBar}
+      <!-- 1. Overall Summary -->
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <div class="card-surface p-4 border-l-4 border-l-[#0a2463]">
+          <span class="text-[11px] font-semibold text-slate-500">Overall Marks</span>
+          <p class="font-display text-2xl font-bold text-[#0a2463] dark:text-amber-300 mt-1 tabular-nums">${summary.overallObtained} / ${summary.overallMax}</p>
+        </div>
+        <div class="card-surface p-4 border-l-4 border-l-emerald-600">
+          <span class="text-[11px] font-semibold text-slate-500">Overall Percentage</span>
+          <p class="font-display text-2xl font-bold text-emerald-700 dark:text-emerald-400 mt-1 tabular-nums">${summary.overallPercentage}%</p>
+        </div>
+        <div class="card-surface p-4 border-l-4 border-l-amber-400">
+          <span class="text-[11px] font-semibold text-slate-500">Overall Grade</span>
+          <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1">${esc(summary.overallGrade)}</p>
+        </div>
+        <div class="card-surface p-4">
+          <span class="text-[11px] font-semibold text-slate-500">Subjects Passed</span>
+          <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${summary.passedSubjectsCount} / ${summary.totalGradedEntries}</p>
+        </div>
+      </div>
+
+      <!-- 2. Course-Wise Breakdown -->
+      <div class="card-surface p-5 space-y-3">
+        <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Course-Wise Result Breakdown</h3>
+        <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <table class="w-full text-xs text-left">
+            <thead class="bg-slate-50 dark:bg-slate-900">
+              <tr>
+                <th class="px-3 py-2 font-bold">Subject</th>
+                <th class="px-3 py-2 font-bold">Latest Exam</th>
+                <th class="px-3 py-2 font-bold">Obtained / Max</th>
+                <th class="px-3 py-2 font-bold">Percentage</th>
+                <th class="px-3 py-2 font-bold">Grade</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+              ${summary.courseWise
+                .map(
+                  (c) => `<tr>
+                    <td class="px-3 py-2 font-bold text-slate-900 dark:text-white">${esc(c.subjectName)}</td>
+                    <td class="px-3 py-2 text-slate-600 dark:text-slate-300">${esc(c.latestExamTitle)}</td>
+                    <td class="px-3 py-2 font-mono font-bold">${c.obtainedTotal} / ${c.maxTotal}</td>
+                    <td class="px-3 py-2 font-mono font-bold text-emerald-700 dark:text-emerald-400">${c.percentage}%</td>
+                    <td class="px-3 py-2 font-bold">${esc(c.grade)}</td>
+                  </tr>`
+                )
+                .join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 3. Progress-Wise Exam Trend -->
+      <div class="card-surface p-5 space-y-3">
+        <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Progress-Wise Exam Trend</h3>
+        <div class="space-y-2.5">
+          ${summary.progressWise
+            .map(
+              (pt) => `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span class="font-bold text-slate-900 dark:text-white">${esc(pt.examTitle)}</span>
+                  <div class="flex items-center gap-2 font-mono">
+                    <span>${pt.obtainedTotal}/${pt.maxTotal} (<strong>${pt.percentage}%</strong> · ${esc(pt.grade)})</span>
+                    ${
+                      pt.deltaFromPrevious !== null && pt.deltaFromPrevious !== undefined
+                        ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-bold ${pt.deltaFromPrevious >= 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-800'}">${pt.deltaFromPrevious >= 0 ? '+' : ''}${pt.deltaFromPrevious}%</span>`
+                        : ''
+                    }
+                  </div>
+                </div>
+                <div class="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div class="h-full bg-[#0a2463] dark:bg-amber-400 rounded-full" style="width:${Math.min(100, Math.max(2, pt.percentage))}%"></div>
+                </div>
+              </div>`
+            )
+            .join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 

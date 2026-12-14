@@ -73,8 +73,8 @@ fun StudentPortalScreen(
                     NavigationBarItem(
                         selected = selectedTab == 3,
                         onClick = { onTabChange(3) },
-                        icon = { Icon(Icons.Rounded.Lock, contentDescription = "More") },
-                        label = { Text("More", maxLines = 1) },
+                        icon = { Icon(Icons.Rounded.Assignment, contentDescription = "Exams") },
+                        label = { Text("Exams", maxLines = 1) },
                         colors = navColors
                     )
                     NavigationBarItem(
@@ -93,9 +93,7 @@ fun StudentPortalScreen(
                 0 -> StudentDashboardTab(ui, vm)
                 1 -> StudentSubjectsTab(ui)
                 2 -> StudentLeaveTab(ui, vm)
-                3 -> LazyColumn(contentPadding = PaddingValues(16.dp)) {
-                    item { LockedModulesGrid(onOpenModule = { vm.openLockedModule(it) }) }
-                }
+                3 -> StudentExamsTab(ui)
                 else -> LazyColumn(contentPadding = PaddingValues(0.dp)) {
                     item { ProfileEditorTab(ui, vm) }
                 }
@@ -502,6 +500,69 @@ private fun StudentLeaveTab(ui: MarkItUiState, vm: MarkItViewModel) {
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldSuccess
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudentExamsTab(ui: MarkItUiState) {
+    val classSlots = ui.examCycles.flatMap { cycle ->
+        cycle.dateSheet.filter {
+            ui.currentUser.className.isNullOrBlank() ||
+                it.className.equals(ui.currentUser.className, ignoreCase = true)
+        }.map { cycle.title to it }
+    }
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("My Exam Seat & Schedule", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        }
+        if (ui.studentExamSeats.isEmpty()) {
+            item {
+                Card(shape = RoundedCornerShape(14.dp)) {
+                    Text("No seating allocation published yet.", modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        } else {
+            items(ui.studentExamSeats, key = { it.id }) { seat ->
+                Card(shape = RoundedCornerShape(14.dp), border = CardDefaults.outlinedCardBorder()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${seat.roomName} · ${seat.rowLabel} · Seat #${seat.seatNumber}", fontWeight = FontWeight.Bold, color = NavyPrimary)
+                        Text("Class: ${seat.className}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        if (classSlots.isNotEmpty()) {
+            item { Text("Exam Date Sheet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+            items(classSlots, key = { "${it.first}_${it.second.id}" }) { (examTitle, slot) ->
+                Card(shape = RoundedCornerShape(14.dp), border = CardDefaults.outlinedCardBorder()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("$examTitle · ${slot.subjectName}", fontWeight = FontWeight.Bold)
+                        Text("${slot.dateKey} · ${slot.startTime} – ${slot.endTime} · Room: ${slot.roomName}", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        item { Text("Published Exam Results (${ui.studentExamResults.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+        if (ui.studentExamResults.isEmpty()) {
+            item {
+                Card(shape = RoundedCornerShape(14.dp)) {
+                    Text("Approved exam results will appear here once published by Admin.", modifier = Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        } else {
+            items(ui.studentExamResults, key = { it.id }) { res ->
+                Card(shape = RoundedCornerShape(14.dp), border = CardDefaults.outlinedCardBorder()) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("${res.examTitle} — ${res.subjectName}", fontWeight = FontWeight.Bold)
+                        res.rows.forEach { r ->
+                            Text("Marks: ${r.obtainedMarks} / ${r.totalMarks} · Grade: ${r.grade}", style = MaterialTheme.typography.bodySmall, color = EmeraldSuccess, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

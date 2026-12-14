@@ -88,6 +88,7 @@ export interface TeacherAttendanceRecord {
   markedBy: 'self' | 'admin' | 'leave';
   markedAt: string;
   markedAtMs: number;
+  acceptedLeaveLocked?: boolean;
 }
 
 export interface TeacherSubstitution {
@@ -123,6 +124,33 @@ export type BankProvider =
   | 'nbp'
   | 'bank_transfer'
   | 'other';
+
+export interface PakistaniBankOption {
+  provider: BankProvider;
+  label: string;
+  shortName: string;
+  category: 'Mobile Wallet' | 'Raast / IBFT' | 'Commercial Bank';
+}
+
+export const PAKISTANI_BANKS_CATALOG: PakistaniBankOption[] = [
+  { provider: 'easypaisa', label: 'EasyPaisa Mobile Account', shortName: 'EasyPaisa', category: 'Mobile Wallet' },
+  { provider: 'jazzcash', label: 'JazzCash Mobile Account', shortName: 'JazzCash', category: 'Mobile Wallet' },
+  { provider: 'raast', label: 'Raast Instant Transfer (IBAN / Mobile)', shortName: 'Raast', category: 'Raast / IBFT' },
+  { provider: 'meezan', label: 'Meezan Bank Limited', shortName: 'Meezan Bank', category: 'Commercial Bank' },
+  { provider: 'hbl', label: 'Habib Bank Limited (HBL)', shortName: 'HBL', category: 'Commercial Bank' },
+  { provider: 'alfalah', label: 'Bank Alfalah Limited', shortName: 'Bank Alfalah', category: 'Commercial Bank' },
+  { provider: 'ubl', label: 'United Bank Limited (UBL)', shortName: 'UBL', category: 'Commercial Bank' },
+  { provider: 'nbp', label: 'National Bank of Pakistan (NBP)', shortName: 'NBP', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'MCB Bank Limited', shortName: 'MCB Bank', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Allied Bank Limited (ABL)', shortName: 'Allied Bank', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Faysal Bank Limited', shortName: 'Faysal Bank', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'BankIslami Pakistan', shortName: 'BankIslami', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Askari Bank Limited', shortName: 'Askari Bank', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Habib Metropolitan Bank', shortName: 'HabibMetro', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'The Bank of Punjab (BOP)', shortName: 'Bank of Punjab', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Soneri Bank Limited', shortName: 'Soneri Bank', category: 'Commercial Bank' },
+  { provider: 'other', label: 'SadaPay / NayaPay / Other Pakistani Bank', shortName: 'SadaPay / Other', category: 'Mobile Wallet' },
+];
 
 export interface SchoolBankAccount {
   id: string;
@@ -340,7 +368,6 @@ export interface SaasLandingConfig {
   demoEmailRequired: boolean;
   demoAccessLabel: string;
   requirePaymentVerification?: boolean;
-  rapidPaymentNote?: string;
   platformBank?: SaasPlatformBankDetails;
 }
 
@@ -387,13 +414,12 @@ export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
   demoEmailRequired: true,
   demoAccessLabel: 'Unlimited Free Interactive Demo Access',
   requirePaymentVerification: false,
-  rapidPaymentNote: 'Transfer subscription fee via EasyPaisa, JazzCash, Raast, or Bank and upload receipt screenshot.',
   platformBank: {
     provider: 'easypaisa',
     bankName: 'EasyPaisa Mobile Account',
     accountTitle: 'School Markaz Billing',
     accountNumber: '0300 1234567',
-    instructions: 'Send subscription fee via EasyPaisa, JazzCash, Raast, or Bank Transfer and upload receipt screenshot below.',
+    instructions: 'Send subscription fee via EasyPaisa, JazzCash, Raast, or any Pakistani Bank and upload your payment receipt screenshot below.',
   },
 };
 
@@ -495,46 +521,7 @@ export interface PublicLandingConfig {
   pricingFormula: SaasPricingFormula;
 }
 
-export type CustomerPaymentMethod = 'rapid_payfast' | 'bank_raast' | 'direct_inquiry';
-
-export type RapidPaymentPurpose = 'new_subscription' | 'school_recharge';
-export type RapidPaymentStatus = 'pending' | 'paid' | 'failed' | 'expired';
-
-export interface PaymentTransactionRecord {
-  id: string; // e.g. TXN-173...
-  purpose: RapidPaymentPurpose;
-  gateway: 'rapid';
-  mode: 'live' | 'sandbox';
-  schoolId?: string;
-  schoolCode?: string;
-  schoolName: string;
-  customerRequestId?: string;
-  principalName: string;
-  email: string;
-  phone: string;
-  planType: 'monthly' | 'yearly';
-  studentCount: number;
-  amountPkr: number;
-  tierLabel: string;
-  currency: 'PKR';
-  gatewaySessionId?: string;
-  gatewayTransactionId?: string;
-  checkoutUrl?: string;
-  status: RapidPaymentStatus;
-  webhookVerified: boolean;
-  webhookSignatureValid?: boolean;
-  webhookEventId?: string;
-  webhookReceivedAt?: string;
-  paidAt?: string;
-  createdAt: string;
-}
-
-export interface RapidGatewayPublicStatus {
-  configured: boolean;
-  mode: 'live' | 'sandbox';
-  webhookEndpointPath: string;
-  merchantIdMasked?: string;
-}
+export type CustomerPaymentMethod = 'bank_raast' | 'direct_inquiry';
 
 export interface CustomerSubscriptionRequest {
   id: string;
@@ -554,8 +541,6 @@ export interface CustomerSubscriptionRequest {
   paymentReference?: string;
   paymentVerified: boolean;
   paymentVerifiedAt?: string;
-  rapidGatewayOrderId?: string;
-  rapidGatewayStatus?: RapidPaymentStatus;
   receiptImageUrl?: string;
   bankUsed?: string;
   includeHxAI?: boolean;
@@ -576,8 +561,6 @@ export interface SuperAdminOverviewPayload {
   };
   customerRequests?: CustomerSubscriptionRequest[];
   unseenCustomerCount?: number;
-  paymentTransactions?: PaymentTransactionRecord[];
-  rapidGatewayStatus?: RapidGatewayPublicStatus;
   hxaiConfig?: HxAIConfig;
   superAdminAccount?: {
     id: string;
@@ -662,8 +645,16 @@ export interface SubjectClass {
   substitutionDays?: number;
 }
 
-export type CourseMaterialType = 'pdf' | 'link' | 'notes' | 'ppt' | 'doc' | 'assignment' | 'quiz';
+export type CourseMaterialType = 'voice_log' | 'notes' | 'link' | 'assignment' | 'photo' | 'quiz' | 'pdf' | 'ppt' | 'doc';
 export type CoursePdfAccessMode = 'open_only' | 'open_and_download';
+
+export interface PhotoOriginalMeta {
+  fileName: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
 
 export interface CourseMaterial {
   id: string;
@@ -677,12 +668,15 @@ export interface CourseMaterial {
   chapterOrTopic?: string;
   description?: string;
   textContent?: string;
+  voiceBullets?: string[];
+  isVoiceLog?: boolean;
   materialType: CourseMaterialType;
   externalUrl?: string;
   hasPdf: boolean;
   pdfFileName?: string;
   pdfSizeBytes?: number;
   attachmentMimeType?: string;
+  photoOriginalMeta?: PhotoOriginalMeta;
   pdfAccessMode: CoursePdfAccessMode;
   targetStudentIds?: string[];
   uploadDateKey: string;
@@ -707,6 +701,7 @@ export interface AssignmentSubmission {
   submittedAt: string;
   fileUrl?: string;
   fileName?: string;
+  photoOriginalMeta?: PhotoOriginalMeta;
   submissionText?: string;
   marksObtained?: number;
   totalMarks?: number;
@@ -922,7 +917,7 @@ export interface UserNotification {
   targetUserId: string;
   title: string;
   message: string;
-  type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset' | 'fee' | 'milestone' | 'announcement';
+  type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset' | 'fee' | 'milestone' | 'announcement' | 'exam';
   createdAt: string;
   read: boolean;
 }
@@ -938,6 +933,7 @@ export interface StudentRosterItem {
   status: AttendanceStatus;
   remark?: string;
   leaveReason?: string;
+  acceptedLeaveLocked?: boolean;
 }
 
 export interface ClassSection {
@@ -1357,4 +1353,188 @@ export interface HxAIChatMessage {
   teacherAnalysis?: HxAITeacherAnalysisResult;
   isRefusal?: boolean;
 }
+
+// ==================== EXAM SCHEDULER, SEATING PLAN & OCR RESULTS ====================
+
+export interface ExamRoomConfig {
+  id: string;
+  roomNumber: string;
+  name: string;
+  isHall: boolean;
+  rowsCount: number;
+  seatsPerRow: number;
+  totalCapacity: number;
+  active: boolean;
+}
+
+export interface ExamSeatingRow {
+  rowLabel: string; // e.g. 'Row A', 'Row B', 'Row C', 'Row D'
+  className: string;
+  sectionCode?: string;
+  studentIds: string[];
+  seatStart: number;
+  seatEnd: number;
+  seatCount: number;
+}
+
+export interface ExamSeatingAllocation {
+  id: string;
+  roomId: string;
+  roomNumber: string;
+  roomName: string;
+  isHall: boolean;
+  invigilatorTeacherId?: string;
+  invigilatorTeacherName?: string;
+  rows: ExamSeatingRow[];
+}
+
+export interface ExamDateSlot {
+  id: string;
+  dateKey: string; // YYYY-MM-DD
+  startTime: string; // '09:00'
+  endTime: string; // '12:00'
+  shiftLabel: string;
+  className: string;
+  subjectName: string;
+  subjectClassId?: string;
+  maxMarks: number;
+  allocations: ExamSeatingAllocation[];
+}
+
+export type ExamCycleMode = 'auto_with_seating' | 'datesheet_only' | 'manual';
+export type ExamCycleStatus = 'draft' | 'published' | 'completed';
+
+export interface ExamCycle {
+  id: string;
+  title: string;
+  termLabel: string;
+  startDate: string;
+  endDate: string;
+  status: ExamCycleStatus;
+  mode: ExamCycleMode;
+  roomsUsed: string[];
+  slots: ExamDateSlot[];
+  aiSummary?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ExamPaperSection {
+  heading: string;
+  questionText: string;
+  marks: number;
+}
+
+export interface ExamPaperRecord {
+  id: string;
+  examId: string;
+  examTitle?: string;
+  className: string;
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
+  title: string;
+  durationMinutes: number;
+  maxMarks: number;
+  instructions: string;
+  sections: ExamPaperSection[];
+  driveUrl?: string;
+  createdAt: string;
+}
+
+export interface ExamMarkRow {
+  studentId: string;
+  studentName: string;
+  rollLabel?: string;
+  className: string;
+  obtainedMarks: number;
+  maxMarks: number;
+  grade: string;
+  remarks?: string;
+  ocrConfidence?: number;
+}
+
+export type ExamResultApprovalStatus = 'pending_approval' | 'approved' | 'rejected';
+
+export interface ExamResultSubmission {
+  id: string;
+  examId: string;
+  examTitle: string;
+  className: string;
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
+  maxMarks: number;
+  rows: ExamMarkRow[];
+  ocrSourceImageUrl?: string;
+  status: ExamResultApprovalStatus;
+  rejectionReason?: string;
+  submittedAt: string;
+  approvedAt?: string;
+  approvedBy?: string;
+}
+
+export interface StudentExamSeatView {
+  examId: string;
+  examTitle: string;
+  slotId: string;
+  dateKey: string;
+  startTime: string;
+  endTime: string;
+  subjectName: string;
+  className: string;
+  roomNumber: string;
+  roomName: string;
+  rowLabel: string;
+  seatNumber: number;
+}
+
+export interface StudentCourseResultStat {
+  subjectName: string;
+  examCount: number;
+  obtainedTotal: number;
+  maxTotal: number;
+  percentage: number;
+  grade: string;
+  latestExamTitle: string;
+  latestObtained: number;
+  latestMax: number;
+  remarks?: string;
+}
+
+export interface StudentProgressExamPoint {
+  examId: string;
+  examTitle: string;
+  submittedAt: string;
+  obtainedTotal: number;
+  maxTotal: number;
+  percentage: number;
+  grade: string;
+  deltaFromPrevious?: number | null;
+}
+
+export interface StudentExamResultsSummary {
+  overallObtained: number;
+  overallMax: number;
+  overallPercentage: number;
+  overallGrade: string;
+  passedSubjectsCount: number;
+  totalGradedEntries: number;
+  courseWise: StudentCourseResultStat[];
+  progressWise: StudentProgressExamPoint[];
+}
+
+export interface TeacherDutyItem {
+  examId: string;
+  examTitle: string;
+  slotId: string;
+  dateKey: string;
+  startTime: string;
+  endTime: string;
+  roomId: string;
+  roomNumber: string;
+  roomName: string;
+  classesInRoom: string[];
+}
+
 

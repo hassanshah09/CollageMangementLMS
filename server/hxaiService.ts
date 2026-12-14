@@ -8,6 +8,13 @@ import {
   Type,
 } from '@google/genai';
 import {
+  type ExamCycle,
+  type ExamCycleMode,
+  type ExamDateSlot,
+  type ExamMarkRow,
+  type ExamRoomConfig,
+  type ExamSeatingAllocation,
+  type ExamSeatingRow,
   type HxAIChatMessage,
   type HxAIDocumentExport,
   type HxAIEngineMode,
@@ -3894,3 +3901,556 @@ export function executeConfirmedHxAIAction(params: {
 
   throw new Error(`Unsupported HxAI action type: ${actionType}`);
 }
+
+function buildFallbackVoiceBullets(transcript: string, subjectName?: string): {
+  title: string;
+  bullets: string[];
+  usedAi: boolean;
+} {
+  const clean = transcript
+    .replace(/\s+/g, ' ')
+    .replace(/\b(?:point\s*(?:number|no\.?)?\s*\d+|نکتہ\s*نمبر\s*[\d۰-۹]+|پوائنٹ\s*نمبر\s*[\d۰-۹]+|bullet\s*(?:number|no\.?)?\s*\d+)\s*[:\-–.]?\s*/gi, '\n• ')
+    .trim();
+  const rawParts = clean
+    .split(/[\n\r]+|(?<=[.!?۔])\s+|,\s*(?=(?:aur|or|then|next|also|phir|uske bad|today|homework|chapter|unit)\b)/i)
+    .map((s) => s.trim().replace(/^[•\-*\d.)]+\s*/, ''))
+    .filter((s) => s.length >= 2);
+  const bullets = (rawParts.length > 0 ? rawParts : [clean]).slice(0, 20).map((b) =>
+    b.charAt(0).toUpperCase() + b.slice(1)
+  );
+  const firstShort = (bullets[0] || `${subjectName || 'Class'} Lesson Summary`).slice(0, 68);
+  return {
+    title: subjectName ? `${subjectName}: ${firstShort}` : firstShort,
+    bullets,
+    usedAi: false,
+  };
+}
+
+export async function convertVoiceTranscriptToBullets(params: {
+  transcript: string;
+  subjectName?: string;
+  className?: string;
+}): Promise<{ title: string; bullets: string[]; usedAi: boolean }> {
+  const clean = params.transcript.trim();
+  if (!clean) {
+    return { title: 'Daily Teaching Diary', bullets: [], usedAi: false };
+  }
+
+  try {
+    if (process.env.GEMINI_API_KEY) {
+      const ai = getAiClient();
+      const response = await ai.models.generateContent({
+        model: HXAI_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `Convert this teacher's spoken class summary into clear, crisp, well-structured bullet points for students and parents (keep the exact same language—English, Urdu, or Roman Urdu—as spoken, fixing speech recognition punctuation cleanly).
+If the speaker says cues like "point number 1", "point 2", "first point", "secondly", or "پوائنٹ نمبر 1 / 2", turn each spoken point into its own dedicated bullet point without leaving "point number 1:" clutter at the start unless helpful.
+Subject: ${params.subjectName || 'Class Subject'}
+Class: ${params.className || 'Assigned Class'}
+Spoken Transcript:
+${clean.slice(0, 4000)}`,
+              },
+            ],
+          },
+        ],
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+            },
+            required: ['title', 'bullets'],
+          },
+        },
+      });
+      const parsed = JSON.parse(response.text || '{}') as { title?: string; bullets?: string[] };
+      const cleanBullets = Array.isArray(parsed.bullets)
+        ? parsed.bullets
+            .map((b) => String(b || '').trim().replace(/^[•\-*]+\s*/, ''))
+            .filter(Boolean)
+            .slice(0, 20)
+        : [];
+      if (cleanBullets.length > 0) {
+        return {
+          title: String(parsed.title || '').trim() || `${params.subjectName || 'Class'} Teaching Diary`,
+          bullets: cleanBullets,
+          usedAi: true,
+        };
+      }
+    }
+  } catch {
+    // Fall back cleanly to deterministic clause-splitting
+  }
+
+  return buildFallbackVoiceBullets(clean, params.subjectName);
+}
+
+// ==================== EXAM AI SCHEDULER & HANDWRITTEN MARKS OCR ====================
+
+export function computeExamGrade(obtained: number, maxMarks: number): string {
+  const max = Math.max(1, Number(maxMarks) || 100);
+  const pct = (Math.max(0, Number(obtained) || 0) / max) * 100;
+  if (pct >= 90) return 'A+';
+  if (pct >= 80) return 'A';
+  if (pct >= 70) return 'B';
+  if (pct >= 60) return 'C';
+  if (pct >= 50) return 'D';
+  if (pct >= 40) return 'E';
+  return 'F';
+}
+
+function addCalendarDays(dateKey: string, delta: number): string {
+  const dt = new Date(`${dateKey}T12:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return dateKey;
+  dt.setUTCDate(dt.getUTCDate() + delta);
+  return dt.toISOString().slice(0, 10);
+}
+
+function getExamDatesSequence(startDate: string, endDate: string, neededDays: number): string[] {
+  const dates: string[] = [];
+  let cursor = startDate;
+  let guard = 0;
+  while (dates.length < Math.max(1, neededDays) && guard < 45) {
+    const dt = new Date(`${cursor}T12:00:00Z`);
+    const day = dt.getUTCDay();
+    if (day !== 0) {
+      dates.push(cursor);
+    }
+    if (endDate && cursor >= endDate && dates.length >= neededDays) break;
+    cursor = addCalendarDays(cursor, 1);
+    guard++;
+  }
+  return dates;
+}
+
+export async function generateExamScheduleWithAI(params: {
+  store: MarkItStore;
+  title: string;
+  termLabel?: string;
+  startDate: string;
+  endDate?: string;
+  startTime: string;
+  endTime: string;
+  mode: ExamCycleMode;
+  rooms: ExamRoomConfig[];
+  selectedClasses?: string[];
+  defaultMaxMarks?: number;
+  useAiNotes?: boolean;
+}): Promise<{
+  cycle: ExamCycle;
+  capacitySummary: {
+    totalRoomSeats: number;
+    maxClassBatchStudents: number;
+    totalParticipatingStudents: number;
+    roomsActive: number;
+    capacitySufficient: boolean;
+    message: string;
+  };
+}> {
+  const activeRooms = (params.rooms || []).filter((r) => r.active && r.rowsCount > 0 && r.seatsPerRow > 0);
+  const subjectsAll = params.store.getSubjectClasses();
+  const allUsers = params.store.getUsers();
+  const teachers = allUsers.filter((u) => u.role === 'teacher' && u.isActive !== false);
+  const students = allUsers.filter((u) => u.role === 'student' && u.isActive !== false);
+
+  const classMap = new Map<string, string[]>();
+  for (const sc of subjectsAll) {
+    if (
+      params.selectedClasses &&
+      params.selectedClasses.length > 0 &&
+      !params.selectedClasses.includes(sc.className)
+    ) {
+      continue;
+    }
+    const list = classMap.get(sc.className) || [];
+    if (!list.includes(sc.subjectName)) list.push(sc.subjectName);
+    classMap.set(sc.className, list);
+  }
+
+  // Fallback if no subject classes exist yet for enrolled student classes
+  if (classMap.size === 0) {
+    const enrolledClasses = Array.from(
+      new Set(
+        students
+          .map((s) => s.className)
+          .filter((c) => !params.selectedClasses?.length || params.selectedClasses.includes(c))
+      )
+    );
+    const defaultSubs = ['English', 'Mathematics', 'Science', 'Urdu', 'Islamiat'];
+    for (const c of enrolledClasses.length > 0 ? enrolledClasses : ['Class 1', 'Class 2', 'Class 3', 'Class 4']) {
+      classMap.set(c, defaultSubs);
+    }
+  }
+
+  const classNames = Array.from(classMap.keys());
+  const studentsByClass = new Map<string, StoredUserRecord[]>();
+  for (const c of classNames) {
+    const list = students.filter((s) => s.className.toLowerCase() === c.toLowerCase());
+    studentsByClass.set(c, list);
+  }
+
+  const maxSubjectsPerClass = Math.max(1, ...Array.from(classMap.values()).map((arr) => arr.length));
+  const examDates = getExamDatesSequence(params.startDate, params.endDate || '', maxSubjectsPerClass);
+  const totalRoomSeats = activeRooms.reduce((acc, r) => acc + r.rowsCount * r.seatsPerRow, 0);
+  const totalParticipatingStudents = classNames.reduce(
+    (acc, c) => acc + (studentsByClass.get(c)?.length || 0),
+    0
+  );
+  const maxClassBatchStudents = Math.max(0, ...classNames.map((c) => studentsByClass.get(c)?.length || 0));
+  const capacitySufficient = totalRoomSeats >= totalParticipatingStudents;
+
+  const slots: ExamDateSlot[] = [];
+  const roomsUsedSet = new Set<string>();
+  const rowLetters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const maxMarks = Math.max(10, Number(params.defaultMaxMarks) || 100);
+
+  for (let roundIdx = 0; roundIdx < examDates.length; roundIdx++) {
+    const dateKey = examDates[roundIdx];
+    const papersOnDate: Array<{ className: string; subjectName: string }> = [];
+    for (const cls of classNames) {
+      const subs = classMap.get(cls) || [];
+      if (subs[roundIdx]) {
+        papersOnDate.push({ className: cls, subjectName: subs[roundIdx] });
+      }
+    }
+    if (papersOnDate.length === 0) continue;
+
+    // Build mixed-class seating plan across all active rooms for this date
+    const slotAllocationsByClass = new Map<string, ExamSeatingAllocation[]>();
+    if (params.mode === 'auto_with_seating' && activeRooms.length > 0) {
+      // Queue remaining students per class appearing on this date
+      const remainingByClass = new Map<string, StoredUserRecord[]>();
+      for (const p of papersOnDate) {
+        const list = [...(studentsByClass.get(p.className) || [])];
+        if (list.length === 0) {
+          // Reserve 4 placeholder seats if school has no students provisioned in that class yet
+          remainingByClass.set(p.className, []);
+        } else {
+          remainingByClass.set(p.className, list);
+        }
+      }
+
+      const dayRoomAllocations: ExamSeatingAllocation[] = [];
+      let classRotateOffset = roundIdx;
+
+      for (let rIdx = 0; rIdx < activeRooms.length; rIdx++) {
+        const room = activeRooms[rIdx];
+        const rows: ExamSeatingRow[] = [];
+        let seatCursor = 1;
+
+        for (let rowIdx = 0; rowIdx < room.rowsCount; rowIdx++) {
+          const availableClasses = papersOnDate
+            .map((p) => p.className)
+            .filter((cls) => (remainingByClass.get(cls)?.length || 0) > 0);
+          const pickClass =
+            availableClasses.length > 0
+              ? availableClasses[(rowIdx + classRotateOffset) % availableClasses.length]
+              : papersOnDate[(rowIdx + classRotateOffset) % papersOnDate.length].className;
+
+          const queue = remainingByClass.get(pickClass) || [];
+          const batch = queue.splice(0, room.seatsPerRow);
+          const seatCount = batch.length;
+
+          if (seatCount > 0 || (rowIdx < papersOnDate.length && totalParticipatingStudents === 0)) {
+            const actualCount = seatCount > 0 ? seatCount : Math.min(room.seatsPerRow, 5);
+            rows.push({
+              rowLabel: `Row ${rowLetters[rowIdx] || rowIdx + 1}`,
+              className: pickClass,
+              studentIds: batch.map((s) => s.id),
+              seatStart: seatCursor,
+              seatEnd: seatCursor + actualCount - 1,
+              seatCount: actualCount,
+            });
+            seatCursor += actualCount;
+          }
+        }
+
+        if (rows.length > 0) {
+          roomsUsedSet.add(room.roomNumber);
+          const invigilator = teachers.length > 0 ? teachers[(roundIdx + rIdx) % teachers.length] : undefined;
+          dayRoomAllocations.push({
+            id: `alloc-${dateKey}-${room.id}`,
+            roomId: room.id,
+            roomNumber: room.roomNumber,
+            roomName: room.name,
+            isHall: room.isHall,
+            invigilatorTeacherId: invigilator?.id,
+            invigilatorTeacherName: invigilator?.name,
+            rows,
+          });
+        }
+      }
+
+      // Attach relevant room allocations to each class paper slot on this date
+      for (const p of papersOnDate) {
+        const filteredAllocs: ExamSeatingAllocation[] = [];
+        for (const alloc of dayRoomAllocations) {
+          if (alloc.rows.some((r) => r.className === p.className)) {
+            filteredAllocs.push(alloc);
+          }
+        }
+        slotAllocationsByClass.set(p.className, filteredAllocs);
+      }
+    }
+
+    for (let pIdx = 0; pIdx < papersOnDate.length; pIdx++) {
+      const p = papersOnDate[pIdx];
+      slots.push({
+        id: `slot-${dateKey}-${pIdx}-${crypto.randomBytes(2).toString('hex')}`,
+        dateKey,
+        startTime: params.startTime || '09:00',
+        endTime: params.endTime || '12:00',
+        shiftLabel: `${params.startTime || '09:00'} – ${params.endTime || '12:00'}`,
+        className: p.className,
+        subjectName: p.subjectName,
+        maxMarks,
+        allocations: slotAllocationsByClass.get(p.className) || [],
+      });
+    }
+  }
+
+  let aiSummary = capacitySufficient
+    ? `Scheduled ${slots.length} exam papers across ${examDates.length} exam day(s). Total room capacity (${totalRoomSeats} seats in ${activeRooms.length} room(s)/hall(s)) fits ${totalParticipatingStudents} student(s) with mixed-class rows.`
+    : `Scheduled ${slots.length} exam papers, but configured room capacity (${totalRoomSeats} seats) is smaller than total participating strength (${totalParticipatingStudents}). Consider enabling a Hall or adding more rooms.`;
+
+  if (params.useAiNotes !== false && hasGeminiApiKey() && slots.length > 0) {
+    try {
+      const ai = getAiClient();
+      const resp = await ai.models.generateContent({
+        model: HXAI_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `You are an academic exam controller. Summarize this generated exam datesheet and seating allocation concisely in 2 clear sentences (mention room capacity fit, mixed-class seating rows, and invigilator coverage).
+Exam: ${params.title}
+Total Slots: ${slots.length}
+Dates: ${examDates[0]} to ${examDates[examDates.length - 1]}
+Active Rooms/Halls: ${activeRooms.length} (${totalRoomSeats} total seats)
+Participating Students: ${totalParticipatingStudents}
+Mode: ${params.mode}`,
+              },
+            ],
+          },
+        ],
+      });
+      if (resp.text && resp.text.trim()) {
+        aiSummary = resp.text.trim().slice(0, 420);
+      }
+    } catch {
+      // Keep deterministic capacity summary if Gemini call fails
+    }
+  }
+
+  const cycle: ExamCycle = {
+    id: `exam-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+    title: params.title.trim() || 'Term Examinations',
+    termLabel: (params.termLabel || 'Academic Term').trim(),
+    startDate: examDates[0] || params.startDate,
+    endDate: examDates[examDates.length - 1] || params.startDate,
+    status: 'draft',
+    mode: params.mode,
+    roomsUsed: Array.from(roomsUsedSet),
+    slots,
+    aiSummary,
+    createdAt: new Date().toISOString(),
+  };
+
+  return {
+    cycle,
+    capacitySummary: {
+      totalRoomSeats,
+      maxClassBatchStudents,
+      totalParticipatingStudents,
+      roomsActive: activeRooms.length,
+      capacitySufficient,
+      message: aiSummary,
+    },
+  };
+}
+
+export async function extractMarksFromSheetImageOrText(params: {
+  imageBase64?: string;
+  mimeType?: string;
+  rawText?: string;
+  className: string;
+  subjectName: string;
+  maxMarks: number;
+  rosterStudents: Array<{ id: string; name: string; rollLabel?: string }>;
+}): Promise<{ rows: ExamMarkRow[]; usedVisionAi: boolean; note: string }> {
+  const maxMarks = Math.max(1, Number(params.maxMarks) || 100);
+  const roster = params.rosterStudents || [];
+
+  const matchStudent = (idOrRoll: string, nameGuess: string) => {
+    const idNorm = idOrRoll.trim().toLowerCase();
+    const nameNorm = nameGuess.trim().toLowerCase();
+    if (idNorm) {
+      const byId = roster.find(
+        (r) =>
+          r.id.toLowerCase() === idNorm ||
+          (r.rollLabel && r.rollLabel.toLowerCase() === idNorm) ||
+          r.id.toLowerCase().endsWith(idNorm)
+      );
+      if (byId) return byId;
+    }
+    if (nameNorm) {
+      const exact = roster.find((r) => r.name.toLowerCase() === nameNorm);
+      if (exact) return exact;
+      const partial = roster.find(
+        (r) => r.name.toLowerCase().includes(nameNorm) || nameNorm.includes(r.name.toLowerCase())
+      );
+      if (partial) return partial;
+    }
+    return null;
+  };
+
+  if (params.imageBase64 && params.imageBase64.trim()) {
+    if (!hasGeminiApiKey()) {
+      throw new Error(
+        'GEMINI_API_KEY is not configured in server environment secrets. Add GEMINI_API_KEY to use Handwritten Marks Sheet OCR.'
+      );
+    }
+    const cleanData = params.imageBase64.replace(/^data:[^;]+;base64,/, '');
+    const safeMime = (params.mimeType || 'image/jpeg').startsWith('image/')
+      ? params.mimeType || 'image/jpeg'
+      : 'image/jpeg';
+
+    const rosterHint = roster
+      .slice(0, 120)
+      .map((r) => `${r.id}${r.rollLabel ? ` (${r.rollLabel})` : ''}: ${r.name}`)
+      .join('\n');
+
+    const ai = getAiClient();
+    const response = await ai.models.generateContent({
+      model: HXAI_MODEL,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              inlineData: {
+                data: cleanData,
+                mimeType: safeMime,
+              },
+            },
+            {
+              text: `Read every student marks entry from this handwritten or printed exam marks list for ${params.className} - ${params.subjectName} (Max Marks: ${maxMarks}).
+Match names or roll numbers/IDs against this enrolled student roster whenever possible:
+${rosterHint || '(No preloaded roster; extract exact ID/Roll and Name written on the sheet)'}
+
+Return every student row detected with obtainedMarks as a number.`,
+            },
+          ],
+        },
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            rows: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  studentIdOrRoll: { type: Type.STRING },
+                  studentName: { type: Type.STRING },
+                  obtainedMarks: { type: Type.NUMBER },
+                  maxMarks: { type: Type.NUMBER },
+                  confidence: { type: Type.NUMBER },
+                  remarks: { type: Type.STRING },
+                },
+                required: ['studentName', 'obtainedMarks'],
+              },
+            },
+          },
+          required: ['rows'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse(response.text || '{}') as {
+      rows?: Array<{
+        studentIdOrRoll?: string;
+        studentName?: string;
+        obtainedMarks?: number;
+        maxMarks?: number;
+        confidence?: number;
+        remarks?: string;
+      }>;
+    };
+
+    const rawRows = Array.isArray(parsed.rows) ? parsed.rows : [];
+    const mapped: ExamMarkRow[] = rawRows.map((item, idx) => {
+      const matched = matchStudent(String(item.studentIdOrRoll || ''), String(item.studentName || ''));
+      const rowMax = Math.max(1, Number(item.maxMarks) || maxMarks);
+      const obtained = Math.max(0, Math.min(rowMax, Number(item.obtainedMarks) || 0));
+      return {
+        studentId: matched?.id || String(item.studentIdOrRoll || `ROW-${idx + 1}`).trim(),
+        studentName: matched?.name || String(item.studentName || `Student ${idx + 1}`).trim(),
+        rollLabel: matched?.rollLabel || String(item.studentIdOrRoll || '').trim() || undefined,
+        className: params.className,
+        obtainedMarks: obtained,
+        maxMarks: rowMax,
+        grade: computeExamGrade(obtained, rowMax),
+        remarks: item.remarks ? String(item.remarks).trim() : undefined,
+        ocrConfidence: typeof item.confidence === 'number' ? Math.round(item.confidence) : 92,
+      };
+    });
+
+    return {
+      rows: mapped,
+      usedVisionAi: true,
+      note: `Gemini Vision OCR detected ${mapped.length} marks row(s) from the uploaded sheet. Review and edit any mark before sending to Admin.`,
+    };
+  }
+
+  const rawText = String(params.rawText || '').trim();
+  if (!rawText) {
+    throw new Error('Upload a handwritten/printed marks sheet photo or paste marks text.');
+  }
+
+  // Try Gemini on raw text if key is available, otherwise deterministic regex line parser
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const parsedRows: ExamMarkRow[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const numMatch = line.match(/(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?\s*$/);
+    if (!numMatch) continue;
+    const obtained = Number(numMatch[1]);
+    const rowMax = numMatch[2] ? Math.max(1, Number(numMatch[2])) : maxMarks;
+    const labelPart = line.slice(0, numMatch.index).replace(/[:\-–|,]+$/g, '').trim();
+    const parts = labelPart.split(/\s+[-–|]\s+|\t+|,/);
+    const idGuess = parts.length > 1 ? parts[0].trim() : '';
+    const nameGuess = parts.length > 1 ? parts.slice(1).join(' ').trim() : labelPart;
+    const matched = matchStudent(idGuess || labelPart, nameGuess);
+    const clamped = Math.max(0, Math.min(rowMax, obtained));
+    parsedRows.push({
+      studentId: matched?.id || idGuess || `ROW-${i + 1}`,
+      studentName: matched?.name || nameGuess || `Student ${i + 1}`,
+      rollLabel: matched?.rollLabel || idGuess || undefined,
+      className: params.className,
+      obtainedMarks: clamped,
+      maxMarks: rowMax,
+      grade: computeExamGrade(clamped, rowMax),
+      ocrConfidence: 88,
+    });
+  }
+
+  return {
+    rows: parsedRows,
+    usedVisionAi: false,
+    note: `Parsed ${parsedRows.length} student mark(s) from text list.`,
+  };
+}
+
+

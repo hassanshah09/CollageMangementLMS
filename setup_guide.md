@@ -1,37 +1,42 @@
-# MarkIt & HxAI Management System — Setup Guide (Roman Urdu)
+# School Markaz / MarkIt Management System — Complete Setup & Scaling Guide (Roman Urdu)
 
 ## 1. System Overview (System ka Taaruf)
-MarkIt ek professional School & College Management System hai jo **HxAI** (AI Assistant) ke sath fully integrated hai. Is system mein aap multiple schools ko manage kar sakte hain, har school ka apna alag Gmail Firebase database laga sakte hain (taake aap ke server par load na paray), attendance, fees, teacher quiz builder, aur institutional document exports (PDF, Word, Excel, PNG) handle kar sakte hain.
+**School Markaz (MarkIt)** aik multi-tenant Web + Android School Management platform hai jis mein **HxAI** (AI Assistant), **Pakistani Bank/Wallet Checkout & Receipt Verification**, **Teacher Voice Diary & Smart Photos**, **Exam Scheduler + Mixed-Class Seating + OCR Marks Scanner**, aur **Attendance Lock & Leave Sync** shamil hain.
 
 ---
 
-## 2. Naye School ko System Kaise Dein (Deployment & Onboarding)
-1. **App Link Share Karein:** Apni app ka main live link school ke Principal ya Admin ko de dein. Sabhi schools isi aik link ko use karenge.
-2. **School Create Karein:** 
-   - **Super Admin** account se login karein.
-   - **Manage Schools** mein ja kar **Add School** par click karein.
-   - School ka naam, Principal ka naam, aur Admin ka Login ID aur Password set kar ke save kar dein.
-3. **School Login:** School Admin ushi link par ja kar aap ke diye gaye ID aur Password se login karega. Pehli bar login hotay hi unhein apni profile complete karni hogi.
+## 2. Subscription Checkout, Pakistani Banks & Receipt Upload
+1. **Simple Checkout (No Gateway Lock):** Jab koi school subscription buy karta hai, toh woh school info, student strength, **Monthly / Yearly** billing, aur optional **HxAI (+Rs. 1,000/mo ya +Rs. 10,000/yr)** select kar sakta hai.
+2. **Pakistani Banks & Wallets:** EasyPaisa, JazzCash, Meezan Bank, HBL, UBL, Alfalah, MCB aur Saddapay/NayaPay waghera Super Admin ke configured details ke mutabiq show hote hain.
+3. **Solid Receipt & Duplicate Email Recovery:** Customer payment screenshot (Max 2 MB photo) upload kar sakta hai. Agar user same email se dubara portal kholta hai ya request submit karta hai toh system us ki existing request detect kar ke direct **Upload Solid Receipt** aur **Contact With Admin (WhatsApp)** ka option dikhata hai.
+4. **Super Admin Controls:** Super Admin SaaS Settings se apna **WhatsApp Number, Email, aur Bank Details** live update kar sakta hai, receipts preview kar sakta hai, aur school ko approve/extend/lock kar sakta hai.
 
 ---
 
-## 3. School ko Lock aur Unlock Karna (Access Control)
-- **Manage School Modal:** Super Admin panel mein kisi bhi school ke samne Edit/Manage button par click kareین.
-- **Lock Notice:** Agar kisi school ki fees pending hon ya subscription khatam ho jaye, toh wahan **Lock Notice** mein reason likh kar school ko lock ya trial expire kar dein.
-- **Instant Lock:** Lock hote hi wo school apnay portal par login nahi kar sake ga aur screen par aap ka diya hua reason show hoga. Dobara enable karne se school foran unlock ho jata hai.
+## 3. 1,000 se 10,000+ Students Wale Schools ka Firebase Backend Setup
+Har school ko alag aur mehfooz Firebase database dene ke liye:
+1. **Isolated Per-School Firebase:** Har naye school ke liye un ki school Gmail par `console.firebase.google.com` par alag Firebase project banayein (`Firestore Database` + `Authentication` enable karein) aur Super Admin -> Edit School (ya School Admin -> Settings) mein us school ka **Firebase Config (Project ID, API Key, App ID)** laga dein. Is se aik school ka 10,000 students ka load doosre school ya aap ke central portal par nahi aata.
+2. **Free (Spark) Tier vs Blaze (Pay-As-You-Go) Tier:**
+   - **Firebase Spark (Free Tier):** Rozana **50,000 Firestore reads**, **20,000 writes**, aur **1 GiB storage** free milti hai. Kyunkay MarkIt roll call ko class-wise batch kar ke save karta hai (har class ke liye aik batched write) aur photos ko optimize kar ke save karta hai, **1,000 se ~3,000 students** wale schools Spark Free Tier par asaani se chal sakte hain.
+   - **5,000 se 10,000+ Students Wale Schools:** Barray schools jahan rozana hazaron students, teachers aur parents login karte hain, un ke liye **Firebase Blaze Plan** enable karna zaroori hai (is mein rozana Free Tier quota pehle free milta hai, us ke baad sirf extra usage ka mamooli bill aata hai — $5–$15 monthly budget alert set kar dein).
 
 ---
 
-## 4. School ka Apna Gmail Firebase Database (Zero Server Load)
-Barray schools ke heavy data se bachne ke liye har school apna alag database laga sakta hai:
-1. School Admin apni school ki Gmail se `console.firebase.google.com` par jaye aur naya project banaye.
-2. **Firestore Database** aur **Authentication (Google Sign-In)** enable karein.
-3. Web App ban a kar Project ID, API Key, aur App ID copy karein.
-4. MarkIt ke Admin Cloud Database tab mein yeh details paste kar dein aur Firestore Rules update kar dein. Is se sara data usi school ke apne Firebase par sync hoga!
+## 4. Attendance Rules (Real Clock + Past-Day & Accepted Leave Lock)
+- **Real Device Time:** Teacher aur Student attendance mark karte waqt user ki device ka asal local time (`clientLocalTime`) server aur audit logs mein save hota hai.
+- **Previous-Day Lock:** Teacher pichli dates (`date < today`) ki attendance change nahi kar sakta — pichli dates read-only lock rehti hain.
+- **Multi-Day Accepted Leave Lock:** Jab student ya teacher ki chutti (`Approved`) manzoor ho jaye (chahe 1 din ki ho ya multiple days ki), toh un tamam approved dates par us ki attendance automatic **Present / Leave Lock** (`acceptedLeaveLocked`) ho jati hai taake ghalti se Absent na lage.
 
 ---
 
-## 5. HxAI Intelligent Assistant aur Feature Control
-- **Coming Soon Mode:** By default HxAI locked rehta hai aur "Upcoming Features" mein show hota hai.
-- **Super Admin Permission:** Super Admin jab chahe global level par ya kisi specific school ke liye HxAI ko enable ya disable kar sakta hai.
-- **Teacher Tools:** Authorized teachers quizzes, assignments check, aur reports ko PDF, Word, Excel, ya PNG mein download kar sakte hain, aur Admin har teacher ki HxTools usage history track kar sakta hai.
+## 5. Teacher Voice Diary & Assignments (No PDFs)
+- **Syllabus / Course Diary:** Teacher **Voice Mic (English / Urdu)** bol kar lesson record kar sakta hai — `"point number 1..."` ya `"پوائنٹ نمبر ۱"` bolne par automatic clean bullet points ban jate hain, upload date change ho sakti hai, aur optional **Photo (Max 2 MB)** attach hoti hai.
+- **PDF & Quiz Removed:** Teachers aur Students ke liye PDF uploads aur quizzes band hain; sirf crisp photos (download par full original quality restore hoti hai) aur voice/text diary notes use hote hain.
+
+---
+
+## 6. Exam Scheduler, Mixed Seating, Invigilator Duty & OCR Marks
+1. **Rooms & Halls:** Admin classrooms (rows × seats per row) ya baray halls (custom capacity) configure karta hai.
+2. **AI / Manual Date Sheet & Mixed Seating:** Admin date range aur time slot deta hai; system smart date sheet aur **mixed-class seating plan** (Row A: Class 1, Row B: Class 2, etc.) tayar karta hai.
+3. **Invigilator Privacy:** Teachers ko sirf apni duty date, time aur room nazar aata hai; **Students ko invigilator ka naam kabhi show nahi hota**.
+4. **Exam Papers & Handwritten OCR Results:** Teachers Exam Paper add kar sakte hain aur handwritten ya printed marks sheet ki photo scan kar ke computerized marks table bana sakte hain, jo Admin approval ke baad Student portal par publish hota hai.

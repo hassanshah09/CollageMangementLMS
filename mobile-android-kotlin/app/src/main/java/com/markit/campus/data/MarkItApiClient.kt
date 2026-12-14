@@ -11,6 +11,9 @@ import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 sealed class LoginOutcome {
@@ -50,6 +53,9 @@ class MarkItApiClient(
         authToken?.let { b.addHeader("Authorization", "Bearer $it") }
         return b
     }
+
+    private fun currentLocalTimeString(): String =
+        LocalTime.now().format(DateTimeFormatter.ofPattern("hh:mm a", Locale.US))
 
     private fun extractError(text: String, fallback: String): String {
         return runCatching {
@@ -501,6 +507,7 @@ class MarkItApiClient(
         pdfFileName: String?,
         pdfSizeBytes: Long?,
         pdfAccessMode: String,
+        uploadDateKey: String? = null,
         targetStudentIds: List<String>? = null
     ): Result<CourseMaterial> = withContext(Dispatchers.IO) {
         runCatching {
@@ -510,6 +517,7 @@ class MarkItApiClient(
                 "materialType" to materialType,
                 "pdfAccessMode" to pdfAccessMode
             )
+            if (!uploadDateKey.isNullOrBlank()) payload["uploadDateKey"] = uploadDateKey
             if (!chapterOrTopic.isNullOrBlank()) payload["chapterOrTopic"] = chapterOrTopic
             if (!description.isNullOrBlank()) payload["description"] = description
             if (!externalUrl.isNullOrBlank()) payload["externalUrl"] = externalUrl
@@ -775,7 +783,11 @@ class MarkItApiClient(
         note: String? = null
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val payload = mutableMapOf<String, Any?>("status" to status, "dateKey" to dateKey)
+            val payload = mutableMapOf<String, Any?>(
+                "status" to status,
+                "dateKey" to dateKey,
+                "clientLocalTime" to currentLocalTimeString()
+            )
             if (!note.isNullOrBlank()) payload["note"] = note
             val req = authedBuilder("/api/teacher/self-attendance")
                 .post(gson.toJson(payload).toRequestBody(jsonMedia))
@@ -800,7 +812,8 @@ class MarkItApiClient(
             val payload = mutableMapOf<String, Any?>(
                 "teacherId" to teacherId,
                 "status" to status,
-                "dateKey" to dateKey
+                "dateKey" to dateKey,
+                "clientLocalTime" to currentLocalTimeString()
             )
             if (!note.isNullOrBlank()) payload["note"] = note
             val req = authedBuilder("/api/admin/teacher-attendance")
@@ -911,13 +924,15 @@ class MarkItApiClient(
                 "status" to status.name,
                 "dateKey" to dateKey,
                 "remark" to remark,
-                "leaveReason" to leaveReason
+                "leaveReason" to leaveReason,
+                "clientLocalTime" to currentLocalTimeString()
             )
             val req = authedBuilder("/api/teacher/attendance/student")
                 .post(gson.toJson(payload).toRequestBody(jsonMedia))
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Mark failed (${resp.code})")
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Mark failed (${resp.code})"))
             }
         }
     }
@@ -925,12 +940,18 @@ class MarkItApiClient(
     suspend fun batchMarkClass(classId: String, status: AttendanceStatus, dateKey: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val payload = mapOf("classId" to classId, "status" to status.name, "dateKey" to dateKey)
+                val payload = mapOf(
+                    "classId" to classId,
+                    "status" to status.name,
+                    "dateKey" to dateKey,
+                    "clientLocalTime" to currentLocalTimeString()
+                )
                 val req = authedBuilder("/api/teacher/attendance/batch")
                     .post(gson.toJson(payload).toRequestBody(jsonMedia))
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("Batch mark failed (${resp.code})")
+                    val text = resp.body?.string() ?: "{}"
+                    if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Batch mark failed (${resp.code})"))
                 }
             }
         }
@@ -938,12 +959,17 @@ class MarkItApiClient(
     suspend fun submitClassAttendance(classId: String, dateKey: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val payload = mapOf("classId" to classId, "dateKey" to dateKey)
+                val payload = mapOf(
+                    "classId" to classId,
+                    "dateKey" to dateKey,
+                    "clientLocalTime" to currentLocalTimeString()
+                )
                 val req = authedBuilder("/api/teacher/attendance/submit")
                     .post(gson.toJson(payload).toRequestBody(jsonMedia))
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("Submit failed (${resp.code})")
+                    val text = resp.body?.string() ?: "{}"
+                    if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Submit failed (${resp.code})"))
                 }
             }
         }
@@ -1323,6 +1349,118 @@ class MarkItApiClient(
 
     fun sendWsDateUpdate(dateKey: String) {
         webSocket?.send(gson.toJson(mapOf("type" to "set-date", "dateKey" to dateKey)))
+    }
+
+    suspend fun convertVoiceTranscriptToBullets(
+        transcript: String,
+        subjectName: String? = null,
+        chapterOrTopic: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>("transcript" to transcript)
+            if (!subjectName.isNullOrBlank()) payload["subjectName"] = subjectName
+            if (!chapterOrTopic.isNullOrBlank()) payload["chapterOrTopic"] = chapterOrTopic
+            val req = authedBuilder("/api/teacher/voice-bullets")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not format voice transcript"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                obj.get("formattedBullets")?.asString ?: transcript
+            }
+        }
+    }
+
+    suspend fun createExamPaper(
+        title: String,
+        className: String,
+        subjectName: String,
+        examDate: String,
+        totalMarks: Int,
+        instructions: String?
+    ): Result<ExamPaper> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mutableMapOf<String, Any?>(
+                "title" to title,
+                "className" to className,
+                "subjectName" to subjectName,
+                "examDate" to examDate,
+                "totalMarks" to totalMarks
+            )
+            if (!instructions.isNullOrBlank()) payload["instructions"] = instructions
+            val req = authedBuilder("/api/exams/papers")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not create exam paper"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                gson.fromJson(obj.get("paper"), ExamPaper::class.java)
+            }
+        }
+    }
+
+    suspend fun scanMarksOcr(
+        imageDataUrl: String,
+        className: String,
+        subjectName: String,
+        totalMarks: Int
+    ): Result<List<ExamResultRow>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mapOf(
+                "imageDataUrl" to imageDataUrl,
+                "className" to className,
+                "subjectName" to subjectName,
+                "totalMarks" to totalMarks
+            )
+            val req = authedBuilder("/api/exams/results/ocr")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "OCR scan failed"))
+                val obj = gson.fromJson(text, JsonObject::class.java)
+                val listType = object : TypeToken<List<ExamResultRow>>() {}.type
+                gson.fromJson(obj.get("rows"), listType)
+            }
+        }
+    }
+
+    suspend fun submitExamResults(
+        examTitle: String,
+        className: String,
+        subjectName: String,
+        rows: List<ExamResultRow>
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = mapOf(
+                "examTitle" to examTitle,
+                "className" to className,
+                "subjectName" to subjectName,
+                "rows" to rows
+            )
+            val req = authedBuilder("/api/exams/results")
+                .post(gson.toJson(payload).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not submit exam results"))
+            }
+        }
+    }
+
+    suspend fun reviewExamResult(submissionId: String, action: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val enc = URLEncoder.encode(submissionId, "UTF-8")
+            val req = authedBuilder("/api/exams/results/$enc/review")
+                .post(gson.toJson(mapOf("action" to action)).toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string() ?: "{}"
+                if (!resp.isSuccessful) throw IllegalStateException(extractError(text, "Could not review result"))
+            }
+        }
     }
 
     fun disconnectWebSocket() {

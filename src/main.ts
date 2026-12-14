@@ -7,17 +7,20 @@ import {
   CourseMaterialType,
   CoursePdfAccessMode,
   CustomerPaymentMethod,
+  CustomerSubscriptionRequest,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+  ExamMarkRow,
   FEATURE_ONBOARDING_VERSION,
-  FIREBASE_10K_QUOTA_LIMITS,
   formatSchoolUserId,
   getTodayDateKey,
   HxAIChatMessage,
   HxAIPendingAction,
   LOCKED_MODULES,
+  PAKISTANI_BANKS_CATALOG,
+  PhotoOriginalMeta,
   PLATFORM_LAUNCH_DATE,
   SchoolFirebaseConfig,
   SchoolPlanType,
@@ -96,6 +99,30 @@ const STORAGE_ACTIVE_USER_KEY = 'markit_active_user_id';
 const STORAGE_OFFLINE_QUEUE_KEY = 'markit_offline_queue';
 const STORAGE_CACHED_WS_PREFIX = 'markit_cached_ws_';
 const STORAGE_API_BASE_KEY = 'markit_api_base_url';
+const STORAGE_LAST_CUSTOMER_REQ_KEY = 'markit_last_customer_request';
+
+function loadLastCustomerRequest(): CustomerSubscriptionRequest | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_LAST_CUSTOMER_REQ_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CustomerSubscriptionRequest;
+    return parsed && parsed.id && parsed.email ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastCustomerRequest(req: CustomerSubscriptionRequest | null) {
+  try {
+    if (!req) {
+      localStorage.removeItem(STORAGE_LAST_CUSTOMER_REQ_KEY);
+    } else {
+      localStorage.setItem(STORAGE_LAST_CUSTOMER_REQ_KEY, JSON.stringify(req));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function normalizeBaseUrl(raw: unknown): string {
   const cleaned = String(raw || '').trim().replace(/\/+$/, '');
@@ -213,13 +240,14 @@ const state: PortalState = {
   subTeacherCount: '',
   subSelectedModules: [...SUBSCRIPTION_MODULE_CHOICES],
   subNotes: '',
-  subPaymentMethod: 'rapid_payfast',
+  subPaymentMethod: 'bank_raast',
   subPaymentReference: '',
   subPaymentConfirmed: false,
+  subReceiptImageUrl: '',
+  subBankUsed: PAKISTANI_BANKS_CATALOG[0]?.label || 'EasyPaisa Mobile Account',
+  subIncludeHxAI: false,
+  subExistingRequest: loadLastCustomerRequest(),
   subSubmittedRequest: null,
-  rapidPendingOrder: null,
-  rapidRechargeNotice: null,
-  rapidGatewayStatus: null,
   saasSimStudents: '5000',
   publicPricing: {
     monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder5kPrice,
@@ -332,13 +360,17 @@ const state: PortalState = {
   courseTeacherFilter: 'All',
   courseAssignClass: 'Nursery',
   courseSelectedSubjectId: '',
-  courseDraftType: 'pdf',
+  courseDraftType: 'voice_log',
   courseDraftTextContent: '',
   courseDraftPdfAccessMode: 'open_and_download',
   courseDraftPdfDataUrl: '',
   courseDraftPdfName: '',
   courseDraftPdfSize: 0,
   courseViewingMaterial: null,
+  voiceLogRecording: false,
+  voiceLogLang: 'en-US',
+  voiceLogTranscript: '',
+  voiceLogBulletsText: '',
   teacherCourseSubTab: 'syllabus',
   assignmentModalMaterial: null,
   studentSubmittingMaterial: null,
@@ -358,12 +390,43 @@ const state: PortalState = {
   hxaiQuizInstruction: '',
   hxaiUsageTeacherFilter: 'all',
   hxaiTeacherUsageLogs: [],
+  examRooms: [],
+  examCycles: [],
+  examPapers: [],
+  examResultSubmissions: [],
+  teacherDuties: [],
+  studentExamSeats: [],
+  studentExamResults: null,
+  adminExamSubTab: 'rooms',
+  teacherExamSubTab: 'duty',
+  studentExamSubTab: 'datesheet',
+  selectedExamCycleId: '',
+  selectedExamSlotId: '',
+  ocrMarksRows: [],
+  ocrSourceImageUrl: '',
+  ocrClassName: 'Class 1',
+  ocrSubjectName: 'Mathematics',
+  ocrExamId: 'Mid-Term Exam',
+  ocrMaxMarks: 100,
+  previewReceiptImageUrl: null,
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
 let courseDraftMimeType = '';
+let courseDraftPhotoMeta: PhotoOriginalMeta | null = null;
 let studentDraftFileDataUrl = '';
 let studentDraftFileName = '';
+let studentDraftPhotoMeta: PhotoOriginalMeta | null = null;
+let voiceRecognition: {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start: () => void;
+  stop: () => void;
+  onresult: ((ev: any) => void) | null;
+  onerror: ((ev: any) => void) | null;
+  onend: (() => void) | null;
+} | null = null;
 let ws: WebSocket | null = null;
 let devicePollTimer: number | null = null;
 let lastRenderedAuth = false;
@@ -590,6 +653,153 @@ async function resizeImageToDataUrl(file: File, maxDim = 260): Promise<string> {
   });
 }
 
+function getClientLocalTime(): string {
+  return new Date().toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+async function compressPhotoSilently(
+  file: File,
+  maxRawBytes = 2 * 1024 * 1024,
+  targetChars = 140_000
+): Promise<{ dataUrl: string; photoOriginalMeta: PhotoOriginalMeta }> {
+  const lower = (file.name || '').toLowerCase();
+  if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+    throw new Error('PDF uploads are disabled. Please attach a photo (JPG, PNG, or WebP).');
+  }
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid photo (JPG, PNG, or WebP).');
+  }
+  if (file.size > maxRawBytes) {
+    throw new Error('Photo exceeds maximum allowed 2 MB size.');
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected photo.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid photo format.'));
+      img.onload = () => {
+        const origW = img.naturalWidth || img.width || 1200;
+        const origH = img.naturalHeight || img.height || 900;
+        const photoOriginalMeta: PhotoOriginalMeta = {
+          fileName: file.name || `photo-${Date.now()}.jpg`,
+          mimeType: file.type === 'image/png' ? 'image/png' : 'image/jpeg',
+          width: origW,
+          height: origH,
+          sizeBytes: file.size,
+        };
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ dataUrl: String(reader.result || ''), photoOriginalMeta });
+          return;
+        }
+        let maxSide = 1280;
+        let out = '';
+        for (let pass = 0; pass < 3; pass += 1) {
+          const scale = Math.min(1, maxSide / Math.max(origW, origH));
+          const w = Math.max(1, Math.round(origW * scale));
+          const h = Math.max(1, Math.round(origH * scale));
+          canvas.width = w;
+          canvas.height = h;
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const qualities = [0.84, 0.72, 0.6, 0.5];
+          for (const q of qualities) {
+            out = canvas.toDataURL('image/jpeg', q);
+            if (out.length <= targetChars) {
+              resolve({ dataUrl: out, photoOriginalMeta });
+              return;
+            }
+          }
+          maxSide = Math.round(maxSide * 0.72);
+        }
+        resolve({ dataUrl: out || String(reader.result || ''), photoOriginalMeta });
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function downloadRestoredPhoto(
+  url: string,
+  meta?: PhotoOriginalMeta,
+  fallbackName = 'MarkIt-Photo.jpg'
+): Promise<void> {
+  const targetName = meta?.fileName || fallbackName;
+  const targetMime = meta?.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onerror = () => reject(new Error('Image decode failed'));
+      img.onload = () => {
+        const w = meta?.width && meta.width > 0 ? meta.width : img.naturalWidth || img.width;
+        const h = meta?.height && meta.height > 0 ? meta.height : img.naturalHeight || img.height;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, w);
+        canvas.height = Math.max(1, h);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('No canvas context'));
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              reject(new Error('Blob export failed'));
+              return;
+            }
+            const dlUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = dlUrl;
+            a.download = targetName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+            resolve();
+          },
+          targetMime,
+          0.98
+        );
+      };
+      img.src = url;
+    });
+  } catch {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = targetName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+}
+
+function splitSpokenTextToBulletsLocal(raw: string): string[] {
+  const normalized = String(raw || '')
+    .replace(/\r?\n+/g, '\n')
+    .replace(
+      /(?:^|\s)(?:point\s*(?:number|no\.?)?\s*\d+|نکتہ\s*نمبر\s*\d+|پوائنٹ\s*نمبر\s*\d+)\s*[:.\-]?\s*/gi,
+      '\n'
+    )
+    .replace(/[;•]+/g, '\n');
+  const lines = normalized
+    .split('\n')
+    .map((line) => line.replace(/^[-*•\d.)\s]+/, '').trim())
+    .filter((line) => line.length >= 2);
+  return Array.from(new Set(lines)).slice(0, 18);
+}
+
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   if (state.isDemoMode) return;
   try {
@@ -731,6 +941,19 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.courseMaterials = w.courseMaterials || [];
   state.courseTeacherStats = w.courseTeacherStats || [];
   state.customProfileFields = w.customProfileFields || [];
+  state.examRooms = w.examRooms || [];
+  state.examCycles = w.examCycles || [];
+  state.examPapers = w.examPapers || [];
+  state.examResultSubmissions = w.examResultSubmissions || [];
+  state.teacherDuties = w.teacherDuties || [];
+  state.studentExamSeats = w.studentExamSeats || [];
+  state.studentExamResults = w.studentExamResults || null;
+  if (
+    state.examCycles.length > 0 &&
+    (!state.selectedExamCycleId || !state.examCycles.some((c) => c.id === state.selectedExamCycleId))
+  ) {
+    state.selectedExamCycleId = state.examCycles[0].id;
+  }
   if (w.schoolFirebaseConfig !== undefined) {
     state.schoolFirebaseConfig = w.schoolFirebaseConfig || null;
   }
@@ -1975,6 +2198,90 @@ function bindEvents() {
     render();
   });
 
+  const existingReceiptFileInput = document.querySelector<HTMLInputElement>('[data-existing-receipt-file]');
+  if (existingReceiptFileInput) {
+    existingReceiptFileInput.onchange = async () => {
+      const file = existingReceiptFileInput.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        state.subReceiptImageUrl = out.dataUrl;
+        showToast('Receipt picture ready — click Send Receipt to upload!');
+      } catch (err) {
+        existingReceiptFileInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not load receipt picture.');
+      }
+    };
+  }
+
+  document.getElementById('existing-receipt-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'upload-existing-receipt') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const bankUsed = String(fd.get('bankUsed') || state.subBankUsed || PAKISTANI_BANKS_CATALOG[0]?.label || '').trim();
+    const paymentReference = String(fd.get('paymentReference') || state.subPaymentReference || '').trim();
+    const targetReq = state.subExistingRequest;
+    const email = (targetReq?.email || state.subEmail || '').trim();
+    if (!email || !state.subReceiptImageUrl) {
+      showToast('Please select a solid payment receipt screenshot first.');
+      return;
+    }
+    state.subBankUsed = bankUsed;
+    state.subPaymentReference = paymentReference;
+    state.busyAction = 'upload-existing-receipt';
+    render();
+    const res = await api('/api/public/customer-requests/receipt', {
+      method: 'POST',
+      body: JSON.stringify({
+        requestId: targetReq?.id,
+        email,
+        receiptImageUrl: state.subReceiptImageUrl,
+        bankUsed,
+        paymentReference,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.request) {
+      state.subExistingRequest = res.data.request;
+      saveLastCustomerRequest(res.data.request);
+      state.subReceiptImageUrl = '';
+      showToast('Payment receipt uploaded & attached to your request!');
+    } else {
+      showToast(res.data?.error || 'Could not upload receipt picture.');
+    }
+    render();
+  });
+
+  const subReceiptFileInput = document.querySelector<HTMLInputElement>('[data-sub-receipt-file]');
+  if (subReceiptFileInput) {
+    subReceiptFileInput.onchange = async () => {
+      const file = subReceiptFileInput.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        state.subReceiptImageUrl = out.dataUrl;
+        render();
+        showToast('Receipt screenshot attached!');
+      } catch (err) {
+        subReceiptFileInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not read receipt screenshot.');
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLSelectElement>('[data-action="sub-bank-select"]').forEach((sel) => {
+    sel.onchange = () => {
+      state.subBankUsed = sel.value;
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-sub-hxai-toggle]').forEach((chk) => {
+    chk.onchange = () => {
+      state.subIncludeHxAI = chk.checked;
+      render();
+    };
+  });
+
   const subscribeForm = document.getElementById('subscribe-checkout-form') as HTMLFormElement | null;
   if (subscribeForm) {
     subscribeForm.querySelector<HTMLInputElement>('input[name="paymentReference"]')?.addEventListener('input', (e) => {
@@ -1992,6 +2299,7 @@ function bindEvents() {
       const studentCountStr = String(fd.get('studentCount') || '').trim();
       const teacherCountStr = String(fd.get('teacherCount') || '').trim();
       const notes = String(fd.get('notes') || '').trim();
+      const bankUsed = String(fd.get('bankUsed') || state.subBankUsed || '').trim();
       const paymentReference = String(fd.get('paymentReference') || state.subPaymentReference || '').trim();
       const paymentConfirmed =
         subscribeForm.querySelector<HTMLInputElement>('input[data-action="sub-pay-confirmed"]')?.checked ??
@@ -2005,8 +2313,14 @@ function bindEvents() {
       state.subStudentCount = studentCountStr;
       state.subTeacherCount = teacherCountStr;
       state.subNotes = notes;
+      state.subBankUsed = bankUsed;
       state.subPaymentReference = paymentReference;
       state.subPaymentConfirmed = paymentConfirmed;
+
+      if (state.subPaymentMethod === 'bank_raast' && !state.subReceiptImageUrl) {
+        showToast('Please attach a clear screenshot of your bank/wallet payment receipt.');
+        return;
+      }
 
       state.busyAction = 'submit-customer-request';
       render();
@@ -2022,16 +2336,26 @@ function bindEvents() {
           teacherCount: Number(teacherCountStr) || 0,
           planType: state.subPlanType || 'monthly',
           selectedModules: state.subSelectedModules,
+          includeHxAI: state.subIncludeHxAI,
           notes,
           paymentMethod: state.subPaymentMethod,
+          bankUsed: bankUsed || undefined,
           paymentReference,
           paymentConfirmed,
+          receiptImageUrl: state.subReceiptImageUrl || undefined,
         }),
       });
       state.busyAction = null;
-      if (res.ok && res.data?.request) {
+      if (res.status === 409 && res.data?.duplicateEmail && res.data?.existingRequest) {
+        state.subExistingRequest = res.data.existingRequest;
+        saveLastCustomerRequest(res.data.existingRequest);
+        showToast('Request already exists for this email — upload your receipt picture above!');
+      } else if (res.ok && res.data?.request) {
         state.subSubmittedRequest = res.data.request;
-        showToast('Request sent directly to Super Admin Customers portal!');
+        state.subExistingRequest = res.data.request;
+        saveLastCustomerRequest(res.data.request);
+        state.subReceiptImageUrl = '';
+        showToast('Request & receipt sent to Super Admin Customers portal!');
       } else {
         showToast(res.data?.error || 'Could not submit subscription request.');
       }
@@ -2052,7 +2376,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-sub-paymethod]').forEach((btn) => {
     btn.onclick = () => {
       const nextMethod = btn.getAttribute('data-sub-paymethod') as CustomerPaymentMethod;
-      if (nextMethod === 'rapid_payfast' || nextMethod === 'bank_raast' || nextMethod === 'direct_inquiry') {
+      if (nextMethod === 'bank_raast' || nextMethod === 'direct_inquiry') {
         state.subPaymentMethod = nextMethod;
         if (nextMethod === 'direct_inquiry') {
           state.subPaymentConfirmed = false;
@@ -2842,157 +3166,107 @@ function bindEvents() {
           ...(state.publicPricing?.pricingFormula || {}),
           ...(sa?.pricingFormula || {}),
         };
-        const quote = calculateSaasSubscriptionQuote(state.subPlanType || 'monthly', studentsNum, formula);
+        const quote = calculateSaasSubscriptionQuote(
+          state.subPlanType || 'monthly',
+          studentsNum,
+          formula,
+          Boolean(state.subIncludeHxAI)
+        );
         const priceEl = document.querySelector('[data-sub-live-price]');
         const studEl = document.querySelector('[data-sub-live-students]');
+        const baseEl = document.querySelector('[data-sub-live-base]');
+        const hxaiEl = document.querySelector('[data-sub-live-hxai]');
         const tierEl = document.querySelector('[data-sub-live-tier]');
         if (priceEl) priceEl.textContent = `Rs. ${quote.price.toLocaleString()}`;
         if (studEl) studEl.textContent = studentsNum > 0 ? studentsNum.toLocaleString() : 'Not entered yet';
+        if (baseEl) baseEl.textContent = `Rs. ${quote.basePrice.toLocaleString()}`;
+        if (hxaiEl) {
+          hxaiEl.textContent = state.subIncludeHxAI ? `+Rs. ${quote.hxaiFee.toLocaleString()}` : 'Not Selected (Rs. 0)';
+        }
         if (tierEl) tierEl.textContent = quote.tierLabel;
+      };
+    } else if (act === 'sub-email-lookup') {
+      el.onblur = async () => {
+        const email = (el as HTMLInputElement).value.trim();
+        state.subEmail = email;
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
+        const res = await api(`/api/public/customer-requests/lookup?email=${encodeURIComponent(email)}`);
+        if (res.ok && res.data?.found && res.data.request) {
+          state.subExistingRequest = res.data.request;
+          saveLastCustomerRequest(res.data.request);
+          render();
+        }
+      };
+    } else if (act === 'clear-sub-receipt') {
+      el.onclick = () => {
+        state.subReceiptImageUrl = '';
+        render();
+      };
+    } else if (act === 'dismiss-existing-request') {
+      el.onclick = () => {
+        state.subExistingRequest = null;
+        state.subReceiptImageUrl = '';
+        saveLastCustomerRequest(null);
+        render();
+      };
+    } else if (act === 'close-receipt-preview') {
+      el.onclick = () => {
+        state.previewReceiptImageUrl = null;
+        render();
+      };
+    } else if (act === 'download-handover-guide-pdf') {
+      el.onclick = () => {
+        const guideDoc = buildDocumentFromTableOrText({
+          title: 'School Markaz Setup, Multi-School Firebase & Handover Guide',
+          subtitle: '1,000 to 10,000+ Students Architecture, Per-School Firebase Linking & Platform Operations',
+          text: [
+            '1. Multi-School Isolated Firebase Architecture (1,000 – 10,000 Students):',
+            '• Each school can connect its own dedicated Google Firebase project under Admin -> Settings -> School Cloud Firebase Config (or via Super Admin -> Edit School).',
+            '• On Firebase Spark (Free Tier): 50,000 Firestore reads/day, 20,000 writes/day, 1 GiB storage. Ideal for schools up to ~2,500–3,500 students when batching roll call (1 write per class per day) and silently optimizing attached photos under 150 KB.',
+            '• On Firebase Blaze (Pay-As-You-Go) for 5,000 – 10,000+ Students: Still includes the entire daily Free Tier quota before billing fractions of a dollar only for excess operations.',
+            '',
+            '2. Admin Credentials, OTP & Locking Controls:',
+            '• Super Admin creates school workspaces, sets custom monthly/yearly/custom expiry plans, and enables/disables HxAI modules per school.',
+            '• When a school expires or is locked, teachers & students see the school pause notice and Super Admin WhatsApp/Email contact.',
+            '',
+            '3. Attendance, Multi-Day Accepted Leaves & Exam Suite:',
+            '• Teachers record student attendance using their real device clock and cannot alter past dates before today or accepted leave dates.',
+            '• Exam Scheduler supports Rooms/Halls row layouts, mixed-class rows (Row A Class 1, Row B Class 2), invigilator duty privacy, and handwritten OCR marks scanning.',
+          ].join('\n'),
+          fileName: 'School_Markaz_Setup_Handover_Guide',
+          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+        });
+        triggerPdfExport(guideDoc);
+        showToast('Setup & Handover Guide PDF ready!');
       };
     } else if (act === 'saas-sim-students') {
       el.oninput = () => {
-        state.saasSimStudents = (el as HTMLInputElement).value;
-        render();
+        const raw = (el as HTMLInputElement).value;
+        state.saasSimStudents = raw;
+        const simCount = Math.max(0, Math.round(Number(raw) || 0));
+        const sa = state.superAdminOverview?.superAdminAccount;
+        const formula = {
+          ...DEFAULT_SAAS_PRICING_FORMULA,
+          ...(state.publicPricing?.pricingFormula || {}),
+          ...(sa?.pricingFormula || {}),
+        };
+        const simM = calculateSaasSubscriptionQuote('monthly', simCount, formula);
+        const simY = calculateSaasSubscriptionQuote('yearly', simCount, formula);
+        const mEl = document.querySelector('[data-saas-sim-monthly]');
+        const yEl = document.querySelector('[data-saas-sim-yearly]');
+        const tEl = document.querySelector('[data-saas-sim-tier]');
+        if (mEl) mEl.textContent = `Rs. ${simM.price.toLocaleString()}`;
+        if (yEl) yEl.textContent = `Rs. ${simY.price.toLocaleString()}`;
+        if (tEl) tEl.textContent = `(${simM.tierLabel})`;
       };
     } else if (act === 'sub-pay-confirmed') {
       el.onchange = () => {
         state.subPaymentConfirmed = (el as HTMLInputElement).checked;
       };
-    } else if (act === 'rapid-pay-now') {
-      el.onclick = async () => {
-        if (state.busyAction === 'rapid-checkout') return;
-        const subForm = document.getElementById('subscribe-checkout-form') as HTMLFormElement | null;
-        const fd = subForm ? new FormData(subForm) : null;
-        const schoolName = String(fd?.get('schoolName') || state.subSchoolName || '').trim();
-        const principalName = String(fd?.get('principalName') || state.subPrincipalName || '').trim();
-        const email = String(fd?.get('email') || state.subEmail || '').trim();
-        const phone = String(fd?.get('phone') || state.subPhone || '').trim();
-        const location = String(fd?.get('location') || state.subLocation || '').trim();
-        const studentCount = Number(fd?.get('studentCount') || state.subStudentCount) || 0;
-        const teacherCount = Number(fd?.get('teacherCount') || state.subTeacherCount) || 0;
-        const notes = String(fd?.get('notes') || state.subNotes || '').trim();
-
-        if (!schoolName || !email || !phone) {
-          showToast('Please enter School Name, Email, and WhatsApp Phone first.');
-          return;
-        }
-
-        state.busyAction = 'rapid-checkout';
-        render();
-        const res = await api('/api/payments/rapid/checkout', {
-          method: 'POST',
-          body: JSON.stringify({
-            purpose: 'new_subscription',
-            schoolName,
-            principalName,
-            email,
-            phone,
-            location,
-            studentCount,
-            teacherCount,
-            planType: state.subPlanType || 'monthly',
-            selectedModules: state.subSelectedModules,
-            notes,
-          }),
-        });
-        state.busyAction = null;
-        if (res.ok && res.data) {
-          if (res.data.checkoutUrl) {
-            window.location.href = res.data.checkoutUrl;
-            return;
-          }
-          state.rapidPendingOrder = res.data.transaction;
-          render();
-        } else {
-          render();
-          showToast(res.data?.error || 'Could not initiate Rapid Gateway checkout.');
-        }
-      };
-    } else if (act === 'rapid-recharge-now') {
-      el.onclick = async () => {
-        if (state.busyAction === 'rapid-recharge') return;
-        const schoolId = state.selectedLoginSchoolId || state.matchingSchoolsForLogin?.[0]?.id;
-        state.busyAction = 'rapid-recharge';
-        render();
-        const res = await api('/api/payments/rapid/checkout', {
-          method: 'POST',
-          body: JSON.stringify({
-            purpose: 'school_recharge',
-            schoolId,
-          }),
-        });
-        state.busyAction = null;
-        if (res.ok && res.data) {
-          if (res.data.checkoutUrl) {
-            window.location.href = res.data.checkoutUrl;
-            return;
-          }
-          state.rapidPendingOrder = res.data.transaction;
-          render();
-        } else {
-          render();
-          showToast(res.data?.error || 'Could not initiate Rapid recharge.');
-        }
-      };
-    } else if (act === 'rapid-sandbox-pay') {
-      el.onclick = async () => {
-        if (!state.rapidPendingOrder || state.busyAction === 'rapid-sandbox-pay') return;
-        const channelSelect = document.getElementById('rapid-channel-select') as HTMLSelectElement | null;
-        const paymentChannel = channelSelect?.value || 'Rapid Wallet / Raast';
-        const orderId = state.rapidPendingOrder.id;
-        const isRecharge = state.rapidPendingOrder.purpose === 'school_recharge';
-        state.busyAction = 'rapid-sandbox-pay';
-        render();
-        const res = await api('/api/payments/rapid/sandbox-complete', {
-          method: 'POST',
-          body: JSON.stringify({ orderId, paymentChannel }),
-        });
-        state.busyAction = null;
-        if (res.ok && res.data?.verified) {
-          const completedTxn = res.data.transaction || state.rapidPendingOrder;
-          state.rapidPendingOrder = null;
-          if (isRecharge) {
-            state.rapidRechargeNotice = {
-              schoolName: completedTxn.schoolName,
-              orderId: completedTxn.id,
-              amountPkr: completedTxn.amountPkr,
-              verified: true,
-              expiresAt: completedTxn.expiresAt,
-            };
-            state.schoolLockNotice = null;
-            showToast('Recharge payment verified! School subscription has been extended.');
-          } else {
-            state.subSubmittedRequest = res.data.customerRequest || {
-              id: completedTxn.customerRequestId || `REQ-${completedTxn.id}`,
-              schoolName: completedTxn.schoolName,
-              principalName: completedTxn.principalName,
-              email: completedTxn.email,
-              phone: completedTxn.phone,
-              planType: completedTxn.planType,
-              calculatedPrice: completedTxn.amountPkr,
-              paymentVerified: true,
-              paymentMethod: 'rapid_payfast',
-              paymentReference: completedTxn.gatewayTransactionId || completedTxn.id,
-              status: 'pending',
-              createdAt: new Date().toISOString(),
-            };
-            showToast('Rapid payment verified! Request sent to Super Admin.');
-          }
-          render();
-        } else {
-          render();
-          showToast(res.data?.error || 'Payment verification failed.');
-        }
-      };
-    } else if (act === 'rapid-sandbox-cancel') {
-      el.onclick = () => {
-        state.rapidPendingOrder = null;
-        render();
-      };
     } else if (act === 'reset-sub-form') {
       el.onclick = () => {
         state.subSubmittedRequest = null;
+        state.subReceiptImageUrl = '';
         state.subPaymentReference = '';
         state.subPaymentConfirmed = false;
         render();
@@ -3795,42 +4069,69 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-batch-class]').forEach((el) => {
     el.onclick = async () => {
+      if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
       const classId = el.dataset.batchClass!;
       const status = el.dataset.batchStatus as AttendanceStatus;
+      const clientLocalTime = getClientLocalTime();
       const out = await callOrQueueMutation(
         'Batch attendance',
         '/api/teacher/attendance/batch',
-        { classId, status, dateKey: state.selectedDate },
+        { classId, status, dateKey: state.selectedDate, clientLocalTime },
         () => {
           state.classes = state.classes.map((c) =>
-            c.id === classId ? { ...c, students: c.students.map((s) => ({ ...s, status })) } : c
+            c.id === classId
+              ? {
+                  ...c,
+                  submittedTime: clientLocalTime,
+                  students: c.students.map((s) => (s.acceptedLeaveLocked ? s : { ...s, status })),
+                }
+              : c
           );
         }
       );
-      if (!out.queued) await reloadWorkspace();
-      else render();
+      if (!out.queued) {
+        if (!out.ok && out.data?.error) showToast(out.data.error);
+        await reloadWorkspace();
+      } else {
+        render();
+      }
     };
   });
 
   document.querySelectorAll<HTMLElement>('[data-mark-student]').forEach((el) => {
     el.onclick = async () => {
+      if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
       const studentId = el.dataset.markStudent!;
+      const classId = state.activeClassId!;
+      const activeCls = state.classes.find((c) => c.id === classId);
+      const stu = activeCls?.students.find((s) => s.id === studentId);
+      if (stu?.acceptedLeaveLocked) {
+        showToast('Student has an Accepted Leave on this date and cannot be modified.');
+        return;
+      }
       const status = el.dataset.markStatus as AttendanceStatus;
       if (status === 'L') {
         state.leaveModalStudentId = studentId;
         render();
         return;
       }
-      const classId = state.activeClassId!;
+      const clientLocalTime = getClientLocalTime();
       const out = await callOrQueueMutation(
         `Mark ${studentId}`,
         '/api/teacher/attendance/student',
-        { classId, studentId, status, dateKey: state.selectedDate },
+        { classId, studentId, status, dateKey: state.selectedDate, clientLocalTime },
         () => {
           state.classes = state.classes.map((c) =>
             c.id === classId
               ? {
                   ...c,
+                  submittedTime: clientLocalTime,
                   students: c.students.map((s) =>
                     s.id === studentId ? { ...s, status, leaveReason: undefined } : s
                   ),
@@ -3839,26 +4140,36 @@ function bindEvents() {
           );
         }
       );
-      if (!out.queued) await reloadWorkspace();
-      else render();
+      if (!out.queued) {
+        if (!out.ok && out.data?.error) showToast(out.data.error);
+        await reloadWorkspace();
+      } else {
+        render();
+      }
     };
   });
 
   document.querySelectorAll<HTMLElement>('[data-mark-leave-reason]').forEach((el) => {
     el.onclick = async () => {
+      if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
       const leaveReason = el.dataset.markLeaveReason!;
       const studentId = el.dataset.studentId!;
       const classId = state.activeClassId!;
+      const clientLocalTime = getClientLocalTime();
       state.leaveModalStudentId = null;
       const out = await callOrQueueMutation(
         `Leave mark ${studentId}`,
         '/api/teacher/attendance/student',
-        { classId, studentId, status: 'L', leaveReason, dateKey: state.selectedDate },
+        { classId, studentId, status: 'L', leaveReason, dateKey: state.selectedDate, clientLocalTime },
         () => {
           state.classes = state.classes.map((c) =>
             c.id === classId
               ? {
                   ...c,
+                  submittedTime: clientLocalTime,
                   students: c.students.map((s) =>
                     s.id === studentId ? { ...s, status: 'L', leaveReason } : s
                   ),
@@ -3867,8 +4178,12 @@ function bindEvents() {
           );
         }
       );
-      if (!out.queued) await reloadWorkspace();
-      else render();
+      if (!out.queued) {
+        if (!out.ok && out.data?.error) showToast(out.data.error);
+        await reloadWorkspace();
+      } else {
+        render();
+      }
     };
   });
 
@@ -3879,15 +4194,22 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-submit-class]').forEach((el) => {
     el.onclick = async () => {
+      if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
       const classId = el.dataset.submitClass!;
+      const clientLocalTime = getClientLocalTime();
       state.busyAction = 'submit-class';
       render();
       const out = await callOrQueueMutation(
         `Save class attendance`,
         '/api/teacher/attendance/submit',
-        { classId, dateKey: state.selectedDate },
+        { classId, dateKey: state.selectedDate, clientLocalTime },
         () => {
-          state.classes = state.classes.map((c) => (c.id === classId ? { ...c, status: 'marked' } : c));
+          state.classes = state.classes.map((c) =>
+            c.id === classId ? { ...c, status: 'marked', submittedTime: clientLocalTime } : c
+          );
           state.activeClassId = null;
           state.teacherReviewStage = false;
         }
@@ -3897,8 +4219,9 @@ function bindEvents() {
         state.activeClassId = null;
         state.teacherReviewStage = false;
         await reloadWorkspace();
-        showToast('Attendance saved & Admin notified!');
+        showToast(`Attendance saved at ${clientLocalTime} & Admin notified!`);
       } else {
+        if (!out.queued && !out.ok && out.data?.error) showToast(out.data.error);
         render();
       }
     };
@@ -4974,6 +5297,7 @@ function bindEvents() {
       if (state.busyAction === 'superadmin-recharge') return;
       const fd = new FormData(rechargeFormEl);
       const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+      const contactEmail = String(fd.get('contactEmail') || '').trim();
       const rechargeMessage = String(fd.get('rechargeMessage') || '').trim();
       const monthlyPrice = fd.get('monthlyPrice');
       const yearlyPrice = fd.get('yearlyPrice');
@@ -4983,6 +5307,7 @@ function bindEvents() {
         method: 'POST',
         body: JSON.stringify({
           rechargePhone,
+          contactEmail: contactEmail || undefined,
           rechargeMessage,
           ...(monthlyPrice !== null ? { monthlyPrice } : {}),
           ...(yearlyPrice !== null ? { yearlyPrice } : {}),
@@ -4994,13 +5319,22 @@ function bindEvents() {
         if (res.data.publicPricing) {
           state.publicPricing = res.data.publicPricing;
         }
-        showToast(`Recharge number (${rechargePhone}) & pricing saved!`);
+        showToast(`Recharge number (${rechargePhone}) & email saved!`);
       } else {
         showToast(res.data?.error || 'Could not save recharge contact settings.');
       }
       render();
     });
   }
+
+  document.querySelectorAll<HTMLElement>('[data-preview-receipt]').forEach((btn) => {
+    btn.onclick = () => {
+      const url = btn.getAttribute('data-preview-receipt') || '';
+      if (!url) return;
+      state.previewReceiptImageUrl = url;
+      render();
+    };
+  });
 
   const quickRechargeFormEl = document.getElementById('superadmin-quick-recharge-form') as HTMLFormElement | null;
   if (quickRechargeFormEl) {
@@ -5030,6 +5364,61 @@ function bindEvents() {
     });
   }
 
+  document.getElementById('superadmin-saas-contact-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'superadmin-saas-contact') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+    const contactEmail = String(fd.get('contactEmail') || '').trim();
+    const provider = String(fd.get('platformBankProvider') || 'easypaisa').trim();
+    const bankName = String(fd.get('platformBankName') || '').trim();
+    const accountTitle = String(fd.get('platformBankTitle') || '').trim();
+    const accountNumber = String(fd.get('platformBankNumber') || '').trim();
+    const iban = String(fd.get('platformBankIban') || '').trim();
+    const instructions = String(fd.get('platformBankInstructions') || '').trim();
+
+    if (!rechargePhone && !contactEmail) {
+      showToast('Enter at least a WhatsApp number or Admin email.');
+      return;
+    }
+
+    const baseSaas =
+      state.superAdminOverview?.superAdminAccount?.saasConfig ||
+      state.publicPricing?.saasConfig ||
+      DEFAULT_SAAS_LANDING_CONFIG;
+
+    state.busyAction = 'superadmin-saas-contact';
+    render();
+    const res = await api('/api/superadmin/saas', {
+      method: 'POST',
+      body: JSON.stringify({
+        rechargePhone: rechargePhone || undefined,
+        contactEmail: contactEmail || undefined,
+        saasConfig: {
+          ...baseSaas,
+          contactEmail: contactEmail || baseSaas.contactEmail,
+          platformBank: {
+            provider,
+            bankName,
+            accountTitle,
+            accountNumber,
+            iban,
+            instructions,
+          },
+        },
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.overview) {
+      state.superAdminOverview = res.data.overview;
+      if (res.data.publicPricing) state.publicPricing = res.data.publicPricing;
+      showToast('Super Admin WhatsApp, Email & Pakistani Bank details updated!');
+    } else {
+      showToast(res.data?.error || 'Could not update contact & bank details.');
+    }
+    render();
+  });
+
   document.getElementById('superadmin-saas-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'superadmin-saas') return;
@@ -5040,6 +5429,9 @@ function bindEvents() {
     const demoEmailRequired = form.querySelector<HTMLInputElement>('input[name="demoEmailRequired"]')?.checked ?? true;
     const requirePaymentVerification =
       form.querySelector<HTMLInputElement>('input[name="requirePaymentVerification"]')?.checked ?? false;
+    const existingBank =
+      state.superAdminOverview?.superAdminAccount?.saasConfig?.platformBank ||
+      state.publicPricing?.saasConfig?.platformBank;
 
     const saasConfig = {
       brandName: String(fd.get('brandName') || '').trim(),
@@ -5064,7 +5456,7 @@ function bindEvents() {
       demoEmailRequired,
       demoAccessLabel: String(fd.get('demoAccessLabel') || '').trim(),
       requirePaymentVerification,
-      rapidPaymentNote: String(fd.get('rapidPaymentNote') || '').trim(),
+      platformBank: existingBank,
     };
 
     const pricingFormula = {
@@ -5435,77 +5827,186 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-course-draft-type]').forEach((el) => {
-    el.onclick = () => {
-      const picked = el.dataset.courseDraftType;
-      if (
-        picked === 'notes' ||
-        picked === 'pdf' ||
-        picked === 'doc' ||
-        picked === 'ppt' ||
-        picked === 'link' ||
-        picked === 'assignment' ||
-        picked === 'quiz'
-      ) {
-        state.courseDraftType = picked as CourseMaterialType;
-      } else {
-        state.courseDraftType = 'pdf';
-      }
+  document.querySelectorAll<HTMLSelectElement>('[data-action="course-select-subject"]').forEach((sel) => {
+    sel.onchange = () => {
+      state.courseSelectedSubjectId = sel.value;
       render();
     };
   });
 
-  const courseTextContentArea = document.querySelector<HTMLTextAreaElement>(
-    '#teacher-upload-course-form textarea[name="textContent"]'
-  );
-  if (courseTextContentArea) {
-    courseTextContentArea.oninput = () => {
-      state.courseDraftTextContent = courseTextContentArea.value;
+  document.querySelectorAll<HTMLElement>('[data-action="voice-lang-select"]').forEach((btn) => {
+    btn.onclick = () => {
+      const lang = btn.dataset.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
+      state.voiceLogLang = lang;
+      render();
+    };
+  });
+
+  const voiceTranscriptArea = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
+  if (voiceTranscriptArea) {
+    voiceTranscriptArea.oninput = () => {
+      state.voiceLogTranscript = voiceTranscriptArea.value;
     };
   }
 
-  document.querySelectorAll<HTMLElement>('[data-course-access-mode]').forEach((el) => {
-    el.onclick = () => {
-      state.courseDraftPdfAccessMode = (
-        el.dataset.courseAccessMode === 'open_only' ? 'open_only' : 'open_and_download'
-      ) as CoursePdfAccessMode;
+  const voiceBulletsArea = document.querySelector<HTMLTextAreaElement>('[data-voice-bullets]');
+  if (voiceBulletsArea) {
+    voiceBulletsArea.oninput = () => {
+      state.voiceLogBulletsText = voiceBulletsArea.value;
+    };
+  }
+
+  const formatVoiceToBullets = async (rawTranscript: string) => {
+    const clean = rawTranscript.trim();
+    if (!clean) {
+      showToast('Speak or write your lesson notes first.');
+      return;
+    }
+    const localBullets = splitSpokenTextToBulletsLocal(clean);
+    if (localBullets.length > 0) {
+      state.voiceLogBulletsText = localBullets.map((b) => `• ${b}`).join('\n');
+    }
+    if (!state.isOnline) {
       render();
+      showToast('Formatted spoken points into clean bullets!');
+      return;
+    }
+    state.busyAction = 'voice-bullets';
+    render();
+    const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
+    const res = await api('/api/teacher/voice-bullets', {
+      method: 'POST',
+      body: JSON.stringify({
+        transcript: clean,
+        subjectName: selectedSub?.subjectName,
+        className: selectedSub?.className,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && Array.isArray(res.data?.bullets) && res.data.bullets.length > 0) {
+      state.voiceLogBulletsText = res.data.bullets
+        .map((b: string) => (b.startsWith('•') ? b : `• ${b}`))
+        .join('\n');
+      showToast('Lesson formatted into clean bullet points!');
+    } else if (localBullets.length > 0) {
+      showToast('Lesson formatted into bullet points!');
+    }
+    render();
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-action="convert-voice-bullets"]').forEach((btn) => {
+    btn.onclick = () => {
+      void formatVoiceToBullets(state.voiceLogTranscript);
     };
   });
 
-  const teacherCoursePdfInput = document.getElementById('teacher-course-pdf-input') as HTMLInputElement | null;
-  if (teacherCoursePdfInput) {
-    teacherCoursePdfInput.onchange = () => {
-      const file = teacherCoursePdfInput.files?.[0];
-      if (!file) return;
-      const lowerName = file.name.toLowerCase();
-      const allowedExt = ['.pdf', '.doc', '.docx', '.ppt', '.pptx'].some((ext) => lowerName.endsWith(ext));
-      if (!allowedExt) {
-        showToast('Please select a PDF, Word (.doc/.docx), or PowerPoint (.ppt/.pptx) file');
-        teacherCoursePdfInput.value = '';
+  document.querySelectorAll<HTMLElement>('[data-action="toggle-course-voice"]').forEach((btn) => {
+    btn.onclick = () => {
+      if (state.voiceLogRecording && voiceRecognition) {
+        try {
+          voiceRecognition.stop();
+        } catch {
+          // ignore
+        }
+        state.voiceLogRecording = false;
+        void formatVoiceToBullets(state.voiceLogTranscript);
         return;
       }
-      if (file.size > FIREBASE_10K_QUOTA_LIMITS.maxCourseFileBytes) {
-        showToast(
-          `File exceeds ${Math.round(
-            FIREBASE_10K_QUOTA_LIMITS.maxCourseFileBytes / 1024
-          )} KB quota guard. Please use Google Drive or OneDrive link for heavy files.`
-        );
-        teacherCoursePdfInput.value = '';
+
+      const SpeechRec =
+        (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+
+      if (!SpeechRec) {
+        showToast('Voice mic is unavailable in this browser — type your points and tap Format Bullets.');
         return;
       }
-      const reader = new FileReader();
-      reader.onerror = () => {
-        showToast('Could not read selected file');
-      };
-      reader.onload = () => {
-        state.courseDraftPdfDataUrl = String(reader.result || '');
-        state.courseDraftPdfName = file.name;
-        state.courseDraftPdfSize = file.size;
-        courseDraftMimeType = file.type || '';
+
+      try {
+        const rec = new SpeechRec();
+        rec.lang = state.voiceLogLang || 'en-US';
+        rec.continuous = true;
+        rec.interimResults = true;
+        const baseText = state.voiceLogTranscript.trim();
+        rec.onresult = (ev: any) => {
+          let finalStr = '';
+          let interimStr = '';
+          for (let i = 0; i < ev.results.length; i += 1) {
+            const txt = ev.results[i][0]?.transcript || '';
+            if (ev.results[i].isFinal) finalStr += `${txt} `;
+            else interimStr += txt;
+          }
+          const combined = [baseText, finalStr.trim(), interimStr.trim()].filter(Boolean).join(' ');
+          state.voiceLogTranscript = combined;
+          const ta = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
+          if (ta) ta.value = combined;
+        };
+        rec.onerror = () => {
+          state.voiceLogRecording = false;
+          voiceRecognition = null;
+          render();
+          showToast('Microphone stopped or permission denied.');
+        };
+        rec.onend = () => {
+          const wasRecording = state.voiceLogRecording;
+          state.voiceLogRecording = false;
+          voiceRecognition = null;
+          if (wasRecording && state.voiceLogTranscript.trim()) {
+            void formatVoiceToBullets(state.voiceLogTranscript);
+          } else {
+            render();
+          }
+        };
+        voiceRecognition = rec;
+        state.voiceLogRecording = true;
+        rec.start();
         render();
-      };
-      reader.readAsDataURL(file);
+        showToast(`Listening (${state.voiceLogLang === 'ur-PK' ? 'Urdu' : 'English'}) — say "point number 1..."`);
+      } catch {
+        state.voiceLogRecording = false;
+        showToast('Could not start microphone.');
+        render();
+      }
+    };
+  });
+
+  const teacherPhotoInput = document.getElementById('teacher-course-photo-input') as HTMLInputElement | null;
+  const teacherPhotoPreviewWrap = document.getElementById('teacher-photo-preview-wrap');
+  const teacherPhotoPreviewName = document.getElementById('teacher-photo-preview-name');
+  const teacherPhotoClearBtn = document.getElementById('teacher-photo-clear-btn');
+
+  if (teacherPhotoInput) {
+    teacherPhotoInput.onchange = async () => {
+      const file = teacherPhotoInput.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file);
+        state.courseDraftPdfDataUrl = out.dataUrl;
+        state.courseDraftPdfName = out.photoOriginalMeta.fileName;
+        state.courseDraftPdfSize = file.size;
+        courseDraftMimeType = out.photoOriginalMeta.mimeType;
+        courseDraftPhotoMeta = out.photoOriginalMeta;
+        if (teacherPhotoPreviewWrap && teacherPhotoPreviewName) {
+          teacherPhotoPreviewName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          teacherPhotoPreviewWrap.classList.remove('hidden');
+        }
+        showToast('Photo attached!');
+      } catch (err) {
+        teacherPhotoInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not load selected photo');
+      }
+    };
+  }
+
+  if (teacherPhotoClearBtn) {
+    teacherPhotoClearBtn.onclick = () => {
+      state.courseDraftPdfDataUrl = '';
+      state.courseDraftPdfName = '';
+      state.courseDraftPdfSize = 0;
+      courseDraftMimeType = '';
+      courseDraftPhotoMeta = null;
+      if (teacherPhotoInput) teacherPhotoInput.value = '';
+      if (teacherPhotoPreviewWrap) teacherPhotoPreviewWrap.classList.add('hidden');
     };
   }
 
@@ -5562,37 +6063,30 @@ function bindEvents() {
     e.preventDefault();
     if (state.busyAction === 'upload-course') return;
     const fd = new FormData(e.target as HTMLFormElement);
-    const subjectClassId = String(fd.get('subjectClassId') || '').trim();
-    const title = String(fd.get('title') || '').trim();
+    const subjectClassId = String(fd.get('subjectClassId') || state.courseSelectedSubjectId || '').trim();
     const chapterOrTopic = String(fd.get('chapterOrTopic') || '').trim() || undefined;
-    const description = String(fd.get('description') || '').trim() || undefined;
     const uploadDateKey = String(fd.get('uploadDateKey') || getTodayDateKey()).trim();
-    const materialType = state.courseDraftType;
-    const externalUrl = String(fd.get('externalUrl') || '').trim();
-    const textContent = String(fd.get('textContent') || state.courseDraftTextContent || '').trim() || undefined;
+    const rawVoiceTranscript = String(fd.get('voiceTranscript') || state.voiceLogTranscript || '').trim();
+    const rawBulletsText = String(fd.get('voiceBulletsText') || state.voiceLogBulletsText || '').trim();
 
-    if (!subjectClassId || !title) {
-      showToast('Please choose an assigned subject and enter a course title');
+    let voiceBullets: string[] = [];
+    if (rawBulletsText) {
+      voiceBullets = splitSpokenTextToBulletsLocal(rawBulletsText);
+    } else if (rawVoiceTranscript) {
+      voiceBullets = splitSpokenTextToBulletsLocal(rawVoiceTranscript);
+    }
+
+    if (!subjectClassId) {
+      showToast('No assigned subject found for your account.');
       return;
     }
-    if ((materialType === 'pdf' || materialType === 'doc' || materialType === 'ppt') && !state.courseDraftPdfDataUrl) {
-      showToast('Please select a file to upload, or switch to Lesson Notes for text-only sharing');
-      return;
-    }
-    if (materialType === 'link' && !/^https?:\/\//i.test(externalUrl)) {
-      showToast('Please enter a valid link starting with http:// or https://');
-      return;
-    }
-    if (materialType === 'notes' && externalUrl && !/^https?:\/\//i.test(externalUrl)) {
-      showToast('Optional link must start with http:// or https://');
+    if (voiceBullets.length === 0 && !rawVoiceTranscript && !state.courseDraftPdfDataUrl) {
+      showToast('Speak or enter today\'s lesson points, or attach a board photo.');
       return;
     }
 
-    const lowerFile = (state.courseDraftPdfName || '').toLowerCase();
-    let effectiveType: CourseMaterialType = materialType;
-    if (materialType === 'pdf' && (lowerFile.endsWith('.doc') || lowerFile.endsWith('.docx'))) {
-      effectiveType = 'doc';
-    }
+    const materialType: CourseMaterialType =
+      voiceBullets.length > 0 ? 'voice_log' : state.courseDraftPdfDataUrl ? 'photo' : 'notes';
 
     state.busyAction = 'upload-course';
     render();
@@ -5600,18 +6094,18 @@ function bindEvents() {
       method: 'POST',
       body: JSON.stringify({
         subjectClassId,
-        title,
         chapterOrTopic,
-        description,
-        textContent,
+        textContent: rawVoiceTranscript || undefined,
+        voiceBullets: voiceBullets.length > 0 ? voiceBullets : undefined,
+        isVoiceLog: voiceBullets.length > 0,
         uploadDateKey,
-        materialType: effectiveType,
-        externalUrl: externalUrl || undefined,
+        materialType,
         pdfDataUrl: state.courseDraftPdfDataUrl || undefined,
         pdfFileName: state.courseDraftPdfName || undefined,
         pdfSizeBytes: state.courseDraftPdfSize || undefined,
         attachmentMimeType: courseDraftMimeType || undefined,
-        pdfAccessMode: state.courseDraftPdfAccessMode,
+        photoOriginalMeta: courseDraftPhotoMeta || undefined,
+        pdfAccessMode: 'open_and_download',
       }),
     });
     state.busyAction = null;
@@ -5620,12 +6114,15 @@ function bindEvents() {
       state.courseDraftPdfName = '';
       state.courseDraftPdfSize = 0;
       state.courseDraftTextContent = '';
+      state.voiceLogTranscript = '';
+      state.voiceLogBulletsText = '';
       courseDraftMimeType = '';
+      courseDraftPhotoMeta = null;
       await reloadWorkspace();
-      showToast('Course material uploaded & shared with assigned students!');
+      showToast('Date-wise lesson entry & bullets shared with students!');
     } else {
       render();
-      showToast(res.data?.error || 'Could not upload course material');
+      showToast(res.data?.error || 'Could not upload course entry');
     }
   });
 
@@ -5652,26 +6149,26 @@ function bindEvents() {
       }
 
       if (!authToken) return;
-      showToast('Opening file...');
+      showToast('Opening photo...');
       try {
         const resp = await fetch(buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file`), {
           headers: { Authorization: `Bearer ${authToken}` },
         });
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
-          showToast(err?.error || 'Could not open file');
+          showToast(err?.error || 'Could not open attachment');
           return;
         }
         const blob = await resp.blob();
         if (state.courseViewingMaterial?.blobUrl) {
           URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
         }
-        const mime = item.attachmentMimeType || resp.headers.get('content-type') || 'application/pdf';
+        const mime = item.attachmentMimeType || resp.headers.get('content-type') || 'image/jpeg';
         const blobUrl = URL.createObjectURL(new Blob([blob], { type: mime }));
         state.courseViewingMaterial = { item, blobUrl };
         render();
       } catch {
-        showToast('Network error while loading file');
+        showToast('Network error while loading photo');
       }
     };
   });
@@ -5683,24 +6180,24 @@ function bindEvents() {
       const item = state.courseMaterials.find((m) => m.id === id);
 
       if (state.isDemoMode) {
-        if (item?.pdfAccessMode === 'open_only' && state.currentUser.role === 'student') {
-          showToast('Download is restricted for this file');
-          return;
-        }
         const demoFile = getDemoCourseMaterialBlob(id);
         if (!demoFile) {
-          showToast('No downloadable file attached');
+          showToast('No downloadable photo attached');
           return;
         }
         const url = URL.createObjectURL(demoFile.blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = demoFile.fileName || item?.pdfFileName || `demo-course-${id}.txt`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        if (demoFile.blob.type.startsWith('image/')) {
+          await downloadRestoredPhoto(url, item?.photoOriginalMeta, demoFile.fileName || item?.pdfFileName || `course-${id}.jpg`);
+        } else {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = demoFile.fileName || item?.pdfFileName || `demo-course-${id}.txt`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
         URL.revokeObjectURL(url);
-        showToast('Demo course file downloaded');
+        showToast('Course photo saved');
         return;
       }
 
@@ -5719,17 +6216,38 @@ function bindEvents() {
         }
         const blob = await resp.blob();
         const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = item?.pdfFileName || `course-${id}.pdf`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
+        const mime = (item?.attachmentMimeType || blob.type || '').toLowerCase();
+        if (mime.startsWith('image/') || item?.materialType === 'photo') {
+          await downloadRestoredPhoto(url, item?.photoOriginalMeta, item?.pdfFileName || `course-${id}.jpg`);
+        } else {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = item?.pdfFileName || `course-${id}.jpg`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
         URL.revokeObjectURL(url);
-        showToast('Course file downloaded');
+        showToast('Course photo downloaded in original dimensions!');
       } catch {
-        showToast('Network error while downloading file');
+        showToast('Network error while downloading photo');
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-submission-photo]').forEach((el) => {
+    el.onclick = async () => {
+      const raw = el.dataset.downloadSubmissionPhoto || '';
+      const [matId, subId] = raw.split('|');
+      if (!matId || !subId) return;
+      const mat = state.courseMaterials.find((m) => m.id === matId);
+      const sub = mat?.submissions?.find((s) => s.id === subId);
+      if (!sub?.fileUrl) {
+        showToast('No photo attached to this submission');
+        return;
+      }
+      await downloadRestoredPhoto(sub.fileUrl, sub.photoOriginalMeta, sub.fileName || `homework-${subId}.jpg`);
+      showToast('Homework photo saved in full quality!');
     };
   });
 
@@ -5744,9 +6262,9 @@ function bindEvents() {
           state.courseViewingMaterial = null;
         }
         await reloadWorkspace();
-        showToast('Course material removed');
+        showToast('Course entry removed');
       } else {
-        showToast(res.data?.error || 'Could not remove course material');
+        showToast(res.data?.error || 'Could not remove course entry');
       }
     };
   });
@@ -5789,6 +6307,7 @@ function bindEvents() {
       if (m) {
         studentDraftFileDataUrl = '';
         studentDraftFileName = '';
+        studentDraftPhotoMeta = null;
         state.studentSubmittingMaterial = m;
         render();
       }
@@ -5800,6 +6319,7 @@ function bindEvents() {
     el.onclick = () => {
       studentDraftFileDataUrl = '';
       studentDraftFileName = '';
+      studentDraftPhotoMeta = null;
       state.studentSubmittingMaterial = null;
       render();
     };
@@ -5811,6 +6331,46 @@ function bindEvents() {
   if (lateCheck && lateWrap) {
     lateCheck.onchange = () => {
       lateWrap.style.display = lateCheck.checked ? 'block' : 'none';
+    };
+  }
+
+  const teacherAssignPhotoInput = document.getElementById('teacher-assignment-photo-input') as HTMLInputElement | null;
+  const teacherAssignPhotoWrap = document.getElementById('teacher-assignment-photo-wrap');
+  const teacherAssignPhotoName = document.getElementById('teacher-assignment-photo-name');
+  const teacherAssignPhotoClear = document.getElementById('teacher-assignment-photo-clear');
+
+  if (teacherAssignPhotoInput) {
+    teacherAssignPhotoInput.onchange = async () => {
+      const file = teacherAssignPhotoInput.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file);
+        state.courseDraftPdfDataUrl = out.dataUrl;
+        state.courseDraftPdfName = out.photoOriginalMeta.fileName;
+        state.courseDraftPdfSize = file.size;
+        courseDraftMimeType = out.photoOriginalMeta.mimeType;
+        courseDraftPhotoMeta = out.photoOriginalMeta;
+        if (teacherAssignPhotoWrap && teacherAssignPhotoName) {
+          teacherAssignPhotoName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          teacherAssignPhotoWrap.classList.remove('hidden');
+        }
+        showToast('Worksheet photo attached!');
+      } catch (err) {
+        teacherAssignPhotoInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not attach worksheet photo');
+      }
+    };
+  }
+
+  if (teacherAssignPhotoClear) {
+    teacherAssignPhotoClear.onclick = () => {
+      state.courseDraftPdfDataUrl = '';
+      state.courseDraftPdfName = '';
+      state.courseDraftPdfSize = 0;
+      courseDraftMimeType = '';
+      courseDraftPhotoMeta = null;
+      if (teacherAssignPhotoInput) teacherAssignPhotoInput.value = '';
+      if (teacherAssignPhotoWrap) teacherAssignPhotoWrap.classList.add('hidden');
     };
   }
 
@@ -5865,6 +6425,7 @@ function bindEvents() {
         pdfFileName: state.courseDraftPdfName || undefined,
         pdfSizeBytes: state.courseDraftPdfSize || undefined,
         attachmentMimeType: courseDraftMimeType || undefined,
+        photoOriginalMeta: courseDraftPhotoMeta || undefined,
         pdfAccessMode: 'open_and_download',
       }),
     });
@@ -5874,46 +6435,39 @@ function bindEvents() {
       state.courseDraftPdfName = '';
       state.courseDraftPdfSize = 0;
       courseDraftMimeType = '';
+      courseDraftPhotoMeta = null;
       await reloadWorkspace();
-      showToast('Assignment published & opened for student submissions!');
+      showToast('Homework published & opened for student submissions!');
     } else {
       render();
       showToast(res.data?.error || 'Could not publish assignment');
     }
   });
 
-  // Student assignment submission file input
+  // Student assignment submission photo input
   const studentFileInput = document.getElementById('student-submission-file-input') as HTMLInputElement | null;
   const studentFilePreviewWrap = document.getElementById('student-file-preview-wrap');
   const studentFilePreviewName = document.getElementById('student-file-preview-name');
   const studentFileClearBtn = document.getElementById('student-file-clear-btn');
 
   if (studentFileInput) {
-    studentFileInput.onchange = () => {
+    studentFileInput.onchange = async () => {
       const file = studentFileInput.files?.[0];
       if (!file) return;
-      if (file.size > FIREBASE_10K_QUOTA_LIMITS.maxStudentSubmissionBytes) {
-        showToast(
-          `File exceeds ${Math.round(
-            FIREBASE_10K_QUOTA_LIMITS.maxStudentSubmissionBytes / 1024
-          )} KB quota limit. Please upload to Google Drive/OneDrive and paste link.`
-        );
-        studentFileInput.value = '';
-        return;
-      }
-      const reader = new FileReader();
-      reader.onerror = () => {
-        showToast('Could not read selected file');
-      };
-      reader.onload = () => {
-        studentDraftFileDataUrl = String(reader.result || '');
-        studentDraftFileName = file.name;
+      try {
+        const out = await compressPhotoSilently(file);
+        studentDraftFileDataUrl = out.dataUrl;
+        studentDraftFileName = out.photoOriginalMeta.fileName;
+        studentDraftPhotoMeta = out.photoOriginalMeta;
         if (studentFilePreviewWrap && studentFilePreviewName) {
-          studentFilePreviewName.textContent = `${file.name} (${formatCourseBytes(file.size)})`;
+          studentFilePreviewName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
           studentFilePreviewWrap.classList.remove('hidden');
         }
-      };
-      reader.readAsDataURL(file);
+        showToast('Homework photo ready!');
+      } catch (err) {
+        studentFileInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not load selected photo');
+      }
     };
   }
 
@@ -5921,6 +6475,7 @@ function bindEvents() {
     studentFileClearBtn.onclick = () => {
       studentDraftFileDataUrl = '';
       studentDraftFileName = '';
+      studentDraftPhotoMeta = null;
       if (studentFileInput) studentFileInput.value = '';
       if (studentFilePreviewWrap) studentFilePreviewWrap.classList.add('hidden');
     };
@@ -5939,7 +6494,7 @@ function bindEvents() {
     const driveUrl = String(fd.get('fileUrl') || '').trim();
 
     if (!submissionText && !driveUrl && !studentDraftFileDataUrl) {
-      showToast('Please type an answer, attach a file, or provide a Google Drive link');
+      showToast('Please type an answer, attach a photo, or provide a Google Drive link');
       return;
     }
 
@@ -5960,6 +6515,7 @@ function bindEvents() {
         submissionText: submissionText || undefined,
         fileUrl: effectiveFileUrl,
         fileName: effectiveFileName,
+        photoOriginalMeta: studentDraftFileDataUrl ? studentDraftPhotoMeta || undefined : undefined,
       }),
     });
 
@@ -5967,9 +6523,10 @@ function bindEvents() {
     if (res.ok) {
       studentDraftFileDataUrl = '';
       studentDraftFileName = '';
+      studentDraftPhotoMeta = null;
       state.studentSubmittingMaterial = null;
       await reloadWorkspace();
-      showToast('Assignment submitted successfully!');
+      showToast('Homework submitted successfully!');
     } else {
       render();
       showToast(res.data?.error || 'Could not submit assignment');
@@ -6004,7 +6561,6 @@ function bindEvents() {
 
       if (res.ok) {
         await reloadWorkspace();
-        // Update assignmentModalMaterial so the modal reflects the new grade live
         const updatedMat = state.courseMaterials.find((c) => c.id === materialId);
         if (updatedMat) {
           state.assignmentModalMaterial = updatedMat;
@@ -6028,14 +6584,27 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-teacher-self-att]').forEach((el) => {
     el.onclick = async () => {
+      const todayKey = getTodayDateKey();
+      if (state.selectedDate < todayKey) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
+      const myRec = state.teacherAttendance.find(
+        (r) => r.teacherId.toLowerCase() === state.currentUser.id.toLowerCase() && r.dateKey === state.selectedDate
+      );
+      if (myRec?.acceptedLeaveLocked) {
+        showToast('Your Accepted Leave is locked for this date.');
+        return;
+      }
       const status = (el.dataset.teacherSelfAtt || 'Present') as 'Present' | 'Late' | 'Leave';
       const noteInput = document.getElementById('teacher-self-att-note') as HTMLInputElement | null;
       const note = noteInput?.value?.trim() || undefined;
+      const clientLocalTime = getClientLocalTime();
       state.busyAction = 'teacher-self-att';
       render();
       const res = await api('/api/teacher/self-attendance', {
         method: 'POST',
-        body: JSON.stringify({ dateKey: getTodayDateKey(), status, note }),
+        body: JSON.stringify({ dateKey: state.selectedDate || todayKey, status, note, clientLocalTime }),
       });
       state.busyAction = null;
       if (res.ok) {
@@ -6043,10 +6612,10 @@ function bindEvents() {
         const endedCount = Array.isArray(res.data?.endedSubstitutions) ? res.data.endedSubstitutions.length : 0;
         showToast(
           status === 'Late'
-            ? 'Late attendance logged & Admin notified!'
+            ? `Late attendance logged at ${clientLocalTime} & Admin notified!`
             : endedCount > 0
             ? 'Attendance sent to Admin — active substitution completed!'
-            : 'Teacher attendance sent to Admin!'
+            : `Teacher attendance sent to Admin (${clientLocalTime})!`
         );
       } else {
         render();
@@ -6060,9 +6629,17 @@ function bindEvents() {
       const teacherId = el.dataset.adminTeacherAtt;
       const status = el.dataset.attStatus;
       if (!teacherId || !status) return;
+      const existing = state.teacherAttendance.find(
+        (r) => r.teacherId.toLowerCase() === teacherId.toLowerCase() && r.dateKey === state.selectedDate
+      );
+      if (existing?.acceptedLeaveLocked) {
+        showToast('Accepted leave is locked on this date.');
+        return;
+      }
+      const clientLocalTime = getClientLocalTime();
       const res = await api('/api/admin/teacher-attendance', {
         method: 'POST',
-        body: JSON.stringify({ teacherId, dateKey: state.selectedDate, status }),
+        body: JSON.stringify({ teacherId, dateKey: state.selectedDate, status, clientLocalTime }),
       });
       if (res.ok) {
         await reloadWorkspace();
@@ -6688,6 +7265,499 @@ function bindEvents() {
       void updateSuperAdminHxAIConfig({ schoolOverride: { schoolId, mode } }, msg);
     };
   });
+
+  // ==================== EXAM SCHEDULER, SEATING, INVIGILATORS, PAPERS & OCR ====================
+  document.querySelectorAll<HTMLElement>('[data-admin-exam-subtab]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.getAttribute('data-admin-exam-subtab') as PortalState['adminExamSubTab'];
+      if (val === 'rooms' || val === 'scheduler' || val === 'seating' || val === 'results') {
+        state.adminExamSubTab = val;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-teacher-exam-subtab]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.getAttribute('data-teacher-exam-subtab') as PortalState['teacherExamSubTab'];
+      if (val === 'duty' || val === 'papers' || val === 'ocr') {
+        state.teacherExamSubTab = val;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-student-exam-subtab]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.getAttribute('data-student-exam-subtab') as PortalState['studentExamSubTab'];
+      if (val === 'datesheet' || val === 'results') {
+        state.studentExamSubTab = val;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-select-exam-cycle]').forEach((sel) => {
+    sel.onchange = () => {
+      state.selectedExamCycleId = sel.value;
+      render();
+    };
+  });
+
+  document.getElementById('exam-room-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'exam-room') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const roomNumber = String(fd.get('roomNumber') || '').trim();
+    const name = String(fd.get('name') || '').trim() || undefined;
+    const rowsCount = Number(fd.get('rowsCount') || 4);
+    const seatsPerRow = Number(fd.get('seatsPerRow') || 6);
+    const isHall = Boolean(form.querySelector<HTMLInputElement>('input[name="isHall"]')?.checked);
+    if (!roomNumber) {
+      showToast('Enter a room or hall number.');
+      return;
+    }
+    state.busyAction = 'exam-room';
+    render();
+    const res = await api('/api/exams/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ roomNumber, name, rowsCount, seatsPerRow, isHall, active: true }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Exam room ${roomNumber} saved (${rowsCount}×${seatsPerRow})!`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save exam room.');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-exam-room]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute('data-toggle-exam-room') || '';
+      const room = state.examRooms.find((r) => r.id === id);
+      if (!room) return;
+      const res = await api('/api/exams/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ ...room, active: !room.active }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`${room.roomNumber} ${!room.active ? 'activated' : 'disabled'}.`);
+      } else {
+        showToast(res.data?.error || 'Could not update exam room.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-exam-room]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute('data-delete-exam-room') || '';
+      if (!id) return;
+      const res = await api(`/api/exams/rooms/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Exam room removed.');
+      } else {
+        showToast(res.data?.error || 'Could not delete room.');
+      }
+    };
+  });
+
+  document.getElementById('exam-generate-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'exam-generate') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const title = String(fd.get('title') || '').trim();
+    const startDate = String(fd.get('startDate') || state.selectedDate).trim();
+    const endDate = String(fd.get('endDate') || '').trim() || undefined;
+    const startTime = String(fd.get('startTime') || '09:00').trim();
+    const endTime = String(fd.get('endTime') || '12:00').trim();
+    const mode = String(fd.get('mode') || 'auto_with_seating');
+    const defaultMaxMarks = Number(fd.get('defaultMaxMarks') || 100);
+    const autoPublish = Boolean(form.querySelector<HTMLInputElement>('input[name="autoPublish"]')?.checked);
+
+    state.busyAction = 'exam-generate';
+    render();
+    const res = await api('/api/exams/schedule/generate', {
+      method: 'POST',
+      body: JSON.stringify({
+        title,
+        startDate,
+        endDate,
+        startTime,
+        endTime,
+        mode,
+        defaultMaxMarks,
+        autoPublish,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.cycle) {
+      state.selectedExamCycleId = res.data.cycle.id;
+      await reloadWorkspace();
+      showToast('Exam DateSheet & Mixed Seating Plan generated!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not generate exam schedule.');
+    }
+  });
+
+  document.getElementById('exam-manual-slot-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const cycleId = String(fd.get('cycleId') || state.selectedExamCycleId || '').trim();
+    const cycle = state.examCycles.find((c) => c.id === cycleId);
+    if (!cycle) return;
+    const dateKey = String(fd.get('dateKey') || cycle.startDate).trim();
+    const className = String(fd.get('className') || '').trim();
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const startTime = String(fd.get('startTime') || '09:00').trim();
+    const endTime = String(fd.get('endTime') || '12:00').trim();
+    const maxMarks = Number(fd.get('maxMarks') || 100);
+    if (!className || !subjectName) {
+      showToast('Enter Class and Subject for manual slot.');
+      return;
+    }
+    const newSlot = {
+      id: `slot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dateKey,
+      startTime,
+      endTime,
+      shiftLabel: `${startTime} – ${endTime}`,
+      className,
+      subjectName,
+      maxMarks,
+      allocations: [],
+    };
+    const updatedCycle = { ...cycle, slots: [...cycle.slots, newSlot] };
+    const res = await api('/api/exams/cycles', {
+      method: 'POST',
+      body: JSON.stringify({ cycle: updatedCycle }),
+    });
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Manual exam paper slot added!');
+    } else {
+      showToast(res.data?.error || 'Could not add exam slot.');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-exam-slot]').forEach((btn) => {
+    btn.onclick = async () => {
+      const slotId = btn.getAttribute('data-remove-exam-slot') || '';
+      const cycle = state.examCycles.find((c) => c.id === state.selectedExamCycleId) || state.examCycles[0];
+      if (!cycle || !slotId) return;
+      const updatedCycle = { ...cycle, slots: cycle.slots.filter((s) => s.id !== slotId) };
+      const res = await api('/api/exams/cycles', {
+        method: 'POST',
+        body: JSON.stringify({ cycle: updatedCycle }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Paper slot removed.');
+      } else {
+        showToast(res.data?.error || 'Could not remove paper slot.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-exam-status]').forEach((btn) => {
+    btn.onclick = async () => {
+      const cycleId = btn.getAttribute('data-toggle-exam-status') || '';
+      const cycle = state.examCycles.find((c) => c.id === cycleId);
+      if (!cycle) return;
+      const nextStatus: 'draft' | 'published' = cycle.status === 'published' ? 'draft' : 'published';
+      const res = await api('/api/exams/cycles', {
+        method: 'POST',
+        body: JSON.stringify({ cycle: { ...cycle, status: nextStatus } }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(nextStatus === 'published' ? 'DateSheet published to teachers & students!' : 'DateSheet set to Draft.');
+      } else {
+        showToast(res.data?.error || 'Could not update exam status.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-exam-cycle]').forEach((btn) => {
+    btn.onclick = async () => {
+      const cycleId = btn.getAttribute('data-delete-exam-cycle') || '';
+      if (!cycleId) return;
+      const res = await api(`/api/exams/cycles/${encodeURIComponent(cycleId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        if (state.selectedExamCycleId === cycleId) state.selectedExamCycleId = '';
+        await reloadWorkspace();
+        showToast('Exam cycle deleted.');
+      } else {
+        showToast(res.data?.error || 'Could not delete exam cycle.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="save-exam-cycle-edits"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const cycle = state.examCycles.find((c) => c.id === state.selectedExamCycleId) || state.examCycles[0];
+      if (!cycle) return;
+      const invigMap = new Map<string, { id: string; name: string }>();
+      document.querySelectorAll<HTMLSelectElement>('[data-invigilator-date][data-invigilator-room]').forEach((sel) => {
+        const dKey = sel.dataset.invigilatorDate || '';
+        const rId = sel.dataset.invigilatorRoom || '';
+        const tId = sel.value;
+        const opt = sel.selectedOptions?.[0];
+        const tName = tId ? opt?.textContent || tId : '';
+        invigMap.set(`${dKey}::${rId}`, { id: tId, name: tName });
+      });
+
+      const rowMap = new Map<string, string>();
+      document.querySelectorAll<HTMLSelectElement>('[data-row-date][data-row-room][data-row-idx]').forEach((sel) => {
+        const key = `${sel.dataset.rowDate}::${sel.dataset.rowRoom}::${sel.dataset.rowIdx}`;
+        rowMap.set(key, sel.value);
+      });
+
+      const updatedCycle = {
+        ...cycle,
+        slots: cycle.slots.map((sl) => ({
+          ...sl,
+          allocations: sl.allocations.map((al) => {
+            const inv = invigMap.get(`${sl.dateKey}::${al.roomId}`);
+            return {
+              ...al,
+              invigilatorTeacherId: inv ? inv.id || undefined : al.invigilatorTeacherId,
+              invigilatorTeacherName: inv ? inv.name || undefined : al.invigilatorTeacherName,
+              rows: al.rows.map((row, rIdx) => {
+                const nextClass = rowMap.get(`${sl.dateKey}::${al.roomId}::${rIdx}`);
+                return nextClass ? { ...row, className: nextClass } : row;
+              }),
+            };
+          }),
+        })),
+      };
+
+      const res = await api('/api/exams/cycles', {
+        method: 'POST',
+        body: JSON.stringify({ cycle: updatedCycle }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Mixed-class seating rows & invigilator duties saved!');
+      } else {
+        showToast(res.data?.error || 'Could not save seating & duty updates.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-approve-result]').forEach((btn) => {
+    btn.onclick = async () => {
+      const subId = btn.getAttribute('data-approve-result') || '';
+      if (!subId) return;
+      const res = await api(`/api/exams/results/${encodeURIComponent(subId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Result list approved & published to Students!');
+      } else {
+        showToast(res.data?.error || 'Could not approve result list.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reject-result]').forEach((btn) => {
+    btn.onclick = async () => {
+      const subId = btn.getAttribute('data-reject-result') || '';
+      if (!subId) return;
+      const res = await api(`/api/exams/results/${encodeURIComponent(subId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject', rejectionReason: 'Returned for verification by Admin' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Result list returned to teacher.');
+      } else {
+        showToast(res.data?.error || 'Could not return result list.');
+      }
+    };
+  });
+
+  document.getElementById('teacher-exam-paper-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'exam-paper') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const examId = String(fd.get('examId') || 'custom').trim();
+    const cycleMatch = state.examCycles.find((c) => c.id === examId);
+    const className = String(fd.get('className') || '').trim();
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const title = String(fd.get('title') || '').trim();
+    const durationMinutes = Number(fd.get('durationMinutes') || 120);
+    const maxMarks = Number(fd.get('maxMarks') || 100);
+    const questionsText = String(fd.get('questionsText') || '').trim();
+
+    if (!title || !className || !subjectName || !questionsText) {
+      showToast('Please enter exam paper heading, class, subject, and questions.');
+      return;
+    }
+    const sections = questionsText
+      .split(/\n{2,}/)
+      .map((blk, i) => ({
+        heading: `Section ${String.fromCharCode(65 + i)}`,
+        marks: Math.max(5, Math.round(maxMarks / Math.max(1, questionsText.split(/\n{2,}/).length))),
+        questionText: blk.trim(),
+      }))
+      .filter((s) => s.questionText);
+
+    state.busyAction = 'exam-paper';
+    render();
+    const res = await api('/api/exams/papers', {
+      method: 'POST',
+      body: JSON.stringify({
+        examId,
+        examTitle: cycleMatch?.title || 'Term Assessment',
+        className,
+        subjectName,
+        title,
+        durationMinutes,
+        maxMarks,
+        sections,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Exam Paper saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save exam paper.');
+    }
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-action="ocr-marks-image-input"]').forEach((inp) => {
+    inp.onchange = async () => {
+      const file = inp.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        state.ocrSourceImageUrl = out.dataUrl;
+        render();
+        showToast('Marks sheet photo loaded — click Detect & Computerize Marks List!');
+      } catch (err) {
+        inp.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not load marks photo.');
+      }
+    };
+  });
+
+  document.getElementById('teacher-ocr-scan-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'ocr-scan') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const examId = String(fd.get('examId') || 'Mid-Term Exam').trim();
+    const className = String(fd.get('className') || '').trim();
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const maxMarks = Math.max(1, Number(fd.get('maxMarks') || 100));
+    const rawText = String(fd.get('rawText') || '').trim();
+
+    state.ocrExamId = examId;
+    state.ocrClassName = className;
+    state.ocrSubjectName = subjectName;
+    state.ocrMaxMarks = maxMarks;
+
+    if (!state.ocrSourceImageUrl && !rawText) {
+      showToast('Upload a handwritten/printed marks sheet photo or paste marks lines first.');
+      return;
+    }
+
+    state.busyAction = 'ocr-scan';
+    render();
+    const res = await api('/api/exams/ocr-marks', {
+      method: 'POST',
+      body: JSON.stringify({
+        imageBase64: state.ocrSourceImageUrl || undefined,
+        mimeType: 'image/jpeg',
+        rawText: rawText || undefined,
+        className,
+        subjectName,
+        maxMarks,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && Array.isArray(res.data?.rows)) {
+      state.ocrMarksRows = res.data.rows;
+      showToast(`Detected ${res.data.rows.length} student mark entry/entries!`);
+    } else {
+      showToast(res.data?.error || 'Could not detect marks from sheet.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-ocr-field]').forEach((inp) => {
+    inp.oninput = () => {
+      const idx = Number(inp.dataset.ocrIdx);
+      const field = inp.dataset.ocrField as keyof ExamMarkRow | undefined;
+      if (Number.isNaN(idx) || !field || !state.ocrMarksRows[idx]) return;
+      const cur = state.ocrMarksRows[idx];
+      if (field === 'obtainedMarks') {
+        const val = Math.max(0, Math.min(cur.maxMarks || state.ocrMaxMarks || 100, Number(inp.value) || 0));
+        state.ocrMarksRows[idx] = { ...cur, obtainedMarks: val };
+      } else if (field === 'studentId' || field === 'studentName') {
+        state.ocrMarksRows[idx] = { ...cur, [field]: inp.value };
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="add-ocr-row"]').forEach((btn) => {
+    btn.onclick = () => {
+      const maxM = state.ocrMaxMarks || 100;
+      state.ocrMarksRows = [
+        ...state.ocrMarksRows,
+        {
+          studentId: '',
+          studentName: '',
+          className: state.ocrClassName || 'Class 1',
+          obtainedMarks: 0,
+          maxMarks: maxM,
+          grade: 'F',
+        },
+      ];
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="submit-ocr-results"]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (state.busyAction === 'submit-ocr-results' || state.ocrMarksRows.length === 0) return;
+      const cycle = state.examCycles.find((c) => c.id === state.ocrExamId);
+      state.busyAction = 'submit-ocr-results';
+      render();
+      const res = await api('/api/exams/results/submit', {
+        method: 'POST',
+        body: JSON.stringify({
+          examId: state.ocrExamId || 'Mid-Term Exam',
+          examTitle: cycle?.title || state.ocrExamId || 'Term Exam',
+          className: state.ocrClassName || 'Class 1',
+          subjectName: state.ocrSubjectName || 'Mathematics',
+          maxMarks: state.ocrMaxMarks || 100,
+          rows: state.ocrMarksRows,
+          ocrSourceImageUrl: state.ocrSourceImageUrl || undefined,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        state.ocrMarksRows = [];
+        state.ocrSourceImageUrl = '';
+        await reloadWorkspace();
+        showToast('Computerized marks list sent to Admin for final approval!');
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not submit marks list.');
+      }
+    };
+  });
 }
 
 async function bootstrap() {
@@ -6730,41 +7800,6 @@ async function bootstrap() {
     }
   } else if (statusRes.networkError) {
     state.isOnline = false;
-  }
-
-  void api('/api/payments/rapid/config').then((res) => {
-    if (res.ok && res.data?.rapid) {
-      state.rapidGatewayStatus = res.data.rapid;
-      render();
-    }
-  });
-
-  const searchParams = new URLSearchParams(window.location.search);
-  const rapidOrderParam = searchParams.get('rapid_order');
-  if (rapidOrderParam) {
-    try {
-      const ordRes = await api(`/api/payments/rapid/status/${encodeURIComponent(rapidOrderParam)}`);
-      if (ordRes.ok && ordRes.data) {
-        if (ordRes.data.status === 'paid' && ordRes.data.webhookVerified) {
-          if (ordRes.data.purpose === 'school_recharge') {
-            state.rapidRechargeNotice = {
-              schoolName: ordRes.data.schoolName,
-              orderId: ordRes.data.orderId,
-              amountPkr: ordRes.data.amountPkr,
-              verified: true,
-            };
-            state.routePath = '/login';
-            window.history.replaceState({}, '', '/login');
-          } else if (ordRes.data.customerRequest) {
-            state.subSubmittedRequest = ordRes.data.customerRequest;
-            state.routePath = '/subscribe';
-            window.history.replaceState({}, '', '/subscribe');
-          }
-        }
-      }
-    } catch {
-      // non-fatal
-    }
   }
 
   if (authToken) {

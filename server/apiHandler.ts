@@ -9,6 +9,10 @@ import {
   type CustomProfileFieldType,
   type UserProfileCustomAnswer,
   DEFAULT_RELATIVE_PASSWORD,
+  type ExamCycle,
+  type ExamCycleMode,
+  type ExamMarkRow,
+  type ExamPaperSection,
   type ExamStatus,
   type FeeChallanStatus,
   getTodayDateKey,
@@ -16,6 +20,7 @@ import {
   type HxAIEngineMode,
   type HxAIPendingAction,
   type HxAIRolePermissions,
+  type PhotoOriginalMeta,
   type SchoolFirebaseConfig,
   type SchoolPlanType,
   type SchoolTenant,
@@ -26,7 +31,11 @@ import {
   type UserRole,
 } from '../src/types/markit.ts';
 import {
+  computeExamGrade,
+  convertVoiceTranscriptToBullets,
   executeConfirmedHxAIAction,
+  extractMarksFromSheetImageOrText,
+  generateExamScheduleWithAI,
   runHxAIChat,
   runTeacherAssignmentAnalysis,
   runTeacherQuizBuilder,
@@ -37,13 +46,6 @@ import {
   SUPERADMIN_SCHOOL_ID,
 } from './multiTenant.ts';
 import { MarkItStore, type PersistedSession, type StoredUserRecord } from './store.ts';
-import {
-  createRapidGatewaySession,
-  getRapidGatewayConfig,
-  getRapidPublicStatus,
-  signRapidWebhookPayload,
-  verifyRapidWebhookSignature,
-} from './rapidGateway.ts';
 import {
   generateVapidKeys,
   sendWebPushNotification,
@@ -492,6 +494,51 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ ok: true, lead }, 200, cors);
   }
 
+  if (method === 'GET' && path === '/api/public/customer-requests/lookup') {
+    const emailParam = (url.searchParams.get('email') || '').trim();
+    if (!emailParam) {
+      return jsonResponse({ found: false }, 200, cors);
+    }
+    const found = manager.lookupCustomerRequestByEmail(emailParam);
+    return jsonResponse(
+      {
+        found: Boolean(found),
+        request: found || undefined,
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/public/customer-requests/receipt') {
+    const body = await readJsonBody<{
+      requestId?: string;
+      email?: string;
+      receiptImageUrl?: string;
+      bankUsed?: string;
+      paymentReference?: string;
+    }>(req);
+    const receipt = String(body.receiptImageUrl || '').trim();
+    if (!receipt || receipt.length > 260_000) {
+      return jsonResponse(
+        { error: 'Please upload a compressed receipt screenshot (under 180 KB).' },
+        400,
+        cors
+      );
+    }
+    const attached = manager.attachCustomerRequestReceipt({
+      requestId: typeof body.requestId === 'string' ? body.requestId : undefined,
+      email: String(body.email || ''),
+      receiptImageUrl: receipt,
+      bankUsed: typeof body.bankUsed === 'string' ? body.bankUsed : undefined,
+      paymentReference: typeof body.paymentReference === 'string' ? body.paymentReference : undefined,
+    });
+    if (!attached.ok || !attached.request) {
+      return jsonResponse({ error: attached.error || 'Could not attach payment receipt.' }, 400, cors);
+    }
+    return jsonResponse({ ok: true, request: attached.request }, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/public/customer-requests') {
     const body = await readJsonBody<{
       schoolName?: string;
@@ -504,13 +551,22 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       planType?: 'monthly' | 'yearly';
       selectedModules?: string[];
       notes?: string;
-      paymentMethod?: 'rapid_payfast' | 'bank_raast' | 'direct_inquiry';
+      paymentMethod?: 'bank_raast' | 'direct_inquiry';
       paymentReference?: string;
       paymentConfirmed?: boolean;
       receiptImageUrl?: string;
       bankUsed?: string;
       includeHxAI?: boolean;
+      forceNew?: boolean;
     }>(req);
+    const receiptStr = typeof body.receiptImageUrl === 'string' ? body.receiptImageUrl : undefined;
+    if (receiptStr && receiptStr.length > 260_000) {
+      return jsonResponse(
+        { error: 'Receipt image is too large. Please compress below 180 KB.' },
+        400,
+        cors
+      );
+    }
     const result = manager.submitCustomerRequest({
       schoolName: String(body.schoolName || ''),
       principalName: String(body.principalName || ''),
@@ -525,295 +581,29 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       paymentMethod: body.paymentMethod,
       paymentReference: typeof body.paymentReference === 'string' ? body.paymentReference : undefined,
       paymentConfirmed: Boolean(body.paymentConfirmed),
-      receiptImageUrl: typeof body.receiptImageUrl === 'string' ? body.receiptImageUrl : undefined,
+      receiptImageUrl: receiptStr,
       bankUsed: typeof body.bankUsed === 'string' ? body.bankUsed : undefined,
       includeHxAI: Boolean(body.includeHxAI),
+      forceNew: Boolean(body.forceNew),
     });
+    if (result.duplicateEmail && result.existingRequest) {
+      return jsonResponse(
+        {
+          ok: false,
+          duplicateEmail: true,
+          existingRequest: result.existingRequest,
+          error: result.error || 'Request already submitted for this email.',
+        },
+        409,
+        cors
+      );
+    }
     if (!result.ok || !result.request) {
       return jsonResponse({ error: result.error || 'Could not submit request.' }, 400, cors);
     }
     return jsonResponse({ ok: true, request: result.request }, 201, cors);
   }
 
-  if (method === 'GET' && path === '/api/payments/rapid/config') {
-    return jsonResponse({ ok: true, rapid: getRapidPublicStatus() }, 200, cors);
-  }
-
-  if (method === 'POST' && path === '/api/payments/rapid/checkout') {
-    const body = await readJsonBody<{
-      purpose?: 'new_subscription' | 'school_recharge';
-      schoolId?: string;
-      schoolCode?: string;
-      schoolName?: string;
-      principalName?: string;
-      email?: string;
-      phone?: string;
-      location?: string;
-      studentCount?: number;
-      teacherCount?: number;
-      planType?: 'monthly' | 'yearly';
-      selectedModules?: string[];
-      notes?: string;
-    }>(req);
-
-    const purpose = body.purpose === 'school_recharge' ? 'school_recharge' : 'new_subscription';
-    let authorizedSchoolId = typeof body.schoolId === 'string' ? body.schoolId.trim() : '';
-    const authHeader = req.headers.get('authorization');
-    if (purpose === 'school_recharge' && authHeader?.startsWith('Bearer ')) {
-      const tok = authHeader.slice(7).trim();
-      const sess = tok ? manager.getSession(tok) : null;
-      if (sess && sess.role === 'admin' && sess.schoolId) {
-        authorizedSchoolId = sess.schoolId;
-      }
-    }
-
-    const cfg = getRapidGatewayConfig();
-    const created = manager.createRapidCheckoutRecord({
-      purpose,
-      mode: cfg.mode,
-      schoolId: authorizedSchoolId || undefined,
-      schoolCode: typeof body.schoolCode === 'string' ? body.schoolCode : undefined,
-      schoolName: typeof body.schoolName === 'string' ? body.schoolName : undefined,
-      principalName: typeof body.principalName === 'string' ? body.principalName : undefined,
-      email: typeof body.email === 'string' ? body.email : undefined,
-      phone: typeof body.phone === 'string' ? body.phone : undefined,
-      location: typeof body.location === 'string' ? body.location : undefined,
-      studentCount: body.studentCount,
-      teacherCount: body.teacherCount,
-      planType: body.planType === 'yearly' ? 'yearly' : 'monthly',
-      selectedModules: Array.isArray(body.selectedModules) ? body.selectedModules.map(String) : [],
-      notes: typeof body.notes === 'string' ? body.notes : undefined,
-    });
-
-    if (!created.ok || !created.transaction) {
-      return jsonResponse({ error: created.error || 'Could not initiate Rapid checkout.' }, 400, cors);
-    }
-
-    const publicBase =
-      appUrlEnv && /^https?:\/\//i.test(appUrlEnv.trim())
-        ? appUrlEnv.trim().replace(/\/+$/, '')
-        : url.origin;
-    const returnPath = purpose === 'school_recharge' ? '/login' : '/subscribe';
-    const sessionRes = await createRapidGatewaySession({
-      orderId: created.transaction.id,
-      amountPkr: created.transaction.amountPkr,
-      purpose,
-      schoolName: created.transaction.schoolName,
-      customerEmail: created.transaction.email,
-      customerPhone: created.transaction.phone,
-      customerName: created.transaction.principalName,
-      returnUrl: `${publicBase}${returnPath}?rapid_order=${encodeURIComponent(created.transaction.id)}`,
-      webhookUrl: `${publicBase}/api/payments/rapid/webhook`,
-    });
-
-    if (!sessionRes.ok) {
-      return jsonResponse(
-        { error: sessionRes.error || 'Rapid Gateway checkout session failed.' },
-        502,
-        cors
-      );
-    }
-
-    const updatedTxn = manager.attachRapidGatewaySession(created.transaction.id, {
-      sessionId: sessionRes.sessionId,
-      checkoutUrl: sessionRes.checkoutUrl,
-    });
-
-    return jsonResponse(
-      {
-        ok: true,
-        mode: sessionRes.mode,
-        orderId: created.transaction.id,
-        amountPkr: created.transaction.amountPkr,
-        sessionId: sessionRes.sessionId,
-        checkoutUrl: sessionRes.checkoutUrl,
-        transaction: updatedTxn || created.transaction,
-        customerRequest: created.customerRequest,
-      },
-      201,
-      cors
-    );
-  }
-
-  if (method === 'GET' && path.startsWith('/api/payments/rapid/status/')) {
-    const orderId = decodeURIComponent(path.slice('/api/payments/rapid/status/'.length));
-    const txn = manager.getPaymentTransaction(orderId);
-    if (!txn) {
-      return jsonResponse({ error: 'Rapid payment order not found.' }, 404, cors);
-    }
-    const linkedCustomer = txn.customerRequestId
-      ? manager.getCustomerRequests().find((r) => r.id === txn.customerRequestId)
-      : undefined;
-    return jsonResponse(
-      {
-        ok: true,
-        orderId: txn.id,
-        purpose: txn.purpose,
-        mode: txn.mode,
-        status: txn.status,
-        amountPkr: txn.amountPkr,
-        planType: txn.planType,
-        schoolName: txn.schoolName,
-        webhookVerified: txn.webhookVerified,
-        gatewayTransactionId: txn.gatewayTransactionId,
-        paidAt: txn.paidAt,
-        customerRequest: linkedCustomer,
-      },
-      200,
-      cors
-    );
-  }
-
-  if (method === 'POST' && path === '/api/payments/rapid/webhook') {
-    const rawBody = await req.text();
-    const signatureHeader =
-      req.headers.get('x-rapid-signature') ||
-      req.headers.get('x-webhook-signature') ||
-      req.headers.get('x-payfast-signature') ||
-      req.headers.get('x-signature');
-    const timestampHeader = req.headers.get('x-rapid-timestamp') || req.headers.get('x-webhook-timestamp');
-
-    const sigCheck = verifyRapidWebhookSignature({
-      rawBody,
-      signatureHeader,
-      timestampHeader,
-    });
-    if (!sigCheck.valid) {
-      return jsonResponse({ error: sigCheck.reason || 'Invalid webhook signature.' }, 401, cors);
-    }
-
-    let payload: Record<string, unknown>;
-    try {
-      payload = JSON.parse(rawBody || '{}') as Record<string, unknown>;
-    } catch {
-      return jsonResponse({ error: 'Invalid webhook JSON payload.' }, 400, cors);
-    }
-
-    const orderId = String(payload.orderId || payload.order_id || payload.basket_id || '').trim();
-    if (!orderId) {
-      return jsonResponse({ error: 'Webhook payload missing orderId.' }, 400, cors);
-    }
-
-    const rawStatus = String(payload.status || payload.payment_status || payload.event || '').trim().toLowerCase();
-    const normalizedStatus: 'paid' | 'failed' | 'expired' | 'pending' =
-      rawStatus === 'paid' ||
-      rawStatus === 'succeeded' ||
-      rawStatus === 'success' ||
-      rawStatus === 'completed' ||
-      rawStatus === 'payment.succeeded'
-        ? 'paid'
-        : rawStatus === 'expired'
-        ? 'expired'
-        : rawStatus === 'pending'
-        ? 'pending'
-        : 'failed';
-
-    const amountVal = Number(payload.amountPkr ?? payload.amount ?? payload.tx_amount);
-    const gatewayTransactionId = String(
-      payload.gatewayTransactionId || payload.transactionId || payload.transaction_id || payload.trx_id || ''
-    ).trim();
-    const eventId = String(payload.eventId || payload.event_id || payload.id || '').trim();
-
-    const settled = manager.processVerifiedRapidWebhook({
-      orderId,
-      eventId: eventId || undefined,
-      gatewayTransactionId: gatewayTransactionId || undefined,
-      status: normalizedStatus,
-      amountPkr: Number.isFinite(amountVal) && amountVal > 0 ? amountVal : undefined,
-      signatureValid: true,
-    });
-
-    if (!settled.ok) {
-      return jsonResponse({ error: settled.error || 'Could not settle webhook payment.' }, 400, cors);
-    }
-
-    return jsonResponse(
-      {
-        ok: true,
-        verified: true,
-        alreadySettled: Boolean(settled.alreadySettled),
-        orderId,
-        status: settled.transaction?.status,
-        webhookVerified: Boolean(settled.transaction?.webhookVerified),
-      },
-      200,
-      cors
-    );
-  }
-
-  if (method === 'POST' && path === '/api/payments/rapid/sandbox-complete') {
-    const cfg = getRapidGatewayConfig();
-    if (cfg.mode === 'live') {
-      return jsonResponse(
-        { error: 'Sandbox completion is disabled in live Rapid payment mode.' },
-        403,
-        cors
-      );
-    }
-    const body = await readJsonBody<{ orderId?: string; paymentChannel?: string }>(req);
-    const orderId = String(body.orderId || '').trim();
-    if (!orderId) {
-      return jsonResponse({ error: 'orderId is required.' }, 400, cors);
-    }
-    const txn = manager.getPaymentTransaction(orderId);
-    if (!txn) {
-      return jsonResponse({ error: 'Rapid transaction not found.' }, 404, cors);
-    }
-
-    const channel = String(body.paymentChannel || 'Rapid Wallet / Card').trim().slice(0, 40);
-    const ts = String(Date.now());
-    const gatewayTrxId = `RPD-TRX-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
-    const eventId = `evt_${crypto.randomBytes(6).toString('hex')}`;
-    const rawWebhookBody = JSON.stringify({
-      eventId,
-      orderId: txn.id,
-      transactionId: gatewayTrxId,
-      status: 'paid',
-      amountPkr: txn.amountPkr,
-      currency: 'PKR',
-      channel,
-    });
-    const hmacSig = signRapidWebhookPayload(rawWebhookBody, cfg.webhookSecret, ts);
-    const verifyRes = verifyRapidWebhookSignature({
-      rawBody: rawWebhookBody,
-      signatureHeader: `sha256=${hmacSig}`,
-      timestampHeader: ts,
-    });
-    if (!verifyRes.valid) {
-      return jsonResponse({ error: verifyRes.reason || 'Webhook verification failed.' }, 401, cors);
-    }
-
-    const settled = manager.processVerifiedRapidWebhook({
-      orderId: txn.id,
-      eventId,
-      gatewayTransactionId: gatewayTrxId,
-      status: 'paid',
-      amountPkr: txn.amountPkr,
-      signatureValid: true,
-    });
-    if (!settled.ok) {
-      return jsonResponse({ error: settled.error || 'Could not verify sandbox payment.' }, 400, cors);
-    }
-
-    return jsonResponse(
-      {
-        ok: true,
-        verified: true,
-        transaction: settled.transaction,
-        customerRequest: settled.customerRequest,
-        rechargedSchool: settled.rechargedSchool
-          ? {
-              id: settled.rechargedSchool.id,
-              name: settled.rechargedSchool.name,
-              expiresAt: settled.rechargedSchool.expiresAt,
-              isLocked: settled.rechargedSchool.isLocked,
-            }
-          : undefined,
-      },
-      200,
-      cors
-    );
-  }
 
   if (method === 'POST' && path === '/api/auth/login') {
     const body = await readJsonBody<{
@@ -3055,12 +2845,15 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       chapterOrTopic?: string;
       description?: string;
       textContent?: string;
+      voiceBullets?: string[];
+      isVoiceLog?: boolean;
       materialType?: CourseMaterialType;
       externalUrl?: string;
       pdfDataUrl?: string;
       pdfFileName?: string;
       pdfSizeBytes?: number;
       attachmentMimeType?: string;
+      photoOriginalMeta?: PhotoOriginalMeta;
       pdfAccessMode?: CoursePdfAccessMode;
       targetStudentIds?: string[];
       uploadDateKey?: string;
@@ -3071,14 +2864,15 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       maxMarks?: number;
     }>(req);
 
-    if (!body.subjectClassId || !body.title) {
-      return jsonResponse({ error: 'Subject assignment and material title are required.' }, 400, cors);
+    if (!body.subjectClassId) {
+      return jsonResponse({ error: 'Assigned subject is required.' }, 400, cors);
     }
 
     const materialType: CourseMaterialType =
-      body.materialType && ['pdf', 'link', 'notes', 'ppt', 'doc', 'assignment', 'quiz'].includes(body.materialType)
+      body.materialType &&
+      ['voice_log', 'notes', 'link', 'assignment', 'photo'].includes(body.materialType)
         ? body.materialType
-        : 'pdf';
+        : 'voice_log';
 
     const result = auth.store.uploadCourseMaterial({
       subjectClassId: body.subjectClassId,
@@ -3088,16 +2882,19 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       chapterOrTopic: body.chapterOrTopic,
       description: body.description,
       textContent: body.textContent,
+      voiceBullets: Array.isArray(body.voiceBullets) ? body.voiceBullets : undefined,
+      isVoiceLog: Boolean(body.isVoiceLog || materialType === 'voice_log'),
       materialType,
       externalUrl: body.externalUrl,
       pdfDataUrl: body.pdfDataUrl,
       pdfFileName: body.pdfFileName,
       pdfSizeBytes: body.pdfSizeBytes,
       attachmentMimeType: body.attachmentMimeType,
+      photoOriginalMeta: body.photoOriginalMeta,
       pdfAccessMode: body.pdfAccessMode === 'open_only' ? 'open_only' : 'open_and_download',
       targetStudentIds: body.targetStudentIds,
       uploadDateKey: body.uploadDateKey,
-      isAssignment: body.isAssignment || materialType === 'assignment' || materialType === 'quiz',
+      isAssignment: body.isAssignment || materialType === 'assignment',
       assignmentDeadline: body.assignmentDeadline,
       allowLateSubmissions: body.allowLateSubmissions,
       latePenaltyPercent: body.latePenaltyPercent,
@@ -3123,6 +2920,28 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     );
 
     return jsonResponse({ ok: true, item: result.item }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/teacher/voice-bullets') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      transcript?: string;
+      subjectName?: string;
+      className?: string;
+    }>(req);
+    const transcript = String(body.transcript || '').trim();
+    if (!transcript) {
+      return jsonResponse({ error: 'Please dictate or type spoken lesson notes first.' }, 400, cors);
+    }
+    const result = await convertVoiceTranscriptToBullets({
+      transcript,
+      subjectName: typeof body.subjectName === 'string' ? body.subjectName : undefined,
+      className: typeof body.className === 'string' ? body.className : undefined,
+    });
+    return jsonResponse({ ok: true, ...result }, 200, cors);
   }
 
   const courseFileMatch = /^\/api\/courses\/([^/]+)\/file$/.exec(path);
@@ -3183,6 +3002,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       submissionText?: string;
       fileUrl?: string;
       fileName?: string;
+      photoOriginalMeta?: PhotoOriginalMeta;
     }>(req);
     const materialId = decodeURIComponent(courseSubMatch[1]);
     const subRes = auth.store.submitAssignmentWork({
@@ -3192,6 +3012,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       submissionText: body.submissionText,
       fileUrl: body.fileUrl,
       fileName: body.fileName,
+      photoOriginalMeta: body.photoOriginalMeta,
     });
     if ('error' in subRes) {
       return jsonResponse({ error: subRes.error }, 400, cors);
@@ -3290,12 +3111,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
-    const { teacherId, dateKey, status, note, checkInTime } = await readJsonBody<{
+    const { teacherId, dateKey, status, note, checkInTime, clientLocalTime } = await readJsonBody<{
       teacherId?: string;
       dateKey?: string;
       status?: TeacherAttendanceStatus;
       note?: string;
       checkInTime?: string;
+      clientLocalTime?: string;
     }>(req);
     if (!teacherId || !status || !['Present', 'Late', 'Leave', 'Absent'].includes(status)) {
       return jsonResponse(
@@ -3309,7 +3131,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       dateKey,
       status,
       note,
-      checkInTime,
+      checkInTime: checkInTime || clientLocalTime,
       markedBy: 'admin',
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
@@ -3590,13 +3412,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
     if (roleErr) return roleErr;
-    const { classId, studentId, status, remark, leaveReason, dateKey } = await readJsonBody<{
+    const { classId, studentId, status, remark, leaveReason, dateKey, clientLocalTime } = await readJsonBody<{
       classId?: string;
       studentId?: string;
       status?: AttendanceStatus;
       remark?: string;
       leaveReason?: string;
       dateKey?: string;
+      clientLocalTime?: string;
     }>(req);
     if (!classId || !studentId || !status || !['P', 'A', 'L'].includes(status)) {
       return jsonResponse(
@@ -3614,9 +3437,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       dateKey,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
+      isAdmin: auth.userRecord.role === 'admin',
+      clientLocalTime,
     });
     if (!result) {
       return jsonResponse({ error: 'Class or student not found.' }, 404, cors);
+    }
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
     }
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'attendance:live',
@@ -3631,10 +3459,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
     if (roleErr) return roleErr;
-    const { classId, status, dateKey } = await readJsonBody<{
+    const { classId, status, dateKey, clientLocalTime } = await readJsonBody<{
       classId?: string;
       status?: AttendanceStatus;
       dateKey?: string;
+      clientLocalTime?: string;
     }>(req);
     if (!classId || !status || !['P', 'A', 'L'].includes(status)) {
       return jsonResponse({ error: 'classId and valid P/A/L status are required.' }, 400, cors);
@@ -3645,9 +3474,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       dateKey,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
+      isAdmin: auth.userRecord.role === 'admin',
+      clientLocalTime,
     });
     if (!result) {
       return jsonResponse({ error: 'Class not found.' }, 404, cors);
+    }
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
     }
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'attendance:batch',
@@ -3662,7 +3496,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
     if (roleErr) return roleErr;
-    const { classId, dateKey } = await readJsonBody<{ classId?: string; dateKey?: string }>(req);
+    const { classId, dateKey, clientLocalTime } = await readJsonBody<{
+      classId?: string;
+      dateKey?: string;
+      clientLocalTime?: string;
+    }>(req);
     if (!classId) {
       return jsonResponse({ error: 'classId is required.' }, 400, cors);
     }
@@ -3671,9 +3509,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       dateKey,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
+      isAdmin: auth.userRecord.role === 'admin',
+      clientLocalTime,
     });
     if (!result) {
       return jsonResponse({ error: 'Class not found.' }, 404, cors);
+    }
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
     }
     const extraTargetIds =
       result.cls.teacherId &&
@@ -3711,12 +3554,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
     if (roleErr) return roleErr;
-    const { teacherId, dateKey, status, note, checkInTime } = await readJsonBody<{
+    const { teacherId, dateKey, status, note, checkInTime, clientLocalTime } = await readJsonBody<{
       teacherId?: string;
       dateKey?: string;
       status?: TeacherAttendanceStatus;
       note?: string;
       checkInTime?: string;
+      clientLocalTime?: string;
     }>(req);
     const resolvedTeacherId =
       auth.userRecord.role === 'admin' && teacherId ? teacherId : auth.userRecord.id;
@@ -3727,7 +3571,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       dateKey,
       status: safeStatus,
       note,
-      checkInTime,
+      checkInTime: checkInTime || clientLocalTime,
       markedBy: 'self',
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
@@ -4590,6 +4434,334 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       exportFormat: fmt,
     });
     return jsonResponse({ ok: true }, 200, cors);
+  }
+
+  // ==================== EXAM SCHEDULER, SEATING, PAPERS & HANDWRITTEN MARKS OCR ====================
+  if (method === 'POST' && path === '/api/exams/rooms') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+
+    const body = await readJsonBody<{
+      id?: string;
+      roomNumber?: string;
+      name?: string;
+      isHall?: boolean;
+      rowsCount?: number;
+      seatsPerRow?: number;
+      active?: boolean;
+    }>(req);
+
+    const roomNumber = String(body.roomNumber || '').trim();
+    if (!roomNumber) return jsonResponse({ error: 'Room number is required.' }, 400, cors);
+
+    const room = auth.store.upsertExamRoom({
+      id: typeof body.id === 'string' ? body.id : undefined,
+      roomNumber,
+      name: typeof body.name === 'string' ? body.name : undefined,
+      isHall: Boolean(body.isHall),
+      rowsCount: Number(body.rowsCount) || 4,
+      seatsPerRow: Number(body.seatsPerRow) || 6,
+      active: body.active !== false,
+    });
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'exams:rooms',
+      message: `Exam room ${room.roomNumber} (${room.rowsCount}x${room.seatsPerRow}) updated.`,
+    });
+    return jsonResponse({ ok: true, room, examRooms: auth.store.getExamRooms() }, 200, cors);
+  }
+
+  const delRoomMatch = path.match(/^\/api\/exams\/rooms\/([^/]+)$/);
+  if (method === 'DELETE' && delRoomMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+
+    const roomId = decodeURIComponent(delRoomMatch[1]);
+    const ok = auth.store.deleteExamRoom(roomId);
+    if (!ok) return jsonResponse({ error: 'Exam room not found.' }, 404, cors);
+    return jsonResponse({ ok: true, examRooms: auth.store.getExamRooms() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/exams/schedule/generate') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+
+    const body = await readJsonBody<{
+      title?: string;
+      termLabel?: string;
+      startDate?: string;
+      endDate?: string;
+      startTime?: string;
+      endTime?: string;
+      mode?: ExamCycleMode;
+      selectedClasses?: string[];
+      defaultMaxMarks?: number;
+      useAiNotes?: boolean;
+      autoPublish?: boolean;
+    }>(req);
+
+    const startDate = String(body.startDate || getTodayDateKey()).trim();
+    const mode: ExamCycleMode =
+      body.mode === 'datesheet_only' || body.mode === 'manual' ? body.mode : 'auto_with_seating';
+
+    try {
+      const generated = await generateExamScheduleWithAI({
+        store: auth.store,
+        title: String(body.title || 'Mid-Term Examinations').trim(),
+        termLabel: body.termLabel,
+        startDate,
+        endDate: body.endDate,
+        startTime: String(body.startTime || '09:00'),
+        endTime: String(body.endTime || '12:00'),
+        mode,
+        rooms: auth.store.getExamRooms(),
+        selectedClasses: Array.isArray(body.selectedClasses) ? body.selectedClasses : undefined,
+        defaultMaxMarks: Number(body.defaultMaxMarks) || 100,
+        useAiNotes: body.useAiNotes !== false,
+      });
+      if (body.autoPublish) {
+        generated.cycle.status = 'published';
+      }
+      const saved = auth.store.upsertExamCycle(generated.cycle, auth.userRecord.id);
+      broadcastForSchool(auth.tenant.id, auth.store, {
+        kind: 'exams:generated',
+        message: `Generated exam schedule "${saved.title}".`,
+      });
+      return jsonResponse(
+        {
+          ok: true,
+          cycle: saved,
+          capacitySummary: generated.capacitySummary,
+          examCycles: auth.store.getExamCycles(),
+        },
+        200,
+        cors
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to generate exam schedule.';
+      return jsonResponse({ error: msg }, 400, cors);
+    }
+  }
+
+  if (method === 'POST' && path === '/api/exams/cycles') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+
+    const body = await readJsonBody<{ cycle?: ExamCycle }>(req);
+    if (!body.cycle || !body.cycle.title) {
+      return jsonResponse({ error: 'Valid exam cycle payload is required.' }, 400, cors);
+    }
+    const saved = auth.store.upsertExamCycle(body.cycle, auth.userRecord.id);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'exams:updated',
+      message: `Exam cycle "${saved.title}" (${saved.status}) saved.`,
+    });
+    return jsonResponse({ ok: true, cycle: saved, examCycles: auth.store.getExamCycles() }, 200, cors);
+  }
+
+  const delCycleMatch = path.match(/^\/api\/exams\/cycles\/([^/]+)$/);
+  if (method === 'DELETE' && delCycleMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+
+    const cycleId = decodeURIComponent(delCycleMatch[1]);
+    const ok = auth.store.deleteExamCycle(cycleId);
+    if (!ok) return jsonResponse({ error: 'Exam cycle not found.' }, 404, cors);
+    return jsonResponse({ ok: true, examCycles: auth.store.getExamCycles() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/exams/papers') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'teacher'], cors);
+    if (roleErr) return roleErr;
+
+    const body = await readJsonBody<{
+      id?: string;
+      examId?: string;
+      examTitle?: string;
+      className?: string;
+      subjectName?: string;
+      title?: string;
+      durationMinutes?: number;
+      maxMarks?: number;
+      instructions?: string;
+      sections?: ExamPaperSection[];
+      driveUrl?: string;
+    }>(req);
+
+    const title = String(body.title || '').trim();
+    const className = String(body.className || '').trim();
+    const subjectName = String(body.subjectName || '').trim();
+    if (!title || !className || !subjectName) {
+      return jsonResponse({ error: 'Paper title, class, and subject are required.' }, 400, cors);
+    }
+
+    const paper = auth.store.upsertExamPaper({
+      id: typeof body.id === 'string' ? body.id : undefined,
+      examId: String(body.examId || 'custom'),
+      examTitle: body.examTitle,
+      className,
+      subjectName,
+      teacherId: auth.userRecord.id,
+      teacherName: auth.userRecord.name,
+      title,
+      durationMinutes: Math.max(15, Number(body.durationMinutes) || 120),
+      maxMarks: Math.max(10, Number(body.maxMarks) || 100),
+      instructions: String(body.instructions || 'Attempt all questions neatly.').trim(),
+      sections: Array.isArray(body.sections) ? body.sections.slice(0, 20) : [],
+      driveUrl: typeof body.driveUrl === 'string' ? body.driveUrl.trim() : undefined,
+    });
+    return jsonResponse({ ok: true, paper, examPapers: auth.store.getExamPapers() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/exams/ocr-marks') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'teacher'], cors);
+    if (roleErr) return roleErr;
+
+    const body = await readJsonBody<{
+      imageBase64?: string;
+      mimeType?: string;
+      rawText?: string;
+      className?: string;
+      subjectName?: string;
+      maxMarks?: number;
+    }>(req);
+
+    const className = String(body.className || '').trim();
+    const subjectName = String(body.subjectName || '').trim();
+    if (!className || !subjectName) {
+      return jsonResponse({ error: 'Select Class and Subject before scanning marks.' }, 400, cors);
+    }
+
+    const rosterStudents = auth.store
+      .getUsers()
+      .filter((u) => u.role === 'student' && u.isActive !== false && u.className.toLowerCase() === className.toLowerCase())
+      .map((u) => ({ id: u.id, name: u.name, rollLabel: u.id }));
+
+    try {
+      const result = await extractMarksFromSheetImageOrText({
+        imageBase64: typeof body.imageBase64 === 'string' ? body.imageBase64 : undefined,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+        rawText: typeof body.rawText === 'string' ? body.rawText : undefined,
+        className,
+        subjectName,
+        maxMarks: Number(body.maxMarks) || 100,
+        rosterStudents,
+      });
+      return jsonResponse({ ok: true, ...result }, 200, cors);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Marks OCR failed.';
+      return jsonResponse({ error: msg }, 400, cors);
+    }
+  }
+
+  if (method === 'POST' && path === '/api/exams/results/submit') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'teacher'], cors);
+    if (roleErr) return roleErr;
+
+    const body = await readJsonBody<{
+      examId?: string;
+      examTitle?: string;
+      className?: string;
+      subjectName?: string;
+      maxMarks?: number;
+      rows?: ExamMarkRow[];
+      ocrSourceImageUrl?: string;
+    }>(req);
+
+    const className = String(body.className || '').trim();
+    const subjectName = String(body.subjectName || '').trim();
+    if (!className || !subjectName || !Array.isArray(body.rows) || body.rows.length === 0) {
+      return jsonResponse({ error: 'Class, subject, and at least 1 student mark row are required.' }, 400, cors);
+    }
+
+    const maxMarks = Math.max(1, Number(body.maxMarks) || 100);
+    const normalizedRows: ExamMarkRow[] = body.rows.map((r) => {
+      const rowMax = Math.max(1, Number(r.maxMarks) || maxMarks);
+      const obtained = Math.max(0, Math.min(rowMax, Number(r.obtainedMarks) || 0));
+      return {
+        studentId: String(r.studentId || '').trim(),
+        studentName: String(r.studentName || '').trim(),
+        rollLabel: r.rollLabel ? String(r.rollLabel).trim() : undefined,
+        className,
+        obtainedMarks: obtained,
+        maxMarks: rowMax,
+        grade: computeExamGrade(obtained, rowMax),
+        remarks: r.remarks ? String(r.remarks).trim() : undefined,
+        ocrConfidence: typeof r.ocrConfidence === 'number' ? r.ocrConfidence : undefined,
+      };
+    });
+
+    const submission = auth.store.submitExamResult({
+      examId: String(body.examId || 'custom'),
+      examTitle: String(body.examTitle || 'Term Exam').trim(),
+      className,
+      subjectName,
+      teacherId: auth.userRecord.id,
+      teacherName: auth.userRecord.name,
+      maxMarks,
+      rows: normalizedRows,
+      ocrSourceImageUrl: typeof body.ocrSourceImageUrl === 'string' && body.ocrSourceImageUrl.length <= 240_000 ? body.ocrSourceImageUrl : undefined,
+    });
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'exams:result_submitted',
+      message: `${auth.userRecord.name} submitted ${className} ${subjectName} marks for Admin approval.`,
+    });
+    return jsonResponse({ ok: true, submission }, 200, cors);
+  }
+
+  const approveResultMatch = path.match(/^\/api\/exams\/results\/([^/]+)\/approve$/);
+  if (method === 'POST' && approveResultMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+
+    const submissionId = decodeURIComponent(approveResultMatch[1]);
+    const body = await readJsonBody<{
+      action?: 'approve' | 'reject';
+      rejectionReason?: string;
+      updatedRows?: ExamMarkRow[];
+    }>(req);
+
+    const action = body.action === 'reject' ? 'reject' : 'approve';
+    const updated = auth.store.approveOrRejectExamResult({
+      submissionId,
+      action,
+      actorId: auth.userRecord.id,
+      rejectionReason: body.rejectionReason,
+      updatedRows: Array.isArray(body.updatedRows) ? body.updatedRows : undefined,
+    });
+    if (!updated) return jsonResponse({ error: 'Result submission not found.' }, 404, cors);
+
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'exams:result_resolved',
+      message: `Exam results for ${updated.className} ${updated.subjectName} ${action === 'approve' ? 'approved & published' : 'returned'}.`,
+    });
+    return jsonResponse({ ok: true, submission: updated }, 200, cors);
   }
 
   return null;

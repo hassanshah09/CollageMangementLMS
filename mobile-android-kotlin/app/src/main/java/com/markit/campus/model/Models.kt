@@ -67,18 +67,18 @@ data class LockedModuleItem(
 
 val LOCKED_MODULES = listOf(
     LockedModuleItem(
-        id = "exams",
-        title = "Exams & Report Cards",
-        subtitle = "Test marks, grade sheets & term results",
+        id = "transport",
+        title = "Transport & Bus Tracking",
+        subtitle = "Routes, stops & bus fee vouchers",
         audience = "all",
-        description = "Exam date sheets, mark entry, and printable term report cards are scheduled for the next milestone."
+        description = "Campus transport routes and bus tracking are scheduled for a future milestone."
     ),
     LockedModuleItem(
-        id = "homework",
-        title = "Daily Diary & Homework",
-        subtitle = "Class tasks & parent homework notices",
+        id = "library",
+        title = "Digital Library",
+        subtitle = "Book issue ledger & due dates",
         audience = "all",
-        description = "Daily homework diary entries shared with students and parents will be added soon."
+        description = "Library catalog and student book borrowing ledger will be added in an upcoming release."
     )
 )
 
@@ -228,6 +228,13 @@ data class TimetableSlot(
     val substitutionEndDate: String? = null
 )
 
+data class PhotoOriginalMeta(
+    val mimeType: String = "image/jpeg",
+    val width: Int = 0,
+    val height: Int = 0,
+    val fileName: String = ""
+)
+
 data class CourseMaterial(
     val id: String = "",
     val subjectClassId: String = "",
@@ -239,12 +246,13 @@ data class CourseMaterial(
     val title: String = "",
     val chapterOrTopic: String? = null,
     val description: String? = null,
-    val materialType: String = "pdf", // "pdf" | "link"
+    val materialType: String = "voice", // "voice" | "photo" | "link"
     val externalUrl: String? = null,
     val hasPdf: Boolean = false,
     val pdfFileName: String? = null,
     val pdfSizeBytes: Long? = null,
     val pdfAccessMode: String = "open_and_download", // "open_only" | "open_and_download"
+    val photoOriginalMeta: PhotoOriginalMeta? = null,
     val targetStudentIds: List<String>? = null,
     val uploadDateKey: String = "",
     val createdAt: String = "",
@@ -331,7 +339,8 @@ data class TeacherAttendanceRecord(
     val note: String? = null,
     val markedBy: String = "self",
     val markedAt: String = "",
-    val markedAtMs: Long = 0L
+    val markedAtMs: Long = 0L,
+    val acceptedLeaveLocked: Boolean? = false
 )
 
 data class TeacherSubstitution(
@@ -466,7 +475,8 @@ data class StudentRosterItem(
     val initials: String,
     val status: AttendanceStatus = AttendanceStatus.P,
     val remark: String? = null,
-    val leaveReason: String? = null
+    val leaveReason: String? = null,
+    val acceptedLeaveLocked: Boolean? = false
 )
 
 data class ClassSection(
@@ -634,6 +644,96 @@ data class SuperAdminOverview(
     val schools: List<SchoolTenantRecord> = emptyList()
 )
 
+data class ExamRoom(
+    val id: String = "",
+    val roomName: String = "",
+    val roomType: String = "classroom", // "classroom" | "hall"
+    val rowsCount: Int = 4,
+    val seatsPerRow: Int = 6,
+    val customTotalCapacity: Int? = null
+)
+
+data class ExamSeatAllocation(
+    val id: String = "",
+    val roomId: String = "",
+    val roomName: String = "",
+    val rowLabel: String = "Row A",
+    val seatNumber: Int = 1,
+    val className: String = "",
+    val studentId: String = "",
+    val studentName: String = ""
+)
+
+data class ExamDateSheetEntry(
+    val id: String = "",
+    val dateKey: String = "",
+    val startTime: String = "09:00 AM",
+    val endTime: String = "12:00 PM",
+    val className: String = "",
+    val subjectName: String = "",
+    val roomId: String = "",
+    val roomName: String = "",
+    val invigilatorTeacherId: String? = null,
+    val invigilatorTeacherName: String? = null
+)
+
+data class ExamCycle(
+    val id: String = "",
+    val title: String = "",
+    val startDate: String = "",
+    val endDate: String = "",
+    val defaultStartTime: String = "09:00 AM",
+    val defaultEndTime: String = "12:00 PM",
+    val status: String = "Published",
+    val dateSheet: List<ExamDateSheetEntry> = emptyList(),
+    val seatingPlan: List<ExamSeatAllocation> = emptyList()
+)
+
+data class ExamPaper(
+    val id: String = "",
+    val title: String = "",
+    val className: String = "",
+    val subjectName: String = "",
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val examDate: String = "",
+    val totalMarks: Int = 100,
+    val instructions: String? = null,
+    val createdAt: String = ""
+)
+
+data class ExamResultRow(
+    val studentId: String = "",
+    val studentName: String = "",
+    val obtainedMarks: Double = 0.0,
+    val totalMarks: Double = 100.0,
+    val grade: String = "A",
+    val remarks: String? = null
+)
+
+data class ExamResultSubmission(
+    val id: String = "",
+    val examTitle: String = "",
+    val className: String = "",
+    val subjectName: String = "",
+    val teacherId: String = "",
+    val teacherName: String = "",
+    val status: String = "PendingApproval", // PendingApproval | Approved | Rejected
+    val rows: List<ExamResultRow> = emptyList(),
+    val createdAt: String = ""
+)
+
+data class TeacherExamDuty(
+    val entryId: String = "",
+    val examTitle: String = "",
+    val dateKey: String = "",
+    val startTime: String = "",
+    val endTime: String = "",
+    val className: String = "",
+    val subjectName: String = "",
+    val roomName: String = ""
+)
+
 data class WorkspacePayload(
     val user: UserProfile = UserProfile(),
     val selectedDate: String = todayDateKey(),
@@ -668,7 +768,14 @@ data class WorkspacePayload(
     val studentLeaveQuota: UserLeaveQuota? = null,
     val teacherLeaveQuota: UserLeaveQuota? = null,
     val broadcastSentAt: String? = null,
-    val superAdminOverview: SuperAdminOverview? = null
+    val superAdminOverview: SuperAdminOverview? = null,
+    val examRooms: List<ExamRoom> = emptyList(),
+    val examCycles: List<ExamCycle> = emptyList(),
+    val examPapers: List<ExamPaper> = emptyList(),
+    val examResultSubmissions: List<ExamResultSubmission> = emptyList(),
+    val teacherDuties: List<TeacherExamDuty> = emptyList(),
+    val studentExamSeats: List<ExamSeatAllocation> = emptyList(),
+    val studentExamResults: List<ExamResultSubmission> = emptyList()
 )
 
 fun todayDateKey(): String = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)

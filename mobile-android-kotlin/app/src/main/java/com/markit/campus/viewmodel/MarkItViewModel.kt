@@ -118,6 +118,13 @@ data class MarkItUiState(
     val lockedModuleModal: LockedModuleItem? = null,
     val forgotStatusMessage: String? = null,
     val superAdminOverview: SuperAdminOverview? = null,
+    val examRooms: List<ExamRoom> = emptyList(),
+    val examCycles: List<ExamCycle> = emptyList(),
+    val examPapers: List<ExamPaper> = emptyList(),
+    val examResultSubmissions: List<ExamResultSubmission> = emptyList(),
+    val teacherDuties: List<TeacherExamDuty> = emptyList(),
+    val studentExamSeats: List<ExamSeatAllocation> = emptyList(),
+    val studentExamResults: List<ExamResultSubmission> = emptyList(),
     val toastMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -274,7 +281,14 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 studentYearSummary = s.studentYearSummary,
                 studentLeaveQuota = s.studentLeaveQuota,
                 teacherLeaveQuota = s.teacherLeaveQuota,
-                superAdminOverview = s.superAdminOverview
+                superAdminOverview = s.superAdminOverview,
+                examRooms = s.examRooms,
+                examCycles = s.examCycles,
+                examPapers = s.examPapers,
+                examResultSubmissions = s.examResultSubmissions,
+                teacherDuties = s.teacherDuties,
+                studentExamSeats = s.studentExamSeats,
+                studentExamResults = s.studentExamResults
             )
         )
     }
@@ -667,7 +681,14 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                 studentYearSummary = p.studentYearSummary,
                 studentLeaveQuota = p.studentLeaveQuota,
                 teacherLeaveQuota = p.teacherLeaveQuota,
-                superAdminOverview = p.superAdminOverview ?: it.superAdminOverview
+                superAdminOverview = p.superAdminOverview ?: it.superAdminOverview,
+                examRooms = p.examRooms,
+                examCycles = p.examCycles,
+                examPapers = p.examPapers,
+                examResultSubmissions = p.examResultSubmissions,
+                teacherDuties = p.teacherDuties,
+                studentExamSeats = p.studentExamSeats,
+                studentExamResults = p.studentExamResults
             )
         }
     }
@@ -735,13 +756,23 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         leaveReason: String? = null
     ) {
         val dateKey = _ui.value.selectedDate
+        val role = _ui.value.currentUser.role
+        if (role == UserRole.teacher && dateKey < todayDateKey()) {
+            _ui.update { it.copy(toastMessage = "Previous-day attendance ($dateKey) is locked.") }
+            return
+        }
+        val targetStu = _ui.value.classes.find { it.id == classId }?.students?.find { it.id == studentId }
+        if (role == UserRole.teacher && targetStu?.acceptedLeaveLocked == true) {
+            _ui.update { it.copy(toastMessage = "${targetStu.name}'s leave is approved and locked for $dateKey.") }
+            return
+        }
         _ui.update { state ->
             state.copy(
                 classes = state.classes.map { c ->
                     if (c.id != classId) c
                     else c.copy(
                         students = c.students.map { s ->
-                            if (s.id != studentId) s
+                            if (s.id != studentId || (role == UserRole.teacher && s.acceptedLeaveLocked == true)) s
                             else s.copy(status = status, remark = remark, leaveReason = leaveReason)
                         }
                     )
@@ -752,29 +783,43 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val res = apiClient.updateStudentStatus(classId, studentId, status, dateKey, remark, leaveReason)
             if (res.isFailure) {
-                enqueueOffline(
-                    OfflineQueueEntry(
-                        id = "q_${System.currentTimeMillis()}",
-                        kind = "markStudent",
-                        classId = classId,
-                        studentId = studentId,
-                        status = status.name,
-                        dateKey = dateKey,
-                        remark = remark,
-                        leaveReason = leaveReason
+                if (isNetworkCurrentlyAvailable()) {
+                    _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not update attendance") }
+                    refreshWorkspace(dateKey, _ui.value.selectedYear)
+                } else {
+                    enqueueOffline(
+                        OfflineQueueEntry(
+                            id = "q_${System.currentTimeMillis()}",
+                            kind = "markStudent",
+                            classId = classId,
+                            studentId = studentId,
+                            status = status.name,
+                            dateKey = dateKey,
+                            remark = remark,
+                            leaveReason = leaveReason
+                        )
                     )
-                )
+                }
             }
         }
     }
 
     fun batchMark(classId: String, status: AttendanceStatus) {
         val dateKey = _ui.value.selectedDate
+        val role = _ui.value.currentUser.role
+        if (role == UserRole.teacher && dateKey < todayDateKey()) {
+            _ui.update { it.copy(toastMessage = "Previous-day attendance ($dateKey) is locked.") }
+            return
+        }
         _ui.update { state ->
             state.copy(
                 classes = state.classes.map { c ->
                     if (c.id != classId) c
-                    else c.copy(students = c.students.map { it.copy(status = status) })
+                    else c.copy(
+                        students = c.students.map { s ->
+                            if (s.acceptedLeaveLocked == true) s else s.copy(status = status)
+                        }
+                    )
                 }
             )
         }
@@ -782,21 +827,31 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val res = apiClient.batchMarkClass(classId, status, dateKey)
             if (res.isFailure) {
-                enqueueOffline(
-                    OfflineQueueEntry(
-                        id = "q_${System.currentTimeMillis()}",
-                        kind = "batchMark",
-                        classId = classId,
-                        status = status.name,
-                        dateKey = dateKey
+                if (isNetworkCurrentlyAvailable()) {
+                    _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Batch mark locked") }
+                    refreshWorkspace(dateKey, _ui.value.selectedYear)
+                } else {
+                    enqueueOffline(
+                        OfflineQueueEntry(
+                            id = "q_${System.currentTimeMillis()}",
+                            kind = "batchMark",
+                            classId = classId,
+                            status = status.name,
+                            dateKey = dateKey
+                        )
                     )
-                )
+                }
             }
         }
     }
 
     fun submitClassAttendance(classId: String) {
         val dateKey = _ui.value.selectedDate
+        val role = _ui.value.currentUser.role
+        if (role == UserRole.teacher && dateKey < todayDateKey()) {
+            _ui.update { it.copy(toastMessage = "Previous-day attendance ($dateKey) is locked and cannot be submitted.") }
+            return
+        }
         val cls = _ui.value.classes.find { it.id == classId }
         viewModelScope.launch {
             val res = apiClient.submitClassAttendance(classId, dateKey)
@@ -810,7 +865,7 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
                 refreshWorkspace(dateKey, _ui.value.selectedYear)
-            } else {
+            } else if (!isNetworkCurrentlyAvailable()) {
                 enqueueOffline(
                     OfflineQueueEntry(
                         id = "q_${System.currentTimeMillis()}",
@@ -835,6 +890,8 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
                         firestoreRepo.syncClassAttendance(dateKey, updatedCls)
                     }
                 }
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Submit locked") }
             }
         }
     }
@@ -2081,6 +2138,54 @@ class MarkItViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Delete school failed") }
             }
+        }
+    }
+
+    fun convertVoiceTranscriptToBullets(
+        transcript: String,
+        subjectName: String?,
+        chapterOrTopic: String?,
+        onFormatted: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.convertVoiceTranscriptToBullets(transcript, subjectName, chapterOrTopic)
+            if (res.isSuccess) {
+                onFormatted(res.getOrThrow())
+                _ui.update { it.copy(toastMessage = "Spoken lesson formatted into structured bullets") }
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not format voice transcript") }
+            }
+        }
+    }
+
+    fun createExamPaper(
+        title: String,
+        className: String,
+        subjectName: String,
+        examDate: String,
+        totalMarks: Int,
+        instructions: String?,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = apiClient.createExamPaper(title, className, subjectName, examDate, totalMarks, instructions)
+            if (res.isSuccess) {
+                _ui.update { it.copy(toastMessage = "Exam paper saved & synced!") }
+                refreshWorkspace()
+                onSuccess()
+            } else {
+                _ui.update { it.copy(toastMessage = res.exceptionOrNull()?.message ?: "Could not save exam paper") }
+            }
+        }
+    }
+
+    fun reviewExamResult(submissionId: String, action: String) {
+        viewModelScope.launch {
+            val res = apiClient.reviewExamResult(submissionId, action)
+            _ui.update {
+                it.copy(toastMessage = if (res.isSuccess) "Result submission ${action}d!" else res.exceptionOrNull()?.message ?: "Review failed")
+            }
+            if (res.isSuccess) refreshWorkspace()
         }
     }
 }

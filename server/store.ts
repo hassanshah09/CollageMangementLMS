@@ -21,6 +21,11 @@ import {
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   DEFAULT_RELATIVE_PASSWORD,
   deriveSchoolPrefix,
+  type ExamCycle,
+  type ExamMarkRow,
+  type ExamPaperRecord,
+  type ExamResultSubmission,
+  type ExamRoomConfig,
   type ExamScheduleItem,
   type ExamStatus,
   type FeeChallan,
@@ -34,13 +39,18 @@ import {
   type MonthlyCatalogPoint,
   type PasswordResetRequest,
   type PasswordResetSource,
+  type PhotoOriginalMeta,
   PLATFORM_LAUNCH_DATE,
   type ProvisionedUser,
   type SchoolAnnouncement,
   type SchoolBankAccount,
   type SectionLetter,
+  type StudentCourseResultStat,
+  type StudentExamResultsSummary,
+  type StudentExamSeatView,
   type StudentFeeLockNotice,
   type StudentLeaveRequest,
+  type StudentProgressExamPoint,
   type StudentRecentDay,
   type StudentRosterItem,
   type StudentSubjectStat,
@@ -50,6 +60,7 @@ import {
   type TeacherAttendanceRecord,
   type TeacherAttendanceStatus,
   type TeacherCourseUploadStat,
+  type TeacherDutyItem,
   type TeacherSubstitution,
   type TimetableSlot,
   type UserLeaveQuota,
@@ -170,6 +181,10 @@ export interface StoreState {
   teacherSubstitutions?: TeacherSubstitution[];
   freePoolTeacherIds?: string[];
   examSchedules?: ExamScheduleItem[];
+  examRooms?: ExamRoomConfig[];
+  examCycles?: ExamCycle[];
+  examPapers?: ExamPaperRecord[];
+  examResultSubmissions?: ExamResultSubmission[];
   broadcastSentAt: string | null;
   bulkPasswordOverrides?: BulkPasswordOverrides;
   migratedAcademy123?: boolean;
@@ -368,6 +383,14 @@ export function formatNowTime(): string {
     minute: '2-digit',
     hour12: true,
   });
+}
+
+export function resolveSubmissionTime(clientLocalTime?: string): string {
+  const cleaned = typeof clientLocalTime === 'string' ? clientLocalTime.trim() : '';
+  if (cleaned && /^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\s?[AP]M)?$/i.test(cleaned)) {
+    return cleaned.slice(0, 16);
+  }
+  return formatNowTime();
 }
 
 export function hashPassword(password: string): string {
@@ -957,9 +980,22 @@ function createEmptyStore(
     teacherSubstitutions: [],
     freePoolTeacherIds: [],
     examSchedules: [],
+    examRooms: makeDefaultExamRooms(),
+    examCycles: [],
+    examPapers: [],
+    examResultSubmissions: [],
     broadcastSentAt: null,
     migratedAcademy123: true,
   };
+}
+
+function makeDefaultExamRooms(): ExamRoomConfig[] {
+  return [
+    { id: 'room-101', roomNumber: '101', name: 'Room 101', isHall: false, rowsCount: 4, seatsPerRow: 6, totalCapacity: 24, active: true },
+    { id: 'room-102', roomNumber: '102', name: 'Room 102', isHall: false, rowsCount: 4, seatsPerRow: 6, totalCapacity: 24, active: true },
+    { id: 'room-103', roomNumber: '103', name: 'Room 103', isHall: false, rowsCount: 4, seatsPerRow: 7, totalCapacity: 28, active: true },
+    { id: 'hall-main', roomNumber: 'HALL-A', name: 'Main Examination Hall', isHall: true, rowsCount: 8, seatsPerRow: 10, totalCapacity: 80, active: false },
+  ];
 }
 
 function createDefaultStore(
@@ -1029,6 +1065,10 @@ function createDefaultStore(
     teacherSubstitutions: [],
     freePoolTeacherIds: [],
     examSchedules: [],
+    examRooms: makeDefaultExamRooms(),
+    examCycles: [],
+    examPapers: [],
+    examResultSubmissions: [],
     broadcastSentAt: null,
     migratedAcademy123: true,
   };
@@ -1189,6 +1229,10 @@ export class MarkItStore {
               ? parsed.freePoolTeacherIds
               : [],
             examSchedules: Array.isArray(parsed.examSchedules) ? parsed.examSchedules : [],
+            examRooms: Array.isArray(parsed.examRooms) && parsed.examRooms.length > 0 ? parsed.examRooms : makeDefaultExamRooms(),
+            examCycles: Array.isArray(parsed.examCycles) ? parsed.examCycles : [],
+            examPapers: Array.isArray(parsed.examPapers) ? parsed.examPapers : [],
+            examResultSubmissions: Array.isArray(parsed.examResultSubmissions) ? parsed.examResultSubmissions : [],
             broadcastSentAt: parsed.broadcastSentAt ?? null,
             bulkPasswordOverrides:
               parsed.bulkPasswordOverrides && typeof parsed.bulkPasswordOverrides === 'object'
@@ -1517,6 +1561,10 @@ export class MarkItStore {
         ? parsed.freePoolTeacherIds
         : [],
       examSchedules: Array.isArray(parsed.examSchedules) ? parsed.examSchedules : [],
+      examRooms: Array.isArray(parsed.examRooms) && parsed.examRooms.length > 0 ? parsed.examRooms : makeDefaultExamRooms(),
+      examCycles: Array.isArray(parsed.examCycles) ? parsed.examCycles : [],
+      examPapers: Array.isArray(parsed.examPapers) ? parsed.examPapers : [],
+      examResultSubmissions: Array.isArray(parsed.examResultSubmissions) ? parsed.examResultSubmissions : [],
       broadcastSentAt: parsed.broadcastSentAt ?? null,
       bulkPasswordOverrides: parsed.bulkPasswordOverrides,
       migratedAcademy123: true,
@@ -1546,6 +1594,10 @@ export class MarkItStore {
 
   public getUsers(): StoredUserRecord[] {
     return this.state.users;
+  }
+
+  public getSubjectClasses(): SubjectClass[] {
+    return this.computeEnrichedSubjectClasses();
   }
 
   public toPublicUser(u: StoredUserRecord, includePassword = false): ProvisionedUser {
@@ -1791,20 +1843,28 @@ export class MarkItStore {
     const key = this.sanitizeDateKey(dateKey);
     if (!this.state.attendanceByDate[key]) {
       const cloned = cloneClassesForDate(this.state.classes, key);
-      for (const cls of cloned) {
-        for (const stu of cls.students) {
-          const approved = this.isDateApprovedLeaveForStudent(stu.id, key);
-          if (approved) {
+      this.state.attendanceByDate[key] = cloned;
+    }
+    const dayClasses = this.state.attendanceByDate[key];
+    let dirty = false;
+    for (const cls of dayClasses) {
+      for (const stu of cls.students) {
+        const approved = this.isDateApprovedLeaveForStudent(stu.id, key);
+        if (approved) {
+          if (stu.status !== 'L' || !stu.acceptedLeaveLocked || stu.remark !== 'Accepted Leave') {
             stu.status = 'L';
-            stu.remark = 'Approved Leave';
+            stu.remark = 'Accepted Leave';
             stu.leaveReason = approved.reason;
+            stu.acceptedLeaveLocked = true;
+            dirty = true;
           }
         }
       }
-      this.state.attendanceByDate[key] = cloned;
+    }
+    if (dirty) {
       this.save();
     }
-    return this.state.attendanceByDate[key];
+    return dayClasses;
   }
 
   public getAvailableDates(): string[] {
@@ -1907,6 +1967,18 @@ export class MarkItStore {
     return this.state.leaveRequests.find(
       (lr) =>
         lr.applicantRole !== 'teacher' &&
+        lr.studentId.toLowerCase() === lowerId &&
+        lr.status === 'Approved' &&
+        dKey >= lr.fromDate &&
+        dKey <= lr.toDate
+    );
+  }
+
+  private isDateApprovedLeaveForTeacher(teacherId: string, dKey: string): StudentLeaveRequest | undefined {
+    const lowerId = teacherId.toLowerCase();
+    return this.state.leaveRequests.find(
+      (lr) =>
+        lr.applicantRole === 'teacher' &&
         lr.studentId.toLowerCase() === lowerId &&
         lr.status === 'Approved' &&
         dKey >= lr.fromDate &&
@@ -2553,6 +2625,10 @@ export class MarkItStore {
         examSchedules: [...(this.state.examSchedules || [])].sort((a, b) =>
           `${a.examDate} ${a.startTime}`.localeCompare(`${b.examDate} ${b.startTime}`)
         ),
+        examRooms: this.getExamRooms(),
+        examCycles: this.getExamCycles(),
+        examPapers: this.getExamPapers(),
+        examResultSubmissions: this.getExamResultSubmissions(),
         bankAccounts: this.getBankAccounts(false),
         feeChallans: allChallans,
         schoolLogo: this.state.schoolLogo,
@@ -2664,6 +2740,17 @@ export class MarkItStore {
               ownClasses.some((c) => c.gradeLabel.toLowerCase() === ex.className.toLowerCase())
           )
           .sort((a, b) => `${a.examDate} ${a.startTime}`.localeCompare(`${b.examDate} ${b.startTime}`)),
+        examRooms: this.getExamRooms(),
+        examCycles: this.getExamCyclesForTeacher(user.id),
+        teacherDuties: this.computeTeacherDuties(user.id),
+        examPapers: this.getExamPapers().filter(
+          (p) =>
+            p.teacherId.toLowerCase() === uidLower ||
+            mySubjectClasses.some((s) => s.className.toLowerCase() === p.className.toLowerCase())
+        ),
+        examResultSubmissions: this.getExamResultSubmissions().filter(
+          (r) => r.teacherId.toLowerCase() === uidLower
+        ),
         classes: visibleClasses,
         classIncharges: this.computeClassIncharges(indexMaps),
         enabledSections: allSections,
@@ -2759,7 +2846,12 @@ export class MarkItStore {
       ),
       examSchedules: (this.state.examSchedules || [])
         .filter((ex) => ex.className === 'ALL' || ex.className.trim().toLowerCase() === studentClassLower)
+        .map((ex) => ({ ...ex, invigilatorTeacherId: undefined, invigilatorTeacherName: undefined }))
         .sort((a, b) => `${a.examDate} ${a.startTime}`.localeCompare(`${b.examDate} ${b.startTime}`)),
+      examCycles: this.getExamCyclesForStudent(user),
+      studentExamSeats: this.computeStudentExamSeats(user),
+      studentExamResults: this.computeStudentExamResultsSummary(user),
+      examResultSubmissions: this.getApprovedResultsForStudent(user),
       bankAccounts: this.getBankAccounts(true),
       feeChallans: myChallans,
       schoolLogo: this.state.schoolLogo,
@@ -3749,16 +3841,19 @@ export class MarkItStore {
     subjectClassId: string;
     actorId: string;
     isAdmin: boolean;
-    title: string;
+    title?: string;
     chapterOrTopic?: string;
     description?: string;
     textContent?: string;
-    materialType: CourseMaterialType;
+    voiceBullets?: string[];
+    isVoiceLog?: boolean;
+    materialType?: CourseMaterialType;
     externalUrl?: string;
     pdfDataUrl?: string;
     pdfFileName?: string;
     pdfSizeBytes?: number;
     attachmentMimeType?: string;
+    photoOriginalMeta?: PhotoOriginalMeta;
     pdfAccessMode?: CoursePdfAccessMode;
     targetStudentIds?: string[];
     uploadDateKey?: string;
@@ -3783,20 +3878,31 @@ export class MarkItStore {
     if (!params.isAdmin && !isPermanentOwner && !activeSub) {
       return { error: 'You can only upload course content for subjects assigned to you or currently substituted to you.' };
     }
-    const cleanTitle = (params.title || '').trim();
-    if (cleanTitle.length < 2) {
-      return { error: 'Course material title must be at least 2 characters.' };
-    }
 
     const materialType: CourseMaterialType =
+      params.materialType === 'voice_log' ||
       params.materialType === 'link' ||
       params.materialType === 'notes' ||
-      params.materialType === 'ppt' ||
-      params.materialType === 'doc' ||
-      params.materialType === 'assignment' ||
-      params.materialType === 'quiz'
+      params.materialType === 'photo' ||
+      params.materialType === 'assignment'
         ? params.materialType
-        : 'pdf';
+        : 'voice_log';
+
+    // Strictly disallow PDF & Quiz uploads for teachers & assignments
+    const incomingMime = (params.attachmentMimeType || '').toLowerCase();
+    const incomingName = (params.pdfFileName || '').toLowerCase();
+    const incomingDataUrl = (params.pdfDataUrl || '').trim();
+    const isPdfAttachment =
+      (params.materialType as string) === 'pdf' ||
+      incomingMime.includes('pdf') ||
+      incomingName.endsWith('.pdf') ||
+      /^data:application\/pdf/i.test(incomingDataUrl);
+    if (isPdfAttachment) {
+      return {
+        error:
+          'PDF upload is disabled. Please use Voice Teaching Diary (Bullets), Lesson Notes, or attach a Photo (up to 2 MB).',
+      };
+    }
 
     let cleanUrl: string | undefined;
     let cleanAttachmentDataUrl: string | undefined;
@@ -3804,48 +3910,65 @@ export class MarkItStore {
     let cleanAttachmentSize = 0;
     let cleanMimeType: string | undefined;
     const cleanTextContent = (params.textContent || '').trim() || undefined;
+    const rawBullets = Array.isArray(params.voiceBullets)
+      ? params.voiceBullets.map((b) => String(b || '').trim().replace(/^[•\-\*]\s*/, '')).filter(Boolean)
+      : [];
+    const normalizedTextForBullets = cleanTextContent
+      ? cleanTextContent.replace(
+          /\b(?:point\s*(?:number|no\.?)?\s*\d+|نکتہ\s*نمبر\s*[\d۰-۹]+|پوائنٹ\s*نمبر\s*[\d۰-۹]+|bullet\s*(?:number|no\.?)?\s*\d+)\s*[:\-–.]?\s*/gi,
+          '\n• '
+        )
+      : '';
+    const derivedBullets =
+      rawBullets.length > 0
+        ? rawBullets
+        : normalizedTextForBullets
+        ? normalizedTextForBullets
+            .split(/\r?\n|[۔।;]|(?:\s+and\s+|\s+aur\s+|\s+phir\s+)/i)
+            .map((line) => line.trim().replace(/^[•\-\*\d.)]+\s*/, ''))
+            .filter(Boolean)
+        : [];
+    const isVoiceLog = Boolean(params.isVoiceLog || materialType === 'voice_log' || derivedBullets.length > 0);
+
+    const chapterClean = params.chapterOrTopic?.trim() || '';
+    const fallbackAutoTitle =
+      chapterClean ||
+      (derivedBullets[0] ? `${sc.subjectName}: ${derivedBullets[0].slice(0, 48)}` : '') ||
+      `${sc.subjectName} · ${uploadDateKey}`;
+    const cleanTitle = (params.title || '').trim().length >= 2 ? (params.title || '').trim() : fallbackAutoTitle;
 
     const parseAttachment = (rawData: string, rawName?: string, rawSize?: number, fallbackMime?: string) => {
       const m = /^data:([^;]+);base64,/.exec(rawData);
       if (!m) {
-        return { error: 'Please attach a valid PDF, Word (.doc/.docx), or PowerPoint (.ppt/.pptx) file.' };
+        return { error: 'Please attach a valid Photo (JPG, PNG, or WebP) up to 2 MB.' };
       }
-      if (rawData.length > FIREBASE_10K_QUOTA_LIMITS.maxCourseBase64Chars) {
+      if (rawData.length > 480_000) {
         return {
-          error:
-            'File exceeds 250 KB limit (1-Year 10,000-user Firebase quota guard). Upload large PDFs/PPTs to Google Drive and paste the link.',
+          error: 'Photo exceeds maximum allowed 2 MB size. Please select a smaller image.',
         };
       }
       const detectedMime = m[1].toLowerCase();
       const fileExt = (rawName || '').toLowerCase();
       const allowedMimes = new Set([
-        'application/pdf',
+        'image/jpeg',
+        'image/jpg',
+        'image/png',
+        'image/webp',
+        'image/gif',
         'application/msword',
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
         'application/vnd.ms-powerpoint',
         'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-        'application/octet-stream',
       ]);
-      const validExt = /\.(pdf|doc|docx|ppt|pptx)$/.test(fileExt);
+      const validExt = /\.(jpe?g|png|webp|gif|docx?|pptx?)$/.test(fileExt);
       if (!allowedMimes.has(detectedMime) && !validExt) {
-        return { error: 'Unsupported document type. Use PDF, Word (.doc/.docx), or PowerPoint (.ppt/.pptx).' };
+        return { error: 'Only Photos (JPG, PNG, WebP) are supported here.' };
       }
-      const safeName = (rawName || `${cleanTitle}.${materialType === 'ppt' ? 'pptx' : materialType === 'doc' ? 'docx' : 'pdf'}`)
+      const defaultExt = detectedMime.includes('png') ? 'png' : detectedMime.includes('webp') ? 'webp' : 'jpg';
+      const safeName = (rawName || `${cleanTitle}.${defaultExt}`)
         .replace(/[^a-zA-Z0-9._\-\s]/g, '_')
         .slice(0, 120);
-      const mime =
-        detectedMime !== 'application/octet-stream'
-          ? detectedMime
-          : fallbackMime ||
-            (fileExt.endsWith('.pptx')
-              ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-              : fileExt.endsWith('.ppt')
-              ? 'application/vnd.ms-powerpoint'
-              : fileExt.endsWith('.docx')
-              ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-              : fileExt.endsWith('.doc')
-              ? 'application/msword'
-              : 'application/pdf');
+      const mime = fallbackMime || detectedMime || 'image/jpeg';
       const size =
         typeof rawSize === 'number' && rawSize > 0
           ? rawSize
@@ -3859,47 +3982,34 @@ export class MarkItStore {
         return { error: 'Please enter a valid http:// or https:// course link.' };
       }
       cleanUrl = validated;
-    } else if (materialType === 'notes') {
+    } else if (materialType === 'voice_log' || materialType === 'notes' || materialType === 'assignment' || materialType === 'photo') {
       if (params.externalUrl && params.externalUrl.trim()) {
         const validated = this.sanitizeCourseExternalUrl(params.externalUrl);
-        if (!validated) {
-          return { error: 'Optional URL must be a valid http:// or https:// link.' };
-        }
-        cleanUrl = validated;
+        if (validated) cleanUrl = validated;
       }
-      if (params.pdfDataUrl && params.pdfDataUrl.trim()) {
+      if (incomingDataUrl) {
         const parsedFile = parseAttachment(
-          params.pdfDataUrl.trim(),
+          incomingDataUrl,
           params.pdfFileName,
           params.pdfSizeBytes,
           params.attachmentMimeType
         );
-        if (parsedFile.error) return { error: parsedFile.error };
+        if ('error' in parsedFile && parsedFile.error) return { error: parsedFile.error };
         cleanAttachmentDataUrl = parsedFile.dataUrl || '';
-        cleanAttachmentFileName = parsedFile.fileName || 'material';
+        cleanAttachmentFileName = parsedFile.fileName || 'photo.jpg';
         cleanAttachmentSize = parsedFile.size ?? 0;
-        cleanMimeType = parsedFile.mime || 'application/octet-stream';
+        cleanMimeType = parsedFile.mime || 'image/jpeg';
       }
-      if (!cleanTextContent && !(params.description || '').trim() && !cleanAttachmentDataUrl && !cleanUrl) {
-        // Title alone or lesson notes text is valid for notes — require at least title >= 2 or body text
-        // Already checked cleanTitle.length >= 2 above, so teachers can post quick lesson updates effortlessly
+      if (
+        materialType !== 'assignment' &&
+        derivedBullets.length === 0 &&
+        !cleanTextContent &&
+        !(params.description || '').trim() &&
+        !cleanAttachmentDataUrl &&
+        !cleanUrl
+      ) {
+        return { error: 'Please speak/type bullet notes, enter a chapter summary, or attach a photo.' };
       }
-    } else {
-      const rawFile = (params.pdfDataUrl || '').trim();
-      if (!rawFile) {
-        return { error: `Please attach a ${materialType.toUpperCase()} document, or switch to Lesson Notes / Web Link.` };
-      }
-      const parsedFile = parseAttachment(
-        rawFile,
-        params.pdfFileName,
-        params.pdfSizeBytes,
-        params.attachmentMimeType
-      );
-      if (parsedFile.error) return { error: parsedFile.error };
-      cleanAttachmentDataUrl = parsedFile.dataUrl || '';
-      cleanAttachmentFileName = parsedFile.fileName || 'material';
-      cleanAttachmentSize = parsedFile.size ?? 0;
-      cleanMimeType = parsedFile.mime || 'application/octet-stream';
     }
 
     const permTeacher = this.state.users.find(
@@ -3953,9 +4063,11 @@ export class MarkItStore {
       teacherId: effectiveTeacherId,
       teacherName,
       title: cleanTitle,
-      chapterOrTopic: params.chapterOrTopic?.trim() || undefined,
+      chapterOrTopic: chapterClean || undefined,
       description: params.description?.trim() || undefined,
-      textContent: cleanTextContent,
+      textContent: cleanTextContent || (derivedBullets.length > 0 ? derivedBullets.map((b) => `• ${b}`).join('\n') : undefined),
+      voiceBullets: derivedBullets.length > 0 ? derivedBullets : undefined,
+      isVoiceLog,
       materialType,
       externalUrl: cleanUrl,
       hasPdf: Boolean(cleanAttachmentDataUrl),
@@ -3963,6 +4075,7 @@ export class MarkItStore {
       pdfFileName: cleanAttachmentFileName,
       pdfSizeBytes: cleanAttachmentSize || undefined,
       attachmentMimeType: cleanMimeType,
+      photoOriginalMeta: params.photoOriginalMeta,
       pdfAccessMode: accessMode,
       targetStudentIds: finalTargetIds,
       uploadDateKey,
@@ -3971,7 +4084,7 @@ export class MarkItStore {
       isSubstitution: Boolean(activeSub),
       substituteForTeacherId: activeSub?.permanentTeacherId,
       substituteForTeacherName: activeSub?.permanentTeacherName,
-      isAssignment: Boolean(params.isAssignment || materialType === 'assignment' || materialType === 'quiz'),
+      isAssignment: Boolean(params.isAssignment || materialType === 'assignment'),
       assignmentDeadline: params.assignmentDeadline,
       allowLateSubmissions: params.allowLateSubmissions !== false,
       latePenaltyPercent: typeof params.latePenaltyPercent === 'number' ? params.latePenaltyPercent : 20,
@@ -3983,6 +4096,11 @@ export class MarkItStore {
       this.state.courseMaterials = [];
     }
     this.state.courseMaterials.unshift(stored);
+    this.state.courseMaterials.sort((a, b) => {
+      const dateCmp = String(b.uploadDateKey || '').localeCompare(String(a.uploadDateKey || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+    });
 
     const matchingStudents = this.state.users.filter(
       (u) =>
@@ -3999,15 +4117,17 @@ export class MarkItStore {
       ? ` (Substitution today for ${activeSub.permanentTeacherName})`
       : '';
     const typeLabel =
-      materialType === 'notes'
+      materialType === 'voice_log'
+        ? 'Voice Teaching Diary'
+        : materialType === 'notes'
         ? 'Lesson Notes'
-        : materialType === 'ppt'
-        ? 'Slides (PPT)'
-        : materialType === 'doc'
-        ? 'Document'
+        : materialType === 'assignment'
+        ? 'Assignment'
+        : materialType === 'photo'
+        ? 'Photo Attachment'
         : materialType === 'link'
         ? 'Link'
-        : 'PDF';
+        : 'Study Note';
 
     this.state.notifications.unshift({
       id: `NTF-${Date.now()}-CRS-ADM`,
@@ -4158,19 +4278,20 @@ export class MarkItStore {
     submissionText?: string;
     fileUrl?: string;
     fileName?: string;
+    photoOriginalMeta?: PhotoOriginalMeta;
   }): { submission: AssignmentSubmission } | { error: string } {
     const list = this.state.courseMaterials || [];
     const m = list.find((c) => c.id === params.materialId);
     if (!m) return { error: 'Assignment not found.' };
-    if (
-      params.fileUrl &&
-      params.fileUrl.trim().startsWith('data:') &&
-      params.fileUrl.trim().length > FIREBASE_10K_QUOTA_LIMITS.maxStudentBase64Chars
-    ) {
-      return {
-        error:
-          'Student solution file exceeds 150 KB limit (1-Year 10,000-user Firebase quota guard). Upload to Google Drive/OneDrive and paste link.',
-      };
+    if (params.fileUrl) {
+      const fTrim = params.fileUrl.trim();
+      const fNameLower = (params.fileName || '').toLowerCase();
+      if (/^data:application\/pdf/i.test(fTrim) || fNameLower.endsWith('.pdf')) {
+        return { error: 'PDF upload is disabled. Please attach your homework photo (up to 2 MB).' };
+      }
+      if (fTrim.startsWith('data:') && fTrim.length > 480_000) {
+        return { error: 'Photo exceeds maximum allowed 2 MB size. Please select a smaller image.' };
+      }
     }
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
@@ -4199,6 +4320,7 @@ export class MarkItStore {
       submittedAt: nowIso,
       fileUrl: params.fileUrl,
       fileName: params.fileName,
+      photoOriginalMeta: params.photoOriginalMeta,
       submissionText: params.submissionText,
       totalMarks: m.maxMarks || 10,
       isLate,
@@ -4934,13 +5056,22 @@ export class MarkItStore {
     dateKey?: string;
     actorId: string;
     actorName: string;
+    isAdmin?: boolean;
+    clientLocalTime?: string;
   }) {
     const key = this.sanitizeDateKey(params.dateKey);
+    if (!params.isAdmin && key < getTodayDateKey()) {
+      return { error: 'Previous day attendance is locked and cannot be edited.' };
+    }
     const dayClasses = this.getClassesForDate(key);
     const cls = dayClasses.find((c) => c.id === params.classId);
     if (!cls) return null;
     const stu = cls.students.find((s) => s.id === params.studentId);
     if (!stu) return null;
+
+    if (stu.acceptedLeaveLocked || this.isDateApprovedLeaveForStudent(stu.id, key)) {
+      return { error: `${stu.name}'s Accepted Leave for ${key} is locked and cannot be edited.` };
+    }
 
     const prevStatus = stu.status;
     stu.status = params.status;
@@ -4952,7 +5083,7 @@ export class MarkItStore {
         ? stu.leaveReason
         : undefined;
 
-    const now = formatNowTime();
+    const now = resolveSubmissionTime(params.clientLocalTime);
     cls.lastSyncedAt = now;
     if (cls.status !== 'marked') {
       cls.status = 'marked';
@@ -4999,17 +5130,34 @@ export class MarkItStore {
     dateKey?: string;
     actorId: string;
     actorName: string;
+    isAdmin?: boolean;
+    clientLocalTime?: string;
   }) {
     const key = this.sanitizeDateKey(params.dateKey);
+    if (!params.isAdmin && key < getTodayDateKey()) {
+      return { error: 'Previous day attendance is locked and cannot be edited.' };
+    }
     const dayClasses = this.getClassesForDate(key);
     const cls = dayClasses.find((c) => c.id === params.classId);
     if (!cls) return null;
-    cls.students = cls.students.map((s) => ({
-      ...s,
-      status: params.status,
-      remark: params.status === 'P' ? undefined : s.remark,
-    }));
-    const now = formatNowTime();
+    cls.students = cls.students.map((s) => {
+      const approved = s.acceptedLeaveLocked ? undefined : this.isDateApprovedLeaveForStudent(s.id, key);
+      if (s.acceptedLeaveLocked || approved) {
+        return {
+          ...s,
+          status: 'L' as AttendanceStatus,
+          remark: 'Accepted Leave',
+          leaveReason: s.leaveReason || approved?.reason,
+          acceptedLeaveLocked: true,
+        };
+      }
+      return {
+        ...s,
+        status: params.status,
+        remark: params.status === 'P' ? undefined : s.remark,
+      };
+    });
+    const now = resolveSubmissionTime(params.clientLocalTime);
     cls.lastSyncedAt = now;
     cls.status = 'marked';
     cls.submittedTime = now;
@@ -5024,16 +5172,21 @@ export class MarkItStore {
     dateKey?: string;
     actorId: string;
     actorName: string;
+    isAdmin?: boolean;
+    clientLocalTime?: string;
   }) {
     const key = this.sanitizeDateKey(params.dateKey);
+    if (!params.isAdmin && key < getTodayDateKey()) {
+      return { error: 'Previous day attendance is locked and cannot be edited.' };
+    }
     const dayClasses = this.getClassesForDate(key);
     const cls = dayClasses.find((c) => c.id === params.classId);
     if (!cls) return null;
-    const now = formatNowTime();
+    const now = resolveSubmissionTime(params.clientLocalTime);
     const wasMarked = cls.status === 'marked';
     cls.status = 'marked';
     cls.submittedTime = now;
-    cls.submittedAtMs = cls.submittedAtMs ?? Date.now();
+    cls.submittedAtMs = Date.now();
     cls.lastSyncedAt = now;
     cls.overdueMinutes = undefined;
 
@@ -5046,8 +5199,8 @@ export class MarkItStore {
       title: wasMarked ? 'Daily Attendance Updated' : 'Daily Attendance Saved',
       target: `${cls.gradeLabel}`,
       actor: `${params.actorName} (${params.actorId})`,
-      changeSummary: `${presentCount}/${cls.students.length} Present · ${absentOrLeave} Absent/Leave`,
-      reason: `Saved for ${key} by Class Incharge`,
+      changeSummary: `${presentCount}/${cls.students.length} Present · ${absentOrLeave} Absent/Leave · ${now}`,
+      reason: `Saved for ${key} by Class Incharge at ${now}`,
     });
 
     const adminNotif: UserNotification = {
@@ -5055,7 +5208,7 @@ export class MarkItStore {
       targetUserId: 'admin',
       type: 'attendance',
       title: `Attendance Done · ${cls.gradeLabel}`,
-      message: `${cls.gradeLabel} (${key}) marked by ${params.actorName}: ${presentCount}/${cls.students.length} Present, ${absentOrLeave} Absent/Leave.`,
+      message: `${cls.gradeLabel} (${key}) marked by ${params.actorName} at ${now}: ${presentCount}/${cls.students.length} Present, ${absentOrLeave} Absent/Leave.`,
       createdAt: `${now} · ${key}`,
       read: false,
     };
@@ -5273,10 +5426,11 @@ export class MarkItStore {
           if (!cls) continue;
           const stu = cls.students.find((s) => s.id.toLowerCase() === lr.studentId.toLowerCase());
           if (stu) {
-            // Accepted Leave MUST be marked as 'L' (Leave), NOT Present!
+            // Accepted Leave MUST be marked as 'L' (Leave) and locked against edits
             stu.status = 'L';
-            stu.remark = 'Approved Leave';
+            stu.remark = 'Accepted Leave';
             stu.leaveReason = lr.reason;
+            stu.acceptedLeaveLocked = true;
             autoMarkedCount++;
           }
         }
@@ -5350,8 +5504,28 @@ export class MarkItStore {
     const teachers = this.state.users.filter((u) => u.role === 'teacher' && u.isActive !== false);
     const list: TeacherAttendanceRecord[] = [];
     for (const t of teachers) {
+      const approved = this.isDateApprovedLeaveForTeacher(t.id, key);
       const existing = map[t.id.toLowerCase()];
-      if (existing) {
+      if (approved) {
+        list.push(
+          existing
+            ? { ...existing, status: 'Leave', markedBy: 'leave', note: existing.note || approved.reason, acceptedLeaveLocked: true }
+            : {
+                id: `TATT-${key}-${t.id}`,
+                teacherId: t.id,
+                teacherName: t.name,
+                teacherInitials: initialsOf(t.name),
+                dateKey: key,
+                status: 'Leave',
+                isLate: false,
+                note: approved.reason,
+                markedBy: 'leave',
+                markedAt: `Leave Accepted · ${key}`,
+                markedAtMs: Date.now(),
+                acceptedLeaveLocked: true,
+              }
+        );
+      } else if (existing) {
         list.push(existing);
       }
     }
@@ -5380,7 +5554,15 @@ export class MarkItStore {
       return { error: 'Teacher account not found.' };
     }
     const key = this.sanitizeDateKey(params.dateKey);
-    const nowTime = params.checkInTime?.trim() || formatNowTime();
+    if (!params.skipSave && params.markedBy === 'self' && key < getTodayDateKey()) {
+      return { error: 'Previous day attendance is locked and cannot be edited.' };
+    }
+    const approvedLeave = this.isDateApprovedLeaveForTeacher(teacher.id, key);
+    if (params.markedBy !== 'leave' && approvedLeave) {
+      return { error: `${teacher.name} has an Accepted Leave on ${key} and it is locked.` };
+    }
+
+    const nowTime = resolveSubmissionTime(params.checkInTime);
     const isLate = params.status === 'Late';
 
     if (!this.state.teacherAttendanceByDate) {
@@ -5404,6 +5586,7 @@ export class MarkItStore {
       markedBy: params.markedBy,
       markedAt: `${nowTime} · ${key}`,
       markedAtMs: Date.now(),
+      acceptedLeaveLocked: params.markedBy === 'leave' || Boolean(approvedLeave),
     };
     this.state.teacherAttendanceByDate[key][teacher.id.toLowerCase()] = record;
 
@@ -7521,6 +7704,10 @@ export class MarkItStore {
     this.state.teacherSubstitutions = [];
     this.state.freePoolTeacherIds = [];
     this.state.examSchedules = [];
+    this.state.examRooms = makeDefaultExamRooms();
+    this.state.examCycles = [];
+    this.state.examPapers = [];
+    this.state.examResultSubmissions = [];
     this.state.auditEvents = [];
     this.state.watchlist = [];
     this.state.notifications = [];
@@ -7558,6 +7745,490 @@ export class MarkItStore {
       clearedTeachers,
       clearedStudents,
       clearedAttendanceDays,
+    };
+  }
+
+  // ==================== EXAM ROOMS, CYCLES, PAPERS & RESULTS ====================
+
+  public getExamRooms(): ExamRoomConfig[] {
+    if (!Array.isArray(this.state.examRooms) || this.state.examRooms.length === 0) {
+      this.state.examRooms = makeDefaultExamRooms();
+    }
+    return this.state.examRooms;
+  }
+
+  public upsertExamRoom(input: {
+    id?: string;
+    roomNumber: string;
+    name?: string;
+    isHall?: boolean;
+    rowsCount: number;
+    seatsPerRow: number;
+    active?: boolean;
+  }): ExamRoomConfig {
+    const rooms = this.getExamRooms();
+    const rowsCount = Math.max(1, Math.min(30, Math.round(Number(input.rowsCount) || 4)));
+    const seatsPerRow = Math.max(1, Math.min(40, Math.round(Number(input.seatsPerRow) || 6)));
+    const totalCapacity = rowsCount * seatsPerRow;
+    const roomNumber = input.roomNumber.trim() || `Room-${rooms.length + 1}`;
+    const name = (input.name || (input.isHall ? `Hall ${roomNumber}` : `Room ${roomNumber}`)).trim();
+
+    let existing = input.id ? rooms.find((r) => r.id === input.id) : undefined;
+    if (!existing) {
+      existing = {
+        id: `room-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        roomNumber,
+        name,
+        isHall: Boolean(input.isHall),
+        rowsCount,
+        seatsPerRow,
+        totalCapacity,
+        active: input.active !== false,
+      };
+      rooms.push(existing);
+    } else {
+      existing.roomNumber = roomNumber;
+      existing.name = name;
+      existing.isHall = Boolean(input.isHall);
+      existing.rowsCount = rowsCount;
+      existing.seatsPerRow = seatsPerRow;
+      existing.totalCapacity = totalCapacity;
+      if (input.active !== undefined) existing.active = Boolean(input.active);
+    }
+    this.state.examRooms = rooms;
+    this.save();
+    return existing;
+  }
+
+  public deleteExamRoom(roomId: string): boolean {
+    const rooms = this.getExamRooms();
+    const idx = rooms.findIndex((r) => r.id === roomId);
+    if (idx === -1) return false;
+    rooms.splice(idx, 1);
+    this.state.examRooms = rooms;
+    this.save();
+    return true;
+  }
+
+  public getExamCycles(): ExamCycle[] {
+    return Array.isArray(this.state.examCycles) ? this.state.examCycles : [];
+  }
+
+  public getExamCyclesForTeacher(teacherId: string): ExamCycle[] {
+    const tidLower = teacherId.trim().toLowerCase();
+    return this.getExamCycles()
+      .filter((c) => c.status !== 'draft')
+      .map((c) => ({
+        ...c,
+        slots: c.slots.map((s) => ({
+          ...s,
+          allocations: s.allocations.map((a) => {
+            const isMine = (a.invigilatorTeacherId || '').toLowerCase() === tidLower;
+            return {
+              ...a,
+              invigilatorTeacherId: isMine ? a.invigilatorTeacherId : undefined,
+              invigilatorTeacherName: isMine ? a.invigilatorTeacherName : undefined,
+            };
+          }),
+        })),
+      }));
+  }
+
+  public getExamCyclesForStudent(user: StoredUserRecord): ExamCycle[] {
+    const clsLower = (user.className || '').trim().toLowerCase();
+    return this.getExamCycles()
+      .filter((c) => c.status !== 'draft')
+      .map((c) => ({
+        ...c,
+        slots: c.slots
+          .filter((s) => !clsLower || s.className.trim().toLowerCase() === clsLower)
+          .map((s) => ({
+            ...s,
+            // Strictly NEVER expose invigilator teacher details to students
+            allocations: s.allocations.map((a) => ({
+              ...a,
+              invigilatorTeacherId: undefined,
+              invigilatorTeacherName: undefined,
+            })),
+          })),
+      }));
+  }
+
+  public computeTeacherDuties(teacherId: string): TeacherDutyItem[] {
+    const tidLower = teacherId.trim().toLowerCase();
+    const duties: TeacherDutyItem[] = [];
+    const seen = new Set<string>();
+    for (const c of this.getExamCycles()) {
+      if (c.status === 'draft') continue;
+      for (const s of c.slots) {
+        for (const a of s.allocations) {
+          if ((a.invigilatorTeacherId || '').toLowerCase() === tidLower) {
+            const key = `${c.id}::${s.dateKey}::${s.startTime}::${a.roomId}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            duties.push({
+              examId: c.id,
+              examTitle: c.title,
+              slotId: s.id,
+              dateKey: s.dateKey,
+              startTime: s.startTime,
+              endTime: s.endTime,
+              roomId: a.roomId,
+              roomNumber: a.roomNumber,
+              roomName: a.roomName,
+              classesInRoom: Array.from(new Set(a.rows.map((r) => r.className))),
+            });
+          }
+        }
+      }
+    }
+    return duties.sort((a, b) => `${a.dateKey} ${a.startTime}`.localeCompare(`${b.dateKey} ${b.startTime}`));
+  }
+
+  public computeStudentExamSeats(user: StoredUserRecord): StudentExamSeatView[] {
+    const uidLower = user.id.toLowerCase();
+    const clsLower = (user.className || '').trim().toLowerCase();
+    const seats: StudentExamSeatView[] = [];
+    for (const c of this.getExamCycles()) {
+      if (c.status === 'draft') continue;
+      for (const s of c.slots) {
+        if (s.className.trim().toLowerCase() !== clsLower) continue;
+        let found = false;
+        for (const a of s.allocations) {
+          for (const r of a.rows) {
+            const stuIdx = r.studentIds.findIndex((id) => id.toLowerCase() === uidLower);
+            if (stuIdx !== -1) {
+              seats.push({
+                examId: c.id,
+                examTitle: c.title,
+                slotId: s.id,
+                dateKey: s.dateKey,
+                startTime: s.startTime,
+                endTime: s.endTime,
+                subjectName: s.subjectName,
+                className: s.className,
+                roomNumber: a.roomNumber,
+                roomName: a.roomName,
+                rowLabel: r.rowLabel,
+                seatNumber: r.seatStart + stuIdx,
+              });
+              found = true;
+              break;
+            }
+          }
+          if (found) break;
+        }
+        if (!found && s.allocations.length > 0) {
+          const matchingRow = s.allocations[0].rows.find((r) => r.className.trim().toLowerCase() === clsLower);
+          if (matchingRow) {
+            seats.push({
+              examId: c.id,
+              examTitle: c.title,
+              slotId: s.id,
+              dateKey: s.dateKey,
+              startTime: s.startTime,
+              endTime: s.endTime,
+              subjectName: s.subjectName,
+              className: s.className,
+              roomNumber: s.allocations[0].roomNumber,
+              roomName: s.allocations[0].roomName,
+              rowLabel: matchingRow.rowLabel,
+              seatNumber: matchingRow.seatStart,
+            });
+          }
+        }
+      }
+    }
+    return seats.sort((a, b) => `${a.dateKey} ${a.startTime}`.localeCompare(`${b.dateKey} ${b.startTime}`));
+  }
+
+  public upsertExamCycle(cycle: ExamCycle, actorId: string): ExamCycle {
+    if (!Array.isArray(this.state.examCycles)) this.state.examCycles = [];
+    const idx = this.state.examCycles.findIndex((c) => c.id === cycle.id);
+    const updated: ExamCycle = {
+      ...cycle,
+      updatedAt: new Date().toISOString(),
+    };
+    if (idx === -1) {
+      this.state.examCycles.unshift(updated);
+    } else {
+      this.state.examCycles[idx] = updated;
+    }
+
+    if (updated.status === 'published') {
+      const notifiedTeachers = new Set<string>();
+      for (const s of updated.slots) {
+        for (const a of s.allocations) {
+          if (a.invigilatorTeacherId && !notifiedTeachers.has(`${a.invigilatorTeacherId}:${s.dateKey}:${a.roomNumber}`)) {
+            notifiedTeachers.add(`${a.invigilatorTeacherId}:${s.dateKey}:${a.roomNumber}`);
+            this.state.notifications.unshift({
+              id: `NTF-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+              targetUserId: a.invigilatorTeacherId,
+              type: 'exam',
+              title: `Invigilator Duty · ${updated.title}`,
+              message: `Exam Duty on ${s.dateKey} (${s.startTime}–${s.endTime}) in ${a.roomName} (${a.roomNumber}).`,
+              createdAt: `${formatNowTime()} · Today`,
+              read: false,
+            });
+          }
+        }
+      }
+      this.state.notifications = this.state.notifications.slice(0, 500);
+    }
+
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Exam Cycle',
+      title: `${updated.title} (${updated.status})`,
+      target: `${updated.slots.length} paper slot(s)`,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Saved exam schedule ${updated.title} (${updated.startDate} to ${updated.endDate})`,
+      reason: 'Exam Scheduler & Seating Management',
+    });
+    this.save();
+    return updated;
+  }
+
+  public deleteExamCycle(cycleId: string): boolean {
+    if (!Array.isArray(this.state.examCycles)) return false;
+    const idx = this.state.examCycles.findIndex((c) => c.id === cycleId);
+    if (idx === -1) return false;
+    this.state.examCycles.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
+  public getExamPapers(): ExamPaperRecord[] {
+    return Array.isArray(this.state.examPapers) ? this.state.examPapers : [];
+  }
+
+  public upsertExamPaper(paper: Omit<ExamPaperRecord, 'id' | 'createdAt'> & { id?: string }): ExamPaperRecord {
+    if (!Array.isArray(this.state.examPapers)) this.state.examPapers = [];
+    const existing = paper.id ? this.state.examPapers.find((p) => p.id === paper.id) : undefined;
+    if (existing) {
+      Object.assign(existing, paper);
+      this.save();
+      return existing;
+    }
+    const created: ExamPaperRecord = {
+      ...paper,
+      id: `paper-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      createdAt: new Date().toISOString(),
+    };
+    this.state.examPapers.unshift(created);
+    this.save();
+    return created;
+  }
+
+  public getExamResultSubmissions(): ExamResultSubmission[] {
+    return Array.isArray(this.state.examResultSubmissions) ? this.state.examResultSubmissions : [];
+  }
+
+  public submitExamResult(params: {
+    examId: string;
+    examTitle: string;
+    className: string;
+    subjectName: string;
+    teacherId: string;
+    teacherName: string;
+    maxMarks: number;
+    rows: ExamMarkRow[];
+    ocrSourceImageUrl?: string;
+  }): ExamResultSubmission {
+    if (!Array.isArray(this.state.examResultSubmissions)) this.state.examResultSubmissions = [];
+    const sub: ExamResultSubmission = {
+      id: `res-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      examId: params.examId || 'custom',
+      examTitle: params.examTitle.trim() || 'Exam Result',
+      className: params.className.trim(),
+      subjectName: params.subjectName.trim(),
+      teacherId: params.teacherId,
+      teacherName: params.teacherName,
+      maxMarks: Math.max(1, Number(params.maxMarks) || 100),
+      rows: params.rows.slice(0, 300),
+      ocrSourceImageUrl: params.ocrSourceImageUrl,
+      status: 'pending_approval',
+      submittedAt: new Date().toISOString(),
+    };
+    this.state.examResultSubmissions.unshift(sub);
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Result List Submitted',
+      title: `${sub.className} · ${sub.subjectName}`,
+      target: `${sub.rows.length} student mark(s) · ${sub.examTitle}`,
+      actor: `${params.teacherName} (${params.teacherId})`,
+      changeSummary: `Submitted marks list to Admin for verification & publishing.`,
+      reason: 'Teacher Result Submission',
+    });
+    this.save();
+    return sub;
+  }
+
+  public approveOrRejectExamResult(params: {
+    submissionId: string;
+    action: 'approve' | 'reject';
+    actorId: string;
+    rejectionReason?: string;
+    updatedRows?: ExamMarkRow[];
+  }): ExamResultSubmission | null {
+    if (!Array.isArray(this.state.examResultSubmissions)) return null;
+    const sub = this.state.examResultSubmissions.find((r) => r.id === params.submissionId);
+    if (!sub) return null;
+    if (Array.isArray(params.updatedRows) && params.updatedRows.length > 0) {
+      sub.rows = params.updatedRows;
+    }
+    if (params.action === 'approve') {
+      sub.status = 'approved';
+      sub.approvedAt = new Date().toISOString();
+      sub.approvedBy = params.actorId;
+      sub.rejectionReason = undefined;
+      for (const row of sub.rows) {
+        if (row.studentId && !row.studentId.startsWith('ROW-')) {
+          this.state.notifications.unshift({
+            id: `NTF-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            targetUserId: row.studentId,
+            type: 'exam',
+            title: `Result Published · ${sub.subjectName}`,
+            message: `${sub.examTitle}: ${row.obtainedMarks}/${row.maxMarks} (Grade ${row.grade}) approved by Principal.`,
+            createdAt: `${formatNowTime()} · Today`,
+            read: false,
+          });
+        }
+      }
+    } else {
+      sub.status = 'rejected';
+      sub.rejectionReason = params.rejectionReason?.trim() || 'Returned by Admin for correction.';
+    }
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return sub;
+  }
+
+  public getApprovedResultsForStudent(user: StoredUserRecord): ExamResultSubmission[] {
+    const uidLower = user.id.toLowerCase();
+    const nameLower = (user.name || '').trim().toLowerCase();
+    return this.getExamResultSubmissions()
+      .filter((s) => s.status === 'approved')
+      .map((s) => {
+        const myRows = s.rows.filter(
+          (r) =>
+            r.studentId.toLowerCase() === uidLower ||
+            (nameLower && r.studentName.trim().toLowerCase() === nameLower)
+        );
+        return { ...s, rows: myRows, ocrSourceImageUrl: undefined };
+      })
+      .filter((s) => s.rows.length > 0);
+  }
+
+  public computeStudentExamResultsSummary(user: StoredUserRecord): StudentExamResultsSummary {
+    const approvedSubs = this.getApprovedResultsForStudent(user);
+    const courseMap = new Map<
+      string,
+      {
+        subjectName: string;
+        examCount: number;
+        obtainedTotal: number;
+        maxTotal: number;
+        latestExamTitle: string;
+        latestObtained: number;
+        latestMax: number;
+        remarks?: string;
+      }
+    >();
+    const examMap = new Map<
+      string,
+      {
+        examId: string;
+        examTitle: string;
+        submittedAt: string;
+        obtainedTotal: number;
+        maxTotal: number;
+      }
+    >();
+
+    let overallObtained = 0;
+    let overallMax = 0;
+    let passedSubjectsCount = 0;
+    let totalGradedEntries = 0;
+
+    for (const sub of approvedSubs) {
+      for (const row of sub.rows) {
+        overallObtained += row.obtainedMarks;
+        overallMax += row.maxMarks;
+        totalGradedEntries++;
+        if (row.obtainedMarks / Math.max(1, row.maxMarks) >= 0.4) {
+          passedSubjectsCount++;
+        }
+
+        const cKey = sub.subjectName;
+        const cEntry = courseMap.get(cKey) || {
+          subjectName: sub.subjectName,
+          examCount: 0,
+          obtainedTotal: 0,
+          maxTotal: 0,
+          latestExamTitle: sub.examTitle,
+          latestObtained: row.obtainedMarks,
+          latestMax: row.maxMarks,
+          remarks: row.remarks,
+        };
+        cEntry.examCount++;
+        cEntry.obtainedTotal += row.obtainedMarks;
+        cEntry.maxTotal += row.maxMarks;
+        courseMap.set(cKey, cEntry);
+
+        const eKey = `${sub.examId}::${sub.examTitle}`;
+        const eEntry = examMap.get(eKey) || {
+          examId: sub.examId,
+          examTitle: sub.examTitle,
+          submittedAt: sub.approvedAt || sub.submittedAt,
+          obtainedTotal: 0,
+          maxTotal: 0,
+        };
+        eEntry.obtainedTotal += row.obtainedMarks;
+        eEntry.maxTotal += row.maxMarks;
+        examMap.set(eKey, eEntry);
+      }
+    }
+
+    const gradeFor = (pct: number) =>
+      pct >= 90 ? 'A+' : pct >= 80 ? 'A' : pct >= 70 ? 'B' : pct >= 60 ? 'C' : pct >= 50 ? 'D' : pct >= 40 ? 'E' : 'F';
+
+    const courseWise: StudentCourseResultStat[] = Array.from(courseMap.values()).map((c) => {
+      const pct = c.maxTotal > 0 ? Math.round((c.obtainedTotal / c.maxTotal) * 1000) / 10 : 0;
+      return {
+        ...c,
+        percentage: pct,
+        grade: gradeFor(pct),
+      };
+    });
+
+    const sortedExams = Array.from(examMap.values()).sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
+    const progressWise: StudentProgressExamPoint[] = sortedExams.map((e, i) => {
+      const pct = e.maxTotal > 0 ? Math.round((e.obtainedTotal / e.maxTotal) * 1000) / 10 : 0;
+      const prev = i > 0 ? sortedExams[i - 1] : null;
+      const prevPct = prev && prev.maxTotal > 0 ? Math.round((prev.obtainedTotal / prev.maxTotal) * 1000) / 10 : null;
+      return {
+        examId: e.examId,
+        examTitle: e.examTitle,
+        submittedAt: e.submittedAt,
+        obtainedTotal: e.obtainedTotal,
+        maxTotal: e.maxTotal,
+        percentage: pct,
+        grade: gradeFor(pct),
+        deltaFromPrevious: prevPct !== null ? Math.round((pct - prevPct) * 10) / 10 : null,
+      };
+    });
+
+    const overallPercentage = overallMax > 0 ? Math.round((overallObtained / overallMax) * 1000) / 10 : 0;
+    return {
+      overallObtained,
+      overallMax,
+      overallPercentage,
+      overallGrade: totalGradedEntries > 0 ? gradeFor(overallPercentage) : '—',
+      passedSubjectsCount,
+      totalGradedEntries,
+      courseWise,
+      progressWise,
     };
   }
 }
