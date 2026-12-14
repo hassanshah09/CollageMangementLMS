@@ -112,7 +112,17 @@ export interface TeacherSubstitution {
   endedReason?: string;
 }
 
-export type BankProvider = 'easypaisa' | 'jazzcash' | 'ubl' | 'meezan' | 'nbp' | 'other';
+export type BankProvider =
+  | 'easypaisa'
+  | 'jazzcash'
+  | 'raast'
+  | 'meezan'
+  | 'hbl'
+  | 'alfalah'
+  | 'ubl'
+  | 'nbp'
+  | 'bank_transfer'
+  | 'other';
 
 export interface SchoolBankAccount {
   id: string;
@@ -298,6 +308,15 @@ export interface SchoolAnnouncement {
   acknowledgedBy: string[];
 }
 
+export interface SaasPlatformBankDetails {
+  provider: BankProvider;
+  bankName?: string;
+  accountTitle: string;
+  accountNumber: string;
+  iban?: string;
+  instructions?: string;
+}
+
 export interface SaasLandingConfig {
   brandName: string;
   brandSubtitle: string;
@@ -322,6 +341,7 @@ export interface SaasLandingConfig {
   demoAccessLabel: string;
   requirePaymentVerification?: boolean;
   rapidPaymentNote?: string;
+  platformBank?: SaasPlatformBankDetails;
 }
 
 export interface SaasPricingFormula {
@@ -346,7 +366,7 @@ export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
   heroSubtitle:
     'School Markaz eliminates manual paperwork and daily campus stress. Manage admissions, student & teacher attendance, automated PDF/PNG fee challans, courses, timetables, and parent alerts — all inside one fast platform.',
   primaryCtaLabel: 'Portal Login (Principal / Teacher / Student)',
-  demoCtaLabel: 'Try Unlimited Free Demo',
+  demoCtaLabel: 'Create Demo Account',
   featuresTitle: 'Everything Your Campus Needs in One Suite',
   featuresSubtitle:
     'Built specifically for Pakistani schools, colleges, and academies to replace registers, slow spreadsheets, and manual fee books.',
@@ -367,7 +387,14 @@ export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
   demoEmailRequired: true,
   demoAccessLabel: 'Unlimited Free Interactive Demo Access',
   requirePaymentVerification: false,
-  rapidPaymentNote: 'Rapid / PayFast instant payment verification ready — enter your paid transaction ID to mark your request 100% verified.',
+  rapidPaymentNote: 'Transfer subscription fee via EasyPaisa, JazzCash, Raast, or Bank and upload receipt screenshot.',
+  platformBank: {
+    provider: 'easypaisa',
+    bankName: 'EasyPaisa Mobile Account',
+    accountTitle: 'School Markaz Billing',
+    accountNumber: '0300 1234567',
+    instructions: 'Send subscription fee via EasyPaisa, JazzCash, Raast, or Bank Transfer and upload receipt screenshot below.',
+  },
 };
 
 export const DEFAULT_SAAS_PRICING_FORMULA: SaasPricingFormula = {
@@ -386,18 +413,25 @@ export const DEFAULT_SAAS_PRICING_FORMULA: SaasPricingFormula = {
 export function calculateSaasSubscriptionQuote(
   planType: 'monthly' | 'yearly',
   studentCountInput: number,
-  formula: SaasPricingFormula = DEFAULT_SAAS_PRICING_FORMULA
+  formula: SaasPricingFormula = DEFAULT_SAAS_PRICING_FORMULA,
+  includeHxAI: boolean = false
 ): {
   price: number;
+  basePrice: number;
+  hxaiFee: number;
   tierLabel: string;
   isFormulaApplied: boolean;
 } {
   const f = { ...DEFAULT_SAAS_PRICING_FORMULA, ...formula };
   const students = Math.max(0, Math.round(Number(studentCountInput) || 0));
+  const hxaiFee = includeHxAI ? (planType === 'yearly' ? 10000 : 1000) : 0;
 
   if (f.pricingMode === 'fixed' || students <= 0) {
+    const base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
     return {
-      price: planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice,
+      price: base + hxaiFee,
+      basePrice: base,
+      hxaiFee,
       tierLabel:
         f.pricingMode === 'fixed'
           ? 'Standard Fixed Plan'
@@ -407,24 +441,33 @@ export function calculateSaasSubscriptionQuote(
   }
 
   if (students < 5000) {
+    const base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
     return {
-      price: planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice,
+      price: base + hxaiFee,
+      basePrice: base,
+      hxaiFee,
       tierLabel: 'Standard Tier (Under 5,000 Students)',
       isFormulaApplied: true,
     };
   }
 
   if (students <= 5500) {
+    const base = planType === 'yearly' ? f.yearlyAround5kPrice : f.monthlyAround5kPrice;
     return {
-      price: planType === 'yearly' ? f.yearlyAround5kPrice : f.monthlyAround5kPrice,
+      price: base + hxaiFee,
+      basePrice: base,
+      hxaiFee,
       tierLabel: '5,000 Students Campus Tier',
       isFormulaApplied: true,
     };
   }
 
   if (students <= 10000) {
+    const base = planType === 'yearly' ? f.yearlyAbove5kPrice : f.monthlyAbove5kPrice;
     return {
-      price: planType === 'yearly' ? f.yearlyAbove5kPrice : f.monthlyAbove5kPrice,
+      price: base + hxaiFee,
+      basePrice: base,
+      hxaiFee,
       tierLabel: '5,501 – 10,000 Students Tier',
       isFormulaApplied: true,
     };
@@ -433,8 +476,11 @@ export function calculateSaasSubscriptionQuote(
   const extraBlocks = Math.floor((students - 10001) / 5000);
   const extraAmount = extraBlocks * Math.max(0, f.incrementPerExtra5k);
   const baseAbove10k = planType === 'yearly' ? f.yearlyAbove10kPrice : f.monthlyAbove10kPrice;
+  const baseTotal = baseAbove10k + extraAmount;
   return {
-    price: baseAbove10k + extraAmount,
+    price: baseTotal + hxaiFee,
+    basePrice: baseTotal,
+    hxaiFee,
     tierLabel: `Enterprise 10,000+ Students Tier (${students.toLocaleString()} Students)`,
     isFormulaApplied: true,
   };
@@ -510,6 +556,9 @@ export interface CustomerSubscriptionRequest {
   paymentVerifiedAt?: string;
   rapidGatewayOrderId?: string;
   rapidGatewayStatus?: RapidPaymentStatus;
+  receiptImageUrl?: string;
+  bankUsed?: string;
+  includeHxAI?: boolean;
   provisionedSchoolId?: string;
   seenBySuperAdmin?: boolean;
   createdAt: string;

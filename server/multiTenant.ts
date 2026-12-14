@@ -785,6 +785,17 @@ export class MarkItMultiTenantManager {
           typeof s.rapidPaymentNote === 'string' && s.rapidPaymentNote.trim()
             ? s.rapidPaymentNote.trim()
             : curSaas.rapidPaymentNote,
+        platformBank:
+          s.platformBank && typeof s.platformBank === 'object'
+            ? {
+                provider: s.platformBank.provider || curSaas.platformBank?.provider || 'easypaisa',
+                bankName: typeof s.platformBank.bankName === 'string' ? s.platformBank.bankName.trim() : curSaas.platformBank?.bankName,
+                accountTitle: typeof s.platformBank.accountTitle === 'string' ? s.platformBank.accountTitle.trim() : (curSaas.platformBank?.accountTitle || 'School Markaz Billing'),
+                accountNumber: typeof s.platformBank.accountNumber === 'string' ? s.platformBank.accountNumber.trim() : (curSaas.platformBank?.accountNumber || '0300 1234567'),
+                iban: typeof s.platformBank.iban === 'string' ? s.platformBank.iban.trim() : curSaas.platformBank?.iban,
+                instructions: typeof s.platformBank.instructions === 'string' ? s.platformBank.instructions.trim() : curSaas.platformBank?.instructions,
+              }
+            : curSaas.platformBank,
       };
     } else if (nextEmail) {
       this.registry.saasConfig = { ...curSaas, contactEmail: nextEmail };
@@ -861,6 +872,9 @@ export class MarkItMultiTenantManager {
     paymentMethod?: CustomerPaymentMethod;
     paymentReference?: string;
     paymentConfirmed?: boolean;
+    receiptImageUrl?: string;
+    bankUsed?: string;
+    includeHxAI?: boolean;
   }): { ok: boolean; request?: CustomerSubscriptionRequest; error?: string } {
     const schoolName = params.schoolName.trim();
     const principalName = params.principalName.trim();
@@ -877,23 +891,26 @@ export class MarkItMultiTenantManager {
     const planType: 'monthly' | 'yearly' = params.planType === 'yearly' ? 'yearly' : 'monthly';
     const formula = this.getSaasPricingFormula();
     const saas = this.getSaasLandingConfig();
-    const quote = calculateSaasSubscriptionQuote(planType, studentCount, formula);
+    const includeHxAI = Boolean(params.includeHxAI);
+    const quote = calculateSaasSubscriptionQuote(planType, studentCount, formula, includeHxAI);
 
     const paymentMethod: CustomerPaymentMethod =
       params.paymentMethod === 'rapid_payfast' || params.paymentMethod === 'bank_raast'
         ? params.paymentMethod
-        : 'direct_inquiry';
+        : 'bank_raast';
     const paymentReference = (params.paymentReference || '').trim();
+    const receiptImageUrl = (params.receiptImageUrl || '').trim();
+    const bankUsed = (params.bankUsed || '').trim();
     const paymentVerified =
-      paymentMethod !== 'direct_inquiry' &&
-      Boolean(params.paymentConfirmed) &&
-      paymentReference.length >= 6;
+      Boolean(params.paymentConfirmed) ||
+      Boolean(receiptImageUrl) ||
+      (paymentReference.length >= 4 && paymentMethod !== 'direct_inquiry');
 
     if (saas.requirePaymentVerification && !paymentVerified) {
       return {
         ok: false,
         error:
-          '100% payment transaction verification (PayFast / Rapid / Raast TRX ID) is required before sending your request.',
+          'Payment confirmation, receipt screenshot or transaction TID is required before sending your request.',
       };
     }
 
@@ -913,6 +930,9 @@ export class MarkItMultiTenantManager {
       notes: params.notes?.trim() || undefined,
       paymentMethod,
       paymentReference: paymentReference || undefined,
+      receiptImageUrl: receiptImageUrl || undefined,
+      bankUsed: bankUsed || undefined,
+      includeHxAI,
       paymentVerified,
       paymentVerifiedAt: paymentVerified ? new Date().toISOString() : undefined,
       seenBySuperAdmin: false,

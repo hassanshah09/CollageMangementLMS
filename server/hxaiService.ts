@@ -1623,10 +1623,28 @@ async function runBuiltInAdminChat(params: {
         ur: '**Users & Passwords** tab mein har student/teacher ka password change ya reset kar sakte hain, aur login screen se aayi hui **Password Reset Requests** approve/reject kar sakte hain.',
       },
       {
+        test: /\b(attendance|hazri|mark attendance|haziri|present|absent|roll call)\b/i,
+        title: 'Marking Student & Teacher Attendance (اٹینڈنس لگانے کا طریقہ)',
+        en: 'Go to **Daily Attendance** tab -> select Class & Section -> Click P (Present), A (Absent), or L (Leave) for any student, or click **Mark All Present** to finish in seconds. For staff, check in from the top Teacher Attendance bar.',
+        ur: '**Daily Attendance** tab kholein -> Class aur Section select karein -> Har student ke samne P (Present), A (Absent), ya L (Leave) lagayein, ya ek click se **Mark All Present** daba kar chand second mein hazri mukammal karein. Teachers ki hazri top bar se lagayein.',
+      },
+      {
+        test: /\b(chalana|use karna|shuru|how to start|getting started|features|kaam karta|chalayein|chalanay|guide)\b/i,
+        title: 'School Markaz Quick Start Guide (ایپ چلانے کا طریقہ)',
+        en: '1. Register Teachers & Students in **Users & Passwords** or use Bulk Excel Import. 2. Mark roll call daily in **Daily Attendance**. 3. Set up JazzCash/Bank accounts & issue fee challans in **Fees & Challans**. 4. Assign periods in **Teachers & Timetable**. 5. Send alerts or ask HxAI for printable PDF reports anytime.',
+        ur: '1. **Users & Passwords** mein teachers aur students ke accounts banayein ya Excel sheet upload karein. 2. **Daily Attendance** se rozana hazri lagayein. 3. **Fees & Challans** se bank account add kar ke fee challans issue karein. 4. **Teachers & Timetable** se classes aur periods set karein. 5. **HxAI Assistant** se kisi bhi waqt reports aur analysis hasil karein.',
+      },
+      {
+        test: /\b(whatsapp|alert|alerts|parent|parents|message|sms)\b/i,
+        title: 'Sending WhatsApp Parent Alerts (والدین کو میسج بھیجنے کا طریقہ)',
+        en: 'In **Daily Attendance**, click the **WhatsApp Parent Alert** button next to any absent student to open a prefilled notice directly in WhatsApp, or use **Fees & Challans** to send fee due reminders to parents.',
+        ur: '**Daily Attendance** mein ghair-hazir talib-e-ilm ke samne **WhatsApp Parent Alert** button dabayein to direct prefilled notice WhatsApp par open ho jayega. Issi tarah **Fees & Challans** se fee reminder bhejein.',
+      },
+      {
         test: /\b(hxai|quiz|plagiarism|ai detection|pdf|word|excel|png|link)\b/i,
         title: 'Using HxAI Tools & Document Exports',
-        en: 'Admins can ask any school question, paste any `https://` web link for live analysis, confirm attendance/announcements/reminders, and download **PDF, Word (.doc), Excel (.xlsx), or PNG** reports. Teachers get Assignment Check, Plagiarism Check, AI Detection, and Course-Outline Quiz Builder — all logged for Principal review.',
-        ur: 'Admin yahan school ka koi bhi sawal pooch sakte hain, koi bhi `https://` web link analyze karwa sakte hain, aur **PDF / Word / Excel / PNG** download kar sakte hain. Teachers ke paas Quiz Builder, Assignment Checker, Plagiarism aur AI Detection tools hain jin ki history Principal yahan neeche dekh sakta hai.',
+        en: 'Admins can ask any school question, paste any `https://` web link (online book, article, PDF) for live analysis, confirm attendance/announcements/reminders, and download **PDF, Word (.doc), Excel (.xlsx), or PNG** reports. Teachers get Assignment Check, Plagiarism Check, AI Detection, and Course-Outline Quiz Builder — all logged for Principal review.',
+        ur: 'Admin yahan school ka koi bhi sawal pooch sakte hain, koi bhi `https://` web link (online book, article, ya PDF) analyze karwa sakte hain, aur **PDF / Word / Excel / PNG** download kar sakte hain. Teachers ke paas Quiz Builder, Assignment Checker, Plagiarism aur AI Detection tools hain jin ki history Principal yahan dekh sakta hai.',
       },
     ];
     const matchedGuide = guides.find((g) => g.test.test(lower));

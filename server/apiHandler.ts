@@ -507,6 +507,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       paymentMethod?: 'rapid_payfast' | 'bank_raast' | 'direct_inquiry';
       paymentReference?: string;
       paymentConfirmed?: boolean;
+      receiptImageUrl?: string;
+      bankUsed?: string;
+      includeHxAI?: boolean;
     }>(req);
     const result = manager.submitCustomerRequest({
       schoolName: String(body.schoolName || ''),
@@ -522,6 +525,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       paymentMethod: body.paymentMethod,
       paymentReference: typeof body.paymentReference === 'string' ? body.paymentReference : undefined,
       paymentConfirmed: Boolean(body.paymentConfirmed),
+      receiptImageUrl: typeof body.receiptImageUrl === 'string' ? body.receiptImageUrl : undefined,
+      bankUsed: typeof body.bankUsed === 'string' ? body.bankUsed : undefined,
+      includeHxAI: Boolean(body.includeHxAI),
     });
     if (!result.ok || !result.request) {
       return jsonResponse({ error: result.error || 'Could not submit request.' }, 400, cors);
