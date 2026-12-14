@@ -246,6 +246,8 @@ const state: PortalState = {
   subPaymentConfirmed: false,
   subReceiptImageUrl: '',
   subBankUsed: PAKISTANI_BANKS_CATALOG[0]?.label || 'EasyPaisa Mobile Account',
+  subCustomBankName: '',
+  subScannedReceipt: null,
   subIncludeHxAI: false,
   subExistingRequest: loadLastCustomerRequest(),
   subSubmittedRequest: null,

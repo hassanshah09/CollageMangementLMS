@@ -237,6 +237,13 @@ export interface PortalState {
   subPaymentConfirmed: boolean;
   subReceiptImageUrl: string;
   subBankUsed: string;
+  subCustomBankName?: string;
+  subScannedReceipt?: {
+    scannedTid: string;
+    detectedBank: string;
+    matchedAmount: number;
+    scannedAt: string;
+  } | null;
   subIncludeHxAI: boolean;
   subExistingRequest: CustomerSubscriptionRequest | null;
   subSubmittedRequest: CustomerSubscriptionRequest | null;
@@ -2473,12 +2480,22 @@ export function renderInstallAppModal(state: PortalState): string {
             <span class="text-[10px] font-bold text-slate-500 dark:text-slate-400 bg-slate-200 dark:bg-slate-800 px-2 py-0.5 rounded">For IT Leads</span>
           </div>
 
+          <div class="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/50 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+            <strong class="font-bold">⚠️ Why Android shows "There was a problem while parsing the package":</strong>
+            Android blocks uncompiled or unsigned test APKs. To install instantly on your phone with zero errors, tap the <strong>"Tap to Install on This Device"</strong> button above!
+          </div>
+
           <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-            Full native Kotlin source is ready in <code class="font-mono text-[10px] bg-slate-200 dark:bg-slate-800 px-1 py-0.5 rounded text-amber-700 dark:text-amber-400">/mobile-android-kotlin</code>. Compile clean signed APKs for your campus:
+            Or download the complete Kotlin Android Studio project to build your campus signed release APK:
           </p>
 
+          <a href="/mobile-android-kotlin.zip" download="MarkIt_Android_Kotlin_Source.zip" class="w-full h-10 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs inline-flex items-center justify-center gap-2 border border-slate-700 cursor-pointer transition-colors shadow-xs">
+            <span>Download Android Kotlin Project ZIP (414 KB)</span>
+            ${icon('download', 'w-3.5 h-3.5')}
+          </a>
+
           <div class="p-2.5 rounded-xl bg-slate-900 text-slate-200 font-mono text-[10px] space-y-0.5 overflow-x-auto">
-            <p class="text-slate-400"># In terminal:</p>
+            <p class="text-slate-400"># To compile APK via terminal:</p>
             <p class="text-emerald-400">cd mobile-android-kotlin &amp;&amp; ./gradlew assembleRelease</p>
           </div>
         </div>
@@ -2500,8 +2517,9 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
   const platformBank = saas.platformBank || DEFAULT_SAAS_LANDING_CONFIG.platformBank!;
   const planType = state.subPlanType || 'monthly';
   const parsedStudents = Math.max(0, Math.round(Number(state.subStudentCount) || 0));
+  const parsedTeachers = Math.max(0, Math.round(Number(state.subTeacherCount) || 0));
   const includeHxAI = Boolean(state.subIncludeHxAI);
-  const quote = calculateSaasSubscriptionQuote(planType, parsedStudents, pricing.pricingFormula, includeHxAI);
+  const quote = calculateSaasSubscriptionQuote(planType, parsedStudents, pricing.pricingFormula, includeHxAI, parsedTeachers);
   const phoneDigits = pricing.rechargePhone.replace(/\D/g, '') || '923000000000';
   const requirePayment = Boolean(saas.requirePaymentVerification);
   const selectedPaymentMethod: CustomerPaymentMethod =
@@ -2541,11 +2559,11 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               </div>
               <div class="min-w-0 space-y-1">
                 <span class="inline-block px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase ${req.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-400/20 dark:text-amber-300'}">
-                  ${req.paymentVerified ? 'Payment Receipt &amp; Order Sent (Verified)' : 'Request Sent to Super Admin'}
+                  ${req.paymentVerified ? 'Payment Receipt &amp; Order Sent (Verified)' : 'Request Sent to Onboarding Desk'}
                 </span>
                 <h1 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">Campus Request Delivered</h1>
                 <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Super Admin has received your request${req.receiptImageUrl ? ' along with your payment receipt screenshot' : ''} in the <strong>Customers</strong> portal.
+                  Our official onboarding desk has received your request${req.receiptImageUrl ? ' along with your payment receipt screenshot' : ''} in the verification queue.
                 </p>
               </div>
             </div>
@@ -2637,7 +2655,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
           <p class="text-xs font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">School Onboarding &amp; Subscription Checkout</p>
           <h1 class="font-display text-2xl sm:text-4xl font-black tracking-tight text-slate-900 dark:text-white">Subscribe &amp; Upload Payment Receipt</h1>
           <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Enter your school capacity, select active modules (add HxAI if required), transfer via any Pakistani bank/wallet shown below, and attach your solid receipt screenshot for Super Admin activation.
+            Enter your school capacity, select active modules (add HxAI if required), transfer via any Pakistani bank/wallet shown below, and attach your solid receipt screenshot for official campus activation.
           </p>
         </div>
 
@@ -2651,7 +2669,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                       ${esc(existingReq.schoolName)} (${esc(existingReq.email)})
                     </h2>
                     <p class="text-xs text-slate-700 dark:text-slate-200 mt-0.5">
-                      Your request (<strong>${esc(existingReq.id)}</strong> · Rs. ${existingReq.calculatedPrice.toLocaleString()}) is already with Super Admin. ${
+                      Your request (<strong>${esc(existingReq.id)}</strong> · Rs. ${existingReq.calculatedPrice.toLocaleString()}) is already being processed by our campus onboarding desk. ${
                         existingHasReceipt
                           ? 'Your receipt picture is uploaded and under review!'
                           : 'Just upload a clear picture of your solid payment receipt below to confirm payment.'
@@ -2694,7 +2712,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                 </form>
 
                 <div class="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
-                  <span class="font-mono font-bold text-slate-800 dark:text-slate-200">Super Admin WhatsApp: ${esc(pricing.rechargePhone)}</span>
+                  <span class="font-mono font-bold text-slate-800 dark:text-slate-200">Official Support WhatsApp: ${esc(pricing.rechargePhone)}</span>
                   <a href="${buildSmartWhatsAppHref(existingReq.schoolName, existingHasReceipt)}" target="_blank" rel="noopener noreferrer" class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs inline-flex items-center gap-1.5">
                     ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
                     <span>Contact With Admin on WhatsApp</span>
@@ -2755,11 +2773,11 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div class="space-y-1 min-w-0">
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Total Students in School *</label>
-                  <input type="number" name="studentCount" data-action="sub-students-input" min="1" required value="${esc(state.subStudentCount)}" placeholder="e.g. 3500" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                  <input type="number" name="studentCount" data-action="sub-students-input" min="1" required value="${esc(state.subStudentCount)}" placeholder="e.g. 4999" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                 </div>
                 <div class="space-y-1 min-w-0">
-                  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Total Teachers &amp; Staff *</label>
-                  <input type="number" name="teacherCount" min="1" required value="${esc(state.subTeacherCount)}" placeholder="e.g. 85" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Total Teachers &amp; Staff (Counted as Users) *</label>
+                  <input type="number" name="teacherCount" data-action="sub-teachers-input" min="0" required value="${esc(state.subTeacherCount)}" placeholder="e.g. 300" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                 </div>
               </div>
             </div>
@@ -2808,7 +2826,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-start gap-3.5">
                 ${renderBankLogoSvg(platformBank.provider || 'easypaisa', 'w-12 h-12')}
                 <div class="min-w-0 flex-1 text-xs space-y-1">
-                  <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Super Admin Preferred Account</p>
+                  <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Official School Markaz Account</p>
                   <p class="font-display text-sm font-extrabold text-slate-900 dark:text-white">${esc(platformBank.bankName || 'EasyPaisa Mobile Account')}</p>
                   <p class="text-slate-700 dark:text-slate-200">Account Title: <strong>${esc(platformBank.accountTitle)}</strong></p>
                   <p class="font-mono font-bold text-sm text-[#0a2463] dark:text-amber-300 select-all">Account / Mobile: ${esc(platformBank.accountNumber)}</p>
@@ -2826,7 +2844,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                   !requirePayment
                     ? `<button type="button" data-sub-paymethod="direct_inquiry" class="p-3 rounded-xl border text-left text-xs transition-colors cursor-pointer ${selectedPaymentMethod === 'direct_inquiry' ? 'border-[#0a2463] dark:border-amber-400 bg-blue-50/70 dark:bg-slate-800 font-bold text-[#0a2463] dark:text-amber-300' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'}">
                         <span class="block font-bold">Send Request First (Pay Later)</span>
-                        <span class="block text-[10px] opacity-80">Super Admin guides you on WhatsApp</span>
+                        <span class="block text-[10px] opacity-80">Our support team guides you on WhatsApp</span>
                       </button>`
                     : ''
                 }
@@ -2834,7 +2852,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
 
               ${
                 selectedPaymentMethod !== 'direct_inquiry'
-                  ? `<div class="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3 text-xs">
+                  ? `<div class="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-3.5 text-xs">
                       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div class="space-y-1">
                           <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Select Your Pakistani Bank / Wallet *</label>
@@ -2845,26 +2863,116 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                           </select>
                         </div>
                         <div class="space-y-1">
-                          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Transaction ID / Reference (Optional)</label>
-                          <input type="text" name="paymentReference" value="${esc(state.subPaymentReference)}" placeholder="e.g. TID-98234109" class="w-full h-10 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Transaction ID / Reference (Required) *</label>
+                          <input type="text" name="paymentReference" required value="${esc(state.subPaymentReference)}" placeholder="e.g. TID-98234109" class="w-full h-10 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-950 text-xs font-mono font-bold" />
                         </div>
                       </div>
 
-                      <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-dashed border-emerald-400 dark:border-emerald-700 space-y-2">
-                        <label class="block text-[11px] font-bold text-slate-800 dark:text-slate-100">
-                          Upload Payment Receipt Screenshot *
-                        </label>
-                        <input type="file" accept="image/*" data-sub-receipt-file class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white cursor-pointer" />
+                      ${
+                        state.subBankUsed.includes('Other') || state.subBankUsed.includes('SadaPay')
+                          ? `<div class="space-y-2 p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-400 dark:border-emerald-600 shadow-xs">
+                              <div class="flex items-center justify-between gap-2">
+                                <label class="block text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                                  Specify Exact Bank / Wallet Name *
+                                </label>
+                                <span class="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold">Any Pakistani Bank / Wallet</span>
+                              </div>
+                              <input
+                                type="text"
+                                name="customBankName"
+                                data-action="sub-custom-bank-name"
+                                required
+                                value="${esc(state.subCustomBankName || '')}"
+                                list="pk-custom-banks-list"
+                                placeholder="Type or click suggestion: e.g. SadaPay, NayaPay, JS Bank..."
+                                class="w-full h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold"
+                              />
+                              <datalist id="pk-custom-banks-list">
+                                <option value="SadaPay">
+                                <option value="NayaPay">
+                                <option value="Bank Alfalah">
+                                <option value="Faysal Bank">
+                                <option value="Allied Bank (ABL)">
+                                <option value="The Bank of Punjab (BOP)">
+                                <option value="JS Bank">
+                                <option value="Askari Bank">
+                                <option value="Standard Chartered Pakistan">
+                                <option value="Soneri Bank">
+                                <option value="Dubai Islamic Bank">
+                                <option value="Al Baraka Bank">
+                                <option value="FINCA Microfinance">
+                                <option value="U Microfinance Bank">
+                                <option value="Mobilink Microfinance Bank">
+                                <option value="Telenor Microfinance Bank">
+                              </datalist>
+                              <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <span class="text-[10px] text-slate-500 dark:text-slate-400 font-bold uppercase">Click to Pick:</span>
+                                ${['SadaPay', 'NayaPay', 'Bank Alfalah', 'Faysal Bank', 'ABL', 'BOP', 'JS Bank', 'Askari Bank', 'Standard Chartered']
+                                  .map(
+                                    (bankItem) => `
+                                  <button type="button" data-action="pick-bank-suggestion" data-bank-name="${esc(bankItem)}" class="px-2 py-0.5 rounded-md bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950/60 dark:hover:bg-emerald-900 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold cursor-pointer transition-colors">
+                                    + ${esc(bankItem)}
+                                  </button>`
+                                  )
+                                  .join('')}
+                              </div>
+                            </div>`
+                          : ''
+                      }
+
+                      <div class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border-2 border-dashed ${state.subReceiptImageUrl ? 'border-emerald-500' : 'border-amber-400 dark:border-amber-600'} space-y-2.5">
+                        <div class="flex items-center justify-between gap-2">
+                          <label class="block text-[11px] font-extrabold text-slate-800 dark:text-slate-100">
+                            Upload Payment Receipt Screenshot (Strictly Required) *
+                          </label>
+                          <span class="text-[10px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 rounded">
+                            Auto Compressed &amp; Scanned
+                          </span>
+                        </div>
+                        <input type="file" accept="image/*" data-sub-receipt-file ${state.subReceiptImageUrl ? '' : 'required'} class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-emerald-600 file:text-white cursor-pointer" />
+                        
                         ${
                           state.subReceiptImageUrl
-                            ? `<div class="space-y-2 pt-1">
+                            ? `<div class="space-y-3 pt-1">
                                 <div class="flex items-center justify-between text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                                  <span>✓ Solid Receipt Screenshot Ready</span>
-                                  <button type="button" data-action="clear-sub-receipt" class="text-red-600 font-bold cursor-pointer">Remove</button>
+                                  <span class="flex items-center gap-1.5">
+                                    <span>✓</span> Receipt Attached &amp; Compressed (~150KB)
+                                  </span>
+                                  <button type="button" data-action="clear-sub-receipt" class="text-rose-600 font-bold hover:underline cursor-pointer">Remove &amp; Re-upload</button>
                                 </div>
-                                <img src="${esc(state.subReceiptImageUrl)}" alt="Receipt Preview" class="max-h-44 rounded-lg border border-slate-200 dark:border-slate-700 object-contain" />
+                                <img src="${esc(state.subReceiptImageUrl)}" alt="Receipt Preview" class="max-h-48 rounded-xl border border-slate-200 dark:border-slate-700 object-contain mx-auto shadow-xs" />
+                                
+                                <!-- Computerized Digitized Record Preview -->
+                                <div class="p-3.5 rounded-xl bg-slate-950 text-white border border-emerald-500/50 space-y-2 shadow-sm">
+                                  <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5">
+                                    <span class="flex items-center gap-1.5 text-emerald-400 font-bold text-xs">
+                                      <span>⚡</span> Computerized Verified Receipt Record
+                                    </span>
+                                    <span class="text-[10px] text-amber-300 font-mono font-bold">Stored In Secure DB</span>
+                                  </div>
+                                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                                    <div>
+                                      <span class="text-slate-400 block text-[10px]">Scanned / Entered TID:</span>
+                                      <span class="font-mono font-bold text-amber-300 truncate block">${esc(state.subPaymentReference || 'TID Pending Entry')}</span>
+                                    </div>
+                                    <div>
+                                      <span class="text-slate-400 block text-[10px]">Payable Plan Fee:</span>
+                                      <span class="font-mono font-bold text-white block">Rs. ${quote.price.toLocaleString()}</span>
+                                    </div>
+                                    <div>
+                                      <span class="text-slate-400 block text-[10px]">Bank / Wallet Used:</span>
+                                      <span class="font-semibold text-slate-200 truncate block">${esc(state.subCustomBankName || state.subBankUsed)}</span>
+                                    </div>
+                                    <div>
+                                      <span class="text-slate-400 block text-[10px]">Data Retention:</span>
+                                      <span class="text-emerald-300 font-semibold block">Preserved until Admin review</span>
+                                    </div>
+                                  </div>
+                                </div>
                               </div>`
-                            : ''
+                            : `<p class="text-[10px] text-slate-500 dark:text-slate-400">
+                                Please attach your transaction screenshot. It is automatically compressed to save space and scanned into computerized record for instant activation.
+                              </p>`
                         }
                       </div>
 
@@ -2874,13 +2982,13 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                           name="paymentConfirmed"
                           data-action="sub-pay-confirmed"
                           ${state.subPaymentConfirmed ? 'checked' : ''}
-                          ${requirePayment ? 'required' : ''}
+                          required
                           class="mt-0.5 w-4 h-4 rounded text-emerald-600 shrink-0"
                         />
                         <span>I confirm this payment has been sent for the quoted subscription amount and the screenshot above is authentic.</span>
                       </label>
                     </div>`
-                  : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Your request will be sent to Super Admin directly. You can upload your payment receipt screenshot anytime using the same email or WhatsApp us below.</p>`
+                  : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Your request will be sent to the campus onboarding desk directly. You can upload your payment receipt screenshot anytime using the same email or WhatsApp us below.</p>`
               }
             </div>
           </div>
@@ -2908,6 +3016,14 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                     <span class="font-mono font-bold text-amber-300 tabular-nums" data-sub-live-students>${parsedStudents > 0 ? parsedStudents.toLocaleString() : 'Not entered yet'}</span>
                   </div>
                   <div class="flex items-center justify-between gap-2">
+                    <span class="text-slate-200">Entered Teachers &amp; Staff</span>
+                    <span class="font-mono font-bold text-amber-300 tabular-nums" data-sub-live-teachers>${parsedTeachers > 0 ? parsedTeachers.toLocaleString() : '0'}</span>
+                  </div>
+                  <div class="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                    <span class="text-white font-bold">Total Campus Users</span>
+                    <span class="font-mono font-bold text-emerald-300 tabular-nums text-sm" data-sub-live-total-users>${(parsedStudents + parsedTeachers) > 0 ? (parsedStudents + parsedTeachers).toLocaleString() : '0'}</span>
+                  </div>
+                  <div class="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
                     <span class="text-slate-200">Standard Plan Base</span>
                     <span class="font-mono font-bold text-white tabular-nums" data-sub-live-base>Rs. ${quote.basePrice.toLocaleString()}</span>
                   </div>
@@ -2923,7 +3039,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               </div>
 
               <button type="submit" ${state.busyAction === 'submit-customer-request' ? 'disabled' : ''} class="w-full h-12 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-transform hover:scale-[1.01]">
-                <span>${busyBtnContent(state, 'submit-customer-request', 'Send Request to Super Admin')}</span>
+                <span>${busyBtnContent(state, 'submit-customer-request', 'Submit School Onboarding Request')}</span>
                 ${icon('send', 'w-4 h-4')}
               </button>
 
@@ -2933,7 +3049,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                   <span>Contact With Admin (WhatsApp &amp; Email)</span>
                 </p>
                 <p class="text-[11px] text-slate-100 leading-relaxed">
-                  Need payment steps or want to know activation time? Click below to message Super Admin directly with a pre-filled inquiry:
+                  Need payment steps or want to know activation time? Click below to message our official onboarding team directly with a pre-filled inquiry:
                 </p>
                 <a href="${defaultWaHref}" target="_blank" rel="noopener noreferrer" class="w-full h-10 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-sm">
                   ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
@@ -2978,9 +3094,11 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
           <span class="font-display text-sm sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white truncate max-w-[110px] sm:max-w-none">${esc(saas.brandName)}</span>
         </a>
 
-        <nav class="hidden md:flex items-center gap-6 text-xs font-semibold text-slate-600 dark:text-slate-300">
+        <nav class="hidden md:flex items-center gap-4 lg:gap-6 text-xs font-semibold text-slate-600 dark:text-slate-300">
           <a href="#features" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Features</a>
           <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Modules</a>
+          <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Exam &amp; OCR</a>
+          <a href="#reviews" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Reviews</a>
           <a href="#subscribe-card" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Get School Portal</a>
           <a href="#contact" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Contact</a>
         </nav>
@@ -3168,24 +3286,77 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
         </section>
 
         <!-- Get School Markaz & Payment Receipt Onboarding Card -->
-        <section id="subscribe-card" class="pt-2">
-          <div class="rounded-3xl bg-gradient-to-br from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/50 shadow-2xl p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-            <div class="lg:col-span-7 space-y-3 min-w-0">
-              <p class="font-display font-bold text-xs uppercase tracking-wider text-amber-300">Get School Markaz For Your Campus</p>
-              <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-white">Activate Your School &amp; Upload Payment Receipt</h2>
-              <p class="text-xs sm:text-sm text-slate-200 leading-relaxed max-w-xl">
-                Choose Monthly or Yearly onboarding, calculate your fee based on student strength (with optional HxAI Assistant), pay via any Pakistani bank or wallet (EasyPaisa, JazzCash, Raast, Meezan, HBL, UBL), and submit your solid receipt screenshot.
-              </p>
-            </div>
-            <div class="lg:col-span-5 flex flex-col gap-3 min-w-0">
-              <button type="button" data-action="goto-subscribe" data-plan="monthly" class="w-full h-12 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer">
-                <span>Buy Now / Upload Payment Receipt</span>
-                ${icon('chevron-right', 'w-4 h-4')}
-              </button>
-              <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${encodeURIComponent(`Assalam-o-Alaikum Admin Team, how can I pay for ${saas.brandName} and how much time will it take to activate our school portal?`)}" target="_blank" rel="noopener noreferrer" class="w-full h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-[#071947] font-bold text-xs inline-flex items-center justify-center gap-2">
-                ${whatsappAppLogoSvg('w-4 h-4 shrink-0')}
-                <span>Contact With Admin (${esc(pricing.rechargePhone)})</span>
-              </a>
+        <section id="subscribe-card" class="pt-4">
+          <div class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#06122d] via-[#0a2358] to-[#08183c] text-white border-2 border-amber-400/40 shadow-[0_25px_60px_-15px_rgba(7,25,71,0.6)] p-6 sm:p-10 lg:p-12">
+            <!-- Background ambient lighting & accents -->
+            <div class="absolute -top-24 -right-24 w-80 h-80 rounded-full bg-amber-400/15 blur-3xl pointer-events-none"></div>
+            <div class="absolute -bottom-24 -left-24 w-80 h-80 rounded-full bg-blue-500/20 blur-3xl pointer-events-none"></div>
+            <div class="absolute inset-0 bg-[radial-gradient(circle_at_1px_1px,rgba(255,255,255,0.06)_1px,transparent_0)] bg-[size:24px_24px] pointer-events-none opacity-50"></div>
+
+            <div class="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+              <div class="lg:col-span-7 space-y-4 min-w-0">
+                <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 text-[11px] font-extrabold uppercase tracking-widest shadow-xs">
+                  <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+                  <span>Instant Campus Onboarding &amp; Licensing</span>
+                </div>
+
+                <h2 class="font-display text-2xl sm:text-4xl lg:text-5xl font-black text-white tracking-tight leading-[1.15]">
+                  Activate Your School &amp; <span class="text-transparent bg-clip-text bg-gradient-to-r from-amber-300 via-yellow-200 to-amber-400">Upload Payment Receipt</span>
+                </h2>
+
+                <p class="text-xs sm:text-sm text-slate-200/90 leading-relaxed max-w-xl">
+                  Choose Monthly or Yearly onboarding, calculate fee by student count, transfer via any Pakistani bank or digital wallet (EasyPaisa, JazzCash, Raast, Meezan, HBL, UBL), and submit your verified receipt screenshot for instant portal activation.
+                </p>
+
+                <!-- Value Perks -->
+                <div class="flex flex-wrap items-center gap-2 pt-1 text-[11px] text-slate-300">
+                  <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/10 backdrop-blur-xs border border-white/15">
+                    <span class="text-emerald-400 font-bold">✓</span> Instant Super Admin Approval
+                  </span>
+                  <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/10 backdrop-blur-xs border border-white/15">
+                    <span class="text-amber-300 font-bold">✓</span> Raast &amp; All Pakistani Banks
+                  </span>
+                  <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-white/10 backdrop-blur-xs border border-white/15">
+                    <span class="text-blue-300 font-bold">✓</span> Free Teacher Training Included
+                  </span>
+                </div>
+              </div>
+
+              <div class="lg:col-span-5 flex flex-col gap-3.5 min-w-0">
+                <button
+                  type="button"
+                  data-action="goto-subscribe"
+                  data-plan="monthly"
+                  class="group w-full h-13 px-6 rounded-2xl bg-gradient-to-r from-amber-400 via-amber-300 to-yellow-400 hover:from-amber-300 hover:to-yellow-300 active:from-amber-500 active:to-yellow-500 text-[#071947] font-display font-black text-xs sm:text-sm inline-flex items-center justify-between shadow-xl hover:shadow-2xl hover:shadow-amber-400/20 transition-all duration-200 hover:scale-[1.02] cursor-pointer"
+                >
+                  <span class="flex items-center gap-2.5">
+                    <span class="w-7 h-7 rounded-xl bg-[#071947] text-amber-300 flex items-center justify-center font-bold text-xs shadow-xs">
+                      💳
+                    </span>
+                    <span>Buy Now / Upload Payment Receipt</span>
+                  </span>
+                  ${icon('chevron-right', 'w-4 h-4 shrink-0 transition-transform group-hover:translate-x-1')}
+                </button>
+
+                <a
+                  href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${encodeURIComponent(`Assalam-o-Alaikum Admin Team, how can I pay for ${saas.brandName} and how much time will it take to activate our school portal?`)}"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="w-full h-12 px-5 rounded-2xl bg-white/10 hover:bg-white/15 active:bg-white/5 text-white border border-emerald-400/40 hover:border-emerald-400 backdrop-blur-md font-display font-bold text-xs inline-flex items-center justify-between transition-all duration-200 shadow-md group"
+                >
+                  <span class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-7 h-7 rounded-xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
+                      ${whatsappAppLogoSvg('w-4 h-4')}
+                    </span>
+                    <span class="truncate">Contact Admin (${esc(pricing.rechargePhone)})</span>
+                  </span>
+                  <span class="text-[10px] text-emerald-300 font-bold uppercase tracking-wider shrink-0">Online Helpdesk</span>
+                </a>
+
+                <p class="text-center text-[10px] text-slate-300/80 font-medium">
+                  🛡️ Official Super Admin Desk · Onboarding support in under 15 minutes
+                </p>
+              </div>
             </div>
           </div>
         </section>

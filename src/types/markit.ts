@@ -440,19 +440,25 @@ export function calculateSaasSubscriptionQuote(
   planType: 'monthly' | 'yearly',
   studentCountInput: number,
   formula: SaasPricingFormula = DEFAULT_SAAS_PRICING_FORMULA,
-  includeHxAI: boolean = false
+  includeHxAI: boolean = false,
+  teacherCountInput: number = 0
 ): {
   price: number;
   basePrice: number;
   hxaiFee: number;
   tierLabel: string;
   isFormulaApplied: boolean;
+  totalUsers: number;
+  studentCount: number;
+  teacherCount: number;
 } {
   const f = { ...DEFAULT_SAAS_PRICING_FORMULA, ...formula };
   const students = Math.max(0, Math.round(Number(studentCountInput) || 0));
+  const teachers = Math.max(0, Math.round(Number(teacherCountInput) || 0));
+  const totalUsers = students + teachers;
   const hxaiFee = includeHxAI ? (planType === 'yearly' ? 10000 : 1000) : 0;
 
-  if (f.pricingMode === 'fixed' || students <= 0) {
+  if (f.pricingMode === 'fixed' || totalUsers <= 0) {
     const base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
     return {
       price: base + hxaiFee,
@@ -461,45 +467,57 @@ export function calculateSaasSubscriptionQuote(
       tierLabel:
         f.pricingMode === 'fixed'
           ? 'Standard Fixed Plan'
-          : 'Base Package (Up to 4,999 Students)',
+          : 'Base Package (Up to 4,999 Users)',
       isFormulaApplied: f.pricingMode === 'formula',
+      totalUsers,
+      studentCount: students,
+      teacherCount: teachers,
     };
   }
 
-  if (students < 5000) {
+  if (totalUsers < 5000) {
     const base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
     return {
       price: base + hxaiFee,
       basePrice: base,
       hxaiFee,
-      tierLabel: 'Standard Tier (Under 5,000 Students)',
+      tierLabel: `Standard Tier (Under 5,000 Users · ${totalUsers.toLocaleString()} Total)`,
       isFormulaApplied: true,
+      totalUsers,
+      studentCount: students,
+      teacherCount: teachers,
     };
   }
 
-  if (students <= 5500) {
+  if (totalUsers <= 5500) {
     const base = planType === 'yearly' ? f.yearlyAround5kPrice : f.monthlyAround5kPrice;
     return {
       price: base + hxaiFee,
       basePrice: base,
       hxaiFee,
-      tierLabel: '5,000 Students Campus Tier',
+      tierLabel: `5,000 Users Campus Tier (${totalUsers.toLocaleString()} Users)`,
       isFormulaApplied: true,
+      totalUsers,
+      studentCount: students,
+      teacherCount: teachers,
     };
   }
 
-  if (students <= 10000) {
+  if (totalUsers <= 10000) {
     const base = planType === 'yearly' ? f.yearlyAbove5kPrice : f.monthlyAbove5kPrice;
     return {
       price: base + hxaiFee,
       basePrice: base,
       hxaiFee,
-      tierLabel: '5,501 – 10,000 Students Tier',
+      tierLabel: `5,501 – 10,000 Users Tier (${totalUsers.toLocaleString()} Users)`,
       isFormulaApplied: true,
+      totalUsers,
+      studentCount: students,
+      teacherCount: teachers,
     };
   }
 
-  const extraBlocks = Math.floor((students - 10001) / 5000);
+  const extraBlocks = Math.floor((totalUsers - 10001) / 5000);
   const extraAmount = extraBlocks * Math.max(0, f.incrementPerExtra5k);
   const baseAbove10k = planType === 'yearly' ? f.yearlyAbove10kPrice : f.monthlyAbove10kPrice;
   const baseTotal = baseAbove10k + extraAmount;
@@ -507,8 +525,11 @@ export function calculateSaasSubscriptionQuote(
     price: baseTotal + hxaiFee,
     basePrice: baseTotal,
     hxaiFee,
-    tierLabel: `Enterprise 10,000+ Students Tier (${students.toLocaleString()} Students)`,
+    tierLabel: `Enterprise 10,000+ Users Tier (${totalUsers.toLocaleString()} Users)`,
     isFormulaApplied: true,
+    totalUsers,
+    studentCount: students,
+    teacherCount: teachers,
   };
 }
 
@@ -543,6 +564,13 @@ export interface CustomerSubscriptionRequest {
   paymentVerifiedAt?: string;
   receiptImageUrl?: string;
   bankUsed?: string;
+  customBankName?: string;
+  scannedReceiptData?: {
+    scannedTid: string;
+    detectedBank: string;
+    matchedAmount: number;
+    scannedAt: string;
+  };
   includeHxAI?: boolean;
   provisionedSchoolId?: string;
   seenBySuperAdmin?: boolean;
