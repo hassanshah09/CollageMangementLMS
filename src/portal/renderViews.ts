@@ -2871,6 +2871,19 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
 
       ${renderSchoolMarkazDemoModal(state)}
 
+      <!-- Floating Install App Widget -->
+      <div class="fixed bottom-6 right-6 z-50 no-print animate-bounce hover:animate-none">
+        <button type="button" data-action="open-school-markaz-demo" class="h-13 px-5 rounded-2xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] hover:from-[#13368a] hover:to-[#1a44a0] text-white font-display font-extrabold text-xs shadow-2xl inline-flex items-center gap-3 transition-transform hover:scale-105 cursor-pointer border-2 border-amber-400/80">
+          <span class="w-9 h-9 rounded-xl bg-amber-400 text-[#071947] flex items-center justify-center shrink-0 shadow-md">
+            ${icon('download', 'w-4 h-4')}
+          </span>
+          <div class="text-left">
+            <span class="block text-[10px] uppercase font-black tracking-wider text-amber-300">📱 Mobile &amp; Web APK</span>
+            <span class="block text-sm font-extrabold text-white">Install App</span>
+          </div>
+        </button>
+      </div>
+
       <!-- Hero Section -->
       <main class="relative z-10 max-w-7xl mx-auto px-3.5 sm:px-8 pt-8 sm:pt-12 pb-16 sm:pb-20 space-y-16 sm:space-y-24">
         <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
