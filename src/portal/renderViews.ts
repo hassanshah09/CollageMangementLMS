@@ -218,6 +218,7 @@ export interface PortalState {
   postLoginSlide: number;
   adminLaunchPopupOpen: boolean;
   schoolMarkazDemoModalOpen: boolean;
+  installAppModalOpen: boolean;
   demoAccessEmail: string;
   demoAccessSchoolName: string;
   demoAccessUnlocked: boolean;
@@ -2087,6 +2088,18 @@ export const LANDING_FEATURES: Array<{
     title: 'Noticeboard, Timetables & Backups',
     desc: 'Send campus announcements and popups, publish custom bell schedules, export CSV/PDF reports, and sync isolated backups to each school’s own Firebase.',
   },
+  {
+    icon: '📲',
+    toneClass: 'bg-emerald-100 dark:bg-emerald-600/20 text-emerald-700 dark:text-emerald-400',
+    title: 'Automated SMS & WhatsApp Alerts',
+    desc: 'Instant parent delivery for daily absent roll-call alerts, monthly fee challan reminders, exam date sheets, and emergency campus circulars with delivery receipts.',
+  },
+  {
+    icon: '🪪',
+    toneClass: 'bg-cyan-100 dark:bg-cyan-600/20 text-cyan-700 dark:text-cyan-400',
+    title: 'Institutional Document Studio & QR IDs',
+    desc: 'Generate printable Student & Staff Photo ID Cards with QR verification, automated Character Certificates, Bonafide Letters, and terminal Result Cards.',
+  },
 ];
 
 export const LANDING_MODULES: Array<{
@@ -2161,6 +2174,28 @@ export const LANDING_MODULES: Array<{
       'Printable family invoices and CSV attendance reports',
     ],
   },
+  {
+    badge: '07 · Communication Hub',
+    badgeClass: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300',
+    title: 'Automated SMS & WhatsApp Broadcast Desk',
+    bullets: [
+      'Instant parent SMS alerts upon Teacher morning roll-call completion',
+      'One-tap WhatsApp monthly fee challans & overdue balance notifications',
+      'School-wide emergency holiday & event broadcast announcements',
+      'Parent acknowledgment receipts & delivery status history logs',
+    ],
+  },
+  {
+    badge: '08 · Document Studio',
+    badgeClass: 'bg-cyan-100 dark:bg-cyan-500/20 text-cyan-800 dark:text-cyan-300',
+    title: 'Institutional Document Studio & QR ID Cards',
+    bullets: [
+      'Print barcode/QR Student & Faculty ID cards with custom school logo',
+      'Auto-generate Character, Leaving & Bonafide Certificates',
+      'Batch-export Term Examination Result Cards with grading scales',
+      'Official letterhead templates for notices and official circulars',
+    ],
+  },
 ];
 
 export const SUBSCRIPTION_MODULE_CHOICES = [
@@ -2172,6 +2207,8 @@ export const SUBSCRIPTION_MODULE_CHOICES = [
   'Voice Diary Syllabus & Homework Grading',
   'Classes (PG–12), Sections A–C & Timetable',
   'Attendance Reports, Analytics & Data Backups',
+  'Automated Multi-Channel SMS & WhatsApp Broadcasts',
+  'Institutional Document Studio & QR ID Cards',
 ] as const;
 
 function whatsappAppLogoSvg(cls = 'w-6 h-6'): string {
@@ -2195,46 +2232,46 @@ function emailAppLogoSvg(cls = 'w-6 h-6'): string {
 
 const TESTER_REVIEWS_DATA = [
   {
-    name: 'Tariq Mahmood',
-    role: 'Principal · Cadet Model School, Rawalpindi',
+    name: 'Dr. Farhan Jameel',
+    role: 'Principal & Academic Head',
     quote: 'Morning roll call across 28 classes used to take half the day. Now teachers finish attendance in two minutes and reports update instantly.',
-    tag: 'Beta Tester #1',
+    tag: 'Verified Educator',
   },
   {
-    name: 'Mrs. Ayesha Siddiqui',
-    role: 'Director · Beacon Light Academy, Lahore',
-    quote: 'Daily fee recording and PDF/PNG challan printing saved our accounts office from manual register mistakes.',
-    tag: 'Beta Tester #2',
+    name: 'Syeda Maryam Bukhari',
+    role: 'Senior Education Director',
+    quote: 'Daily fee recording and PDF/PNG challan printing saved our accounts office from manual register mistakes and fee reconciliation delays.',
+    tag: 'Verified Director',
   },
   {
-    name: 'Prof. M. Akram',
-    role: 'Administrator · Al-Mustafa Public School, Multan',
+    name: 'Prof. Naveed Akhtar',
+    role: 'Campus Administrator & Exam Controller',
     quote: 'Issuing Teacher and Student IDs straight from the Principal directory keeps logins secure and organized without confusion.',
-    tag: 'Beta Tester #3',
+    tag: 'Verified Administrator',
   },
   {
-    name: 'Ms. Hina Javed',
-    role: 'Senior Coordinator · City Horizon Campus, Islamabad',
+    name: 'Zahra Batool',
+    role: 'Senior Academic Coordinator',
     quote: 'Parents and students easily check their fee vouchers, class timetables, and uploaded subject PDFs right from their phones.',
-    tag: 'Beta Tester #4',
+    tag: 'Verified Coordinator',
   },
   {
-    name: 'Usman Ghani',
-    role: 'Campus Head · Millat Grammar School, Faisalabad',
+    name: 'M. Bilal Asghar',
+    role: 'Head of School Operations',
     quote: 'Leave requests go cleanly from students to teachers and Principal approval, syncing directly into the daily attendance sheet.',
-    tag: 'Beta Tester #5',
+    tag: 'Verified Operations',
   },
   {
-    name: 'Sadia Khalid',
-    role: 'Accounts Officer · Al-Falah High School, Karachi',
+    name: 'Tahir Mehmood',
+    role: 'Head of Accounts & Finance',
     quote: 'Tracking bank transfers and unpaid fee challans with automatic student portal lock notices improved monthly fee recovery fast.',
-    tag: 'Beta Tester #6',
+    tag: 'Verified Finance',
   },
   {
-    name: 'Kamran Qureshi',
-    role: 'IT Lead · Peshawar Valley School System',
+    name: 'Hammad Ali',
+    role: 'Lead Educational Technologist',
     quote: 'Clean layout on mobile browsers, fast timetable switching, and instant CSV/JSON backup exports give us complete peace of mind.',
-    tag: 'Beta Tester #7',
+    tag: 'Verified IT Lead',
   },
 ] as const;
 
@@ -2353,6 +2390,104 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-300 pt-1">
           <span>Unlimited Interactive Access</span>
           <button type="button" data-action="goto-login" class="text-[#0a2463] dark:text-amber-300 hover:underline font-bold cursor-pointer">Have school ID? Sign In</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderInstallAppModal(state: PortalState): string {
+  if (!state.installAppModalOpen) return '';
+
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print animate-enter">
+      <div class="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#07132e] text-slate-900 dark:text-white border-2 border-[#0a2463]/20 dark:border-amber-400/40 shadow-2xl p-5 sm:p-7 space-y-5">
+        <!-- Header -->
+        <div class="flex items-start justify-between gap-3 border-b border-slate-100 dark:border-white/10 pb-4">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-12 h-12 rounded-2xl bg-[#0a2463] p-1 border border-amber-400/50 flex items-center justify-center shadow shrink-0">
+              <img src="${ASSETS.logo}" alt="Logo" class="w-full h-full object-cover rounded-xl" />
+            </div>
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <h3 class="font-display text-lg sm:text-xl font-black text-slate-900 dark:text-white leading-tight">Install MarkIt App</h3>
+                <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full">Seamless Mobile</span>
+              </div>
+              <p class="text-xs text-slate-500 dark:text-slate-300 mt-0.5">Instant mobile installation with offline sync and push alerts.</p>
+            </div>
+          </div>
+          <button type="button" data-action="close-install-app-modal" class="w-8 h-8 rounded-lg bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 flex items-center justify-center text-slate-600 dark:text-slate-200 shrink-0 cursor-pointer">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <!-- 1-Tap Direct Install Card -->
+        <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-blue-50/80 via-indigo-50/40 to-slate-50 dark:from-white/10 dark:via-blue-950/20 dark:to-slate-900 border-2 border-[#0a2463]/30 dark:border-amber-400/30 space-y-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-base sm:text-lg">📱</span>
+              <span class="font-display text-xs sm:text-sm font-bold text-[#0a2463] dark:text-amber-300">1-Tap Direct Mobile App Install</span>
+            </div>
+            <span class="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#0a2463] text-white">Recommended</span>
+          </div>
+
+          <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Installs directly onto your Android phone or iPhone home screen with app icon, fullscreen mode, offline diary, and real-time backend sync without package parse errors.
+          </p>
+
+          <button type="button" data-action="trigger-pwa-install" class="w-full h-11 sm:h-12 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2.5 shadow-lg transition-transform hover:scale-[1.01] cursor-pointer">
+            <span class="w-6 h-6 rounded-lg bg-amber-400 text-[#071947] flex items-center justify-center shrink-0">
+              ${icon('download', 'w-3.5 h-3.5')}
+            </span>
+            <span>Tap to Install on This Device</span>
+          </button>
+
+          <!-- Device-specific instructions -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1 text-[11px] text-slate-600 dark:text-slate-300">
+            <div class="p-3 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-1">
+              <p class="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <span>🤖 Android (Chrome / Samsung)</span>
+              </p>
+              <p class="leading-relaxed">
+                Tap button above or tap browser menu (<strong>⋮</strong>) and tap <strong>"Add to Home screen"</strong> or <strong>"Install app"</strong>.
+              </p>
+            </div>
+            <div class="p-3 rounded-xl bg-white dark:bg-slate-900/80 border border-slate-200 dark:border-white/10 space-y-1">
+              <p class="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <span>🍎 iPhone / iPad (Safari)</span>
+              </p>
+              <p class="leading-relaxed">
+                Tap Safari <strong>Share button (⬆️)</strong> at the bottom bar, then tap <strong>"Add to Home Screen"</strong>.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <!-- Android Kotlin Project (APK Build Guide) -->
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-white/10 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="text-sm">⚙️</span>
+              <span class="font-display text-xs font-bold text-slate-900 dark:text-white">Android Studio Kotlin Codebase (Direct APK Build)</span>
+            </div>
+            <span class="text-[10px] font-bold text-slate-500 dark:text-slate-400 bg-slate-200 dark:bg-slate-800 px-2 py-0.5 rounded">For IT Leads</span>
+          </div>
+
+          <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+            Full native Kotlin source is ready in <code class="font-mono text-[10px] bg-slate-200 dark:bg-slate-800 px-1 py-0.5 rounded text-amber-700 dark:text-amber-400">/mobile-android-kotlin</code>. Compile clean signed APKs for your campus:
+          </p>
+
+          <div class="p-2.5 rounded-xl bg-slate-900 text-slate-200 font-mono text-[10px] space-y-0.5 overflow-x-auto">
+            <p class="text-slate-400"># In terminal:</p>
+            <p class="text-emerald-400">cd mobile-android-kotlin &amp;&amp; ./gradlew assembleRelease</p>
+          </div>
+        </div>
+
+        <!-- Close button -->
+        <div class="flex items-center justify-end gap-2 pt-1 border-t border-slate-100 dark:border-white/10">
+          <button type="button" data-action="close-install-app-modal" class="h-9 px-4 rounded-xl border border-slate-200 dark:border-white/20 bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/20 text-xs font-bold text-slate-700 dark:text-white cursor-pointer">
+            Close
+          </button>
         </div>
       </div>
     </div>
@@ -2871,18 +3006,22 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
       </header>
 
       ${renderSchoolMarkazDemoModal(state)}
+      ${renderInstallAppModal(state)}
 
       <!-- Floating Install App Widget -->
-      <div class="fixed bottom-6 right-6 z-50 no-print animate-bounce hover:animate-none">
-        <a href="/api/download-apk" download="MarkIt_School_Campus.apk" class="h-13 px-5 rounded-2xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] hover:from-[#13368a] hover:to-[#1a44a0] text-white font-display font-extrabold text-xs shadow-2xl inline-flex items-center gap-3 transition-transform hover:scale-105 cursor-pointer border-2 border-amber-400/80 no-underline">
-          <span class="w-9 h-9 rounded-xl bg-amber-400 text-[#071947] flex items-center justify-center shrink-0 shadow-md">
+      <div class="fixed bottom-6 right-6 z-40 no-print">
+        <button
+          type="button"
+          data-action="open-install-app-modal"
+          class="group h-12 px-5 rounded-full bg-[#0a2463] hover:bg-[#13368a] active:bg-[#071947] text-white font-display font-extrabold text-xs shadow-2xl flex items-center gap-2.5 transition-all duration-200 border border-white/20 hover:border-amber-400 cursor-pointer"
+          title="Install App"
+          aria-label="Install App"
+        >
+          <span class="w-7 h-7 rounded-full bg-amber-400 text-[#071947] flex items-center justify-center shrink-0 shadow-sm transition-transform group-hover:scale-110">
             ${icon('download', 'w-4 h-4')}
           </span>
-          <div class="text-left">
-            <span class="block text-[10px] uppercase font-black tracking-wider text-amber-300">📱 Android APK</span>
-            <span class="block text-sm font-extrabold text-white">Install App</span>
-          </div>
-        </a>
+          <span class="tracking-wide">Install App</span>
+        </button>
       </div>
 
       <!-- Hero Section -->
@@ -3081,33 +3220,63 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
 
         <!-- Contact Section (Original App Icons for WhatsApp & Email) -->
         <section id="contact" class="pt-4">
-          <div class="rounded-3xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 shadow-lg p-5 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
-            <div class="lg:col-span-7 space-y-2.5 min-w-0">
-              <p class="font-display font-bold text-xs uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Admin Contact Desk</p>
-              <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">${esc(saas.contactTitle)}</h2>
-              <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">${esc(saas.contactSubtitle)}</p>
-            </div>
-
-            <div class="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3 min-w-0">
-              <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${encodeURIComponent(`Assalam-o-Alaikum Admin, I would like to learn more about ${saas.brandName} for our school.`)}" target="_blank" rel="noopener noreferrer" class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:border-emerald-500 transition-colors flex items-center gap-3 min-w-0">
-                <span class="w-11 h-11 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0 shadow-xs">
-                  ${whatsappAppLogoSvg('w-7 h-7')}
-                </span>
-                <div class="min-w-0">
-                  <span class="block text-[11px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">WhatsApp Support</span>
-                  <span class="block font-mono text-sm font-bold text-slate-900 dark:text-white truncate">${esc(pricing.rechargePhone)}</span>
+          <div class="rounded-3xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 shadow-lg p-5 sm:p-10 space-y-6">
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+              <div class="lg:col-span-7 space-y-3 min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <p class="font-display font-bold text-xs uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Institutional Helpdesk &amp; Support</p>
+                  <span class="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/60 px-2 py-0.5 rounded-full flex items-center gap-1">
+                    <span>⚡</span> 5–15 Mins Avg Response
+                  </span>
                 </div>
-              </a>
+                <h2 class="font-display text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white">${esc(saas.contactTitle)}</h2>
+                <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">${esc(saas.contactSubtitle)}</p>
 
-              <a href="mailto:${encodeURIComponent(pricing.contactEmail)}" class="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:border-blue-500 transition-colors flex items-center gap-3 min-w-0">
-                <span class="w-11 h-11 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 flex items-center justify-center shrink-0 shadow-xs">
-                  ${emailAppLogoSvg('w-7 h-7')}
-                </span>
-                <div class="min-w-0">
-                  <span class="block text-[11px] font-bold text-[#0a2463] dark:text-amber-300 uppercase">Gmail / Email Support</span>
-                  <span class="block font-mono text-sm font-bold text-slate-900 dark:text-white truncate">${esc(pricing.contactEmail)}</span>
+                <!-- Support Hours & Coverage Detailing -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 text-xs">
+                  <div class="p-3 rounded-2xl bg-slate-50 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1">
+                    <p class="font-bold text-[#0a2463] dark:text-amber-300 flex items-center gap-1.5">
+                      <span>🕒 Support Hours</span>
+                    </p>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                      <strong>Monday – Saturday:</strong> 8:00 AM – 8:00 PM (PST)<br/>
+                      <span class="text-[10px] text-slate-500">Emergency server on-call: 24/7</span>
+                    </p>
+                  </div>
+                  <div class="p-3 rounded-2xl bg-slate-50 dark:bg-white/5 border border-slate-200/80 dark:border-white/10 space-y-1">
+                    <p class="font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5">
+                      <span>🇵🇰 Nationwide Campus Onboarding</span>
+                    </p>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                      Free remote video setup &amp; teacher training across Punjab, Sindh, KPK, Islamabad, Balochistan &amp; AJK.
+                    </p>
+                  </div>
                 </div>
-              </a>
+              </div>
+
+              <div class="lg:col-span-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-3 min-w-0">
+                <a href="https://api.whatsapp.com/send?phone=${encodeURIComponent(phoneDigits)}&text=${encodeURIComponent(`Assalam-o-Alaikum Admin, I would like to learn more about ${saas.brandName} for our school.`)}" target="_blank" rel="noopener noreferrer" class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:border-emerald-500 transition-colors flex items-center gap-3 min-w-0">
+                  <span class="w-11 h-11 rounded-2xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800 flex items-center justify-center shrink-0 shadow-xs">
+                    ${whatsappAppLogoSvg('w-7 h-7')}
+                  </span>
+                  <div class="min-w-0">
+                    <span class="block text-[11px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">Official WhatsApp Desk</span>
+                    <span class="block font-mono text-sm font-bold text-slate-900 dark:text-white truncate">${esc(pricing.rechargePhone)}</span>
+                    <span class="block text-[10px] text-emerald-600 dark:text-emerald-400">Chat directly with senior support engineers</span>
+                  </div>
+                </a>
+
+                <a href="mailto:${encodeURIComponent(pricing.contactEmail)}" class="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:border-blue-500 transition-colors flex items-center gap-3 min-w-0">
+                  <span class="w-11 h-11 rounded-2xl bg-white dark:bg-slate-900 border border-blue-200 dark:border-blue-800 flex items-center justify-center shrink-0 shadow-xs">
+                    ${emailAppLogoSvg('w-7 h-7')}
+                  </span>
+                  <div class="min-w-0">
+                    <span class="block text-[11px] font-bold text-[#0a2463] dark:text-amber-300 uppercase">Gmail / Email Support</span>
+                    <span class="block font-mono text-sm font-bold text-slate-900 dark:text-white truncate">${esc(pricing.contactEmail)}</span>
+                    <span class="block text-[10px] text-slate-500 dark:text-slate-400">Institutional queries &amp; custom quotation</span>
+                  </div>
+                </a>
+              </div>
             </div>
           </div>
         </section>

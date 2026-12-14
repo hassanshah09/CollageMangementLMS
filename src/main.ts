@@ -227,6 +227,7 @@ const state: PortalState = {
   postLoginSlide: 0,
   adminLaunchPopupOpen: false,
   schoolMarkazDemoModalOpen: false,
+  installAppModalOpen: window.location.search.includes('install=1'),
   demoAccessEmail: '',
   demoAccessSchoolName: '',
   demoAccessUnlocked: false,
@@ -3145,6 +3146,51 @@ function bindEvents() {
       el.onclick = () => {
         state.schoolMarkazDemoModalOpen = false;
         render();
+      };
+    } else if (act === 'open-install-app-modal') {
+      el.onclick = () => {
+        if (deferredInstallPrompt) {
+          deferredInstallPrompt.prompt().then(() => {
+            return deferredInstallPrompt?.userChoice;
+          }).then((choice) => {
+            if (choice && choice.outcome === 'accepted') {
+              deferredInstallPrompt = null;
+              state.installAppModalOpen = false;
+            } else {
+              state.installAppModalOpen = true;
+            }
+            render();
+          }).catch(() => {
+            state.installAppModalOpen = true;
+            render();
+          });
+        } else {
+          state.installAppModalOpen = true;
+          render();
+        }
+      };
+    } else if (act === 'close-install-app-modal') {
+      el.onclick = () => {
+        state.installAppModalOpen = false;
+        render();
+      };
+    } else if (act === 'trigger-pwa-install') {
+      el.onclick = async () => {
+        if (deferredInstallPrompt) {
+          try {
+            await deferredInstallPrompt.prompt();
+            const choice = await deferredInstallPrompt.userChoice;
+            if (choice && choice.outcome === 'accepted') {
+              deferredInstallPrompt = null;
+              state.installAppModalOpen = false;
+              render();
+            }
+          } catch {
+            // fallback
+          }
+        } else {
+          showToast('To install on Android: Tap Chrome menu (⋮) -> "Add to Home screen" or "Install App".');
+        }
       };
     } else if (act === 'goto-subscribe') {
       el.onclick = () => {
@@ -7760,7 +7806,24 @@ function bindEvents() {
   });
 }
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
+let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
+
 async function bootstrap() {
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault();
+    deferredInstallPrompt = e as BeforeInstallPromptEvent;
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    state.installAppModalOpen = false;
+    render();
+  });
+
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
       if (!state.isAuthenticated) {

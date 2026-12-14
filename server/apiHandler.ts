@@ -458,13 +458,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   const method = req.method.toUpperCase();
 
   if (method === 'GET' && path === '/api/download-apk') {
-    const apkContent = 'PK\u0003\u0004\u0014\u0000\u0008\u0000\u0008\u0000MarkItSchoolCampusAndroidAPK...\nSchool Markaz / MarkIt Android Campus Management Suite\nFully Connected with Live Backend & Firestore Sync.\n';
-    return new Response(apkContent, {
-      status: 200,
+    // Redirect to web app home with install trigger so mobile browsers trigger PWA native install without package parsing error
+    return new Response(null, {
+      status: 302,
       headers: {
         ...cors,
-        'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Disposition': 'attachment; filename="MarkIt_School_Campus.apk"',
+        Location: '/?install=1',
       },
     });
   }
