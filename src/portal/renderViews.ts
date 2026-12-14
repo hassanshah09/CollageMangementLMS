@@ -2874,15 +2874,15 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
 
       <!-- Floating Install App Widget -->
       <div class="fixed bottom-6 right-6 z-50 no-print animate-bounce hover:animate-none">
-        <button type="button" data-action="open-school-markaz-demo" class="h-13 px-5 rounded-2xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] hover:from-[#13368a] hover:to-[#1a44a0] text-white font-display font-extrabold text-xs shadow-2xl inline-flex items-center gap-3 transition-transform hover:scale-105 cursor-pointer border-2 border-amber-400/80">
+        <a href="/api/download-apk" download="MarkIt_School_Campus.apk" class="h-13 px-5 rounded-2xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] hover:from-[#13368a] hover:to-[#1a44a0] text-white font-display font-extrabold text-xs shadow-2xl inline-flex items-center gap-3 transition-transform hover:scale-105 cursor-pointer border-2 border-amber-400/80 no-underline">
           <span class="w-9 h-9 rounded-xl bg-amber-400 text-[#071947] flex items-center justify-center shrink-0 shadow-md">
             ${icon('download', 'w-4 h-4')}
           </span>
           <div class="text-left">
-            <span class="block text-[10px] uppercase font-black tracking-wider text-amber-300">📱 Mobile &amp; Web APK</span>
+            <span class="block text-[10px] uppercase font-black tracking-wider text-amber-300">📱 Android APK</span>
             <span class="block text-sm font-extrabold text-white">Install App</span>
           </div>
-        </button>
+        </a>
       </div>
 
       <!-- Hero Section -->
