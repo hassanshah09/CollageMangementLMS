@@ -1,0 +1,10 @@
+{
+  "applicationId": "com.markit.campus",
+  "versionName": "1.1",
+  "versionCode": 2,
+  "minimumAndroid": "8.0",
+  "apkSizeBytes": 2574186,
+  "sha256": "e63ef8fc045142b3b4f5b03cfc94d3b73fcc66a541f866439b0d3b3bcb75086d",
+  "channel": "private-test",
+  "fileName": "MarkIt-1.1.apk"
+}

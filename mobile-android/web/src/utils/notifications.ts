@@ -1,0 +1,215 @@
+import {send} from '../android';
+// Browser / Mobile Web Push (VAPID PushManager) & Audio Alert Helper
+
+let swRegistration: ServiceWorkerRegistration | null = null;
+
+function urlBase64ToUint8Array(base64Url: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64Url.length % 4)) % 4);
+  const base64 = (base64Url + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = window.atob(base64);
+  const out = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    out[i] = raw.charCodeAt(i);
+  }
+  return out;
+}
+
+function buildUrl(apiBaseUrl: string, path: string): string {
+  const clean = apiBaseUrl.trim().replace(/\/+$/, '');
+  return clean ? `${clean}${path}` : path;
+}
+
+export async function registerNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> { return null; }
+
+export async function syncDeviceUserToServiceWorker(
+  deviceId: string,
+  userId: string,
+  apiBaseUrl = ''
+) { send({type:"bind",deviceId,userId}); }
+
+export async function clearDeviceUserInServiceWorker() { send({type:"bind",deviceId:"",userId:""}); }
+
+export function getNotificationPermissionState(): NotificationPermission | 'unsupported' {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  return Notification.permission;
+}
+
+export async function hasActivePushSubscription(): Promise<boolean> {
+  if (
+    typeof window === 'undefined' ||
+    !('Notification' in window) ||
+    Notification.permission !== 'granted' ||
+    !('serviceWorker' in navigator) ||
+    !('PushManager' in window)
+  ) {
+    return false;
+  }
+  try {
+    const reg = swRegistration || (await navigator.serviceWorker.getRegistration());
+    if (!reg?.pushManager) return false;
+    const sub = await reg.pushManager.getSubscription();
+    return Boolean(sub);
+  } catch {
+    return false;
+  }
+}
+
+export async function subscribeToWebPush(
+  apiBaseUrl: string,
+  authToken: string | null,
+  deviceId: string
+): Promise<{ ok: boolean; permission: NotificationPermission | 'unsupported'; error?: string }> {
+  if (typeof window === 'undefined' || !('Notification' in window)) {
+    return { ok: false, permission: 'unsupported', error: 'Notifications are not supported in this browser.' };
+  }
+  let permission: NotificationPermission = Notification.permission;
+  if (permission !== 'granted') {
+    try {
+      permission = await Notification.requestPermission();
+    } catch {
+      permission = Notification.permission;
+    }
+  }
+  if (permission !== 'granted') {
+    return {
+      ok: false,
+      permission,
+      error: permission === 'denied' ? 'Notifications are blocked in browser settings.' : 'Permission was not granted.',
+    };
+  }
+
+  const reg = (await registerNotificationServiceWorker()) || (await navigator.serviceWorker.ready);
+  if (!reg) {
+    return { ok: false, permission, error: 'Service Worker unavailable.' };
+  }
+
+  if (!('PushManager' in window) || !reg.pushManager || !authToken) {
+    return { ok: true, permission };
+  }
+
+  try {
+    const keyResp = await fetch(buildUrl(apiBaseUrl, '/api/push/vapid-key'));
+    const keyData = (await keyResp.json().catch(() => ({}))) as { publicKey?: string };
+    if (!keyResp.ok || !keyData.publicKey) {
+      return { ok: true, permission };
+    }
+
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const appKey = urlBase64ToUint8Array(keyData.publicKey);
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appKey.buffer.slice(
+          appKey.byteOffset,
+          appKey.byteOffset + appKey.byteLength
+        ) as ArrayBuffer,
+      });
+    }
+
+    const subJson = sub.toJSON();
+    if (subJson.endpoint && subJson.keys?.p256dh && subJson.keys?.auth) {
+      await fetch(buildUrl(apiBaseUrl, '/api/push/subscribe'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          deviceId,
+          subscription: {
+            endpoint: subJson.endpoint,
+            keys: {
+              p256dh: subJson.keys.p256dh,
+              auth: subJson.keys.auth,
+            },
+          },
+        }),
+      });
+    }
+    return { ok: true, permission };
+  } catch {
+    return { ok: true, permission };
+  }
+}
+
+export async function unsubscribeFromWebPush(apiBaseUrl: string, deviceId: string) {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = swRegistration || (await navigator.serviceWorker.getRegistration());
+    const sub = await reg?.pushManager?.getSubscription();
+    const endpoint = sub?.endpoint;
+    await fetch(buildUrl(apiBaseUrl, '/api/push/unsubscribe'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint, deviceId }),
+    }).catch(() => undefined);
+  } catch {
+    // ignore
+  }
+}
+
+export async function requestPushPermission(): Promise<NotificationPermission | 'unsupported'> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  if (Notification.permission === 'granted') return 'granted';
+  try {
+    const res = await Notification.requestPermission();
+    if (res === 'granted') {
+      await registerNotificationServiceWorker();
+    }
+    return res;
+  } catch {
+    return Notification.permission;
+  }
+}
+
+export function playAlertChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.26);
+  } catch {
+    // audio autoplay blocked until user gesture
+  }
+}
+
+export async function triggerDeviceNotification(title: string, body: string, tag?: string) { send({type:"alert",title,body,tag});
+  playAlertChime();
+
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+
+  try {
+    if (!swRegistration && 'serviceWorker' in navigator) {
+      swRegistration = (await navigator.serviceWorker.getRegistration()) || null;
+    }
+    if (swRegistration && typeof swRegistration.showNotification === 'function') {
+      await swRegistration.showNotification(title, {
+        body,
+        tag: tag || `markit-${Date.now()}`,
+        icon: '/assets/markit-logo.jpg',
+        badge: '/assets/markit-logo.jpg',
+        vibrate: [150, 80, 150],
+      } as NotificationOptions);
+      return;
+    }
+    new Notification(title, {
+      body,
+      tag: tag || `markit-${Date.now()}`,
+      icon: '/assets/markit-logo.jpg',
+    });
+  } catch {
+    // fallback silently when restricted in embedded iframe
+  }
+}
+

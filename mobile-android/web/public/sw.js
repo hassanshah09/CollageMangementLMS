@@ -1,0 +1,212 @@
+const SHELL_CACHE = 'markit-shell-v3';
+const DB_NAME = 'markit-sw-db';
+const STORE_NAME = 'device_state';
+
+function openDeviceDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function readDeviceBinding() {
+  try {
+    const db = await openDeviceDb();
+    return await new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get('active');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function writeDeviceBinding(binding) {
+  try {
+    const db = await openDeviceDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      if (binding) {
+        tx.objectStore(STORE_NAME).put(binding, 'active');
+      } else {
+        tx.objectStore(STORE_NAME).delete('active');
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch {
+    // ignore IndexedDB errors
+  }
+}
+
+async function closeAllShownNotifications() {
+  try {
+    const list = await self.registration.getNotifications();
+    list.forEach((n) => n.close());
+  } catch {
+    // ignore
+  }
+}
+
+async function checkDeviceNotifications() {
+  const binding = await readDeviceBinding();
+  if (!binding || !binding.deviceId || !binding.userId) return;
+
+  try {
+    const rawBase = typeof binding.apiBaseUrl === 'string' ? binding.apiBaseUrl.trim().replace(/\/+$/, '') : '';
+    const base = /^https?:\/\//i.test(rawBase) ? rawBase : '';
+    const url = `${base}/api/device/notifications?deviceId=${encodeURIComponent(binding.deviceId)}&userId=${encodeURIComponent(binding.userId)}`;
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (!data.authorized || !Array.isArray(data.notifications)) {
+      // Previous user is no longer active on this device
+      return;
+    }
+    const shown = await self.registration.getNotifications();
+    const activeTags = new Set(shown.map((n) => n.tag));
+    for (const item of data.notifications) {
+      const tag = `markit-${binding.userId}-${item.id}`;
+      if (!activeTags.has(tag)) {
+        await self.registration.showNotification(item.title, {
+          body: item.message,
+          tag,
+          icon: '/assets/markit-logo.jpg',
+          badge: '/assets/markit-logo.jpg',
+          requireInteraction: item.type === 'announcement' || String(item.title || '').includes('📢'),
+          vibrate: [180, 80, 180],
+          data: { url: '/' },
+        });
+      }
+    }
+  } catch {
+    // offline
+  }
+}
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(SHELL_CACHE).then((cache) => cache.addAll(['/']).catch(() => {}))
+  );
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(keys.filter((k) => k !== SHELL_CACHE).map((k) => caches.delete(k)))
+    ).then(() => self.clients.claim()).then(() => checkDeviceNotifications())
+  );
+});
+
+self.addEventListener('message', (event) => {
+  const data = event.data || {};
+  if (data.type === 'SET_ACTIVE_DEVICE_USER') {
+    event.waitUntil(
+      (async () => {
+        const prev = await readDeviceBinding();
+        if (prev && prev.userId && prev.userId.toLowerCase() !== String(data.userId || '').toLowerCase()) {
+          await closeAllShownNotifications();
+        }
+        await writeDeviceBinding({
+          deviceId: data.deviceId,
+          userId: data.userId,
+          apiBaseUrl: typeof data.apiBaseUrl === 'string' ? data.apiBaseUrl : '',
+          updatedAt: Date.now(),
+        });
+      })()
+    );
+  } else if (data.type === 'CLEAR_DEVICE_USER') {
+    event.waitUntil(
+      (async () => {
+        await writeDeviceBinding(null);
+        await closeAllShownNotifications();
+      })()
+    );
+  } else if (data.type === 'CHECK_DEVICE_NOTIFICATIONS') {
+    event.waitUntil(checkDeviceNotifications());
+  }
+});
+
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'markit-notif-sync') {
+    event.waitUntil(checkDeviceNotifications());
+  }
+});
+
+self.addEventListener('periodicsync', (event) => {
+  if (event.tag === 'markit-notif-periodic') {
+    event.waitUntil(checkDeviceNotifications());
+  }
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          const clone = resp.clone();
+          caches.open(SHELL_CACHE).then((c) => c.put('/', clone)).catch(() => {});
+          return resp;
+        })
+        .catch(() => caches.match('/'))
+    );
+  }
+});
+
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    (async () => {
+      let data = { title: 'MarkIt Alert', body: 'New school attendance update.', tag: undefined, url: '/' };
+      if (event.data) {
+        try {
+          const parsed = event.data.json();
+          data = {
+            title: parsed.title || data.title,
+            body: parsed.body || data.body,
+            tag: parsed.tag || undefined,
+            url: parsed.url || '/',
+          };
+        } catch {
+          const txt = event.data.text();
+          if (txt) data.body = txt;
+        }
+      }
+      await self.registration.showNotification(data.title, {
+        body: data.body,
+        tag: data.tag || `markit-push-${Date.now()}`,
+        icon: '/assets/markit-logo.jpg',
+        badge: '/assets/markit-logo.jpg',
+        requireInteraction: String(data.title || '').includes('📢'),
+        vibrate: [180, 80, 180],
+        data: { url: data.url },
+      });
+    })()
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      if (clientList.length > 0) {
+        return clientList[0].focus();
+      }
+      return self.clients.openWindow(targetUrl);
+    })
+  );
+});

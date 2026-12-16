@@ -1,0 +1,1568 @@
+export type UserRole = 'student' | 'teacher' | 'admin' | 'superadmin';
+
+export type SchoolPlanType = 'monthly' | 'yearly' | 'custom' | 'lifetime';
+
+export type ThemeMode = 'light' | 'dark';
+
+export type AttendanceStatus = 'P' | 'A' | 'L';
+
+export interface GradeCatalogEntry {
+  index: number; // 0..12
+  name: string; // 'Nursery', 'Class 1'..'Class 12'
+  code: string; // 'NUR', 'C1'..'C12'
+  rangeStart: number; // 1, 101, 201...
+  rangeEnd: number; // 100, 200, 300...
+  nextGrade: string | null;
+}
+
+export const GRADE_CATALOG: GradeCatalogEntry[] = [
+  { index: 0, name: 'PG', code: 'PG', rangeStart: 1, rangeEnd: 50, nextGrade: 'Nursery' },
+  { index: 1, name: 'Nursery', code: 'NUR', rangeStart: 51, rangeEnd: 120, nextGrade: 'Prep' },
+  { index: 2, name: 'Prep', code: 'PREP', rangeStart: 121, rangeEnd: 200, nextGrade: 'Class 1' },
+  { index: 3, name: 'Class 1', code: 'C1', rangeStart: 201, rangeEnd: 300, nextGrade: 'Class 2' },
+  { index: 4, name: 'Class 2', code: 'C2', rangeStart: 301, rangeEnd: 400, nextGrade: 'Class 3' },
+  { index: 5, name: 'Class 3', code: 'C3', rangeStart: 401, rangeEnd: 500, nextGrade: 'Class 4' },
+  { index: 6, name: 'Class 4', code: 'C4', rangeStart: 501, rangeEnd: 600, nextGrade: 'Class 5' },
+  { index: 7, name: 'Class 5', code: 'C5', rangeStart: 601, rangeEnd: 700, nextGrade: 'Class 6' },
+  { index: 8, name: 'Class 6', code: 'C6', rangeStart: 701, rangeEnd: 800, nextGrade: 'Class 7' },
+  { index: 9, name: 'Class 7', code: 'C7', rangeStart: 801, rangeEnd: 900, nextGrade: 'Class 8' },
+  { index: 10, name: 'Class 8', code: 'C8', rangeStart: 901, rangeEnd: 1000, nextGrade: 'Class 9' },
+  { index: 11, name: 'Class 9', code: 'C9', rangeStart: 1001, rangeEnd: 1100, nextGrade: 'Class 10' },
+  { index: 12, name: 'Class 10', code: 'C10', rangeStart: 1101, rangeEnd: 1200, nextGrade: 'Class 11' },
+  { index: 13, name: 'Class 11', code: 'C11', rangeStart: 1201, rangeEnd: 1300, nextGrade: 'Class 12' },
+  { index: 14, name: 'Class 12', code: 'C12', rangeStart: 1301, rangeEnd: 1400, nextGrade: null },
+];
+
+export const PLATFORM_LAUNCH_DATE = '2027-03-02';
+export const FEATURE_ONBOARDING_VERSION = '2026-12-pak-suite-v4';
+
+export type SectionLetter = 'A' | 'B' | 'C';
+
+export interface ClassSectionConfig {
+  code: string; // e.g. 'C1-A', 'C1-B', 'NUR-A'
+  gradeCode: string; // 'NUR', 'C1'..'C12'
+  gradeName: string; // 'Nursery', 'Class 1'..'Class 12'
+  sectionLetter: SectionLetter; // 'A' | 'B' | 'C'
+  label: string; // '1A', '1B', 'NUR-A'
+  maxCapacity: number; // default 100 per section
+  active: boolean;
+  teacherId: string;
+  teacherName?: string;
+  enrolledCount?: number;
+}
+
+export interface TimetableSlot {
+  id: string;
+  className: string;
+  sectionCode: string;
+  periodNumber: number;
+  isBreak?: boolean;
+  subjectName: string;
+  teacherId: string;
+  teacherName?: string;
+  startTime: string; // '08:00'
+  endTime: string; // '08:40'
+  durationMinutes: number; // 40, or 60 for Class 8 special period
+  room: string;
+  isSubstitution?: boolean;
+  substituteForTeacherId?: string;
+  substituteForTeacherName?: string;
+  substituteTeacherId?: string;
+  substituteTeacherName?: string;
+  substitutionEndDate?: string;
+}
+
+export type TeacherAttendanceStatus = 'Present' | 'Late' | 'Leave' | 'Absent';
+
+export interface TeacherAttendanceRecord {
+  id: string;
+  teacherId: string;
+  teacherName: string;
+  teacherInitials: string;
+  dateKey: string;
+  status: TeacherAttendanceStatus;
+  checkInTime?: string;
+  isLate: boolean;
+  lateNotified?: boolean;
+  note?: string;
+  markedBy: 'self' | 'admin' | 'leave';
+  markedAt: string;
+  markedAtMs: number;
+  acceptedLeaveLocked?: boolean;
+}
+
+export interface TeacherSubstitution {
+  id: string;
+  permanentTeacherId: string;
+  permanentTeacherName: string;
+  substituteTeacherId: string;
+  substituteTeacherName: string;
+  classId?: string;
+  classCode?: string;
+  gradeLabel?: string;
+  subjectClassIds: string[];
+  subjectNames: string[];
+  startDate: string;
+  endDate: string;
+  durationDays: number;
+  reason?: string;
+  status: 'active' | 'completed' | 'cancelled';
+  createdAt: string;
+  createdAtMs: number;
+  endedAt?: string;
+  endedReason?: string;
+}
+
+export type BankProvider =
+  | 'easypaisa'
+  | 'jazzcash'
+  | 'raast'
+  | 'meezan'
+  | 'hbl'
+  | 'alfalah'
+  | 'ubl'
+  | 'nbp'
+  | 'bank_transfer'
+  | 'other';
+
+export interface PakistaniBankOption {
+  provider: BankProvider;
+  label: string;
+  shortName: string;
+  category: 'Mobile Wallet' | 'Raast / IBFT' | 'Commercial Bank';
+}
+
+export const PAKISTANI_BANKS_CATALOG: PakistaniBankOption[] = [
+  { provider: 'easypaisa', label: 'EasyPaisa Mobile Account', shortName: 'EasyPaisa', category: 'Mobile Wallet' },
+  { provider: 'jazzcash', label: 'JazzCash Mobile Account', shortName: 'JazzCash', category: 'Mobile Wallet' },
+  { provider: 'raast', label: 'Raast Instant Transfer (IBAN / Mobile)', shortName: 'Raast', category: 'Raast / IBFT' },
+  { provider: 'meezan', label: 'Meezan Bank Limited', shortName: 'Meezan Bank', category: 'Commercial Bank' },
+  { provider: 'hbl', label: 'Habib Bank Limited (HBL)', shortName: 'HBL', category: 'Commercial Bank' },
+  { provider: 'alfalah', label: 'Bank Alfalah Limited', shortName: 'Bank Alfalah', category: 'Commercial Bank' },
+  { provider: 'ubl', label: 'United Bank Limited (UBL)', shortName: 'UBL', category: 'Commercial Bank' },
+  { provider: 'nbp', label: 'National Bank of Pakistan (NBP)', shortName: 'NBP', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'MCB Bank Limited', shortName: 'MCB Bank', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Allied Bank Limited (ABL)', shortName: 'Allied Bank', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Faysal Bank Limited', shortName: 'Faysal Bank', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'BankIslami Pakistan', shortName: 'BankIslami', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Askari Bank Limited', shortName: 'Askari Bank', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Habib Metropolitan Bank', shortName: 'HabibMetro', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'The Bank of Punjab (BOP)', shortName: 'Bank of Punjab', category: 'Commercial Bank' },
+  { provider: 'bank_transfer', label: 'Soneri Bank Limited', shortName: 'Soneri Bank', category: 'Commercial Bank' },
+  { provider: 'other', label: 'SadaPay / NayaPay / Other Pakistani Bank', shortName: 'SadaPay / Other', category: 'Mobile Wallet' },
+];
+
+export interface SchoolBankAccount {
+  id: string;
+  provider: BankProvider;
+  bankName: string;
+  accountTitle: string;
+  accountNumber: string;
+  iban?: string;
+  branchCode?: string;
+  isActive: boolean;
+}
+
+export type FeeChallanStatus = 'Unpaid' | 'PendingVerification' | 'Paid' | 'Overdue';
+
+export interface FeeChallan {
+  id: string;
+  challanNo: string;
+  studentId: string;
+  studentName: string;
+  guardianName: string;
+  className: string;
+  sectionCode: string;
+  title: string;
+  monthLabel: string;
+  issueDate: string;
+  dueDate: string;
+  tuitionFee: number;
+  examFee: number;
+  otherFee: number;
+  lateFine: number;
+  fixedLateFine?: number;
+  dailyFineRate?: number;
+  graceDays?: number;
+  daysLate?: number;
+  accumulatedLateFine?: number;
+  baseAmount: number;
+  scholarshipPercent: number;
+  scholarshipAmount: number;
+  scholarshipReason?: string;
+  netAmount: number;
+  status: FeeChallanStatus;
+  autoLockOnOverdue: boolean;
+  paidAt?: string;
+  paymentBankProvider?: BankProvider;
+  paymentBankName?: string;
+  paymentReference?: string;
+  paymentDate?: string;
+  paidAmount?: number;
+  verifiedBy?: string;
+  verifiedAt?: string;
+  rejectionReason?: string;
+  createdAt: string;
+}
+
+export interface StudentFeeLockNotice {
+  studentId: string;
+  studentName: string;
+  className: string;
+  sectionCode: string;
+  schoolName: string;
+  schoolLogo?: string;
+  reason: string;
+  totalDue: number;
+  overdueCount: number;
+  challans: FeeChallan[];
+  bankAccounts: SchoolBankAccount[];
+}
+
+export interface UserProfile {
+  id: string;
+  role: UserRole;
+  name: string;
+  nickname?: string;
+  bio?: string;
+  subjectDetails?: string;
+  title: string;
+  subtitle: string;
+  initials: string;
+  className?: string;
+  sectionCode?: string;
+  sectionLabel?: string;
+  campusCode: string;
+  campusName: string;
+  schoolId?: string;
+  schoolName?: string;
+  schoolPrefix?: string;
+  schoolLogo?: string;
+  schoolExpiresAt?: string | null;
+  mustSetupProfile?: boolean;
+  email?: string;
+  customAnswers?: Record<string, UserProfileCustomAnswer>;
+}
+
+export interface SchoolFirebaseConfig {
+  enabled: boolean;
+  ownerEmail?: string;
+  projectId: string;
+  apiKey?: string;
+  authDomain?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  measurementId?: string;
+  updatedAt?: string;
+  lastSyncedAt?: string;
+}
+
+export const FIREBASE_10K_QUOTA_LIMITS = {
+  idealUsersTarget: 10_000,
+  targetDurationDays: 365,
+  maxCourseFileBytes: 250 * 1024, // 250 KB hard cap for teacher docs/PDFs
+  maxCourseBase64Chars: 360_000, // ~250 KB base64 payload limit
+  maxStudentSubmissionBytes: 150 * 1024, // 150 KB hard cap for student assignment files
+  maxStudentBase64Chars: 220_000, // ~150 KB base64 payload limit
+  maxImageBase64Chars: 140_000, // ~100 KB compressed image cap (logos/announcements)
+} as const;
+
+export interface SchoolTenant {
+  id: string;
+  code: string;
+  name: string;
+  principalName: string;
+  adminId: string;
+  adminPasswordVisible?: string;
+  adminEmail?: string;
+  adminPhone?: string;
+  adminEmailVerified?: boolean;
+  mustChangePassword?: boolean;
+  logoUrl?: string;
+  planType: SchoolPlanType;
+  startsAt: string;
+  expiresAt: string | null;
+  isLocked: boolean;
+  lockReason?: string;
+  maxStudents: number;
+  maxTeachers: number;
+  createdAt: string;
+  teacherCount?: number;
+  studentCount?: number;
+  activeSessions?: number;
+  factoryResetDone?: boolean;
+  customFirebaseConfig?: SchoolFirebaseConfig;
+}
+
+export interface DispatchEmailLog {
+  id: string;
+  toEmail: string;
+  recipientName: string;
+  recipientRole: 'admin' | 'teacher' | 'student';
+  schoolName: string;
+  schoolCode: string;
+  subject: string;
+  bodySnippet: string;
+  loginUrl: string;
+  credentials: {
+    loginIdOrEmail: string;
+    temporaryPassword?: string;
+    schoolCode?: string;
+    otpCode?: string;
+  };
+  provider?: string;
+  deliveredLive?: boolean;
+  deliveryNote?: string;
+  sentAt: string;
+  status: 'Sent' | 'Delivered' | 'Queued' | 'Failed';
+}
+
+export type AnnouncementAudience = 'all' | 'teachers' | 'students';
+
+export interface SchoolAnnouncement {
+  id: string;
+  title: string;
+  message: string;
+  imageUrl?: string;
+  targetAudience: AnnouncementAudience;
+  showAsPopup: boolean;
+  createdBy: string;
+  createdByName: string;
+  createdAt: string;
+  createdAtMs: number;
+  schoolName: string;
+  schoolLogo?: string;
+  acknowledgedBy: string[];
+}
+
+export interface SaasPlatformBankDetails {
+  provider: BankProvider;
+  bankName?: string;
+  accountTitle: string;
+  accountNumber: string;
+  iban?: string;
+  instructions?: string;
+}
+
+export interface SaasLandingConfig {
+  brandName: string;
+  brandSubtitle: string;
+  trustLabel: string;
+  heroHeadlineStart: string;
+  heroHeadlineHighlight: string;
+  heroSubtitle: string;
+  primaryCtaLabel: string;
+  demoCtaLabel: string;
+  featuresTitle: string;
+  featuresSubtitle: string;
+  modulesTitle: string;
+  modulesSubtitle: string;
+  pricingTitle: string;
+  pricingSubtitle: string;
+  monthlyCardHint: string;
+  yearlyCardHint: string;
+  contactTitle: string;
+  contactSubtitle: string;
+  contactEmail: string;
+  demoEmailRequired: boolean;
+  demoAccessLabel: string;
+  requirePaymentVerification?: boolean;
+  platformBank?: SaasPlatformBankDetails;
+}
+
+export interface SaasPricingFormula {
+  pricingMode: 'formula' | 'fixed';
+  monthlyUnder5kPrice: number;
+  monthlyAround5kPrice: number;
+  monthlyAbove5kPrice: number;
+  monthlyAbove10kPrice: number;
+  yearlyUnder5kPrice: number;
+  yearlyAround5kPrice: number;
+  yearlyAbove5kPrice: number;
+  yearlyAbove10kPrice: number;
+  incrementPerExtra5k: number;
+}
+
+export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
+  brandName: 'School Markaz',
+  brandSubtitle: 'Digital School Management System',
+  trustLabel: 'Trusted by 500+ Schools Across Pakistan',
+  heroHeadlineStart: 'Transform Your School with',
+  heroHeadlineHighlight: 'Smart School Management',
+  heroSubtitle:
+    'School Markaz eliminates manual paperwork and daily campus stress. Manage admissions, student & teacher attendance, automated PDF/PNG fee challans, courses, timetables, and parent alerts — all inside one fast platform.',
+  primaryCtaLabel: 'Portal Login (Principal / Teacher / Student)',
+  demoCtaLabel: 'Create Demo Account',
+  featuresTitle: 'Everything Your Campus Needs in One Suite',
+  featuresSubtitle:
+    'Built specifically for Pakistani schools, colleges, and academies to replace registers, slow spreadsheets, and manual fee books.',
+  modulesTitle: 'Complete End-to-End School Modules',
+  modulesSubtitle:
+    'Every department in your school works together in one synchronized system with clear role permissions.',
+  pricingTitle: "Invest in Your School's Digital Future",
+  pricingSubtitle:
+    'Flexible subscription plans designed for schools managing 3,000 to 4,000+ students. Click Buy Now to open the campus setup & quote page.',
+  monthlyCardHint:
+    'Manage 3,000 to 4,000 students easily on the standard monthly plan — flexible scaling as your campus grows.',
+  yearlyCardHint:
+    'Annual school operations starting at Rs. 25,000 with full campus setup, bank challans, and priority Admin WhatsApp support.',
+  contactTitle: 'Connect Directly With Admin Support',
+  contactSubtitle:
+    'Have questions about campus onboarding, custom modules, or school billing? Contact our Admin team directly by WhatsApp or Email.',
+  contactEmail: 'admin@schoolmarkaz.com',
+  demoEmailRequired: true,
+  demoAccessLabel: 'Unlimited Free Interactive Demo Access',
+  requirePaymentVerification: false,
+  platformBank: {
+    provider: 'easypaisa',
+    bankName: 'EasyPaisa Mobile Account',
+    accountTitle: 'School Markaz Billing',
+    accountNumber: '0300 1234567',
+    instructions: 'Send subscription fee via EasyPaisa, JazzCash, Raast, or any Pakistani Bank and upload your payment receipt screenshot below.',
+  },
+};
+
+export const DEFAULT_SAAS_PRICING_FORMULA: SaasPricingFormula = {
+  pricingMode: 'formula',
+  monthlyUnder5kPrice: 6000,
+  monthlyAround5kPrice: 8500,
+  monthlyAbove5kPrice: 15000,
+  monthlyAbove10kPrice: 30000,
+  yearlyUnder5kPrice: 25000,
+  yearlyAround5kPrice: 30000,
+  yearlyAbove5kPrice: 35000,
+  yearlyAbove10kPrice: 40000,
+  incrementPerExtra5k: 5000,
+};
+
+export function calculateSaasSubscriptionQuote(
+  planType: 'monthly' | 'yearly',
+  studentCountInput: number,
+  formula: SaasPricingFormula = DEFAULT_SAAS_PRICING_FORMULA,
+  includeHxAI: boolean = false,
+  teacherCountInput: number = 0
+): {
+  price: number;
+  basePrice: number;
+  hxaiFee: number;
+  tierLabel: string;
+  isFormulaApplied: boolean;
+  totalUsers: number;
+  studentCount: number;
+  teacherCount: number;
+} {
+  const f = { ...DEFAULT_SAAS_PRICING_FORMULA, ...formula };
+  const students = Math.max(0, Math.round(Number(studentCountInput) || 0));
+  const teachers = Math.max(0, Math.round(Number(teacherCountInput) || 0));
+  const totalUsers = students + teachers;
+  const hxaiFee = includeHxAI ? (planType === 'yearly' ? 10000 : 1000) : 0;
+
+  if (f.pricingMode === 'fixed' || totalUsers <= 0) {
+    const base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
+    return {
+      price: base + hxaiFee,
+      basePrice: base,
+      hxaiFee,
+      tierLabel:
+        f.pricingMode === 'fixed'
+          ? 'Standard Fixed Plan'
+          : 'Base Package (Up to 4,999 Users)',
+      isFormulaApplied: f.pricingMode === 'formula',
+      totalUsers,
+      studentCount: students,
+      teacherCount: teachers,
+    };
+  }
+
+  if (totalUsers < 5000) {
+    const base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
+    return {
+      price: base + hxaiFee,
+      basePrice: base,
+      hxaiFee,
+      tierLabel: `Standard Tier (Under 5,000 Users · ${totalUsers.toLocaleString()} Total)`,
+      isFormulaApplied: true,
+      totalUsers,
+      studentCount: students,
+      teacherCount: teachers,
+    };
+  }
+
+  if (totalUsers <= 5500) {
+    const base = planType === 'yearly' ? f.yearlyAround5kPrice : f.monthlyAround5kPrice;
+    return {
+      price: base + hxaiFee,
+      basePrice: base,
+      hxaiFee,
+      tierLabel: `5,000 Users Campus Tier (${totalUsers.toLocaleString()} Users)`,
+      isFormulaApplied: true,
+      totalUsers,
+      studentCount: students,
+      teacherCount: teachers,
+    };
+  }
+
+  if (totalUsers <= 10000) {
+    const base = planType === 'yearly' ? f.yearlyAbove5kPrice : f.monthlyAbove5kPrice;
+    return {
+      price: base + hxaiFee,
+      basePrice: base,
+      hxaiFee,
+      tierLabel: `5,501 – 10,000 Users Tier (${totalUsers.toLocaleString()} Users)`,
+      isFormulaApplied: true,
+      totalUsers,
+      studentCount: students,
+      teacherCount: teachers,
+    };
+  }
+
+  const extraBlocks = Math.floor((totalUsers - 10001) / 5000);
+  const extraAmount = extraBlocks * Math.max(0, f.incrementPerExtra5k);
+  const baseAbove10k = planType === 'yearly' ? f.yearlyAbove10kPrice : f.monthlyAbove10kPrice;
+  const baseTotal = baseAbove10k + extraAmount;
+  return {
+    price: baseTotal + hxaiFee,
+    basePrice: baseTotal,
+    hxaiFee,
+    tierLabel: `Enterprise 10,000+ Users Tier (${totalUsers.toLocaleString()} Users)`,
+    isFormulaApplied: true,
+    totalUsers,
+    studentCount: students,
+    teacherCount: teachers,
+  };
+}
+
+export interface PublicLandingConfig {
+  monthlyPrice: number;
+  yearlyPrice: number;
+  rechargePhone: string;
+  contactEmail: string;
+  saasConfig: SaasLandingConfig;
+  pricingFormula: SaasPricingFormula;
+}
+
+export type CustomerPaymentMethod = 'bank_raast' | 'direct_inquiry';
+
+export interface CustomerSubscriptionRequest {
+  id: string;
+  schoolName: string;
+  principalName: string;
+  email: string;
+  phone: string;
+  location: string;
+  studentCount: number;
+  teacherCount: number;
+  planType: 'monthly' | 'yearly';
+  calculatedPrice: number;
+  tierLabel: string;
+  selectedModules: string[];
+  notes?: string;
+  paymentMethod: CustomerPaymentMethod;
+  paymentReference?: string;
+  paymentVerified: boolean;
+  paymentVerifiedAt?: string;
+  receiptImageUrl?: string;
+  bankUsed?: string;
+  customBankName?: string;
+  scannedReceiptData?: {
+    scannedTid: string;
+    detectedBank: string;
+    matchedAmount: number;
+    scannedAt: string;
+  };
+  includeHxAI?: boolean;
+  provisionedSchoolId?: string;
+  seenBySuperAdmin?: boolean;
+  createdAt: string;
+}
+
+export interface SuperAdminOverviewPayload {
+  schools: SchoolTenant[];
+  totals: {
+    totalSchools: number;
+    activeSchools: number;
+    lockedSchools: number;
+    expiredSchools: number;
+    totalTeachers: number;
+    totalStudents: number;
+  };
+  customerRequests?: CustomerSubscriptionRequest[];
+  unseenCustomerCount?: number;
+  hxaiConfig?: HxAIConfig;
+  superAdminAccount?: {
+    id: string;
+    name: string;
+    rechargePhone?: string;
+    rechargeMessage?: string;
+    contactEmail?: string;
+    monthlyPrice?: number;
+    yearlyPrice?: number;
+    saasConfig?: SaasLandingConfig;
+    pricingFormula?: SaasPricingFormula;
+  };
+}
+
+export interface ProvisionedUser {
+  id: string;
+  role: UserRole;
+  name: string;
+  email?: string;
+  nickname?: string;
+  bio?: string;
+  subjectDetails?: string;
+  className: string;
+  sectionCode: string;
+  subject?: string;
+  guardianName?: string;
+  guardianContact?: string;
+  hasPassword: boolean;
+  isActive?: boolean;
+  mustSetupProfile?: boolean;
+  feePortalLocked?: boolean;
+  feeLockReason?: string;
+  assignedPassword?: string;
+  previousIds?: string[];
+  promotedAt?: string;
+  customAnswers?: Record<string, UserProfileCustomAnswer>;
+}
+
+export type CustomProfileFieldTarget = 'all' | 'student' | 'teacher';
+export type CustomProfileFieldType = 'text' | 'number' | 'date' | 'textarea' | 'file';
+
+export interface CustomProfileField {
+  id: string;
+  label: string;
+  fieldType: CustomProfileFieldType;
+  targetRole: CustomProfileFieldTarget;
+  isRequired: boolean;
+  placeholder?: string;
+  fileAllowedTypes?: string; // e.g. '.png,.jpg,.jpeg,.pdf,.docx'
+  createdAt: string;
+}
+
+export interface UserProfileCustomAnswer {
+  fieldId: string;
+  fieldLabel: string;
+  fieldType: CustomProfileFieldType;
+  value: string; // text or file base64 dataUrl
+  fileName?: string;
+  fileSizeBytes?: number;
+}
+
+export interface SubjectClass {
+  id: string;
+  className: string; // e.g. 'Nursery', 'Class 1'
+  sectionCode: string; // 'NUR', 'C1'
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
+  teacherInitials: string;
+  teacherBio?: string;
+  teacherSubjectDetails?: string;
+  schedule: string;
+  room: string;
+  enrolledCount: number;
+  targetStudentIds?: string[];
+  isSubstitution?: boolean;
+  substituteForTeacherId?: string;
+  substituteForTeacherName?: string;
+  substituteTeacherId?: string;
+  substituteTeacherName?: string;
+  substitutionEndDate?: string;
+  substitutionDays?: number;
+}
+
+export type CourseMaterialType = 'voice_log' | 'notes' | 'link' | 'assignment' | 'photo' | 'quiz' | 'pdf' | 'ppt' | 'doc';
+export type CoursePdfAccessMode = 'open_only' | 'open_and_download';
+
+export interface PhotoOriginalMeta {
+  fileName: string;
+  mimeType: string;
+  width: number;
+  height: number;
+  sizeBytes: number;
+}
+
+export interface CourseMaterial {
+  id: string;
+  subjectClassId: string;
+  className: string;
+  sectionCode: string;
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
+  title: string;
+  chapterOrTopic?: string;
+  description?: string;
+  textContent?: string;
+  voiceBullets?: string[];
+  isVoiceLog?: boolean;
+  materialType: CourseMaterialType;
+  externalUrl?: string;
+  hasPdf: boolean;
+  pdfFileName?: string;
+  pdfSizeBytes?: number;
+  attachmentMimeType?: string;
+  photoOriginalMeta?: PhotoOriginalMeta;
+  pdfAccessMode: CoursePdfAccessMode;
+  targetStudentIds?: string[];
+  uploadDateKey: string;
+  createdAt: string;
+  createdAtMs: number;
+  isSubstitution?: boolean;
+  substituteForTeacherId?: string;
+  substituteForTeacherName?: string;
+  isAssignment?: boolean;
+  assignmentDeadline?: string;
+  allowLateSubmissions?: boolean;
+  latePenaltyPercent?: number;
+  maxMarks?: number;
+  submissions?: AssignmentSubmission[];
+}
+
+export interface AssignmentSubmission {
+  id: string;
+  assignmentId: string;
+  studentId: string;
+  studentName: string;
+  submittedAt: string;
+  fileUrl?: string;
+  fileName?: string;
+  photoOriginalMeta?: PhotoOriginalMeta;
+  submissionText?: string;
+  marksObtained?: number;
+  totalMarks?: number;
+  isLate?: boolean;
+  penaltyApplied?: number;
+  status: 'Submitted' | 'Graded' | 'Rejected';
+  teacherFeedback?: string;
+}
+
+export type ExamType = 'Daily Test' | '1st Term' | '2nd Term' | '3rd Term' | 'Mid Papers' | 'Final Exam';
+
+export interface ExamResultRecord {
+  id: string;
+  className: string;
+  sectionCode: string;
+  subjectName: string;
+  examType: ExamType;
+  teacherId: string;
+  teacherName: string;
+  dateKey: string;
+  maxMarks: number;
+  scores: Record<string, number>;
+  status: 'Draft' | 'FinalizedByIncharge' | 'ApprovedByAdmin';
+  createdAt: string;
+}
+
+export interface TeacherCourseUploadStat {
+  teacherId: string;
+  teacherName: string;
+  teacherInitials: string;
+  assignedSubjectsCount: number;
+  assignedClasses: string[];
+  uploadsOnSelectedDate: number;
+  pdfsOnSelectedDate: number;
+  linksOnSelectedDate: number;
+  totalUploads: number;
+  lastUploadAt?: string;
+}
+
+export type ExamStatus = 'Scheduled' | 'Completed' | 'Cancelled';
+
+export interface ExamScheduleItem {
+  id: string;
+  examTitle: string;
+  className: string; // e.g. 'Nursery', 'Class 1'..'Class 12', or 'ALL'
+  sectionCode?: string;
+  subjectName: string;
+  examDate: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  room: string;
+  totalMarks: number;
+  passingMarks: number;
+  invigilatorTeacherId?: string;
+  invigilatorTeacherName?: string;
+  syllabusNote?: string;
+  status: ExamStatus;
+  lastAlertSentAt?: string;
+  createdBy: string;
+  createdAt: string;
+  createdAtMs: number;
+}
+
+export interface ClassInchargeAssignment {
+  gradeCode: string;
+  gradeName: string;
+  teacherId: string;
+  teacherName: string;
+  teacherInitials: string;
+  totalStudents: number;
+}
+
+export interface LockedModuleItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  audience: 'all' | 'admin' | 'teacher' | 'student';
+  description: string;
+}
+
+export const LOCKED_MODULES: LockedModuleItem[] = [
+  {
+    id: 'hxai_assistant',
+    title: 'HxAI — Intelligent School Assistant',
+    subtitle: 'Natural language school reports, Excel export & teacher assignment review',
+    audience: 'all',
+    description: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+  },
+  {
+    id: 'homework',
+    title: 'Daily Diary & Homework Tracker',
+    subtitle: 'Class tasks & parent homework notices',
+    audience: 'all',
+    description: 'Assign daily homework tasks, track digital submission status, and send instant parent notifications.',
+  },
+  {
+    id: 'report_cards',
+    title: 'Term Report Cards & GPA',
+    subtitle: 'Exam grading, transcripts & PDF cards',
+    audience: 'all',
+    description: 'Compile term marks across subjects, compute GPA / percentage, and generate official PDF report cards.',
+  },
+  {
+    id: 'ai_admin_copilot',
+    title: 'AI Principal Copilot & Automation',
+    subtitle: 'Automated timetable insights, fee & attendance alerts',
+    audience: 'admin',
+    description: 'Automate school operations: detect attendance anomalies, draft parent notices, and balance teacher workloads.',
+  },
+  {
+    id: 'ai_teacher_assistant',
+    title: 'AI Teacher Lesson & Quiz Assistant',
+    subtitle: 'Generate lesson plans, worksheets & rubrics',
+    audience: 'teacher',
+    description: 'Draft chapter summaries, class quizzes, and differentiated exercises tailored to your assigned subjects.',
+  },
+  {
+    id: 'ai_student_tutor',
+    title: 'AI Student Study Buddy',
+    subtitle: 'Concept explanations, revision help & practice quizzes',
+    audience: 'student',
+    description: 'Ask subject questions, get step-by-step explanations, and revise upcoming exam topics interactively.',
+  },
+  {
+    id: 'library',
+    title: 'Library & Book Circulation',
+    subtitle: 'ISBN tracking, issue/return & fines',
+    audience: 'all',
+    description: 'Manage school library inventory, issue books to students and teachers with barcode scanning and auto fine calculation.',
+  },
+  {
+    id: 'transport',
+    title: 'School Transport & Bus GPS',
+    subtitle: 'Bus routes, pickup points & live tracking',
+    audience: 'all',
+    description: 'Assign students to specific van/bus routes, track vehicle stops, and notify parents on arrival.',
+  },
+  {
+    id: 'payroll',
+    title: 'Staff Payroll & Tax Deductions',
+    subtitle: 'Salary slips, allowances & loan advances',
+    audience: 'admin',
+    description: 'Automate monthly staff salary calculations based on attendance, advances, bonuses, and tax deductions with PDF slips.',
+  },
+  {
+    id: 'online_classes',
+    title: 'Virtual Live Classroom',
+    subtitle: 'Live video lecture links & recorded sessions',
+    audience: 'all',
+    description: 'Integrate online video conference links directly into student & teacher timetables for remote schooling.',
+  },
+  {
+    id: 'sms_whatsapp',
+    title: 'Automated SMS & WhatsApp Gateway',
+    subtitle: 'Instant alerts for absent, fee & exam notices',
+    audience: 'admin',
+    description: 'Bulk SMS and WhatsApp broadcast integration for automated attendance alerts and fee due reminders.',
+  },
+];
+
+export const DEFAULT_RELATIVE_PASSWORD = 'academy123';
+
+export function deriveSchoolPrefix(schoolName?: string, schoolCode?: string): string {
+  const cleanName = (schoolName || '').trim();
+  if (cleanName) {
+    const words = cleanName
+      .replace(/[^a-zA-Z0-9\s]+/g, ' ')
+      .trim()
+      .split(/\s+/)
+      .filter((w) => w.length > 0 && !['of', 'the', 'and', 'for', 'at', 'in'].includes(w.toLowerCase()));
+    if (words.length >= 2) {
+      return words
+        .map((w) => w[0].toUpperCase())
+        .join('')
+        .slice(0, 4);
+    }
+    if (words.length === 1) {
+      const w = words[0].toUpperCase();
+      return w.slice(0, Math.min(4, Math.max(2, w.length)));
+    }
+  }
+  const codeLetters = (schoolCode || '').replace(/[^a-zA-Z]/g, '').toUpperCase();
+  return codeLetters.slice(0, 3) || 'SCH';
+}
+
+export function formatSchoolUserId(prefix: string, role: 'student' | 'teacher', seqNum: number): string {
+  const lettersOnly = (prefix || 'S').trim().replace(/[^a-zA-Z]/g, '');
+  const schoolInitial = lettersOnly.charAt(0).toUpperCase() || 'S';
+  const roleLetter = role === 'teacher' ? 'T' : 'S';
+  const padded = String(Math.max(1, seqNum)).padStart(3, '0');
+  return `${schoolInitial}${roleLetter}${padded}`;
+}
+
+export type PasswordResetSource = 'login_side' | 'inner_side';
+
+export interface PasswordResetRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  userRole: UserRole;
+  className: string;
+  source: PasswordResetSource;
+  reason?: string;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  requestedAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
+  issuedPassword?: string;
+}
+
+export interface UserNotification {
+  id: string;
+  targetUserId: string;
+  title: string;
+  message: string;
+  type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset' | 'fee' | 'milestone' | 'announcement' | 'exam';
+  createdAt: string;
+  read: boolean;
+}
+
+export interface StudentRosterItem {
+  id: string;
+  roll: string;
+  rollCode: string;
+  name: string;
+  nickname?: string;
+  guardianName: string;
+  initials: string;
+  status: AttendanceStatus;
+  remark?: string;
+  leaveReason?: string;
+  acceptedLeaveLocked?: boolean;
+}
+
+export interface ClassSection {
+  id: string;
+  code: string;
+  gradeCode?: string;
+  sectionLetter?: SectionLetter;
+  maxCapacity?: number;
+  dateKey?: string;
+  gradeGroup: 'g8' | 'g9' | 'g10';
+  gradeLabel: string;
+  sectionLabel: string;
+  subject: string;
+  room: string;
+  period: string;
+  timeRange: string;
+  submittedTime?: string;
+  submittedAtMs?: number;
+  lastSyncedAt?: string;
+  teacherId: string;
+  teacherName: string;
+  teacherCode: string;
+  totalStudents: number;
+  status: 'marked' | 'pending' | 'upcoming';
+  overdueMinutes?: number;
+  newlyAssigned?: boolean;
+  lateCount: number;
+  students: StudentRosterItem[];
+  isSubstitutionClass?: boolean;
+  substituteForTeacherId?: string;
+  substituteForTeacherName?: string;
+  substitutedToTeacherId?: string;
+  substitutedToTeacherName?: string;
+  substitutionEndDate?: string;
+  substitutionDays?: number;
+  substitutionId?: string;
+}
+
+export interface DailyTrendPoint {
+  dateKey: string;
+  day: string;
+  rate: number;
+  markedClasses: number;
+  totalClasses: number;
+}
+
+export function getTodayDateKey(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function addDaysToDateKey(dateKey: string, deltaDays: number): string {
+  const dt = new Date(`${dateKey}T12:00:00`);
+  if (Number.isNaN(dt.getTime())) return getTodayDateKey();
+  dt.setDate(dt.getDate() + deltaDays);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function diffDaysDateKeys(fromKey: string, toKey: string): number {
+  const dt1 = new Date(`${fromKey}T12:00:00`).getTime();
+  const dt2 = new Date(`${toKey}T12:00:00`).getTime();
+  if (Number.isNaN(dt1) || Number.isNaN(dt2)) return 0;
+  return Math.round((dt2 - dt1) / (1000 * 60 * 60 * 24));
+}
+
+export interface StudentRecentDay {
+  id: string;
+  dateKey: string;
+  dayNumber: string;
+  subject: string;
+  dateLabel: string;
+  teacher: string;
+  period: string;
+  status: 'Present' | 'Absent' | 'Leave' | 'Late';
+  note?: string;
+}
+
+export interface StudentSubjectStat {
+  subject: string;
+  teacher: string;
+  attended: number;
+  total: number;
+  percentage: number;
+  room: string;
+  schedule: string;
+}
+
+export const DEFAULT_ANNUAL_LEAVE_LIMIT = 12;
+export const DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT = 12;
+
+export type LeaveRequestStatus = 'Pending' | 'Approved' | 'Rejected' | 'Acknowledged';
+
+export interface UserLeaveQuota {
+  year: number;
+  limit: number;
+  usedDays: number;
+  remainingDays: number;
+  approvedCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+}
+
+export interface StudentLeaveRequest {
+  id: string;
+  applicantRole?: 'student' | 'teacher';
+  studentId: string;
+  studentName: string;
+  gradeSection: string;
+  type: 'Sick' | 'Family' | 'Other';
+  fromDate: string;
+  toDate: string;
+  days: number;
+  reason: string;
+  attachmentName?: string;
+  submittedAt: string;
+  status: LeaveRequestStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  autoMarkedPresent?: boolean;
+  annualUsedAfter?: number;
+  annualLimit?: number;
+  coverTeacherId?: string;
+  coverTeacherName?: string;
+}
+
+export interface MonthlyCatalogPoint {
+  monthKey: string;
+  label: string;
+  present: number;
+  absent: number;
+  leave: number;
+  rate: number;
+}
+
+export interface StudentYearSummary {
+  studentId: string;
+  studentName: string;
+  nickname?: string;
+  className: string;
+  classInchargeName: string;
+  presentDays: number;
+  absentDays: number;
+  leaveDays: number;
+  totalMarkedDays: number;
+  attendanceRate: number;
+  leaveRequestsSent: number;
+  leaveApproved: number;
+  leaveRejected: number;
+  leavePending: number;
+  leaveDaysUsed: number;
+  annualLeaveLimit: number;
+  remainingLeaves: number;
+  monthlyCatalog: MonthlyCatalogPoint[];
+  recentDays: StudentRecentDay[];
+}
+
+export interface ClassYearSummary {
+  gradeCode: string;
+  gradeName: string;
+  classInchargeName: string;
+  totalStudents: number;
+  presentMarks: number;
+  absentMarks: number;
+  leaveMarks: number;
+  totalMarks: number;
+  attendanceRate: number;
+}
+
+export interface YearAnalyticsPayload {
+  year: number;
+  availableYears: number[];
+  annualLeaveLimit: number;
+  overallPresent: number;
+  overallAbsent: number;
+  overallLeave: number;
+  overallRate: number;
+  monthlyCatalog: MonthlyCatalogPoint[];
+  byClass: ClassYearSummary[];
+  students: StudentYearSummary[];
+}
+
+export interface TeacherAllocation {
+  teacherId: string;
+  name: string;
+  initials: string;
+  subject: string;
+  wing: string;
+  assignedSectionCodes: string[];
+  pendingSlot?: {
+    code: string;
+    label: string;
+    room: string;
+  };
+}
+
+export type AuditCategory = 'leave' | 'edit' | 'roster' | 'promotion';
+
+export interface AuditLogEvent {
+  id: string;
+  category: AuditCategory;
+  badgeLabel: string;
+  secondaryBadge?: string;
+  timestamp: string;
+  dateLabel: string;
+  title: string;
+  target: string;
+  actor: string;
+  changeSummary: string;
+  fromValue?: string;
+  toValue?: string;
+  reason: string;
+  acknowledged: boolean;
+}
+
+export interface WatchlistStudent {
+  id: string;
+  name: string;
+  gradeSection: string;
+  consecutiveDays: number;
+  lastPresent: string;
+  guardianContact: string;
+  notified: boolean;
+}
+
+export const LEAVE_ISSUE_REASONS = [
+  { label: 'Major Issue', icon: 'report_problem' },
+  { label: 'Sick Leave', icon: 'medical_services' },
+  { label: 'Urgent Leave', icon: 'schedule' },
+  { label: 'Family Emergency', icon: 'family_restroom' },
+  { label: 'Medical Appointment', icon: 'stethoscope' },
+  { label: 'Bereavement', icon: 'volunteer_activism' },
+  { label: 'Official School Duty', icon: 'school' },
+  { label: 'Transport / Weather Issue', icon: 'commute' },
+  { label: 'Religious Observance', icon: 'mosque' },
+  { label: 'Other', icon: 'edit_note' },
+] as const;
+
+export const LEAVE_REJECTION_REASONS = [
+  'Annual leave limit exceeded',
+  'Insufficient attendance percentage',
+  'Late notice / untimed application',
+  'Exam or assessment test conflict',
+  'Missing guardian verification note',
+  'Incomplete reason details',
+  'Other policy restriction',
+] as const;
+
+export const ASSETS = {
+  logo: '/src/assets/images/markit_lms_logo_1796031893665.jpg',
+};
+
+// ==================== HxAI INTELLIGENT ASSISTANT TYPES ====================
+
+export interface HxAIRolePermissions {
+  admin: boolean;
+  teacher: boolean;
+  student: boolean;
+}
+
+export type HxAIEngineMode = 'auto' | 'builtin_only' | 'gemini_required';
+
+export interface HxAISchoolOverride {
+  mode: 'inherit' | 'enabled' | 'disabled';
+  roles?: Partial<HxAIRolePermissions>;
+  engineMode?: HxAIEngineMode;
+  allowAdminUrlAnalysis?: boolean;
+  updatedAt?: string;
+}
+
+export interface HxAIFutureModulesConfig {
+  studentAssistant: boolean;
+  smartTimetable: boolean;
+  advancedAnalytics: boolean;
+}
+
+export interface HxAIConfig {
+  globalEnabled: boolean;
+  engineMode?: HxAIEngineMode;
+  allowAdminUrlAnalysis?: boolean;
+  geminiConfigured?: boolean;
+  roleAccess: HxAIRolePermissions;
+  schoolOverrides: Record<string, HxAISchoolOverride>;
+  futureModules: HxAIFutureModulesConfig;
+  updatedAt: string;
+}
+
+export interface HxAIResolvedAccess {
+  enabled: boolean;
+  globalEnabled: boolean;
+  schoolOverrideMode: 'inherit' | 'enabled' | 'disabled';
+  roleAllowed: boolean;
+  engineMode?: HxAIEngineMode;
+  allowAdminUrlAnalysis?: boolean;
+  geminiConfigured?: boolean;
+  statusMessage: string;
+  futureModules: HxAIFutureModulesConfig;
+}
+
+export interface HxAISummaryMetric {
+  label: string;
+  value: string | number;
+  tone?: 'neutral' | 'success' | 'warning' | 'danger';
+}
+
+export interface HxAITablePayload {
+  title: string;
+  subtitle?: string;
+  sheetName?: string;
+  fileName?: string;
+  columns: string[];
+  rows: Array<Array<string | number>>;
+}
+
+export interface HxAIPendingAction {
+  id: string;
+  actionType: 'mark_attendance' | 'create_announcement' | 'send_class_reminder' | 'resolve_leave';
+  title: string;
+  summary: string;
+  impactDetails: string[];
+  payload: Record<string, unknown>;
+  status?: 'pending' | 'confirmed' | 'cancelled';
+}
+
+export interface HxAITeacherAnalysisFinding {
+  title: string;
+  detail: string;
+  severity?: 'info' | 'warning' | 'critical';
+  excerpt?: string;
+}
+
+export interface HxAITeacherAnalysisResult {
+  mode: 'assignment_check' | 'plagiarism_check' | 'ai_detection';
+  assignmentTitle: string;
+  studentName?: string;
+  studentId?: string;
+  scoreLabel: string;
+  scoreValue: number;
+  summary: string;
+  disclaimer?: string;
+  findings: HxAITeacherAnalysisFinding[];
+  highlightedPassages: Array<{ excerpt: string; note: string; sourceRef?: string }>;
+  suggestions: string[];
+}
+
+export type HxAITeacherToolType =
+  | 'assignment_check'
+  | 'plagiarism_check'
+  | 'ai_detection'
+  | 'quiz_builder'
+  | 'teacher_chat'
+  | 'document_export';
+
+export interface HxAITeacherUsageLog {
+  id: string;
+  teacherId: string;
+  teacherName: string;
+  toolType: HxAITeacherToolType;
+  purposeLabel: string;
+  className?: string;
+  subjectName?: string;
+  summary: string;
+  exportFormat?: 'pdf' | 'doc' | 'xlsx' | 'png';
+  timestampMs: number;
+  createdAt: string;
+}
+
+export interface HxAIDocumentExport {
+  title: string;
+  subtitle?: string;
+  documentType?: string;
+  sections: Array<{
+    heading: string;
+    body?: string;
+    bullets?: string[];
+  }>;
+  table?: HxAITablePayload;
+  fileName?: string;
+  generatedBy?: string;
+  generatedAt?: string;
+}
+
+export interface HxAIQuizQuestion {
+  number: number;
+  type: 'MCQ' | 'Short Answer' | 'Long Question' | 'Fill in the Blank' | 'True/False';
+  question: string;
+  options?: string[];
+  answer: string;
+  marks: number;
+}
+
+export interface HxAITeacherQuizResult {
+  title: string;
+  className: string;
+  subjectName: string;
+  coveredTopicsSummary: string;
+  outlineAlignment: string;
+  totalMarks: number;
+  questions: HxAIQuizQuestion[];
+  documentExport: HxAIDocumentExport;
+}
+
+export interface HxAIChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  summaryMetrics?: HxAISummaryMetric[];
+  table?: HxAITablePayload;
+  documentExport?: HxAIDocumentExport;
+  pendingAction?: HxAIPendingAction;
+  teacherAnalysis?: HxAITeacherAnalysisResult;
+  isRefusal?: boolean;
+}
+
+// ==================== EXAM SCHEDULER, SEATING PLAN & OCR RESULTS ====================
+
+export interface ExamRoomConfig {
+  id: string;
+  roomNumber: string;
+  name: string;
+  isHall: boolean;
+  rowsCount: number;
+  seatsPerRow: number;
+  totalCapacity: number;
+  active: boolean;
+}
+
+export interface ExamSeatingRow {
+  rowLabel: string; // e.g. 'Row A', 'Row B', 'Row C', 'Row D'
+  className: string;
+  sectionCode?: string;
+  studentIds: string[];
+  seatStart: number;
+  seatEnd: number;
+  seatCount: number;
+}
+
+export interface ExamSeatingAllocation {
+  id: string;
+  roomId: string;
+  roomNumber: string;
+  roomName: string;
+  isHall: boolean;
+  invigilatorTeacherId?: string;
+  invigilatorTeacherName?: string;
+  rows: ExamSeatingRow[];
+}
+
+export interface ExamDateSlot {
+  id: string;
+  dateKey: string; // YYYY-MM-DD
+  startTime: string; // '09:00'
+  endTime: string; // '12:00'
+  shiftLabel: string;
+  className: string;
+  subjectName: string;
+  subjectClassId?: string;
+  maxMarks: number;
+  allocations: ExamSeatingAllocation[];
+}
+
+export type ExamCycleMode = 'auto_with_seating' | 'datesheet_only' | 'manual';
+export type ExamCycleStatus = 'draft' | 'published' | 'completed';
+
+export interface ExamCycle {
+  id: string;
+  title: string;
+  termLabel: string;
+  startDate: string;
+  endDate: string;
+  status: ExamCycleStatus;
+  mode: ExamCycleMode;
+  roomsUsed: string[];
+  slots: ExamDateSlot[];
+  aiSummary?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ExamPaperSection {
+  heading: string;
+  questionText: string;
+  marks: number;
+}
+
+export interface ExamPaperRecord {
+  id: string;
+  examId: string;
+  examTitle?: string;
+  className: string;
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
+  title: string;
+  durationMinutes: number;
+  maxMarks: number;
+  instructions: string;
+  sections: ExamPaperSection[];
+  driveUrl?: string;
+  createdAt: string;
+}
+
+export interface ExamMarkRow {
+  studentId: string;
+  studentName: string;
+  rollLabel?: string;
+  className: string;
+  obtainedMarks: number;
+  maxMarks: number;
+  grade: string;
+  remarks?: string;
+  ocrConfidence?: number;
+}
+
+export type ExamResultApprovalStatus = 'pending_approval' | 'approved' | 'rejected';
+
+export interface ExamResultSubmission {
+  id: string;
+  examId: string;
+  examTitle: string;
+  className: string;
+  subjectName: string;
+  teacherId: string;
+  teacherName: string;
+  maxMarks: number;
+  rows: ExamMarkRow[];
+  ocrSourceImageUrl?: string;
+  status: ExamResultApprovalStatus;
+  rejectionReason?: string;
+  submittedAt: string;
+  approvedAt?: string;
+  approvedBy?: string;
+}
+
+export interface StudentExamSeatView {
+  examId: string;
+  examTitle: string;
+  slotId: string;
+  dateKey: string;
+  startTime: string;
+  endTime: string;
+  subjectName: string;
+  className: string;
+  roomNumber: string;
+  roomName: string;
+  rowLabel: string;
+  seatNumber: number;
+}
+
+export interface StudentCourseResultStat {
+  subjectName: string;
+  examCount: number;
+  obtainedTotal: number;
+  maxTotal: number;
+  percentage: number;
+  grade: string;
+  latestExamTitle: string;
+  latestObtained: number;
+  latestMax: number;
+  remarks?: string;
+}
+
+export interface StudentProgressExamPoint {
+  examId: string;
+  examTitle: string;
+  submittedAt: string;
+  obtainedTotal: number;
+  maxTotal: number;
+  percentage: number;
+  grade: string;
+  deltaFromPrevious?: number | null;
+}
+
+export interface StudentExamResultsSummary {
+  overallObtained: number;
+  overallMax: number;
+  overallPercentage: number;
+  overallGrade: string;
+  passedSubjectsCount: number;
+  totalGradedEntries: number;
+  courseWise: StudentCourseResultStat[];
+  progressWise: StudentProgressExamPoint[];
+}
+
+export interface TeacherDutyItem {
+  examId: string;
+  examTitle: string;
+  slotId: string;
+  dateKey: string;
+  startTime: string;
+  endTime: string;
+  roomId: string;
+  roomNumber: string;
+  roomName: string;
+  classesInRoom: string[];
+}
+
+

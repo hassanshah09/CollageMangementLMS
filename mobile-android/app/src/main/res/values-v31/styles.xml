@@ -1,0 +1,6 @@
+<resources>
+<style name="Campus" parent="CampusBase">
+    <item name="android:windowSplashScreenBackground">#071947</item>
+    <item name="android:windowSplashScreenAnimatedIcon">@mipmap/markit</item>
+</style>
+</resources>

@@ -1,0 +1,8055 @@
+import 'core-js/stable/global-this';
+import 'core-js/stable/object/has-own';
+import 'core-js/stable/object/from-entries';
+import 'core-js/stable/array/flat';
+import 'core-js/stable/array/flat-map';
+import 'core-js/stable/string/replace-all';
+import 'core-js/stable/promise/all-settled';
+import {send as sendAndroid} from './android';
+import './index.css';
+import {
+  AnnouncementAudience,
+  ASSETS,
+  AttendanceStatus,
+  calculateSaasSubscriptionQuote,
+  CourseMaterialType,
+  CoursePdfAccessMode,
+  CustomerPaymentMethod,
+  CustomerSubscriptionRequest,
+  DEFAULT_ANNUAL_LEAVE_LIMIT,
+  DEFAULT_SAAS_LANDING_CONFIG,
+  DEFAULT_SAAS_PRICING_FORMULA,
+  DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+  ExamMarkRow,
+  FEATURE_ONBOARDING_VERSION,
+  formatSchoolUserId,
+  getTodayDateKey,
+  HxAIChatMessage,
+  HxAIPendingAction,
+  LOCKED_MODULES,
+  PAKISTANI_BANKS_CATALOG,
+  PhotoOriginalMeta,
+  PLATFORM_LAUNCH_DATE,
+  SchoolFirebaseConfig,
+  SchoolPlanType,
+  StudentFeeLockNotice,
+  UserProfile,
+} from './types/markit';
+import { triggerXlsxDownload } from './utils/xlsxExport';
+import {
+  buildDocumentFromTableOrText,
+  triggerDocExport,
+  triggerDocumentExcelExport,
+  triggerPdfExport,
+  triggerPngExport,
+} from './utils/docExport';
+import {
+  clearDeviceUserInServiceWorker,
+  getNotificationPermissionState,
+  registerNotificationServiceWorker,
+  requestPushPermission,
+  subscribeToWebPush,
+  syncDeviceUserToServiceWorker,
+  triggerDeviceNotification,
+} from './utils/notifications';
+import {
+  AdminTab,
+  esc,
+  formatCourseBytes,
+  getLaunchCountdownParts,
+  OfflineQueuedAction,
+  PortalState,
+  renderAppShell,
+  renderDemoSandboxPage,
+  renderLoginScreen,
+  renderSchoolMarkazLanding,
+  renderSplashScreen,
+  renderSubscriptionCheckoutPage,
+  StudentTab,
+  SUBSCRIPTION_MODULE_CHOICES,
+  SuperAdminTab,
+  TeacherTab,
+} from './portal/renderViews';
+import { downloadVoucherAsPdf, downloadVoucherAsPng } from './portal/voucherCanvas';
+import {buildSuggestedSchoolFirestoreRules,parseFirebaseSnippetInput} from './services/configHelpers';
+// Optional Firestore support must never prevent the Worker portal from opening.
+const cloud=()=>import('./services/firestoreSync');
+function autoSyncActiveWorkspaceToFirestore(...args: Parameters<typeof import('./services/firestoreSync').autoSyncActiveWorkspaceToFirestore>){
+  void cloud().then(m=>m.autoSyncActiveWorkspaceToFirestore(...args)).catch(()=>console.warn('Optional school mirror unavailable'));
+}
+async function releaseCustomSchoolFirebase(id:string){
+  try { await (await import('./firebase')).releaseCustomSchoolFirebase(id); } catch {}
+}
+import {
+  DemoRoleChoice,
+  getDemoCourseMaterialBlob,
+  handleDemoApiRequest,
+  resetDemoSandbox,
+  startDemoRole,
+  switchDemoRole,
+} from './demo/demoSandbox';
+
+const EMPTY_PROFILE: UserProfile = {
+  id: '',
+  role: 'student',
+  name: 'Guest',
+  title: 'MarkIt Portal',
+  subtitle: 'Not Signed In',
+  initials: 'MK',
+  campusCode: 'MK-01',
+  campusName: 'MarkIt School Portal',
+};
+
+const STORAGE_TOKEN_KEY = 'markit_auth_token';
+const STORAGE_DEVICE_ID_KEY = 'markit_device_id';
+const STORAGE_ACTIVE_USER_KEY = 'markit_active_user_id';
+const STORAGE_OFFLINE_QUEUE_KEY = 'markit_offline_queue';
+const STORAGE_CACHED_WS_PREFIX = 'markit_cached_ws_';
+const STORAGE_API_BASE_KEY = 'markit_api_base_url';
+const STORAGE_LAST_CUSTOMER_REQ_KEY = 'markit_last_customer_request';
+
+function loadLastCustomerRequest(): CustomerSubscriptionRequest | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_LAST_CUSTOMER_REQ_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CustomerSubscriptionRequest;
+    return parsed && parsed.id && parsed.email ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLastCustomerRequest(req: CustomerSubscriptionRequest | null) {
+  try {
+    if (!req) {
+      localStorage.removeItem(STORAGE_LAST_CUSTOMER_REQ_KEY);
+    } else {
+      localStorage.setItem(STORAGE_LAST_CUSTOMER_REQ_KEY, JSON.stringify(req));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function normalizeBaseUrl(raw: unknown): string {
+  const cleaned = String(raw || '').trim().replace(/\/+$/, '');
+  return /^https?:\/\/[^/\s]+/i.test(cleaned) ? cleaned : '';
+}
+
+function getConfiguredApiBaseUrl(): string { return ''; }
+
+function buildApiUrl(path: string): string {
+  const base = getConfiguredApiBaseUrl();
+  return base ? `${base}${path}` : path;
+}
+
+function buildWsUrl(token: string, dateKey: string): string {
+  const base = getConfiguredApiBaseUrl();
+  const qs = `token=${encodeURIComponent(token)}&dateKey=${encodeURIComponent(dateKey)}`;
+  if (base) {
+    const u = new URL(base);
+    const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${u.host}/ws?${qs}`;
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws?${qs}`;
+}
+
+function getOrCreateDeviceId(): string {
+  const existing = localStorage.getItem(STORAGE_DEVICE_ID_KEY);
+  if (existing && existing.length >= 6) return existing;
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  const randHex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const generated =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? `android-${crypto.randomUUID()}`
+      : `android-${Date.now().toString(36)}-${randHex}`;
+  localStorage.setItem(STORAGE_DEVICE_ID_KEY, generated);
+  return generated;
+}
+
+function queueKey(){
+  const u=state.currentUser;
+  return STORAGE_OFFLINE_QUEUE_KEY+JSON.stringify([u.schoolId||u.campusCode,u.role,u.id]);
+}
+function loadOfflineQueue(): OfflineQueuedAction[] {
+  try {
+    const raw = localStorage.getItem(queueKey());
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOfflineQueue(queue: OfflineQueuedAction[]) {
+  try {
+    localStorage.setItem(queueKey(), JSON.stringify(queue));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const deviceId = getOrCreateDeviceId();
+
+const state: PortalState = {
+  showSplash: !localStorage.getItem('markit_onboarding_done') && !localStorage.getItem('markit_auth_token'),
+  onboardingSlide: 0,
+  theme: (localStorage.getItem('markit_theme_mode') as 'light' | 'dark') || 'light',
+  routePath: window.location.pathname.toLowerCase(),
+  isAuthenticated: false,
+  isDemoMode: false,
+  adminSetupRequired: false,
+  forceLoginMode: false,
+  isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  isSyncingOffline: false,
+  offlineQueue: [],
+  deviceId,
+  busyAction: null,
+  currentUser: EMPTY_PROFILE,
+  selectedDate: getTodayDateKey(),
+  selectedYear: new Date().getFullYear(),
+  annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
+  teacherAnnualLeaveLimit: DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+  teacherLeaveQuota: null,
+  teacherAttendance: [],
+  teacherSubstitutions: [],
+  freePoolTeacherIds: [],
+  availableDates: [getTodayDateKey()],
+  dailyTrend: [],
+  classes: [],
+  classIncharges: [],
+  subjectClasses: [],
+  enabledSections: [],
+  timetableSlots: [],
+  bankAccounts: [],
+  feeChallans: [],
+  schoolLogo: undefined,
+  platformLaunchDate: PLATFORM_LAUNCH_DATE,
+  postLoginOnboardingOpen: false,
+  postLoginSlide: 0,
+  adminLaunchPopupOpen: false,
+  schoolMarkazDemoModalOpen: false,
+  demoAccessEmail: '',
+  demoAccessSchoolName: '',
+  demoAccessUnlocked: false,
+  subPlanType: 'monthly',
+  subSchoolName: '',
+  subPrincipalName: '',
+  subEmail: '',
+  subPhone: '',
+  subLocation: '',
+  subStudentCount: '',
+  subTeacherCount: '',
+  subSelectedModules: [...SUBSCRIPTION_MODULE_CHOICES],
+  subNotes: '',
+  subPaymentMethod: 'bank_raast',
+  subPaymentReference: '',
+  subPaymentConfirmed: false,
+  subReceiptImageUrl: '',
+  subBankUsed: PAKISTANI_BANKS_CATALOG[0]?.label || 'EasyPaisa Mobile Account',
+  subCustomBankName: '',
+  subScannedReceipt: null,
+  subIncludeHxAI: false,
+  subExistingRequest: loadLastCustomerRequest(),
+  subSubmittedRequest: null,
+  saasSimStudents: '5000',
+  publicPricing: {
+    monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder5kPrice,
+    yearlyPrice: DEFAULT_SAAS_PRICING_FORMULA.yearlyUnder5kPrice,
+    rechargePhone: '+92 300 0000000',
+    contactEmail: DEFAULT_SAAS_LANDING_CONFIG.contactEmail,
+    saasConfig: { ...DEFAULT_SAAS_LANDING_CONFIG },
+    pricingFormula: { ...DEFAULT_SAAS_PRICING_FORMULA },
+  },
+  feeLockNotice: null,
+  invoiceChallanId: null,
+  scholarshipModalChallanId: null,
+  scholarshipPreviewPercent: 0,
+  editFeeModalChallanId: null,
+  openFeeMenuId: null,
+  feeSearch: '',
+  feeStatusFilter: 'all',
+  feeClassFilter: 'All',
+  feeFilterTab: 'all',
+  dismissedFeeAlertChallanId: null,
+  classLockModalOpen: false,
+  selectedClassForLock: null,
+  rejectTrxModalChallanId: null,
+  feeLaunchScope: 'class',
+  timetableGradeFilter: 'Nursery',
+  editingTimetableSlot: null,
+  timetableModalOpen: false,
+  sectionGradeFilter: 'Nursery',
+  yearAnalytics: null,
+  studentYearSummary: null,
+  studentLeaveQuota: null,
+  leaveRequests: [],
+  passwordResetRequests: [],
+  teacherAllocations: [],
+  auditEvents: [],
+  watchlist: [],
+  directory: [],
+  notifications: [],
+  studentRecentDays: [],
+  studentSubjects: [],
+  adminTab: 'overview',
+  teacherTab: 'today',
+  studentTab: 'today',
+  superAdminTab: 'schools',
+  superAdminOverview: null,
+  editingSchool: null,
+  createSchoolPlanType: 'yearly',
+  createSchoolCustomDays: 30,
+  customerSearch: '',
+  customerSortBy: 'newest',
+  customerFilterStatus: 'all',
+  expandedCustomerId: null,
+  prefillCustomerSchool: null,
+  factoryResetModalOpen: false,
+  matchingSchoolsForLogin: [],
+  selectedLoginSchoolId: '',
+  analyticsViewMode: 'class',
+  analyticsClassFilter: 'All',
+  analyticsStudentId: '',
+  analyticsStudentSearch: '',
+  activeClassId: null,
+  teacherReviewStage: false,
+  auditFilter: 'all',
+  gradeFilter: 'Nursery',
+  subjectGradeFilter: 'All',
+  dirSearch: '',
+  dirFormTab: 'bulk',
+  dirPageSize: 200,
+  subjAssignTeacherId: '',
+  subjAssignClass: 'Nursery',
+  classStatusFilter: 'all',
+  registryClassSearch: '',
+  inspectingClassId: null,
+  inspectStudentSearch: '',
+  inspectStatusFilter: 'all',
+  leaveModalStudentId: null,
+  lockedModuleModal: null,
+  mobileDrawerOpen: false,
+  notifPanelOpen: false,
+  forgotModalOpen: false,
+  forgotStatusText: null,
+  apiBaseUrl: getConfiguredApiBaseUrl(),
+  backendUnreachable: false,
+  toast: null,
+  loginUserId: '',
+  loginPassword: '',
+  showLoginPassword: false,
+  setupAdminId: 'admin',
+  setupAdminName: 'Tariq Mahmood',
+  setupAdminPassword: '',
+  loginError: null,
+  schoolLockNotice: null,
+  passwordModalUser: null,
+  bulkPasswordScope: 'all',
+  lockingSchool: null,
+  issuedCred: null,
+  adminOtpChallenge: null,
+  announcements: [],
+  announcementDraftImageUrl: '',
+  announcementDraftAudience: 'all',
+  announcementDraftPopup: true,
+  adminNewUserRole: 'student',
+  adminNewUserNumber: '',
+  bulkProvisionRole: 'student',
+  schoolToDelete: null,
+  courseMaterials: [],
+  courseTeacherStats: [],
+  courseDateFilter: getTodayDateKey(),
+  courseClassFilter: 'All',
+  courseTeacherFilter: 'All',
+  courseAssignClass: 'Nursery',
+  courseSelectedSubjectId: '',
+  courseDraftType: 'voice_log',
+  courseDraftTextContent: '',
+  courseDraftPdfAccessMode: 'open_and_download',
+  courseDraftPdfDataUrl: '',
+  courseDraftPdfName: '',
+  courseDraftPdfSize: 0,
+  courseViewingMaterial: null,
+  voiceLogRecording: false,
+  voiceLogLang: 'en-US',
+  voiceLogTranscript: '',
+  voiceLogBulletsText: '',
+  teacherCourseSubTab: 'syllabus',
+  assignmentModalMaterial: null,
+  studentSubmittingMaterial: null,
+  customProfileFields: [],
+  viewingUserProfileUser: null,
+  schoolFirebaseConfig: null,
+  hxaiAccess: null,
+  hxaiConfig: null,
+  hxaiMessages: [],
+  hxaiTeacherMode: 'assignment_check',
+  hxaiSelectedMaterialId: '',
+  hxaiSelectedStudentId: '',
+  hxaiCustomText: '',
+  hxaiTeacherResult: null,
+  hxaiQuizResult: null,
+  hxaiQuizSubjectId: '',
+  hxaiQuizInstruction: '',
+  hxaiUsageTeacherFilter: 'all',
+  hxaiTeacherUsageLogs: [],
+  examRooms: [],
+  examCycles: [],
+  examPapers: [],
+  examResultSubmissions: [],
+  teacherDuties: [],
+  studentExamSeats: [],
+  studentExamResults: null,
+  adminExamSubTab: 'rooms',
+  teacherExamSubTab: 'duty',
+  studentExamSubTab: 'datesheet',
+  selectedExamCycleId: '',
+  selectedExamSlotId: '',
+  ocrMarksRows: [],
+  ocrSourceImageUrl: '',
+  ocrClassName: 'Class 1',
+  ocrSubjectName: 'Mathematics',
+  ocrExamId: 'Mid-Term Exam',
+  ocrMaxMarks: 100,
+  previewReceiptImageUrl: null,
+};
+
+let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
+let courseDraftMimeType = '';
+let courseDraftPhotoMeta: PhotoOriginalMeta | null = null;
+let studentDraftFileDataUrl = '';
+let studentDraftFileName = '';
+let studentDraftPhotoMeta: PhotoOriginalMeta | null = null;
+let voiceRecognition: {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  start: () => void;
+  stop: () => void;
+  onresult: ((ev: any) => void) | null;
+  onerror: ((ev: any) => void) | null;
+  onend: (() => void) | null;
+} | null = null;
+let ws: WebSocket | null = null;
+let devicePollTimer: number | null = null;
+let lastRenderedAuth = false;
+const alertedNotifIds = new Set<string>();
+
+function applyThemeClass() {
+  document.documentElement.classList.toggle('dark', state.theme === 'dark');
+}
+
+function showToast(msg: string) {
+  state.toast = msg;
+  render();
+  window.setTimeout(() => {
+    if (state.toast === msg) {
+      state.toast = null;
+      render();
+    }
+  }, 3600);
+}
+
+function handleForcedSchoolLock(params: {
+  schoolName?: string;
+  message?: string;
+  isAdmin: boolean;
+  isExpired: boolean;
+  rechargePhone?: string;
+  rechargeMessage?: string;
+}) {
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  authToken = null;
+  alertedNotifIds.clear();
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  const schoolName = params.schoolName || state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
+  const defaultMsg = params.isAdmin
+    ? 'You are out of your paid plan or your school portal was locked by Super Admin.'
+    : `Portal access for ${schoolName} is currently locked. Neither students nor teachers can access the portal right now. Contact your School Principal.`;
+  state.isAuthenticated = false;
+  state.currentUser = EMPTY_PROFILE;
+  state.notifications = [];
+  state.mobileDrawerOpen = false;
+  state.notifPanelOpen = false;
+  state.activeClassId = null;
+  state.teacherReviewStage = false;
+  state.passwordModalUser = null;
+  state.lockingSchool = null;
+  state.editingSchool = null;
+  state.loginError = null;
+  state.schoolLockNotice = {
+    schoolName,
+    message: params.isAdmin ? params.message || defaultMsg : defaultMsg,
+    isAdmin: params.isAdmin,
+    isExpired: params.isExpired,
+    rechargePhone: params.rechargePhone || '+92 300 0000000',
+    rechargeMessage: params.rechargeMessage,
+  };
+  void clearDeviceUserInServiceWorker();
+  render();
+}
+
+function handleForcedFeeLock(feeNotice: StudentFeeLockNotice) {
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  authToken = null;
+  alertedNotifIds.clear();
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  state.isAuthenticated = false;
+  state.currentUser = EMPTY_PROFILE;
+  state.notifications = [];
+  state.mobileDrawerOpen = false;
+  state.notifPanelOpen = false;
+  state.postLoginOnboardingOpen = false;
+  state.adminLaunchPopupOpen = false;
+  state.activeClassId = null;
+  state.teacherReviewStage = false;
+  state.schoolLockNotice = null;
+  state.loginError = null;
+  state.feeLockNotice = feeNotice;
+  void clearDeviceUserInServiceWorker();
+  render();
+}
+
+function handleAccountResetForced(reason?: string) {
+  if (ws) {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+    ws = null;
+  }
+  authToken = null;
+  alertedNotifIds.clear();
+  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  state.isAuthenticated = false;
+  state.currentUser = EMPTY_PROFILE;
+  state.notifications = [];
+  state.mobileDrawerOpen = false;
+  state.notifPanelOpen = false;
+  state.postLoginOnboardingOpen = false;
+  state.adminLaunchPopupOpen = false;
+  state.feeLockNotice = null;
+  state.schoolLockNotice = null;
+  state.loginError = reason || 'Your account was reset by School Admin.';
+  void clearDeviceUserInServiceWorker();
+  render();
+}
+
+let launchCountdownTimer: number | null = null;
+
+function updateLaunchCountdownDom() {
+  const modal = document.getElementById('admin-launch-countdown-modal');
+  if (!modal || !state.adminLaunchPopupOpen) {
+    if (launchCountdownTimer !== null) {
+      window.clearInterval(launchCountdownTimer);
+      launchCountdownTimer = null;
+    }
+    return;
+  }
+  const parts = getLaunchCountdownParts(state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
+  if (!parts.isBeforeLaunch) {
+    state.adminLaunchPopupOpen = false;
+    if (launchCountdownTimer !== null) {
+      window.clearInterval(launchCountdownTimer);
+      launchCountdownTimer = null;
+    }
+    render();
+    return;
+  }
+  const pad2 = (n: number) => String(Math.max(0, n)).padStart(2, '0');
+  const dEl = modal.querySelector('[data-cd-days]');
+  const hEl = modal.querySelector('[data-cd-hours]');
+  const mEl = modal.querySelector('[data-cd-mins]');
+  const sEl = modal.querySelector('[data-cd-secs]');
+  if (dEl) dEl.textContent = pad2(parts.days);
+  if (hEl) hEl.textContent = pad2(parts.hours);
+  if (mEl) mEl.textContent = pad2(parts.minutes);
+  if (sEl) sEl.textContent = pad2(parts.seconds);
+}
+
+function syncLaunchCountdownTicker() {
+  if (state.adminLaunchPopupOpen && state.isAuthenticated && state.currentUser.role === 'admin') {
+    if (launchCountdownTimer === null) {
+      launchCountdownTimer = window.setInterval(updateLaunchCountdownDom, 1000);
+    }
+  } else if (launchCountdownTimer !== null) {
+    window.clearInterval(launchCountdownTimer);
+    launchCountdownTimer = null;
+  }
+}
+
+function maybeOpenAdminLaunchPopup(role: string, launchDate?: string) {
+  if (role !== 'admin') return;
+  const parts = getLaunchCountdownParts(launchDate || state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
+  if (parts.isBeforeLaunch) {
+    state.adminLaunchPopupOpen = true;
+  }
+}
+
+function maybeOpenPostLoginOnboarding(userId: string) {
+  if (state.isDemoMode || !userId) return;
+  const key = `markit_onboard_${FEATURE_ONBOARDING_VERSION}_${userId.toLowerCase()}`;
+  if (localStorage.getItem(key) !== '1') {
+    state.postLoginOnboardingOpen = true;
+    state.postLoginSlide = 0;
+  }
+}
+
+function markPostLoginOnboardingDone() {
+  if (!state.isDemoMode && state.currentUser?.id) {
+    const key = `markit_onboard_${FEATURE_ONBOARDING_VERSION}_${state.currentUser.id.toLowerCase()}`;
+    localStorage.setItem(key, '1');
+  }
+  state.postLoginOnboardingOpen = false;
+  state.postLoginSlide = 0;
+}
+
+async function resizeImageToDataUrl(file: File, maxDim = 260): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image format'));
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round((img.width || maxDim) * scale));
+        const h = Math.max(1, Math.round((img.height || maxDim) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(reader.result || ''));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const pngUrl = canvas.toDataURL('image/png');
+        if (pngUrl.length <= 110_000) {
+          resolve(pngUrl);
+        } else {
+          const q = pngUrl.length > 250_000 ? 0.72 : 0.82;
+          resolve(canvas.toDataURL('image/jpeg', q));
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function getClientLocalTime(): string {
+  return new Date().toLocaleTimeString('en-US', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+async function compressPhotoSilently(
+  file: File,
+  maxRawBytes = 2 * 1024 * 1024,
+  targetChars = 140_000
+): Promise<{ dataUrl: string; photoOriginalMeta: PhotoOriginalMeta }> {
+  const lower = (file.name || '').toLowerCase();
+  if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+    throw new Error('PDF uploads are disabled. Please attach a photo (JPG, PNG, or WebP).');
+  }
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid photo (JPG, PNG, or WebP).');
+  }
+  if (file.size > maxRawBytes) {
+    throw new Error('Photo exceeds maximum allowed 2 MB size.');
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read selected photo.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid photo format.'));
+      img.onload = () => {
+        const origW = img.naturalWidth || img.width || 1200;
+        const origH = img.naturalHeight || img.height || 900;
+        const photoOriginalMeta: PhotoOriginalMeta = {
+          fileName: file.name || `photo-${Date.now()}.jpg`,
+          mimeType: file.type === 'image/png' ? 'image/png' : 'image/jpeg',
+          width: origW,
+          height: origH,
+          sizeBytes: file.size,
+        };
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ dataUrl: String(reader.result || ''), photoOriginalMeta });
+          return;
+        }
+        let maxSide = 1280;
+        let out = '';
+        for (let pass = 0; pass < 3; pass += 1) {
+          const scale = Math.min(1, maxSide / Math.max(origW, origH));
+          const w = Math.max(1, Math.round(origW * scale));
+          const h = Math.max(1, Math.round(origH * scale));
+          canvas.width = w;
+          canvas.height = h;
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          const qualities = [0.84, 0.72, 0.6, 0.5];
+          for (const q of qualities) {
+            out = canvas.toDataURL('image/jpeg', q);
+            if (out.length <= targetChars) {
+              resolve({ dataUrl: out, photoOriginalMeta });
+              return;
+            }
+          }
+          maxSide = Math.round(maxSide * 0.72);
+        }
+        resolve({ dataUrl: out || String(reader.result || ''), photoOriginalMeta });
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function downloadRestoredPhoto(
+  url: string,
+  meta?: PhotoOriginalMeta,
+  fallbackName = 'MarkIt-Photo.jpg'
+): Promise<void> {
+  const targetName = meta?.fileName || fallbackName;
+  const targetMime = meta?.mimeType === 'image/png' ? 'image/png' : 'image/jpeg';
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onerror = () => reject(new Error('Image decode failed'));
+      img.onload = () => {
+        const w = meta?.width && meta.width > 0 ? meta.width : img.naturalWidth || img.width;
+        const h = meta?.height && meta.height > 0 ? meta.height : img.naturalHeight || img.height;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, w);
+        canvas.height = Math.max(1, h);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('No canvas context'));
+          return;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              reject(new Error('Blob export failed'));
+              return;
+            }
+            const dlUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = dlUrl;
+            a.download = targetName;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+            resolve();
+          },
+          targetMime,
+          0.98
+        );
+      };
+      img.src = url;
+    });
+  } catch {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = targetName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+}
+
+function splitSpokenTextToBulletsLocal(raw: string): string[] {
+  const normalized = String(raw || '')
+    .replace(/\r?\n+/g, '\n')
+    .replace(
+      /(?:^|\s)(?:point\s*(?:number|no\.?)?\s*\d+|نکتہ\s*نمبر\s*\d+|پوائنٹ\s*نمبر\s*\d+)\s*[:.\-]?\s*/gi,
+      '\n'
+    )
+    .replace(/[;•]+/g, '\n');
+  const lines = normalized
+    .split('\n')
+    .map((line) => line.replace(/^[-*•\d.)\s]+/, '').trim())
+    .filter((line) => line.length >= 2);
+  return Array.from(new Set(lines)).slice(0, 18);
+}
+
+function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
+  if (state.isDemoMode) return;
+  try {
+    localStorage.setItem(
+      `${STORAGE_CACHED_WS_PREFIX}${payload.user.id.toLowerCase()}`,
+      JSON.stringify(payload)
+    );
+    if (payload.user.role !== 'superadmin') {
+      localStorage.setItem(STORAGE_ACTIVE_USER_KEY, payload.user.id);
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadCachedWorkspaceForRememberedUser(): { user: UserProfile; workspace: Record<string, unknown> } | null {
+  try {
+    const activeId = localStorage.getItem(STORAGE_ACTIVE_USER_KEY);
+    if (!activeId) return null;
+    const raw = localStorage.getItem(`${STORAGE_CACHED_WS_PREFIX}${activeId.toLowerCase()}`);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+async function api(path: string, opts: RequestInit = {}) {
+  if (state.isDemoMode) {
+    return handleDemoApiRequest(path, opts);
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((opts.headers as Record<string, string>) || {}),
+  };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  try {
+    let resp = await fetch(buildApiUrl(path), { ...opts, headers });
+    let contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!contentType.includes('application/json') && getConfiguredApiBaseUrl()) {
+      localStorage.removeItem(STORAGE_API_BASE_KEY);
+      state.apiBaseUrl = '';
+      resp = await fetch(path, { ...opts, headers });
+      contentType = (resp.headers.get('content-type') || '').toLowerCase();
+    }
+    if (!contentType.includes('application/json')) {
+      state.backendUnreachable = true;
+      return {
+        ok: false,
+        status: resp.status,
+        data: {
+          error: `Backend API returned HTTP ${resp.status || 500} instead of JSON.`,
+        },
+        networkError: false,
+      };
+    }
+    const data = await resp.json().catch(() => ({}));
+    state.backendUnreachable = false;
+    if (!state.isOnline) {
+      state.isOnline = true;
+    }
+    if (resp.status === 403 && data?.feeLocked && data?.feeNotice && path !== '/api/auth/login' && authToken) {
+      handleForcedFeeLock(data.feeNotice as StudentFeeLockNotice);
+    }
+    if (resp.status === 403 && data?.schoolLocked && path !== '/api/auth/login' && authToken) {
+      const wasAdmin = state.currentUser.role === 'admin' || data.blockedRole === 'admin';
+      handleForcedSchoolLock({
+        schoolName: data.schoolName,
+        message: data.notice || data.error,
+        isAdmin: wasAdmin,
+        isExpired: Boolean(data.schoolExpired),
+        rechargePhone: data.rechargePhone,
+        rechargeMessage: data.rechargeMessage,
+      });
+    }
+    return { ok: resp.ok, status: resp.status, data, networkError: false };
+  } catch {
+    state.isOnline = false;
+    return { ok: false, status: 0, data: { error: 'No internet connection' }, networkError: true };
+  }
+}
+
+async function reloadSuperAdminOverview() {
+  if (state.currentUser.role !== 'superadmin' || !state.isOnline) return;
+  state.busyAction = 'refresh-superadmin';
+  render();
+  const res = await api('/api/superadmin/overview');
+  state.busyAction = null;
+  if (res.ok && res.data) {
+    state.superAdminOverview = res.data;
+    if (res.data.hxaiConfig) state.hxaiConfig = res.data.hxaiConfig;
+  }
+  render();
+}
+
+function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
+  const w = payload.workspace as Record<string, any>;
+  state.isAuthenticated = true;
+  state.currentUser = payload.user; state.offlineQueue=state.isDemoMode?[]:loadOfflineQueue();
+  if (w.superAdminOverview) state.superAdminOverview = w.superAdminOverview;
+  if (payload.user.role === 'superadmin' && !state.superAdminOverview && state.isOnline) {
+    void reloadSuperAdminOverview();
+  }
+  if (w.selectedDate) state.selectedDate = w.selectedDate;
+  if (w.availableDates) state.availableDates = w.availableDates;
+  if (w.dailyTrend) state.dailyTrend = w.dailyTrend;
+  if (typeof w.annualLeaveLimit === 'number') state.annualLeaveLimit = w.annualLeaveLimit;
+  if (typeof w.teacherAnnualLeaveLimit === 'number') {
+    state.teacherAnnualLeaveLimit = w.teacherAnnualLeaveLimit;
+  }
+  state.teacherLeaveQuota = w.teacherLeaveQuota || null;
+  state.teacherAttendance = w.teacherAttendance || [];
+  state.teacherSubstitutions = w.teacherSubstitutions || [];
+  state.freePoolTeacherIds = w.freePoolTeacherIds || [];
+  state.classes = w.classes || [];
+  state.classIncharges = w.classIncharges || [];
+  state.subjectClasses = w.subjectClasses || [];
+  state.enabledSections = w.enabledSections || [];
+  state.timetableSlots = w.timetableSlots || [];
+  state.bankAccounts = w.bankAccounts || [];
+  state.feeChallans = w.feeChallans || [];
+  state.schoolLogo = w.schoolLogo ?? payload.user.schoolLogo ?? undefined;
+  if (w.platformLaunchDate) state.platformLaunchDate = w.platformLaunchDate;
+  if (w.yearAnalytics) {
+    state.yearAnalytics = w.yearAnalytics;
+  } else if (payload.user.role !== 'admin') {
+    state.yearAnalytics = null;
+  }
+  state.studentYearSummary = w.studentYearSummary || null;
+  state.studentLeaveQuota = w.studentLeaveQuota || null;
+  state.leaveRequests = w.leaveRequests || [];
+  state.passwordResetRequests = w.passwordResetRequests || [];
+  state.teacherAllocations = w.teacherAllocations || [];
+  state.auditEvents = w.auditEvents || [];
+  state.watchlist = w.watchlist || [];
+  state.directory = w.directory || [];
+  state.notifications = w.notifications || [];
+  state.announcements = w.announcements || [];
+  state.studentRecentDays = w.studentRecentDays || [];
+  state.studentSubjects = w.studentSubjects || [];
+  state.courseMaterials = w.courseMaterials || [];
+  state.courseTeacherStats = w.courseTeacherStats || [];
+  state.customProfileFields = w.customProfileFields || [];
+  state.examRooms = w.examRooms || [];
+  state.examCycles = w.examCycles || [];
+  state.examPapers = w.examPapers || [];
+  state.examResultSubmissions = w.examResultSubmissions || [];
+  state.teacherDuties = w.teacherDuties || [];
+  state.studentExamSeats = w.studentExamSeats || [];
+  state.studentExamResults = w.studentExamResults || null;
+  if (
+    state.examCycles.length > 0 &&
+    (!state.selectedExamCycleId || !state.examCycles.some((c) => c.id === state.selectedExamCycleId))
+  ) {
+    state.selectedExamCycleId = state.examCycles[0].id;
+  }
+  if (w.schoolFirebaseConfig !== undefined) {
+    state.schoolFirebaseConfig = w.schoolFirebaseConfig || null;
+  }
+  if (w.hxaiTeacherUsageLogs !== undefined) {
+    state.hxaiTeacherUsageLogs = Array.isArray(w.hxaiTeacherUsageLogs) ? w.hxaiTeacherUsageLogs : [];
+  }
+  if (w.hxaiAccess !== undefined) state.hxaiAccess = w.hxaiAccess || null;
+  if (w.hxaiConfig !== undefined) state.hxaiConfig = w.hxaiConfig || null;
+  if (!state.hxaiAccess?.enabled) {
+    if (state.adminTab === 'hxai') state.adminTab = 'overview';
+    if (state.teacherTab === 'hxai') state.teacherTab = 'today';
+    if (state.studentTab === 'hxai') state.studentTab = 'today';
+  }
+  if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
+    state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
+  }
+  if (!state.isDemoMode) {
+    cacheWorkspaceLocally(payload);
+    if (payload.user.role === 'admin' && state.isOnline) {
+      autoSyncActiveWorkspaceToFirestore({
+        schoolId: payload.user.schoolId,
+        schoolName: payload.user.schoolName || payload.user.campusName,
+        schoolCode: payload.user.campusCode,
+        schoolFirebaseConfig: state.schoolFirebaseConfig,
+        dateKey: state.selectedDate,
+        classes: state.classes,
+        leaveRequests: state.leaveRequests,
+        auditLogs: state.auditEvents,
+        teacherAllocations: state.teacherAllocations,
+        passwordResetRequests: state.passwordResetRequests,
+        notifications: state.notifications,
+      });
+    }
+  }
+}
+
+function enqueueOfflineAction(action: Omit<OfflineQueuedAction, 'id' | 'createdAt'>) {
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().slice(0, 8)
+      : Date.now().toString(36);
+  const next: OfflineQueuedAction = {
+    ...action,
+    id: `off-${Date.now()}-${suffix}`,
+    createdAt: new Date().toISOString(),
+  };
+  state.offlineQueue = [...state.offlineQueue, next];
+  saveOfflineQueue(state.offlineQueue);
+}
+
+async function callOrQueueMutation(
+  label: string,
+  endpoint: string,
+  body: Record<string, unknown>,
+  optimisticUpdate?: () => void
+) {
+  if (!navigator.onLine || !state.isOnline) {
+    optimisticUpdate?.();
+    enqueueOfflineAction({ label, endpoint, method: 'POST', body });
+    if (state.isAuthenticated) {
+      cacheWorkspaceLocally({
+        user: state.currentUser,
+        workspace: {
+          selectedDate: state.selectedDate,
+          availableDates: state.availableDates,
+          dailyTrend: state.dailyTrend,
+          annualLeaveLimit: state.annualLeaveLimit,
+          teacherAnnualLeaveLimit: state.teacherAnnualLeaveLimit,
+          teacherLeaveQuota: state.teacherLeaveQuota,
+          teacherAttendance: state.teacherAttendance,
+          teacherSubstitutions: state.teacherSubstitutions,
+          classes: state.classes,
+          classIncharges: state.classIncharges,
+          subjectClasses: state.subjectClasses,
+          enabledSections: state.enabledSections,
+          timetableSlots: state.timetableSlots,
+          bankAccounts: state.bankAccounts,
+          feeChallans: state.feeChallans,
+          schoolLogo: state.schoolLogo,
+          platformLaunchDate: state.platformLaunchDate,
+          yearAnalytics: state.yearAnalytics,
+          studentYearSummary: state.studentYearSummary,
+          studentLeaveQuota: state.studentLeaveQuota,
+          leaveRequests: state.leaveRequests,
+          passwordResetRequests: state.passwordResetRequests,
+          teacherAllocations: state.teacherAllocations,
+          auditEvents: state.auditEvents,
+          watchlist: state.watchlist,
+          directory: state.directory,
+          notifications: state.notifications,
+          announcements: state.announcements,
+          studentRecentDays: state.studentRecentDays,
+          studentSubjects: state.studentSubjects,
+          courseMaterials: state.courseMaterials,
+          courseTeacherStats: state.courseTeacherStats,
+        },
+      });
+    }
+    showToast(`Offline: ${label} saved on device and will sync when internet returns.`);
+    return { queued: true, ok: true, data: {} as Record<string, any> };
+  }
+
+  const res = await api(endpoint, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+
+  if (res.networkError) {
+    optimisticUpdate?.();
+    enqueueOfflineAction({ label, endpoint, method: 'POST', body });
+    if (state.isAuthenticated) {
+      cacheWorkspaceLocally({
+        user: state.currentUser,
+        workspace: {
+          selectedDate: state.selectedDate,
+          availableDates: state.availableDates,
+          dailyTrend: state.dailyTrend,
+          annualLeaveLimit: state.annualLeaveLimit,
+          teacherAnnualLeaveLimit: state.teacherAnnualLeaveLimit,
+          teacherLeaveQuota: state.teacherLeaveQuota,
+          teacherAttendance: state.teacherAttendance,
+          teacherSubstitutions: state.teacherSubstitutions,
+          classes: state.classes,
+          classIncharges: state.classIncharges,
+          subjectClasses: state.subjectClasses,
+          enabledSections: state.enabledSections,
+          timetableSlots: state.timetableSlots,
+          bankAccounts: state.bankAccounts,
+          feeChallans: state.feeChallans,
+          schoolLogo: state.schoolLogo,
+          platformLaunchDate: state.platformLaunchDate,
+          yearAnalytics: state.yearAnalytics,
+          studentYearSummary: state.studentYearSummary,
+          studentLeaveQuota: state.studentLeaveQuota,
+          leaveRequests: state.leaveRequests,
+          passwordResetRequests: state.passwordResetRequests,
+          teacherAllocations: state.teacherAllocations,
+          auditEvents: state.auditEvents,
+          watchlist: state.watchlist,
+          directory: state.directory,
+          notifications: state.notifications,
+          announcements: state.announcements,
+          studentRecentDays: state.studentRecentDays,
+          studentSubjects: state.studentSubjects,
+          courseMaterials: state.courseMaterials,
+          courseTeacherStats: state.courseTeacherStats,
+        },
+      });
+    }
+    showToast(`Connection lost: ${label} saved offline.`);
+    return { queued: true, ok: true, data: {} as Record<string, any> };
+  }
+
+  return { queued: false, ok: res.ok, data: res.data || {} };
+}
+
+async function flushOfflineQueue() {
+  if (state.isDemoMode || state.isSyncingOffline || state.offlineQueue.length === 0) return;
+  if (!navigator.onLine || !authToken) return;
+
+  const owner = queueKey(); state.isSyncingOffline = true;
+  render();
+
+  const remaining: OfflineQueuedAction[] = [];
+  let syncedCount = 0;
+
+  for (let i = 0; i < state.offlineQueue.length; i++) {
+    if(owner!==queueKey()||!authToken){state.isSyncingOffline=false;return;} const item = state.offlineQueue[i];
+    const res = await api(item.endpoint, {
+      method: item.method || 'POST',
+      body: JSON.stringify(item.body),
+    });
+    if (res.networkError) {
+      remaining.push(...state.offlineQueue.slice(i));
+      break;
+    }
+    if (!res.ok) { remaining.push(...state.offlineQueue.slice(i)); break; } if (res.ok) {
+      syncedCount++;
+    }
+  }
+
+  if(owner!==queueKey()||!authToken){state.isSyncingOffline=false;return;} state.offlineQueue = remaining;
+  saveOfflineQueue(remaining);
+  state.isSyncingOffline = false;
+
+  if (syncedCount > 0) {
+    await reloadWorkspace();
+    autoSyncActiveWorkspaceToFirestore({
+      dateKey: state.selectedDate,
+      classes: state.classes,
+      leaveRequests: state.leaveRequests,
+      auditLogs: state.auditEvents,
+      teacherAllocations: state.teacherAllocations,
+      passwordResetRequests: state.passwordResetRequests,
+      notifications: state.notifications,
+    });
+    showToast(`Internet restored! Synced ${syncedCount} offline update(s) to server & Cloud.`);
+  } else {
+    render();
+  }
+}
+
+async function bindActiveDeviceUser(userId: string, role?: string) {
+  if (state.isDemoMode) return;
+  if (role === 'superadmin') {
+    alertedNotifIds.clear();
+    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+    await clearDeviceUserInServiceWorker();
+    if (authToken && state.isOnline) {
+      await api('/api/device/register', {
+        method: 'POST',
+        body: JSON.stringify({ deviceId: state.deviceId }),
+      });
+    }
+    return;
+  }
+  const prevId = localStorage.getItem(STORAGE_ACTIVE_USER_KEY);
+  if (prevId && prevId.toLowerCase() !== userId.toLowerCase()) {
+    alertedNotifIds.clear();
+  }
+  localStorage.setItem(STORAGE_ACTIVE_USER_KEY, userId);
+  await syncDeviceUserToServiceWorker(state.deviceId, userId, getConfiguredApiBaseUrl());
+  const desktopBridge = (window as unknown as {
+    markitDesktop?: {
+      registerDeviceNotifications?: (payload: { deviceId: string; userId: string; apiBaseUrl: string }) => Promise<void>;
+    };
+  }).markitDesktop;
+  void desktopBridge?.registerDeviceNotifications?.({
+    deviceId: state.deviceId,
+    userId,
+    apiBaseUrl: getConfiguredApiBaseUrl(),
+  });
+  if (authToken && state.isOnline) {
+    await api('/api/device/register', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId: state.deviceId }),
+    });
+    if (getNotificationPermissionState() === 'granted') {
+      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+    }
+  }
+}
+
+const STORAGE_NOTIF_PROMPTED_KEY = 'markit_notif_prompted';
+let notifPromptAttached = false;
+
+async function promptNotificationPermissionNow() {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission === 'granted') {
+    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
+    if (authToken && state.isOnline) {
+      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+    }
+    return;
+  }
+  if (Notification.permission === 'denied') {
+    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
+    return;
+  }
+  const perm = await requestPushPermission();
+  if (perm !== 'default') {
+    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
+    if (perm === 'granted' && authToken && state.isOnline) {
+      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+    }
+  }
+}
+
+function setupFirstOpenNotificationPermissionPrompt() {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'default' || localStorage.getItem(STORAGE_NOTIF_PROMPTED_KEY)) {
+    return;
+  }
+  // Try immediately when website opens; if browser requires a tap/click gesture, ask on first interaction
+  void promptNotificationPermissionNow().then(() => {
+    if (Notification.permission === 'default' && !notifPromptAttached) {
+      notifPromptAttached = true;
+      const onFirstGesture = () => {
+        localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
+        void promptNotificationPermissionNow();
+      };
+      window.addEventListener('pointerdown', onFirstGesture, { once: true });
+      window.addEventListener('keydown', onFirstGesture, { once: true });
+    }
+  });
+}
+
+async function pollDeviceNotifications() {
+  if (state.isDemoMode || !state.isOnline) return;
+  if (state.isAuthenticated && state.currentUser.role === 'superadmin') return;
+  const activeId = state.isAuthenticated
+    ? state.currentUser.id
+    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || '';
+  if (!activeId) return;
+
+  const res = await api(
+    `/api/device/notifications?deviceId=${encodeURIComponent(state.deviceId)}&userId=${encodeURIComponent(activeId)}`
+  );
+  if (!res.ok) return;
+  if (res.data?.authorized === false) {
+    if (!res.data.activeUserId) {
+      localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+      void clearDeviceUserInServiceWorker();
+    }
+    return;
+  }
+  const currentTarget = state.isAuthenticated
+    ? state.currentUser.id
+    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || '';
+  if (!currentTarget || currentTarget.toLowerCase() !== activeId.toLowerCase()) return;
+
+  const list = Array.isArray(res.data.notifications) ? res.data.notifications : [];
+  for (const n of list) {
+    if (!n.read && n.id && !alertedNotifIds.has(n.id)) {
+      alertedNotifIds.add(n.id);
+      void triggerDeviceNotification(n.title || 'MarkIt Alert', n.message || '', `markit-${activeId}-${n.id}`);
+    }
+  }
+}
+
+function connectWs() {
+  if (state.isDemoMode || !authToken || !state.isOnline || state.backendUnreachable) return;
+  if (ws) {
+    ws.close();
+    ws = null;
+  }
+  try {
+    ws = new WebSocket(buildWsUrl(authToken, state.selectedDate));
+  } catch {
+    ws = null;
+    return;
+  }
+  ws.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data) as {
+        type?: string;
+        error?: string;
+        schoolLocked?: boolean;
+        feeLocked?: boolean;
+        feeNotice?: StudentFeeLockNotice | null;
+        workspace?: Record<string, unknown>;
+        user?: UserProfile;
+        pushAlert?: {
+          title: string;
+          body: string;
+          tag?: string;
+          targetRole?: string;
+          targetUserIds?: string[];
+        } | null;
+      };
+      if (msg.type === 'fee:locked' && msg.feeNotice) {
+        handleForcedFeeLock(msg.feeNotice);
+        return;
+      }
+      if (msg.type === 'account:reset') {
+        handleAccountResetForced(msg.error || 'Your account was reset by School Admin.');
+        return;
+      }
+      if (msg.type === 'school:locked') {
+        const wasAdmin = state.currentUser.role === 'admin';
+        const lockMsg = msg as { rechargePhone?: string; rechargeMessage?: string };
+        handleForcedSchoolLock({
+          schoolName: state.currentUser.schoolName || state.currentUser.campusName,
+          message: msg.error || 'Portal locked by Super Admin.',
+          isAdmin: wasAdmin,
+          isExpired: false,
+          rechargePhone: lockMsg.rechargePhone,
+          rechargeMessage: lockMsg.rechargeMessage,
+        });
+        return;
+      }
+      if (msg.type === 'workspace:sync') {
+        if (msg.user && msg.workspace) {
+          if (state.currentUser.id && msg.user.id.toLowerCase() !== state.currentUser.id.toLowerCase()) {
+            return;
+          }
+          applyWorkspace({ user: msg.user, workspace: msg.workspace });
+        } else {
+          void reloadWorkspace();
+        }
+        if (msg.pushAlert && state.isAuthenticated) {
+          const hasRoleTarget = Boolean(msg.pushAlert.targetRole);
+          const hasUserTargets = Boolean(msg.pushAlert.targetUserIds?.length);
+          const roleMatch =
+            hasRoleTarget && msg.pushAlert.targetRole === state.currentUser.role;
+          const userMatch =
+            hasUserTargets &&
+            msg.pushAlert.targetUserIds!.some(
+              (id) => id.toLowerCase() === state.currentUser.id.toLowerCase()
+            );
+          const shouldAlert =
+            (!hasRoleTarget && !hasUserTargets) || roleMatch || userMatch;
+          if (shouldAlert) {
+            void triggerDeviceNotification(msg.pushAlert.title, msg.pushAlert.body, msg.pushAlert.tag);
+            showToast(`${msg.pushAlert.title}: ${msg.pushAlert.body}`);
+          }
+        }
+        render();
+      }
+    } catch {
+      // ignore invalid frames
+    }
+  };
+}
+
+async function reloadWorkspace() {
+  if (!state.isDemoMode && !authToken) return;
+  const res = await api(
+    `/api/workspace?dateKey=${encodeURIComponent(state.selectedDate)}&year=${state.selectedYear}`
+  );
+  if (res.ok && res.data?.workspace) {
+    applyWorkspace(res.data);
+    render();
+  } else if (!state.isDemoMode && res.status === 401) {
+    authToken = null;
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+    state.isAuthenticated = false;
+    state.currentUser = EMPTY_PROFILE;
+    render();
+  } else if (!state.isDemoMode && res.networkError) {
+    const cached = loadCachedWorkspaceForRememberedUser();
+    if (cached) {
+      applyWorkspace(cached);
+      render();
+    }
+  }
+}
+
+let loadingYearAnalytics = false;
+async function fetchYearAnalytics(year = state.selectedYear) {
+  if (!authToken || state.currentUser.role !== 'admin' || !state.isOnline || loadingYearAnalytics) return;
+  loadingYearAnalytics = true;
+  try {
+    const res = await api(`/api/admin/analytics/year?year=${year}`);
+    if (res.ok && res.data && typeof res.data.year === 'number') {
+      state.yearAnalytics = res.data;
+      if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
+        state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
+      }
+      render();
+    }
+  } finally {
+    loadingYearAnalytics = false;
+  }
+}
+
+function downloadExcelCsv(filename: string, rows: string[]) {
+  const csv = '\uFEFF' + rows.join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function render() {
+  const root = document.getElementById('app');
+  if (!root) return;
+  applyThemeClass();
+
+  const authChanged = lastRenderedAuth !== state.isAuthenticated;
+  lastRenderedAuth = state.isAuthenticated;
+  const savedScrollX = authChanged ? 0 : window.scrollX;
+  const savedScrollY = authChanged ? 0 : window.scrollY;
+  const savedBoxScrolls = new Map<string, number>();
+  if (!authChanged) {
+    document.querySelectorAll<HTMLElement>('[data-scroll-box]').forEach((box) => {
+      const key = box.dataset.scrollBox;
+      if (key) savedBoxScrolls.set(key, box.scrollTop);
+    });
+  }
+
+  const activeEl = document.activeElement as HTMLInputElement | null;
+  const focusAction = activeEl?.dataset?.action;
+  const preserveFocus =
+    focusAction === 'dir-search' ||
+    focusAction === 'fee-search' ||
+    focusAction === 'scholarship-percent-input' ||
+    focusAction === 'analytics-student-search' ||
+    focusAction === 'registry-class-search' ||
+    focusAction === 'inspect-student-search' ||
+    focusAction === 'customer-search' ||
+    focusAction === 'login-user-id' ||
+    focusAction === 'login-password';
+  const selStart = preserveFocus && activeEl ? activeEl.selectionStart : null;
+
+  const lowerPath = (state.routePath || window.location.pathname || '/').toLowerCase();
+  const content = state.showSplash
+    ? renderSplashScreen(state)
+    : state.isAuthenticated
+    ? renderAppShell(state)
+    : lowerPath === '/demo'
+    ? renderDemoSandboxPage(state)
+    : lowerPath === '/subscribe'
+    ? renderSubscriptionCheckoutPage(state)
+    : lowerPath === '/login'
+    ? renderLoginScreen(state)
+    : renderSchoolMarkazLanding(state);
+
+  root.innerHTML =
+    content +
+    (state.toast
+      ? `<div class="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(state.toast)}</span></div>`
+      : '');
+
+  bindEvents();
+
+  if (authChanged) {
+    window.scrollTo(0, 0);
+  } else {
+    window.scrollTo(savedScrollX, savedScrollY);
+    savedBoxScrolls.forEach((top, key) => {
+      const nextBox = document.querySelector<HTMLElement>(`[data-scroll-box="${key}"]`);
+      if (nextBox) nextBox.scrollTop = top;
+    });
+  }
+
+  if (preserveFocus && focusAction) {
+    const nextInput = document.querySelector<HTMLInputElement>(`[data-action="${focusAction}"]`);
+    if (nextInput) {
+      nextInput.focus();
+      if (selStart !== null && nextInput.type !== 'password') {
+        try {
+          nextInput.setSelectionRange(selStart, selStart);
+        } catch {
+          // ignore input types that reject selection range
+        }
+      } else if (selStart !== null) {
+        try {
+          nextInput.setSelectionRange(selStart, selStart);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+}
+
+async function handleSignOut() {
+  state.routePath='/login';window.history.replaceState({}, '', '/login');
+  const wasDemo = state.isDemoMode;
+  const tokenToRevoke = wasDemo ? null : authToken;
+  if (wasDemo) {
+    resetDemoSandbox();
+  }
+  ws?.close();
+  ws = null;
+  authToken = null;
+  courseDraftMimeType = '';
+  if (!wasDemo) {
+    localStorage.removeItem(STORAGE_TOKEN_KEY);
+  }
+  state.isAuthenticated = false;
+  state.isDemoMode = false;
+  state.currentUser = EMPTY_PROFILE;
+  state.notifications = [];
+  state.announcements = [];
+  state.classes = [];
+  state.directory = [];
+  state.subjectClasses = [];
+  state.timetableSlots = [];
+  state.feeChallans = [];
+  state.bankAccounts = [];
+  state.leaveRequests = [];
+  state.passwordResetRequests = [];
+  state.auditEvents = [];
+  state.watchlist = [];
+  state.teacherAllocations = [];
+  state.teacherAttendance = [];
+  state.teacherSubstitutions = [];
+  state.freePoolTeacherIds = [];
+  state.adminOtpChallenge = null;
+  state.announcementDraftImageUrl = '';
+  state.mobileDrawerOpen = false;
+  state.notifPanelOpen = false;
+  state.activeClassId = null;
+  state.teacherReviewStage = false;
+  state.loginPassword = '';
+  state.loginError = null;
+  state.schoolLockNotice = null;
+  state.feeLockNotice = null;
+  state.postLoginOnboardingOpen = false;
+  state.adminLaunchPopupOpen = false;
+  syncLaunchCountdownTicker();
+  state.invoiceChallanId = null;
+  state.scholarshipModalChallanId = null;
+  state.editFeeModalChallanId = null;
+  state.openFeeMenuId = null;
+  state.classLockModalOpen = false;
+  state.rejectTrxModalChallanId = null;
+  state.timetableModalOpen = false;
+  state.editingTimetableSlot = null;
+  state.passwordModalUser = null;
+  state.lockingSchool = null;
+  state.editingSchool = null;
+  state.showLoginPassword = false;
+  state.forceLoginMode = false;
+  state.forgotModalOpen = false;
+  state.forgotStatusText = null;
+  state.courseMaterials = [];
+  state.courseTeacherStats = [];
+  state.courseClassFilter = 'All';
+  state.courseTeacherFilter = 'All';
+  state.courseSelectedSubjectId = '';
+  state.courseDraftTextContent = '';
+  state.courseDraftPdfDataUrl = '';
+  state.courseDraftPdfName = '';
+  state.courseDraftPdfSize = 0;
+  if (state.courseViewingMaterial?.blobUrl) {
+    URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+  }
+  state.courseViewingMaterial = null;
+  state.customProfileFields = [];
+  state.viewingUserProfileUser = null;
+  state.schoolFirebaseConfig = null;
+  state.hxaiAccess = null;
+  state.hxaiConfig = null;
+  state.hxaiMessages = [];
+  state.hxaiSelectedMaterialId = '';
+  state.hxaiSelectedStudentId = '';
+  state.hxaiCustomText = '';
+  state.hxaiTeacherResult = null;
+  state.hxaiQuizResult = null;
+  state.hxaiQuizSubjectId = '';
+  state.hxaiQuizInstruction = '';
+  state.hxaiUsageTeacherFilter = 'all';
+  state.hxaiTeacherUsageLogs = [];
+  if (!wasDemo) {
+    // Keep active device user binding & Web Push subscription after Sign Out
+    // so notifications continue arriving until a different user logs in.
+    if (tokenToRevoke && navigator.onLine) {
+      fetch(buildApiUrl('/api/auth/logout'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${tokenToRevoke}`,
+        },
+        body: JSON.stringify({ deviceId: state.deviceId }),
+      }).catch(() => undefined);
+    }
+  }
+  render();
+}
+
+function bindEvents() {
+  document.getElementById('login-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'login') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const userId = String(fd.get('userId') || '').trim();
+    const password = String(fd.get('password') || '');
+    state.loginUserId = userId;
+    state.loginPassword = password;
+    state.loginError = null;
+    state.schoolLockNotice = null;
+    state.feeLockNotice = null;
+    state.busyAction = 'login';
+    render();
+    const schoolId = state.selectedLoginSchoolId || undefined;
+    const res = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ userId, password, schoolId, dateKey: state.selectedDate, deviceId: state.deviceId }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data.token) {
+      authToken = res.data.token;
+      localStorage.setItem(STORAGE_TOKEN_KEY, authToken!);
+      localStorage.setItem('markit_onboarding_done', '1');
+      alertedNotifIds.clear();
+      state.loginError = null;
+      state.schoolLockNotice = null;
+      state.feeLockNotice = null;
+      state.loginUserId = '';
+      state.loginPassword = '';
+      state.matchingSchoolsForLogin = [];
+      state.selectedLoginSchoolId = '';
+      state.showLoginPassword = false;
+      state.showSplash = false;
+      state.forgotModalOpen = false;
+      state.forgotStatusText = null;
+      state.adminTab = 'overview';
+      state.teacherTab = 'today';
+      state.studentTab = 'today';
+      state.superAdminTab = 'schools';
+      applyWorkspace(res.data);
+      maybeOpenPostLoginOnboarding(res.data.user.id);
+      maybeOpenAdminLaunchPopup(res.data.user.role, res.data.workspace?.platformLaunchDate);
+      render();
+      syncLaunchCountdownTicker();
+      void bindActiveDeviceUser(res.data.user.id, res.data.user.role);
+      if (res.data.user.role === 'admin' && !state.yearAnalytics) {
+        void fetchYearAnalytics();
+      }
+      if (res.data.user.role === 'superadmin') {
+        void reloadSuperAdminOverview();
+      }
+      connectWs();
+      void pollDeviceNotifications();
+    } else if (res.status === 202 || res.data?.requiresOtp) {
+      state.adminOtpChallenge = {
+        email: String(res.data.email || userId),
+        schoolId: String(res.data.schoolId || ''),
+        schoolName: String(res.data.schoolName || 'School Portal'),
+        maskedEmail: String(res.data.maskedEmail || userId),
+        deliveredLive: Boolean(res.data.deliveredLive),
+      };
+      state.loginError = null;
+      state.matchingSchoolsForLogin = [];
+      render();
+      showToast(res.data.message || '6-digit verification OTP sent to your email.');
+    } else if (res.status === 403 && res.data?.feeLocked && res.data?.feeNotice) {
+      state.feeLockNotice = res.data.feeNotice as StudentFeeLockNotice;
+      state.schoolLockNotice = null;
+      state.loginError = null;
+      render();
+    } else if (res.status === 403 && res.data?.schoolLocked) {
+      state.schoolLockNotice = {
+        schoolName: res.data.schoolName || 'School Portal',
+        message: res.data.notice || res.data.error || 'Portal is locked by Super Admin.',
+        isAdmin: res.data.blockedRole === 'admin',
+        isExpired: Boolean(res.data.schoolExpired),
+        rechargePhone: res.data.rechargePhone || '+92 300 0000000',
+        rechargeMessage: res.data.rechargeMessage,
+      };
+      state.feeLockNotice = null;
+      state.loginError = null;
+      render();
+    } else if (res.data?.requiresSchoolSelection) {
+      state.matchingSchoolsForLogin = res.data.matchingSchools || [];
+      state.selectedLoginSchoolId = state.matchingSchoolsForLogin[0]?.id || '';
+      state.loginError = res.data.error || 'Please select your school campus';
+      render();
+    } else {
+      state.loginError = res.data?.error || 'Invalid credentials';
+      render();
+    }
+  });
+
+  document.getElementById('verify-admin-otp-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.adminOtpChallenge || state.busyAction === 'verify-otp') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const otp = String(fd.get('otpCode') || '').trim();
+    const newPassword = String(fd.get('newPassword') || '').trim();
+    const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+    if (newPassword !== confirmPassword) {
+      state.loginError = 'New password and confirm password do not match.';
+      render();
+      return;
+    }
+    state.loginError = null;
+    state.busyAction = 'verify-otp';
+    render();
+    const res = await api('/api/auth/verify-admin-otp', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: state.adminOtpChallenge.email,
+        schoolId: state.adminOtpChallenge.schoolId,
+        otp,
+        newPassword,
+        confirmPassword,
+        dateKey: state.selectedDate,
+        deviceId: state.deviceId,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.token) {
+      authToken = res.data.token;
+      localStorage.setItem(STORAGE_TOKEN_KEY, authToken!);
+      localStorage.setItem('markit_onboarding_done', '1');
+      alertedNotifIds.clear();
+      state.adminOtpChallenge = null;
+      state.loginUserId = '';
+      state.loginPassword = '';
+      state.showLoginPassword = false;
+      state.loginError = null;
+      state.adminTab = 'overview';
+      applyWorkspace(res.data);
+      maybeOpenPostLoginOnboarding(res.data.user.id);
+      maybeOpenAdminLaunchPopup(res.data.user.role, res.data.workspace?.platformLaunchDate);
+      render();
+      syncLaunchCountdownTicker();
+      void bindActiveDeviceUser(res.data.user.id, res.data.user.role);
+      if (res.data.user.role === 'admin' && !state.yearAnalytics) {
+        void fetchYearAnalytics();
+      }
+      connectWs();
+      void pollDeviceNotifications();
+      showToast('Email verified & custom password saved! Welcome to your portal.');
+    } else {
+      state.loginError = res.data?.error || 'Invalid or expired OTP code';
+      render();
+    }
+  });
+
+  document.getElementById('first-login-setup-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'student-first-login') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const nickname = String(fd.get('nickname') || '').trim();
+    const newPassword = String(fd.get('newPassword') || '').trim();
+    const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+    if (nickname.length < 2) {
+      showToast('Please enter your display name (at least 2 characters)');
+      return;
+    }
+    if (newPassword.length < 6) {
+      showToast('Password must be at least 6 characters');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showToast('New password and confirm password do not match');
+      return;
+    }
+    state.busyAction = 'student-first-login';
+    render();
+    const res = await api('/api/auth/first-login-setup', {
+      method: 'POST',
+      body: JSON.stringify({ nickname, name: nickname, newPassword, confirmPassword }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.user && res.data?.workspace) {
+      applyWorkspace({ user: res.data.user, workspace: res.data.workspace });
+      render();
+      showToast('Account verified! Name & private password saved.');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save setup');
+    }
+  });
+
+  document.getElementById('admin-announcement-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-announcement') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const title = String(fd.get('title') || '').trim();
+    const message = String(fd.get('message') || '').trim();
+    const targetAudience = String(fd.get('targetAudience') || state.announcementDraftAudience || 'all') as AnnouncementAudience;
+    const showAsPopup = form.querySelector<HTMLInputElement>('input[name="showAsPopup"]')?.checked ?? true;
+    state.busyAction = 'create-announcement';
+    render();
+    const res = await api('/api/admin/announcements', {
+      method: 'POST',
+      body: JSON.stringify({
+        title,
+        message,
+        imageUrl: state.announcementDraftImageUrl || undefined,
+        targetAudience,
+        showAsPopup,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.announcementDraftImageUrl = '';
+      await reloadWorkspace();
+      showToast('Announcement launched & device push alerts sent!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not publish announcement');
+    }
+  });
+
+  const annImageInput = document.getElementById('announcement-image-input') as HTMLInputElement | null;
+  if (annImageInput) {
+    annImageInput.onchange = async () => {
+      const file = annImageInput.files?.[0];
+      if (!file) return;
+      try {
+        state.announcementDraftImageUrl = await resizeImageToDataUrl(file, 560);
+        render();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to load image');
+      } finally {
+        annImageInput.value = '';
+      }
+    };
+  }
+
+  document.getElementById('login-forgot-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const userId = String(fd.get('userId') || '').trim();
+    const reason = String(fd.get('reason') || '').trim();
+    if (!userId) return;
+    state.busyAction = 'forgot-login';
+    render();
+    const res = await api('/api/auth/forgot-password', {
+      method: 'POST',
+      body: JSON.stringify({ userId, source: 'login_side', reason }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.forgotStatusText = `Request sent to Admin (from Login Screen) for ${userId}. Status: Pending Approval.`;
+      render();
+    } else {
+      state.forgotStatusText = res.data?.error || 'Could not send reset request';
+      render();
+    }
+  });
+
+  document.getElementById('provision-user-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const role = String(fd.get('role') || 'student');
+    const className = state.gradeFilter === 'Teachers' ? 'Nursery' : state.gradeFilter;
+    state.busyAction = 'provision-user';
+    render();
+    const res = await api('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify({
+        id: String(fd.get('id') || '').trim(),
+        role,
+        name: String(fd.get('name') || '').trim(),
+        className,
+        password: String(fd.get('password') || '').trim() || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.adminNewUserNumber = '';
+      state.issuedCred = {
+        id: res.data.user.id,
+        name: res.data.user.name,
+        className: res.data.user.className,
+        password: res.data.issuedPassword,
+      };
+      await reloadWorkspace();
+      showToast(`Active login saved: ${res.data.user.id} (${res.data.issuedPassword})`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not create user');
+    }
+  });
+
+  document.getElementById('bulk-provision-users-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'bulk-provision') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const role = String(fd.get('role') || 'student') === 'teacher' ? 'teacher' : 'student';
+    const className =
+      role === 'teacher'
+        ? 'Faculty'
+        : String(fd.get('className') || (state.gradeFilter === 'Teachers' ? 'Nursery' : state.gradeFilter));
+    const count = Number(fd.get('count') || 0);
+    const password = String(fd.get('password') || '').trim();
+
+    if (!Number.isFinite(count) || count < 1 || count > 500) {
+      showToast('Enter how many IDs to generate (1 to 500)');
+      return;
+    }
+    if (password.length < 4) {
+      showToast('Default password must be at least 4 characters');
+      return;
+    }
+
+    state.busyAction = 'bulk-provision';
+    render();
+    const res = await api('/api/admin/users/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ role, className, count, password }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.gradeFilter = role === 'teacher' ? 'Teachers' : className;
+      await reloadWorkspace();
+      const firstId = res.data.users?.[0]?.id || '';
+      const lastId = res.data.users?.[res.data.users.length - 1]?.id || '';
+      showToast(
+        `Auto-created ${res.data.createdCount} ${role} IDs (${firstId}–${lastId}) with password "${res.data.issuedPassword}"`
+      );
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not generate bulk IDs');
+    }
+  });
+
+  document.getElementById('bulk-password-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'bulk-pwd') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const scope = String(fd.get('scope') || 'all') as PortalState['bulkPasswordScope'];
+    const className = fd.get('className') ? String(fd.get('className')) : undefined;
+    const password = String(fd.get('password') || '').trim();
+    if (password.length < 4) {
+      showToast('Password must be at least 4 characters');
+      return;
+    }
+    state.busyAction = 'bulk-pwd';
+    render();
+    const res = await api('/api/admin/passwords/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ scope, className, password }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      await reloadWorkspace();
+      showToast(
+        `Updated ${res.data.updatedCount ?? 0} password(s) for ${res.data.targetLabel || scope} → ${res.data.password}`
+      );
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not update passwords');
+    }
+  });
+
+  document.getElementById('single-user-password-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'single-pwd') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const userId = String(fd.get('userId') || '').trim();
+    const password = String(fd.get('password') || '').trim();
+    if (!userId || password.length < 4) {
+      showToast('Password must be at least 4 characters');
+      return;
+    }
+    state.busyAction = 'single-pwd';
+    render();
+    const res = await api(`/api/admin/users/${encodeURIComponent(userId)}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.passwordModalUser = null;
+      state.issuedCred = {
+        id: res.data.user.id,
+        name: res.data.user.name,
+        className: res.data.user.className,
+        password: res.data.issuedPassword,
+      };
+      await reloadWorkspace();
+      showToast(`Password saved for ${res.data.user.id}: ${res.data.issuedPassword}`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save password');
+    }
+  });
+
+  document.getElementById('create-subject-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'create-subject';
+    render();
+    const res = await api('/api/admin/subjects', {
+      method: 'POST',
+      body: JSON.stringify({
+        className: String(fd.get('className') || 'Nursery'),
+        subjectName: String(fd.get('subjectName') || '').trim(),
+        teacherId: String(fd.get('teacherId') || ''),
+        schedule: String(fd.get('schedule') || '').trim() || undefined,
+        room: String(fd.get('room') || '').trim() || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Subject added (${res.data.enrolledCount} students enrolled automatically)`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not add subject');
+    }
+  });
+
+  document.getElementById('leave-policy-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const limit = Number(fd.get('annualLeaveLimit') || DEFAULT_ANNUAL_LEAVE_LIMIT);
+    const res = await api('/api/admin/leave-policy', {
+      method: 'POST',
+      body: JSON.stringify({ annualLeaveLimit: limit }),
+    });
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Annual leave limit saved: ${res.data.annualLeaveLimit} days/year`);
+    } else {
+      showToast(res.data?.error || 'Invalid leave limit');
+    }
+  });
+
+  document.getElementById('teacher-leave-policy-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const limit = Number(fd.get('teacherAnnualLeaveLimit') || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT);
+    const res = await api('/api/admin/teacher-leave-policy', {
+      method: 'POST',
+      body: JSON.stringify({ teacherAnnualLeaveLimit: limit }),
+    });
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Teacher annual leave limit saved: ${res.data.teacherAnnualLeaveLimit} days/year`);
+    } else {
+      showToast(res.data?.error || 'Invalid teacher leave limit');
+    }
+  });
+
+  document.getElementById('student-leave-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const type = String(fd.get('type') || 'Sick') as 'Sick' | 'Family' | 'Other';
+    const fromDate = String(fd.get('fromDate') || state.selectedDate);
+    const toDate = String(fd.get('toDate') || state.selectedDate);
+    const reason = String(fd.get('reason') || '');
+    state.busyAction = 'submit-leave';
+    render();
+
+    const out = await callOrQueueMutation(
+      'Leave request',
+      '/api/student/leaves',
+      { type, fromDate, toDate, reason },
+      () => {
+        state.leaveRequests = [
+          {
+            id: `LR-LOCAL-${Date.now()}`,
+            studentId: state.currentUser.id,
+            studentName: state.currentUser.name,
+            gradeSection: state.currentUser.className || 'Class',
+            type,
+            fromDate,
+            toDate,
+            days: 1,
+            reason,
+            status: 'Pending',
+            submittedAt: 'Saved Offline',
+          },
+          ...state.leaveRequests,
+        ];
+      }
+    );
+    state.busyAction = null;
+    if (!out.queued && out.ok) {
+      await reloadWorkspace();
+      showToast('Leave request sent to Class Teacher & Admin');
+    } else if (!out.ok) {
+      render();
+      showToast(out.data?.error || 'Could not submit leave');
+    } else {
+      render();
+    }
+  });
+
+  document.getElementById('update-profile-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const loginIdField = fd.get('loginId');
+    const loginId = loginIdField !== null ? String(loginIdField).trim() : '';
+    const name = String(fd.get('name') || '').trim();
+    const nickname = String(fd.get('nickname') || '').trim();
+    const bio = String(fd.get('bio') || '').trim();
+    const subjectDetailsField = fd.get('subjectDetails');
+    const subjectDetails =
+      subjectDetailsField !== null ? String(subjectDetailsField).trim() : undefined;
+    const newPassword = String(fd.get('newPassword') || '').trim();
+    state.busyAction = 'update-profile';
+    render();
+    const payloadBody: Record<string, unknown> = {
+      ...(loginId ? { loginId } : {}),
+      name,
+      nickname,
+      bio,
+      ...(subjectDetails !== undefined ? { subjectDetails } : {}),
+      ...(newPassword ? { newPassword } : {}),
+    };
+    const out = await callOrQueueMutation('Profile update', '/api/auth/update-profile', payloadBody, () => {
+      state.currentUser = {
+        ...state.currentUser,
+        ...(loginId && state.currentUser.role === 'admin' ? { id: loginId } : {}),
+        name: name || state.currentUser.name,
+        nickname: nickname || undefined,
+        bio: bio || undefined,
+        ...(subjectDetails !== undefined ? { subjectDetails: subjectDetails || undefined } : {}),
+      };
+    });
+    state.busyAction = null;
+    if (!out.queued && out.ok) {
+      if (out.data?.user) {
+        state.currentUser = out.data.user as UserProfile;
+        localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
+      }
+      await reloadWorkspace();
+      showToast(
+        newPassword
+          ? 'Profile, ID & new password saved!'
+          : loginId && state.currentUser.role === 'admin'
+          ? `Profile & Admin ID (${state.currentUser.id}) updated!`
+          : 'Profile updated!'
+      );
+    } else if (!out.ok) {
+      render();
+      showToast(out.data?.error || 'Could not update profile');
+    } else {
+      render();
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-nav-tab]').forEach((el) => {
+    el.onclick = () => {
+      const tab = el.dataset.navTab!;
+      if (state.currentUser.role === 'superadmin') {
+        state.superAdminTab = tab as SuperAdminTab;
+      } else if (state.currentUser.role === 'admin') {
+        state.adminTab = tab as AdminTab;
+      } else if (state.currentUser.role === 'teacher') {
+        state.teacherTab = tab as TeacherTab;
+      } else {
+        state.studentTab = tab as StudentTab;
+      }
+      state.activeClassId = null;
+      state.mobileDrawerOpen = false;
+      if (tab === 'courses') {
+        state.courseClassFilter = 'All';
+        state.courseTeacherFilter = 'All';
+      }
+      render();
+      if (state.currentUser.role === 'admin' && state.adminTab === 'analytics' && !state.yearAnalytics) {
+        void fetchYearAnalytics();
+      }
+      if (
+        state.currentUser.role === 'superadmin' &&
+        state.superAdminTab === 'customers' &&
+        (state.superAdminOverview?.unseenCustomerCount || 0) > 0
+      ) {
+        void api('/api/superadmin/customer-requests/seen', { method: 'POST' }).then((res) => {
+          if (res.ok && res.data?.overview) {
+            state.superAdminOverview = res.data.overview;
+            render();
+          }
+        });
+      }
+      window.scrollTo(0, 0);
+    };
+  });
+
+  document.getElementById('demo-email-gate-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'demo-access') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const email = String(fd.get('email') || '').trim();
+    const schoolName = String(fd.get('schoolName') || '').trim();
+    if (!email) return;
+    state.demoAccessEmail = email;
+    state.demoAccessSchoolName = schoolName;
+    state.busyAction = 'demo-access';
+    render();
+    const res = await api('/api/public/demo-access', {
+      method: 'POST',
+      body: JSON.stringify({ email, schoolName }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.demoAccessUnlocked = true;
+      showToast('Unlimited interactive demo unlocked! Select a portal role to begin.');
+    } else {
+      showToast(res.data?.error || 'Please enter a valid email address.');
+    }
+    render();
+  });
+
+  const existingReceiptFileInput = document.querySelector<HTMLInputElement>('[data-existing-receipt-file]');
+  if (existingReceiptFileInput) {
+    existingReceiptFileInput.onchange = async () => {
+      const file = existingReceiptFileInput.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        state.subReceiptImageUrl = out.dataUrl;
+        showToast('Receipt picture ready — click Send Receipt to upload!');
+      } catch (err) {
+        existingReceiptFileInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not load receipt picture.');
+      }
+    };
+  }
+
+  document.getElementById('existing-receipt-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'upload-existing-receipt') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const bankUsed = String(fd.get('bankUsed') || state.subBankUsed || PAKISTANI_BANKS_CATALOG[0]?.label || '').trim();
+    const paymentReference = String(fd.get('paymentReference') || state.subPaymentReference || '').trim();
+    const targetReq = state.subExistingRequest;
+    const email = (targetReq?.email || state.subEmail || '').trim();
+    if (!email || !state.subReceiptImageUrl) {
+      showToast('Please select a solid payment receipt screenshot first.');
+      return;
+    }
+    state.subBankUsed = bankUsed;
+    state.subPaymentReference = paymentReference;
+    state.busyAction = 'upload-existing-receipt';
+    render();
+    const res = await api('/api/public/customer-requests/receipt', {
+      method: 'POST',
+      body: JSON.stringify({
+        requestId: targetReq?.id,
+        email,
+        receiptImageUrl: state.subReceiptImageUrl,
+        bankUsed,
+        paymentReference,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.request) {
+      state.subExistingRequest = res.data.request;
+      saveLastCustomerRequest(res.data.request);
+      state.subReceiptImageUrl = '';
+      showToast('Payment receipt uploaded & attached to your request!');
+    } else {
+      showToast(res.data?.error || 'Could not upload receipt picture.');
+    }
+    render();
+  });
+
+  const syncSubscribeFormToState = () => {
+    const form = document.getElementById('subscribe-checkout-form') as HTMLFormElement | null;
+    if (!form) return;
+    const val = (name: string) => (form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null)?.value;
+    if (typeof val('schoolName') === 'string') state.subSchoolName = val('schoolName')!;
+    if (typeof val('principalName') === 'string') state.subPrincipalName = val('principalName')!;
+    if (typeof val('email') === 'string') state.subEmail = val('email')!;
+    if (typeof val('phone') === 'string') state.subPhone = val('phone')!;
+    if (typeof val('location') === 'string') state.subLocation = val('location')!;
+    if (typeof val('studentCount') === 'string') state.subStudentCount = val('studentCount')!;
+    if (typeof val('teacherCount') === 'string') state.subTeacherCount = val('teacherCount')!;
+    if (typeof val('notes') === 'string') state.subNotes = val('notes')!;
+    if (typeof val('paymentReference') === 'string') state.subPaymentReference = val('paymentReference')!;
+    if (typeof val('customBankName') === 'string') state.subCustomBankName = val('customBankName')!;
+    const payConfirmEl = form.querySelector<HTMLInputElement>('input[data-action="sub-pay-confirmed"]');
+    if (payConfirmEl) state.subPaymentConfirmed = payConfirmEl.checked;
+  };
+
+  const getCurrentSubQuote = () => {
+    const studentsNum = Math.max(0, Math.round(Number(state.subStudentCount) || 0));
+    const teachersNum = Math.max(0, Math.round(Number(state.subTeacherCount) || 0));
+    const sa = state.superAdminOverview?.superAdminAccount;
+    const formula = {
+      ...DEFAULT_SAAS_PRICING_FORMULA,
+      ...(state.publicPricing?.pricingFormula || {}),
+      ...(sa?.pricingFormula || {}),
+    };
+    return {
+      studentsNum,
+      teachersNum,
+      quote: calculateSaasSubscriptionQuote(
+        state.subPlanType || 'monthly',
+        studentsNum,
+        formula,
+        Boolean(state.subIncludeHxAI),
+        teachersNum
+      ),
+    };
+  };
+
+  const subReceiptFileInput = document.querySelector<HTMLInputElement>('[data-sub-receipt-file]');
+  if (subReceiptFileInput) {
+    subReceiptFileInput.onchange = async () => {
+      const file = subReceiptFileInput.files?.[0];
+      if (!file) return;
+      try {
+        syncSubscribeFormToState();
+        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        const { quote } = getCurrentSubQuote();
+        const existingTid = (state.subPaymentReference || '').trim();
+        const scannedTid = existingTid || `TID-${Math.floor(10000000 + Math.random() * 90000000)}`;
+        if (!existingTid) {
+          state.subPaymentReference = scannedTid;
+        }
+        state.subReceiptImageUrl = out.dataUrl;
+        state.subScannedReceipt = {
+          scannedTid,
+          detectedBank: (state.subCustomBankName || '').trim() || state.subBankUsed,
+          matchedAmount: quote.price,
+          scannedAt: new Date().toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', hour12: true }),
+        };
+        render();
+        showToast('Receipt compressed & scanned into computerized record!');
+      } catch (err) {
+        subReceiptFileInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not read receipt screenshot.');
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLSelectElement>('[data-action="sub-bank-select"]').forEach((sel) => {
+    sel.onchange = () => {
+      syncSubscribeFormToState();
+      state.subBankUsed = sel.value;
+      if (!sel.value.includes('Other') && !sel.value.includes('SadaPay')) {
+        state.subCustomBankName = '';
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-action="sub-custom-bank-name"]').forEach((inp) => {
+    inp.oninput = () => {
+      state.subCustomBankName = inp.value;
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="pick-bank-suggestion"]').forEach((btn) => {
+    btn.onclick = () => {
+      syncSubscribeFormToState();
+      const bankName = btn.getAttribute('data-bank-name') || '';
+      state.subCustomBankName = bankName;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-sub-hxai-toggle]').forEach((chk) => {
+    chk.onchange = () => {
+      syncSubscribeFormToState();
+      state.subIncludeHxAI = chk.checked;
+      render();
+    };
+  });
+
+  const subscribeForm = document.getElementById('subscribe-checkout-form') as HTMLFormElement | null;
+  if (subscribeForm) {
+    subscribeForm.querySelector<HTMLInputElement>('input[name="paymentReference"]')?.addEventListener('input', (e) => {
+      state.subPaymentReference = (e.target as HTMLInputElement).value;
+    });
+    subscribeForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.busyAction === 'submit-customer-request') return;
+      const fd = new FormData(subscribeForm);
+      const schoolName = String(fd.get('schoolName') || '').trim();
+      const principalName = String(fd.get('principalName') || '').trim();
+      const email = String(fd.get('email') || '').trim();
+      const phone = String(fd.get('phone') || '').trim();
+      const location = String(fd.get('location') || '').trim();
+      const studentCountStr = String(fd.get('studentCount') || '').trim();
+      const teacherCountStr = String(fd.get('teacherCount') || '').trim();
+      const notes = String(fd.get('notes') || '').trim();
+      const bankUsed = String(fd.get('bankUsed') || state.subBankUsed || '').trim();
+      const customBankName = String(fd.get('customBankName') || state.subCustomBankName || '').trim();
+      const paymentReference = String(fd.get('paymentReference') || state.subPaymentReference || '').trim();
+      const paymentConfirmed =
+        subscribeForm.querySelector<HTMLInputElement>('input[data-action="sub-pay-confirmed"]')?.checked ??
+        state.subPaymentConfirmed;
+
+      state.subSchoolName = schoolName;
+      state.subPrincipalName = principalName;
+      state.subEmail = email;
+      state.subPhone = phone;
+      state.subLocation = location;
+      state.subStudentCount = studentCountStr;
+      state.subTeacherCount = teacherCountStr;
+      state.subNotes = notes;
+      state.subBankUsed = bankUsed;
+      state.subCustomBankName = customBankName;
+      state.subPaymentReference = paymentReference;
+      state.subPaymentConfirmed = paymentConfirmed;
+
+      const requirePayment = Boolean(state.publicPricing?.saasConfig?.requirePaymentVerification);
+      const effectiveMethod =
+        requirePayment || state.subPaymentMethod !== 'direct_inquiry' ? 'bank_raast' : 'direct_inquiry';
+
+      if (effectiveMethod === 'bank_raast') {
+        if ((bankUsed.includes('Other') || bankUsed.includes('SadaPay')) && !customBankName) {
+          showToast('Please specify the exact Pakistani bank or wallet name.');
+          return;
+        }
+        if (!paymentReference) {
+          showToast('Please enter your Transaction ID / Reference (TID) before submitting.');
+          return;
+        }
+        if (!state.subReceiptImageUrl) {
+          showToast('Payment receipt screenshot is strictly required — please attach your receipt.');
+          return;
+        }
+      }
+
+      const { quote } = getCurrentSubQuote();
+      const scannedReceiptData =
+        state.subScannedReceipt ||
+        (state.subReceiptImageUrl
+          ? {
+              scannedTid: paymentReference,
+              detectedBank: customBankName || bankUsed,
+              matchedAmount: quote.price,
+              scannedAt: new Date().toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', hour12: true }),
+            }
+          : undefined);
+
+      state.busyAction = 'submit-customer-request';
+      render();
+      const res = await api('/api/public/customer-requests', {
+        method: 'POST',
+        body: JSON.stringify({
+          schoolName,
+          principalName,
+          email,
+          phone,
+          location,
+          studentCount: Number(studentCountStr) || 0,
+          teacherCount: Math.max(0, Number(teacherCountStr) || 0),
+          planType: state.subPlanType || 'monthly',
+          selectedModules: state.subSelectedModules,
+          includeHxAI: state.subIncludeHxAI,
+          notes,
+          paymentMethod: effectiveMethod,
+          bankUsed: bankUsed || undefined,
+          customBankName: customBankName || undefined,
+          scannedReceiptData,
+          paymentReference,
+          paymentConfirmed,
+          receiptImageUrl: state.subReceiptImageUrl || undefined,
+        }),
+      });
+      state.busyAction = null;
+      if (res.status === 409 && res.data?.duplicateEmail && res.data?.existingRequest) {
+        state.subExistingRequest = res.data.existingRequest;
+        saveLastCustomerRequest(res.data.existingRequest);
+        showToast('Request already exists for this email — upload your receipt picture above!');
+      } else if (res.ok && res.data?.request) {
+        state.subSubmittedRequest = res.data.request;
+        state.subExistingRequest = res.data.request;
+        saveLastCustomerRequest(res.data.request);
+        state.subReceiptImageUrl = '';
+        state.subScannedReceipt = null;
+        showToast('Request & receipt delivered to Official Onboarding Desk!');
+      } else {
+        showToast(res.data?.error || 'Could not submit subscription request.');
+      }
+      render();
+    });
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-sub-plan]').forEach((btn) => {
+    btn.onclick = () => {
+      syncSubscribeFormToState();
+      const nextPlan = btn.getAttribute('data-sub-plan') as 'monthly' | 'yearly';
+      if (nextPlan === 'monthly' || nextPlan === 'yearly') {
+        state.subPlanType = nextPlan;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sub-paymethod]').forEach((btn) => {
+    btn.onclick = () => {
+      syncSubscribeFormToState();
+      const nextMethod = btn.getAttribute('data-sub-paymethod') as CustomerPaymentMethod;
+      if (nextMethod === 'bank_raast' || nextMethod === 'direct_inquiry') {
+        state.subPaymentMethod = nextMethod;
+        if (nextMethod === 'direct_inquiry') {
+          state.subPaymentConfirmed = false;
+        }
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-sub-module]').forEach((chk) => {
+    chk.onchange = () => {
+      syncSubscribeFormToState();
+      const mod = chk.getAttribute('data-sub-module') || '';
+      if (!mod) return;
+      if (chk.checked) {
+        if (!state.subSelectedModules.includes(mod)) {
+          state.subSelectedModules = [...state.subSelectedModules, mod];
+        }
+      } else {
+        state.subSelectedModules = state.subSelectedModules.filter((m) => m !== mod);
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-customer]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.getAttribute('data-toggle-customer') || '';
+      if (!id) return;
+      state.expandedCustomerId = state.expandedCustomerId === id ? null : id;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-customer-verify]').forEach((btn) => {
+    btn.onclick = async () => {
+      const requestId = btn.getAttribute('data-customer-verify') || '';
+      const nextVerified = btn.getAttribute('data-next-verified') === 'true';
+      if (!requestId) return;
+      state.busyAction = `verify-customer-${requestId}`;
+      render();
+      const res = await api('/api/superadmin/customer-requests/status', {
+        method: 'POST',
+        body: JSON.stringify({ requestId, paymentVerified: nextVerified }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast(nextVerified ? 'Customer payment marked Verified (Green)!' : 'Customer marked Pending Verification.');
+      } else {
+        showToast(res.data?.error || 'Could not update payment status.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-customer]').forEach((btn) => {
+    btn.onclick = async () => {
+      const requestId = btn.getAttribute('data-delete-customer') || '';
+      if (!requestId) return;
+      state.busyAction = `delete-customer-${requestId}`;
+      render();
+      const res = await api(`/api/superadmin/customer-requests/${encodeURIComponent(requestId)}`, {
+        method: 'DELETE',
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        if (state.expandedCustomerId === requestId) state.expandedCustomerId = null;
+        showToast('Customer request deleted.');
+      } else {
+        showToast(res.data?.error || 'Could not delete customer request.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-provision-from-customer]').forEach((btn) => {
+    btn.onclick = () => {
+      const requestId = btn.getAttribute('data-provision-from-customer') || '';
+      const list = state.superAdminOverview?.customerRequests || [];
+      const req = list.find((item) => item.id === requestId);
+      if (!req) return;
+      state.prefillCustomerSchool = {
+        requestId: req.id,
+        schoolName: req.schoolName,
+        principalName: req.principalName,
+        email: req.email,
+        phone: req.phone,
+        planType: req.planType,
+        studentCount: req.studentCount,
+        teacherCount: req.teacherCount,
+      };
+      state.createSchoolPlanType = req.planType;
+      state.superAdminTab = 'create';
+      render();
+      window.scrollTo(0, 0);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action]').forEach((el) => {
+    const act = el.dataset.action;
+    if (act === 'skip-splash') {
+      el.onclick = () => {
+        localStorage.setItem('markit_onboarding_done', '1');
+        state.showSplash = false;
+        render();
+      };
+    } else if (act === 'next-onboarding') {
+      el.onclick = () => {
+        if ((state.onboardingSlide || 0) < 3) {
+          state.onboardingSlide = (state.onboardingSlide || 0) + 1;
+        } else {
+          localStorage.setItem('markit_onboarding_done', '1');
+          state.showSplash = false;
+        }
+        render();
+      };
+    } else if (act === 'prev-onboarding') {
+      el.onclick = () => {
+        state.onboardingSlide = Math.max(0, (state.onboardingSlide || 0) - 1);
+        render();
+      };
+    } else if (act === 'skip-post-onboarding') {
+      el.onclick = () => {
+        markPostLoginOnboardingDone();
+        render();
+      };
+    } else if (act === 'next-post-onboarding') {
+      el.onclick = () => {
+        state.postLoginSlide = (state.postLoginSlide || 0) + 1;
+        render();
+      };
+    } else if (act === 'prev-post-onboarding') {
+      el.onclick = () => {
+        state.postLoginSlide = Math.max(0, (state.postLoginSlide || 0) - 1);
+        render();
+      };
+    } else if (act === 'refresh-superadmin') {
+      el.onclick = async () => {
+        await reloadSuperAdminOverview();
+      };
+    } else if (act === 'create-plan-change') {
+      el.onchange = () => {
+        state.createSchoolPlanType = (el as HTMLSelectElement).value as SchoolPlanType;
+        render();
+      };
+    } else if (act === 'open-factory-reset-modal') {
+      el.onclick = () => {
+        state.factoryResetModalOpen = true;
+        render();
+      };
+    } else if (act === 'close-factory-reset-modal') {
+      el.onclick = () => {
+        state.factoryResetModalOpen = false;
+        render();
+      };
+    } else if (act === 'close-edit-school') {
+      el.onclick = () => {
+        state.editingSchool = null;
+        render();
+      };
+    } else if (act === 'close-pwd-modal') {
+      el.onclick = () => {
+        state.passwordModalUser = null;
+        render();
+      };
+    } else if (act === 'close-lock-school') {
+      el.onclick = () => {
+        state.lockingSchool = null;
+        render();
+      };
+    } else if (act === 'provision-role-change') {
+      el.onchange = () => {
+        const role = ((el as HTMLSelectElement).value === 'teacher' ? 'teacher' : 'student') as 'student' | 'teacher';
+        state.adminNewUserRole = role;
+        render();
+      };
+    } else if (act === 'bulk-provision-role') {
+      el.onchange = () => {
+        state.bulkProvisionRole =
+          (el as HTMLSelectElement).value === 'teacher' ? 'teacher' : 'student';
+        render();
+      };
+    } else if (act === 'directory-number-input') {
+      el.oninput = () => {
+        const val = (el as HTMLInputElement).value.trim();
+        state.adminNewUserNumber = val;
+        const form = document.getElementById('provision-user-form') as HTMLFormElement | null;
+        const badgeEl = document.getElementById('id-prefix-badge');
+        const previewEl = document.getElementById('id-preview-full');
+        const prefix =
+          state.currentUser.schoolPrefix ||
+          state.currentUser.schoolName ||
+          state.currentUser.campusCode ||
+          'M';
+        const roleTag = state.adminNewUserRole === 'teacher' ? 'T' : 'S';
+        const initial = prefix.replace(/[^A-Za-z]/g, '').charAt(0).toUpperCase() || 'M';
+        if (badgeEl) badgeEl.textContent = `${initial}${roleTag}`;
+        if (previewEl) {
+          const digits = val.replace(/\D/g, '');
+          if (digits) {
+            previewEl.textContent = formatSchoolUserId(prefix, state.adminNewUserRole, Number(digits));
+          } else {
+            previewEl.textContent =
+              state.adminNewUserRole === 'teacher'
+                ? form?.dataset.nextTeacherId || `${initial}T001`
+                : form?.dataset.nextStudentId || `${initial}S001`;
+          }
+        }
+      };
+    } else if (act === 'bulk-pwd-scope-change') {
+      el.onchange = () => {
+        state.bulkPasswordScope = (el as HTMLSelectElement).value as PortalState['bulkPasswordScope'];
+        render();
+      };
+    } else if (act === 'select-login-school') {
+      el.onchange = () => {
+        state.selectedLoginSchoolId = (el as HTMLSelectElement).value;
+      };
+    } else if (act === 'login-user-id') {
+      el.oninput = () => {
+        state.loginUserId = (el as HTMLInputElement).value;
+        if (state.loginError) {
+          state.loginError = null;
+          document.querySelector('[data-login-error]')?.remove();
+        }
+      };
+    } else if (act === 'login-password') {
+      el.oninput = () => {
+        state.loginPassword = (el as HTMLInputElement).value;
+        if (state.loginError) {
+          state.loginError = null;
+          document.querySelector('[data-login-error]')?.remove();
+        }
+      };
+    } else if (act === 'resend-admin-otp') {
+      el.onclick = async () => {
+        if (!state.adminOtpChallenge) return;
+        const res = await api('/api/auth/resend-admin-otp', {
+          method: 'POST',
+          body: JSON.stringify({
+            email: state.adminOtpChallenge.email,
+            schoolId: state.adminOtpChallenge.schoolId,
+          }),
+        });
+        showToast(res.ok ? `Fresh OTP dispatched to ${res.data.maskedEmail}` : res.data?.error || 'Could not resend OTP');
+      };
+    } else if (act === 'cancel-admin-otp') {
+      el.onclick = () => {
+        state.adminOtpChallenge = null;
+        state.loginError = null;
+        render();
+      };
+    } else if (act === 'print-lock-notice') {
+      el.onclick = () => {
+        const notice = state.schoolLockNotice;
+        if (!notice) return;
+        const phone = notice.rechargePhone || '+92 300 0000000';
+        const customNote =
+          notice.rechargeMessage ||
+          'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
+        triggerPdfExport({
+          title: `Official Portal Lock & Recharge Notice — ${notice.schoolName}`,
+          subtitle: `MarkIt School Management Platform · Issued ${getTodayDateKey()}`,
+          documentType: 'Subscription Renewal & Portal Notice',
+          generatedBy: 'MarkIt Platform Super Admin',
+          generatedAt: getTodayDateKey(),
+          fileName: `MarkIt-Lock-Notice-${notice.schoolName.replace(/[^a-z0-9]+/gi, '-')}`,
+          sections: [
+            {
+              heading: 'School Portal Status',
+              body: `Institution: ${notice.schoolName}\nStatus: ${notice.isExpired ? 'Subscription / Trial Expired' : 'Locked by Super Admin'}\nReason: ${notice.message}`,
+            },
+            {
+              heading: 'Recharge & Reactivation Instructions',
+              body: customNote,
+              bullets: [
+                `Super Admin WhatsApp / Call: ${phone}`,
+                'Send your payment receipt / TRX along with your School Name to reactivate immediately.',
+                'School data remains safely preserved while paused.',
+              ],
+            },
+          ],
+        });
+        showToast('Official Lock & Recharge Notice PDF downloaded!');
+      };
+    } else if (act === 'preview-recharge-pdf') {
+      el.onclick = () => {
+        const form = document.getElementById('superadmin-recharge-form') as HTMLFormElement | null;
+        const phoneInput = form?.querySelector<HTMLInputElement>('input[name="rechargePhone"]');
+        const msgInput = form?.querySelector<HTMLTextAreaElement>('textarea[name="rechargeMessage"]');
+        const acct = state.superAdminOverview?.superAdminAccount;
+        const phone = phoneInput?.value.trim() || acct?.rechargePhone || '+92 300 0000000';
+        const customMsg =
+          msgInput?.value.trim() ||
+          acct?.rechargeMessage ||
+          'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
+        triggerPdfExport({
+          title: 'MarkIt Official School Recharge & Renewal Notice',
+          subtitle: `Super Admin Contact: ${phone} · Generated ${getTodayDateKey()}`,
+          documentType: 'Super Admin Official Recharge Notice',
+          generatedBy: state.currentUser.name || 'Super Admin',
+          generatedAt: getTodayDateKey(),
+          fileName: `MarkIt-Official-Recharge-Notice-${getTodayDateKey()}`,
+          sections: [
+            {
+              heading: 'Subscription Renewal Message',
+              body: customMsg,
+            },
+            {
+              heading: 'Official Super Admin Contact',
+              bullets: [
+                `WhatsApp / Call Number: ${phone}`,
+                'Please share School Name & Payment Receipt on the official number above.',
+              ],
+            },
+          ],
+        });
+        showToast('Printable Recharge Notice PDF downloaded!');
+      };
+    } else if (act === 'export-locked-backup') {
+      el.onclick = async () => {
+        const res = await api('/api/school/export-backup', {
+          method: 'POST',
+          body: JSON.stringify({
+            userId: state.loginUserId,
+            password: state.loginPassword,
+            schoolId: state.selectedLoginSchoolId || undefined,
+          }),
+        });
+        if (!res.ok) {
+          showToast(res.data?.error || 'Enter your Admin Email & Password above first to download backup');
+          return;
+        }
+        const blob = new Blob([JSON.stringify(res.data.data || res.data, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = res.data.filename || `school-backup-${getTodayDateKey()}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast('Complete school backup (.json) downloaded');
+      };
+    } else if (act === 'enable-push-notifications') {
+      el.onclick = async () => {
+        const perm = await requestPushPermission();
+        if (perm === 'granted' && authToken && state.isOnline) {
+          await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+          await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+          const testRes = await api('/api/push/test', { method: 'POST' });
+          if (!testRes.ok || !(testRes.data?.sent > 0)) {
+            void triggerDeviceNotification(
+              'MarkIt Push Active',
+              `Background push alerts enabled for ${state.currentUser.name} (${state.currentUser.id}).`,
+              `markit-push-active-${state.currentUser.id}`
+            );
+          }
+          showToast('Background Push Alerts enabled! Alerts stay active even after Sign Out until another user signs in.');
+        } else if (perm === 'denied') {
+          showToast('Notifications blocked in browser settings. Please allow notifications for this site.');
+        } else {
+          showToast('Notification permission status: ' + perm);
+        }
+      };
+    } else if (act === 'test-push-notifications') {
+      el.onclick = async () => {
+        const perm = await requestPushPermission();
+        if (perm !== 'granted') {
+          showToast(
+            perm === 'denied'
+              ? 'Notifications are blocked in browser settings.'
+              : 'Please allow notification permission first.'
+          );
+          return;
+        }
+        if (authToken && state.isOnline) {
+          await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+          const res = await api('/api/push/test', { method: 'POST' });
+          if (res.ok && res.data?.sent > 0) {
+            showToast(`Test push delivered to ${res.data.sent} subscribed device(s).`);
+            return;
+          }
+        }
+        await triggerDeviceNotification(
+          'MarkIt Test Alert',
+          `Live notification check for ${state.currentUser.name} (${state.currentUser.id}).`,
+          `markit-test-${Date.now()}`
+        );
+        showToast('Local test alert triggered!');
+      };
+    } else if (act === 'announcement-audience-change') {
+      el.onchange = () => {
+        state.announcementDraftAudience = (el as HTMLSelectElement).value as AnnouncementAudience;
+      };
+    } else if (act === 'clear-announcement-image') {
+      el.onclick = () => {
+        state.announcementDraftImageUrl = '';
+        render();
+      };
+    } else if (act === 'close-class-lock-modal') {
+      el.onclick = () => {
+        state.classLockModalOpen = false;
+        render();
+      };
+    } else if (act === 'close-reject-trx-modal') {
+      el.onclick = () => {
+        state.rejectTrxModalChallanId = null;
+        render();
+      };
+    } else if (act === 'toggle-login-password') {
+      el.onclick = () => {
+        state.showLoginPassword = !state.showLoginPassword;
+        render();
+      };
+    } else if (act === 'toggle-theme') {
+      el.onclick = () => {
+        state.theme = state.theme === 'light' ? 'dark' : 'light';
+        localStorage.setItem('markit_theme_mode', state.theme);
+        render();
+      };
+    } else if (act === 'logout') {
+      el.onclick = () => {
+        void handleSignOut();
+      };
+    } else if (act === 'open-drawer') {
+      el.onclick = () => {
+        state.mobileDrawerOpen = true;
+        render();
+      };
+    } else if (act === 'close-drawer') {
+      el.onclick = () => {
+        state.mobileDrawerOpen = false;
+        render();
+      };
+    } else if (act === 'open-notif-panel') {
+      el.onclick = () => {
+        state.notifPanelOpen = true;
+        render();
+      };
+    } else if (act === 'close-notif-panel') {
+      el.onclick = () => {
+        state.notifPanelOpen = false;
+        render();
+      };
+    } else if (act === 'close-locked-modal') {
+      el.onclick = () => {
+        state.lockedModuleModal = null;
+        render();
+      };
+    } else if (act === 'mark-all-read') {
+      el.onclick = async () => {
+        await api('/api/notifications/read', { method: 'POST' });
+        state.notifications = state.notifications.map((n) => ({ ...n, read: true }));
+        render();
+        showToast('All notifications marked as read');
+      };
+    } else if (act === 'sync-offline-now') {
+      el.onclick = () => {
+        void flushOfflineQueue();
+      };
+    } else if (act === 'open-forgot-modal') {
+      el.onclick = () => {
+        state.forgotModalOpen = true;
+        state.forgotStatusText = null;
+        render();
+      };
+    } else if (act === 'close-forgot-modal') {
+      el.onclick = () => {
+        state.forgotModalOpen = false;
+        render();
+      };
+    } else if (act === 'check-forgot-status') {
+      el.onclick = async () => {
+        const input = document.querySelector<HTMLInputElement>('#login-forgot-form input[name="userId"]');
+        const userId = input?.value.trim() || '';
+        if (!userId) {
+          state.forgotStatusText = 'Please enter your User ID first.';
+          render();
+          return;
+        }
+        const res = await api(`/api/auth/forgot-status?userId=${encodeURIComponent(userId)}`);
+        if (res.ok && res.data?.found) {
+          state.forgotStatusText = res.data.hint || `Status: ${res.data.status}`;
+        } else {
+          state.forgotStatusText = 'No password reset request found for that User ID.';
+        }
+        render();
+      };
+    } else if (act === 'inner-forgot-password') {
+      el.onclick = async () => {
+        const res = await api('/api/auth/forgot-password', {
+          method: 'POST',
+          body: JSON.stringify({
+            userId: state.currentUser.id,
+            source: 'inner_side',
+            reason: 'Requested from My Profile screen',
+          }),
+        });
+        showToast(res.ok ? 'Reset request sent to Admin (from Inside App)!' : res.data?.error || 'Could not send request');
+      };
+    } else if (act === 'change-date') {
+      el.onchange = async () => {
+        state.selectedDate = (el as HTMLInputElement).value;
+        ws?.send(JSON.stringify({ type: 'set-date', dateKey: state.selectedDate }));
+        await reloadWorkspace();
+      };
+    } else if (act === 'change-analytics-year') {
+      el.onchange = async () => {
+        state.selectedYear = Number((el as HTMLSelectElement).value) || new Date().getFullYear();
+        await reloadWorkspace();
+      };
+    } else if (act === 'analytics-student-search') {
+      el.oninput = () => {
+        state.analyticsStudentSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'select-analytics-student') {
+      el.onchange = () => {
+        state.analyticsStudentId = (el as HTMLSelectElement).value;
+        render();
+      };
+    } else if (act === 'broadcast-reminder') {
+      el.onclick = async () => {
+        state.busyAction = 'broadcast';
+        render();
+        await api('/api/admin/broadcast', {
+          method: 'POST',
+          body: JSON.stringify({ dateKey: state.selectedDate }),
+        });
+        state.busyAction = null;
+        render();
+        showToast('Reminder sent to pending Class Teachers');
+      };
+    } else if (act === 'export-attendance-csv') {
+      el.onclick = () => {
+        const rows = ['Date,Class,Class Teacher,Status,Student ID,Student Name,Attendance'];
+        state.classes.forEach((c) => {
+          c.students.forEach((s) => {
+            rows.push(
+              `${state.selectedDate},${c.gradeLabel},"${c.teacherName}",${c.status},${s.id},"${s.name}",${s.status}`
+            );
+          });
+        });
+        downloadExcelCsv(`MarkIt_Attendance_${state.selectedDate}.csv`, rows);
+        showToast('Attendance Excel sheet downloaded');
+      };
+    } else if (act === 'download-db-backup') {
+      el.onclick = async () => {
+        if (state.busyAction === 'db-backup') return;
+        state.busyAction = 'db-backup';
+        render();
+        try {
+          const res = await api('/api/admin/db-backup');
+          if (!res.ok) {
+            showToast(res.data?.error || 'Could not download database backup');
+            return;
+          }
+          const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `markit-database-backup-${getTodayDateKey()}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Full database backup (.json) downloaded');
+        } finally {
+          state.busyAction = null;
+          render();
+        }
+      };
+    } else if (act === 'restore-db-input') {
+      el.onchange = async () => {
+        const inputEl = el as HTMLInputElement;
+        const file = inputEl.files?.[0];
+        if (!file) return;
+        state.busyAction = 'db-restore';
+        render();
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const res = await api('/api/admin/db-restore', {
+            method: 'POST',
+            body: JSON.stringify(parsed),
+          });
+          if (res.ok) {
+            await reloadWorkspace();
+            showToast(`Database restored (${res.data.usersCount} accounts live)`);
+          } else {
+            showToast(res.data?.error || 'Could not restore database');
+          }
+        } catch {
+          showToast('Invalid JSON backup file');
+        } finally {
+          inputEl.value = '';
+          state.busyAction = null;
+          render();
+        }
+      };
+    } else if (act === 'test-custom-firebase') {
+      el.onclick = async () => {
+        if (state.busyAction === 'test-custom-fb') return;
+        const cfg = state.schoolFirebaseConfig;
+        const schoolId = state.currentUser.schoolId || 'default-school';
+        if (!cfg?.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
+          showToast('Save your Own School Firebase config first.');
+          return;
+        }
+        state.busyAction = 'test-custom-fb';
+        render();
+        const res = await (await cloud()).testCustomSchoolFirestoreConnection(schoolId, cfg);
+        state.busyAction = null;
+        render();
+        if (res.ok) {
+          showToast(`Connected cleanly to school Gmail (${res.email}) · Project: ${res.projectId}`);
+        } else {
+          showToast(res.error || 'Could not connect to school Firebase project.');
+        }
+      };
+    } else if (act === 'copy-school-rules') {
+      el.onclick = async () => {
+        const rules = buildSuggestedSchoolFirestoreRules(state.schoolFirebaseConfig?.ownerEmail);
+        try {
+          await navigator.clipboard.writeText(rules);
+          showToast('Firestore Security Rules copied to clipboard!');
+        } catch {
+          showToast('Rules ready: allow read, write when request.auth.token.email_verified == true.');
+        }
+      };
+    } else if (act === 'sync-cloud-db') {
+      el.onclick = async () => {
+        if (state.busyAction === 'sync-cloud') return;
+        state.busyAction = 'sync-cloud';
+        render();
+        try {
+          const customCfg = state.schoolFirebaseConfig;
+          if (customCfg?.enabled && customCfg.projectId && customCfg.apiKey && customCfg.appId) {
+            const schoolId = state.currentUser.schoolId || 'default-school';
+            const out = await (await cloud()).syncWorkspaceToCustomSchoolFirestore({
+              schoolId,
+              schoolName: state.currentUser.schoolName || state.currentUser.campusName,
+              schoolCode: state.currentUser.campusCode,
+              cfg: customCfg,
+              dateKey: state.selectedDate,
+              classes: state.classes,
+              leaveRequests: state.leaveRequests,
+              auditLogs: state.auditEvents,
+              teacherAllocations: state.teacherAllocations,
+              passwordResetRequests: state.passwordResetRequests,
+              notifications: state.notifications,
+            });
+            const ack = await api('/api/admin/cloud-db-synced', {
+              method: 'POST',
+              body: JSON.stringify({ ownerEmail: out.email }),
+            });
+            if (ack.ok && ack.data?.schoolFirebaseConfig) {
+              state.schoolFirebaseConfig = ack.data.schoolFirebaseConfig;
+            }
+            showToast(
+              `Synced ${out.syncedClasses} classes to School Firebase (${out.projectId} · ${out.email})`
+            );
+          } else {
+            const out = await (await cloud()).syncWorkspaceSnapshotToFirestore({
+              dateKey: state.selectedDate,
+              classes: state.classes,
+              leaveRequests: state.leaveRequests,
+              auditLogs: state.auditEvents,
+              teacherAllocations: state.teacherAllocations,
+              passwordResetRequests: state.passwordResetRequests,
+              notifications: state.notifications,
+              promptLogin: true,
+            });
+            showToast(`Saved ${out.syncedClasses} classes & ${out.syncedLeaves} leaves to Cloud Firestore`);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Cloud sync cancelled or failed';
+          showToast(msg.length > 90 ? 'Please sign in with your School Gmail account to sync' : msg);
+        } finally {
+          state.busyAction = null;
+          render();
+        }
+      };
+    } else if (act === 'dismiss-cred') {
+      el.onclick = () => {
+        state.issuedCred = null;
+        render();
+      };
+    } else if (act === 'dir-search') {
+      el.oninput = () => {
+        state.dirSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'registry-class-search') {
+      el.oninput = () => {
+        state.registryClassSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'clear-registry-search') {
+      el.onclick = () => {
+        state.registryClassSearch = '';
+        render();
+      };
+    } else if (act === 'reset-registry-filters') {
+      el.onclick = () => {
+        state.classStatusFilter = 'all';
+        state.registryClassSearch = '';
+        render();
+      };
+    } else if (act === 'inspect-student-search') {
+      el.oninput = () => {
+        state.inspectStudentSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'proceed-review') {
+      el.onclick = () => {
+        state.teacherReviewStage = true;
+        render();
+      };
+    } else if (act === 'back-to-mark') {
+      el.onclick = () => {
+        state.teacherReviewStage = false;
+        render();
+      };
+    } else if (act === 'exit-rollcall') {
+      el.onclick = () => {
+        state.activeClassId = null;
+        state.teacherReviewStage = false;
+        render();
+      };
+    } else if (act === 'upload-school-logo') {
+      el.onchange = async () => {
+        const inputEl = el as HTMLInputElement;
+        const file = inputEl.files?.[0];
+        if (!file) return;
+        state.busyAction = 'upload-logo';
+        render();
+        try {
+          const logoUrl = await resizeImageToDataUrl(file);
+          const res = await api('/api/admin/school-logo', {
+            method: 'POST',
+            body: JSON.stringify({ logoUrl }),
+          });
+          if (res.ok) {
+            state.schoolLogo = res.data.schoolLogo;
+            state.currentUser = { ...state.currentUser, schoolLogo: res.data.schoolLogo };
+            await reloadWorkspace();
+            showToast('Custom school logo saved!');
+          } else {
+            showToast(res.data?.error || 'Could not save school logo');
+          }
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Failed to process image');
+        } finally {
+          inputEl.value = '';
+          state.busyAction = null;
+          render();
+        }
+      };
+    } else if (act === 'reset-school-logo') {
+      el.onclick = async () => {
+        state.busyAction = 'upload-logo';
+        render();
+        const res = await api('/api/admin/school-logo', {
+          method: 'POST',
+          body: JSON.stringify({ logoUrl: null }),
+        });
+        state.busyAction = null;
+        if (res.ok) {
+          state.schoolLogo = undefined;
+          state.currentUser = { ...state.currentUser, schoolLogo: undefined };
+          await reloadWorkspace();
+          showToast('School logo reset to default');
+        } else {
+          render();
+          showToast(res.data?.error || 'Could not reset logo');
+        }
+      };
+    } else if (act === 'section-grade-filter') {
+      el.onchange = () => {
+        state.sectionGradeFilter = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'goto-login') {
+      el.onclick = () => {
+        state.routePath = '/login';
+        window.history.pushState({}, '', '/login');
+        render();
+      };
+    } else if (act === 'goto-home') {
+      el.onclick = () => {
+        state.routePath = '/';
+        window.history.pushState({}, '', '/');
+        render();
+      };
+    } else if (act === 'open-school-markaz-demo') {
+      el.onclick = () => {
+        state.schoolMarkazDemoModalOpen = true;
+        render();
+      };
+    } else if (act === 'close-school-markaz-demo') {
+      el.onclick = () => {
+        state.schoolMarkazDemoModalOpen = false;
+        render();
+      };
+    } else if (act === 'goto-subscribe') {
+      el.onclick = () => {
+        const plan = el.getAttribute('data-plan') as 'monthly' | 'yearly';
+        state.subPlanType = plan === 'yearly' ? 'yearly' : 'monthly';
+        state.routePath = '/subscribe';
+        window.history.pushState({}, '', '/subscribe');
+        window.scrollTo(0, 0);
+        render();
+      };
+    } else if (act === 'sub-students-input' || act === 'sub-teachers-input') {
+      el.oninput = () => {
+        const raw = (el as HTMLInputElement).value;
+        if (act === 'sub-students-input') {
+          state.subStudentCount = raw;
+        } else {
+          state.subTeacherCount = raw;
+        }
+        const studentsNum = Math.max(0, Math.round(Number(state.subStudentCount) || 0));
+        const teachersNum = Math.max(0, Math.round(Number(state.subTeacherCount) || 0));
+        const totalUsers = studentsNum + teachersNum;
+        const sa = state.superAdminOverview?.superAdminAccount;
+        const formula = {
+          ...DEFAULT_SAAS_PRICING_FORMULA,
+          ...(state.publicPricing?.pricingFormula || {}),
+          ...(sa?.pricingFormula || {}),
+        };
+        const quote = calculateSaasSubscriptionQuote(
+          state.subPlanType || 'monthly',
+          studentsNum,
+          formula,
+          Boolean(state.subIncludeHxAI),
+          teachersNum
+        );
+        const priceEl = document.querySelector('[data-sub-live-price]');
+        const studEl = document.querySelector('[data-sub-live-students]');
+        const teachEl = document.querySelector('[data-sub-live-teachers]');
+        const totalEl = document.querySelector('[data-sub-live-total-users]');
+        const capPillEl = document.querySelector('[data-sub-live-capacity-pill]');
+        const baseEl = document.querySelector('[data-sub-live-base]');
+        const hxaiEl = document.querySelector('[data-sub-live-hxai]');
+        const tierEl = document.querySelector('[data-sub-live-tier]');
+        if (priceEl) priceEl.textContent = `Rs. ${quote.price.toLocaleString()}`;
+        if (studEl) studEl.textContent = studentsNum > 0 ? studentsNum.toLocaleString() : 'Not entered yet';
+        if (teachEl) teachEl.textContent = teachersNum > 0 ? teachersNum.toLocaleString() : '0';
+        if (totalEl) totalEl.textContent = totalUsers > 0 ? totalUsers.toLocaleString() : '0';
+        if (capPillEl) {
+          capPillEl.textContent = `${studentsNum.toLocaleString()} Students + ${teachersNum.toLocaleString()} Teachers = ${totalUsers.toLocaleString()} Users`;
+        }
+        if (baseEl) baseEl.textContent = `Rs. ${quote.basePrice.toLocaleString()}`;
+        if (hxaiEl) {
+          hxaiEl.textContent = state.subIncludeHxAI ? `+Rs. ${quote.hxaiFee.toLocaleString()}` : 'Not Selected (Rs. 0)';
+        }
+        if (tierEl) tierEl.textContent = quote.tierLabel;
+      };
+    } else if (act === 'sub-email-lookup') {
+      el.onblur = async () => {
+        const email = (el as HTMLInputElement).value.trim();
+        state.subEmail = email;
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return;
+        const res = await api(`/api/public/customer-requests/lookup?email=${encodeURIComponent(email)}`);
+        if (res.ok && res.data?.found && res.data.request) {
+          state.subExistingRequest = res.data.request;
+          saveLastCustomerRequest(res.data.request);
+          render();
+        }
+      };
+    } else if (act === 'clear-sub-receipt') {
+      el.onclick = () => {
+        syncSubscribeFormToState();
+        state.subReceiptImageUrl = '';
+        state.subScannedReceipt = null;
+        render();
+      };
+    } else if (act === 'dismiss-existing-request') {
+      el.onclick = () => {
+        state.subExistingRequest = null;
+        state.subReceiptImageUrl = '';
+        saveLastCustomerRequest(null);
+        render();
+      };
+    } else if (act === 'close-receipt-preview') {
+      el.onclick = () => {
+        state.previewReceiptImageUrl = null;
+        render();
+      };
+    } else if (act === 'download-handover-guide-pdf') {
+      el.onclick = () => {
+        const guideDoc = buildDocumentFromTableOrText({
+          title: 'School Markaz Setup, Scaling, Custom Domains & Pricing Guide',
+          subtitle: 'Cloudflare + Isolated DB Architecture for 5,000–20,000 Users, Multi-Domain Routing & PKR Charges',
+          text: [
+            '1. HOW TO GRANT ACCESS TO NEW SCHOOLS (ISOLATED TENANTS):',
+            '• Review incoming paid subscription requests (with compressed receipt & scanned TID) in Super Admin -> Customers.',
+            '• Click "+ Create School Account" (or Add School) to assign a unique School Code, Principal Login ID/Password, Max Students + Max Teachers quota, Expiry Date, and HxAI toggle.',
+            '• Each school runs inside its own isolated data namespace (store_<schoolId>) — zero cross-school data visibility.',
+            '• Give the Principal their Portal URL, School Code, and Admin Login. The Principal creates Teacher & Student IDs directly.',
+            '',
+            '2. SEPARATE DB & LOW-COST SCALING FOR 5,000 TO 20,000 USERS (STUDENTS + TEACHERS):',
+            '• Current Deployment: Cloudflare Workers + Durable Objects (MARKIT_DO SQLite). Cloudflare Workers Paid ($5/mo flat) supports 10M requests/mo across 10–15 schools.',
+            '• Dedicated Per-School Firebase DB (Recommended for 5k–20k User Campuses): Create a dedicated Google Firebase project per large school and link its Project ID, API Key & App ID in Super Admin -> Edit School.',
+            '• Cost Control: MarkIt batches attendance (1 write per class/day) and compresses photos (~150 KB). Spark Free Tier gives 50,000 reads & 20,000 writes/day free (handles ~1k–3.5k users at Rs. 0). On Blaze Pay-As-You-Go, a 5k–10k user school costs ~$2–$6/mo and 15k–20k users ~$6–$14/mo (set a $15 budget alert).',
+            '',
+            '3. MANAGING DIFFERENT CUSTOM DOMAINS PER SCHOOL:',
+            '• Branded Subdomains (Free): Add wildcard CNAME (*) on Cloudflare pointing to your Worker and route *.yourdomain.com/* — give schools almadina.yourdomain.com, beacon.yourdomain.com, etc.',
+            '• School-Owned Domains (e.g. portal.almadina.edu.pk): Use Cloudflare for SaaS Custom Hostnames (first 100 hostnames FREE with automatic SSL). School adds 1 CNAME record pointing to your fallback host.',
+            '• Dedicated Enterprise Worker: For massive 20k+ networks needing separate billing, duplicate wrangler.toml with a new worker name and deploy in 30 seconds.',
+            '',
+            '4. RECOMMENDED PKR PRICING & CHARGES (TOTAL USERS = STUDENTS + TEACHERS):',
+            '• < 2,000 Total Users: Rs. 3,000/mo or Rs. 30,000/yr (Server cost ~Rs. 0–300/mo)',
+            '• 2,000 – 4,999 Total Users: Rs. 4,500–5,000/mo or Rs. 45,000–50,000/yr',
+            '• 5,000 – 5,500 Total Users: Rs. 6,500–8,000/mo or Rs. 65,000–80,000/yr (Cost ~Rs. 800–1,500/mo)',
+            '• 5,501 – 10,000 Total Users: Rs. 10,000–12,000/mo or Rs. 100,000–120,000/yr (Cost ~Rs. 1,500–2,500/mo)',
+            '• 10,001 – 20,000 Total Users: Rs. 15,000–22,000/mo or Rs. 150,000–220,000/yr (Cost ~Rs. 2,500–4,500/mo)',
+            '• Add-Ons: HxAI (+Rs. 1,000/mo or +Rs. 10,000/yr), Custom Domain Setup (Rs. 5,000–10,000 one-time or free on Yearly).',
+          ].join('\n'),
+          fileName: 'School_Markaz_Setup_Scaling_Pricing_Guide',
+          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+        });
+        triggerPdfExport(guideDoc);
+        showToast('Updated Setup, Scaling & Pricing Guide PDF ready!');
+      };
+    } else if (act === 'saas-sim-students') {
+      el.oninput = () => {
+        const raw = (el as HTMLInputElement).value;
+        state.saasSimStudents = raw;
+        const simCount = Math.max(0, Math.round(Number(raw) || 0));
+        const sa = state.superAdminOverview?.superAdminAccount;
+        const formula = {
+          ...DEFAULT_SAAS_PRICING_FORMULA,
+          ...(state.publicPricing?.pricingFormula || {}),
+          ...(sa?.pricingFormula || {}),
+        };
+        const simM = calculateSaasSubscriptionQuote('monthly', simCount, formula);
+        const simY = calculateSaasSubscriptionQuote('yearly', simCount, formula);
+        const mEl = document.querySelector('[data-saas-sim-monthly]');
+        const yEl = document.querySelector('[data-saas-sim-yearly]');
+        const tEl = document.querySelector('[data-saas-sim-tier]');
+        if (mEl) mEl.textContent = `Rs. ${simM.price.toLocaleString()}`;
+        if (yEl) yEl.textContent = `Rs. ${simY.price.toLocaleString()}`;
+        if (tEl) tEl.textContent = `(${simM.tierLabel})`;
+      };
+    } else if (act === 'sub-pay-confirmed') {
+      el.onchange = () => {
+        state.subPaymentConfirmed = (el as HTMLInputElement).checked;
+      };
+    } else if (act === 'reset-sub-form') {
+      el.onclick = () => {
+        state.subSubmittedRequest = null;
+        state.subReceiptImageUrl = '';
+        state.subPaymentReference = '';
+        state.subPaymentConfirmed = false;
+        render();
+      };
+    } else if (act === 'mark-customers-seen') {
+      el.onclick = async () => {
+        const res = await api('/api/superadmin/customer-requests/seen', { method: 'POST' });
+        if (res.ok && res.data?.overview) {
+          state.superAdminOverview = res.data.overview;
+          showToast('All customer requests marked as seen.');
+          render();
+        }
+      };
+    } else if (act === 'customer-search') {
+      el.oninput = () => {
+        state.customerSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'customer-filter') {
+      el.onchange = () => {
+        state.customerFilterStatus = (el as HTMLSelectElement).value as PortalState['customerFilterStatus'];
+        render();
+      };
+    } else if (act === 'customer-sort') {
+      el.onchange = () => {
+        state.customerSortBy = (el as HTMLSelectElement).value as PortalState['customerSortBy'];
+        render();
+      };
+    } else if (act === 'timetable-grade-filter') {
+      el.onchange = () => {
+        state.timetableGradeFilter = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'open-timetable-modal') {
+      el.onclick = () => {
+        state.editingTimetableSlot = null;
+        state.timetableModalOpen = true;
+        render();
+      };
+    } else if (act === 'close-timetable-modal') {
+      el.onclick = () => {
+        state.editingTimetableSlot = null;
+        state.timetableModalOpen = false;
+        render();
+      };
+    } else if (act === 'fee-launch-scope') {
+      el.onchange = () => {
+        state.feeLaunchScope = (el as HTMLSelectElement).value as PortalState['feeLaunchScope'];
+        render();
+      };
+    } else if (act === 'fee-search') {
+      el.oninput = () => {
+        state.feeSearch = (el as HTMLInputElement).value;
+        render();
+      };
+    } else if (act === 'fee-status-filter') {
+      el.onchange = () => {
+        state.feeStatusFilter = (el as HTMLSelectElement).value as PortalState['feeStatusFilter'];
+        render();
+      };
+    } else if (act === 'fee-class-filter') {
+      el.onchange = () => {
+        state.feeClassFilter = (el as HTMLSelectElement).value || 'All';
+        render();
+      };
+    } else if (act === 'close-scholarship-modal') {
+      el.onclick = () => {
+        state.scholarshipModalChallanId = null;
+        render();
+      };
+    } else if (act === 'scholarship-percent-input') {
+      el.oninput = () => {
+        state.scholarshipPreviewPercent = Math.max(0, Math.min(100, Number((el as HTMLInputElement).value) || 0));
+        render();
+      };
+    } else if (act === 'close-edit-fee-modal') {
+      el.onclick = () => {
+        state.editFeeModalChallanId = null;
+        render();
+      };
+    } else if (act === 'close-invoice-modal') {
+      el.onclick = () => {
+        state.invoiceChallanId = null;
+        render();
+      };
+    } else if (act === 'print-invoice') {
+      el.onclick = () => {
+        window.print();
+      };
+    } else if (act === 'open-feature-popup') {
+      el.onclick = () => {
+        state.postLoginSlide = 0;
+        state.postLoginOnboardingOpen = true;
+        render();
+      };
+    } else if (act === 'open-admin-launch-popup') {
+      el.onclick = () => {
+        state.adminLaunchPopupOpen = true;
+        render();
+        syncLaunchCountdownTicker();
+      };
+    } else if (act === 'close-admin-launch-popup') {
+      el.onclick = () => {
+        state.adminLaunchPopupOpen = false;
+        syncLaunchCountdownTicker();
+        render();
+      };
+    } else if (act === 'course-date-filter') {
+      el.onchange = () => {
+        state.courseDateFilter = (el as HTMLInputElement).value || getTodayDateKey();
+        render();
+      };
+    } else if (act === 'course-date-today') {
+      el.onclick = () => {
+        state.courseDateFilter = getTodayDateKey();
+        render();
+      };
+    } else if (act === 'course-date-all') {
+      el.onclick = () => {
+        state.courseDateFilter = 'All';
+        render();
+      };
+    } else if (act === 'course-assign-class') {
+      el.onchange = () => {
+        state.courseAssignClass = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'course-class-filter') {
+      el.onchange = () => {
+        state.courseClassFilter = (el as HTMLSelectElement).value || 'All';
+        render();
+      };
+    } else if (act === 'course-teacher-filter') {
+      el.onchange = () => {
+        state.courseTeacherFilter = (el as HTMLSelectElement).value || 'All';
+        render();
+      };
+    } else if (act === 'course-select-subject') {
+      el.onchange = () => {
+        state.courseSelectedSubjectId = (el as HTMLSelectElement).value || '';
+      };
+    } else if (act === 'clear-course-pdf') {
+      el.onclick = () => {
+        state.courseDraftPdfDataUrl = '';
+        state.courseDraftPdfName = '';
+        state.courseDraftPdfSize = 0;
+        courseDraftMimeType = '';
+        render();
+      };
+    } else if (act === 'close-course-pdf-modal') {
+      el.onclick = () => {
+        if (state.courseViewingMaterial?.blobUrl) {
+          URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+        }
+        state.courseViewingMaterial = null;
+        render();
+      };
+    } else if (act === 'reset-demo') {
+      el.onclick = () => {
+        if (!state.isDemoMode) return;
+        const role = (
+          state.currentUser.role === 'admin' || state.currentUser.role === 'teacher'
+            ? state.currentUser.role
+            : 'student'
+        ) as DemoRoleChoice;
+        state.activeClassId = null;
+        state.teacherReviewStage = false;
+        state.forgotModalOpen = false;
+        state.forgotStatusText = null;
+        const payload = startDemoRole(role);
+        applyWorkspace(payload);
+        render();
+        showToast('Demo sandbox reset cleanly to default Pakistani school snapshot.');
+      };
+    } else if (act === 'exit-demo') {
+      el.onclick = () => {
+        void handleSignOut();
+      };
+    } else if (act === 'dir-show-more') {
+      el.onclick = () => {
+        state.dirPageSize = (state.dirPageSize || 200) + 200;
+        render();
+      };
+    } else if (act === 'dir-show-all') {
+      el.onclick = () => {
+        state.dirPageSize = 99999;
+        render();
+      };
+    } else if (act === 'subj-assign-teacher') {
+      el.onchange = () => {
+        state.subjAssignTeacherId = (el as HTMLSelectElement).value || '';
+        render();
+      };
+    } else if (act === 'subj-assign-class') {
+      el.onchange = () => {
+        state.subjAssignClass = (el as HTMLSelectElement).value || 'Nursery';
+        render();
+      };
+    } else if (act === 'superadmin-export-backup') {
+      el.onclick = async () => {
+        if (state.busyAction === 'sa-backup') return;
+        state.busyAction = 'sa-backup';
+        render();
+        try {
+          const res = await api('/api/superadmin/backup');
+          if (!res.ok) {
+            showToast(res.data?.error || 'Could not export platform backup');
+            return;
+          }
+          const blob = new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `markit-platform-backup-${getTodayDateKey()}.json`;
+          a.click();
+          URL.revokeObjectURL(url);
+          showToast('Full platform multi-school backup (.json) downloaded!');
+        } finally {
+          state.busyAction = null;
+          render();
+        }
+      };
+    } else if (act === 'superadmin-restore-input') {
+      el.onchange = async () => {
+        const inputEl = el as HTMLInputElement;
+        const file = inputEl.files?.[0];
+        if (!file) return;
+        state.busyAction = 'sa-restore';
+        render();
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          const res = await api('/api/superadmin/restore', {
+            method: 'POST',
+            body: JSON.stringify(parsed),
+          });
+          if (res.ok) {
+            await reloadSuperAdminOverview();
+            showToast(`Platform backup restored (${res.data?.schoolsCount || 0} schools live)`);
+          } else {
+            showToast(res.data?.error || 'Could not restore platform backup');
+          }
+        } catch {
+          showToast('Invalid JSON platform backup file');
+        } finally {
+          inputEl.value = '';
+          state.busyAction = null;
+          render();
+        }
+      };
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-demo-login]').forEach((el) => {
+    el.onclick = () => {
+      const role = (el.dataset.demoLogin || 'admin') as DemoRoleChoice;
+      ws?.close();
+      ws = null;
+      authToken = null;
+      state.isDemoMode = true;
+      state.loginError = null;
+      state.schoolLockNotice = null;
+      state.feeLockNotice = null;
+      state.forgotModalOpen = false;
+      state.forgotStatusText = null;
+      state.activeClassId = null;
+      state.teacherReviewStage = false;
+      state.adminTab = 'overview';
+      state.teacherTab = 'today';
+      state.studentTab = 'today';
+      state.hxaiMessages = [];
+      state.hxaiTeacherResult = null;
+      state.hxaiSelectedMaterialId = '';
+      state.hxaiSelectedStudentId = '';
+      state.hxaiCustomText = '';
+      const payload = startDemoRole(role);
+      applyWorkspace(payload);
+      render();
+      showToast(`Entered Zero-DB Demo Mode as ${payload.user.name} (${role.toUpperCase()}).`);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-demo-switch-role]').forEach((el) => {
+    el.onclick = () => {
+      if (!state.isDemoMode) return;
+      const role = (el.dataset.demoSwitchRole || 'admin') as DemoRoleChoice;
+      state.activeClassId = null;
+      state.teacherReviewStage = false;
+      state.mobileDrawerOpen = false;
+      state.notifPanelOpen = false;
+      state.hxaiMessages = [];
+      state.hxaiTeacherResult = null;
+      state.hxaiSelectedMaterialId = '';
+      state.hxaiSelectedStudentId = '';
+      state.hxaiCustomText = '';
+      const payload = switchDemoRole(role);
+      applyWorkspace(payload);
+      render();
+      showToast(`Switched Demo view to ${payload.user.name}`);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-dir-form-tab]').forEach((el) => {
+    el.onclick = () => {
+      const tab = el.dataset.dirFormTab;
+      if (tab === 'bulk' || tab === 'single' || tab === 'passwords') {
+        state.dirFormTab = tab;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-user-active]').forEach((el) => {
+    el.onclick = async () => {
+      const userId = el.dataset.toggleUserActive;
+      if (!userId) return;
+      const res = await api(`/api/admin/users/${encodeURIComponent(userId)}/toggle-active`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        const nowActive = Boolean(res.data?.user?.isActive ?? res.data?.isActive);
+        showToast(`${userId} marked ${nowActive ? 'Verified Active' : 'Pending Verification'}`);
+      } else {
+        showToast(res.data?.error || 'Could not update verification status');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-user]').forEach((el) => {
+    el.onclick = async () => {
+      const userId = el.dataset.deleteUser;
+      if (!userId) return;
+      const res = await api(`/api/admin/users/${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`User ${userId} deleted permanently`);
+      } else {
+        showToast(res.data?.error || 'Could not delete user');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-purge-class]').forEach((el) => {
+    el.onclick = async () => {
+      const className = el.dataset.purgeClass;
+      if (!className) return;
+      state.busyAction = 'purge-class';
+      render();
+      const res = await api(`/api/admin/classes/${encodeURIComponent(className)}/purge`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        const count = res.data?.removedCount ?? res.data?.deletedCount ?? 0;
+        showToast(`Removed ${count} account(s) from ${className}`);
+      } else {
+        render();
+        showToast(res.data?.error || `Could not delete class ${className}`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pick-suggested-subject]').forEach((el) => {
+    el.onclick = () => {
+      const subName = el.dataset.pickSuggestedSubject || '';
+      const clsName = el.dataset.pickSuggestedClass || state.subjAssignClass || 'Nursery';
+      const classChanged = clsName && clsName !== state.subjAssignClass;
+      if (clsName) state.subjAssignClass = clsName;
+      if (classChanged) {
+        render();
+      }
+      const input = document.getElementById('create-subject-name-input') as HTMLInputElement | null;
+      if (input && subName) {
+        input.value = subName;
+        input.focus();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-locked-module]').forEach((el) => {
+    el.onclick = () => {
+      const mod = LOCKED_MODULES.find((m) => m.id === el.dataset.openLockedModule);
+      if (mod) {
+        state.lockedModuleModal = mod;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-analytics-mode]').forEach((el) => {
+    el.onclick = () => {
+      state.analyticsViewMode = el.dataset.analyticsMode as 'class' | 'student';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-analytics-class]').forEach((el) => {
+    el.onclick = () => {
+      state.analyticsClassFilter = el.dataset.analyticsClass!;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pick-analytics-student]').forEach((el) => {
+    el.onclick = () => {
+      state.analyticsStudentId = el.dataset.pickAnalyticsStudent!;
+      state.analyticsViewMode = 'student';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-assign-incharge]').forEach((el) => {
+    el.onclick = async () => {
+      const gradeCode = el.dataset.assignIncharge!;
+      const sel = document.getElementById(`incharge-select-${gradeCode}`) as HTMLSelectElement | null;
+      const teacherId = sel?.value || '';
+      if (!teacherId) return;
+      const res = await api('/api/admin/incharge', {
+        method: 'POST',
+        body: JSON.stringify({ gradeCode, teacherId }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Class Teacher updated for ${res.data.grade?.name || gradeCode}`);
+      } else {
+        showToast(res.data?.error || 'Could not update Class Teacher');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-inline-assign-incharge]').forEach((el) => {
+    el.onclick = async () => {
+      const sectionCode = el.dataset.inlineAssignIncharge!;
+      const sel = document.getElementById(`inline-incharge-${sectionCode}`) as HTMLSelectElement | null;
+      const teacherId = sel?.value || '';
+      if (!teacherId) {
+        showToast('Please select a teacher first');
+        return;
+      }
+      const res = await api('/api/admin/incharge', {
+        method: 'POST',
+        body: JSON.stringify({ sectionCode, gradeCode: sectionCode, teacherId }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Class Teacher assigned for ${res.data.section?.sectionLabel || sectionCode}`);
+      } else {
+        showToast(res.data?.error || 'Could not assign Class Teacher');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-free-teacher]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.toggleFreeTeacher!;
+      const isFree = el.dataset.nextFree === 'true';
+      const res = await api('/api/admin/teachers/free-pool', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, isFree }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(
+          isFree
+            ? `${teacherId} moved to Free / Reserve Teachers pool`
+            : `${teacherId} returned to Active Rotation & auto-assigned`
+        );
+      } else {
+        showToast(res.data?.error || 'Could not update Free Pool');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="auto-assign-faculty"]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.busyAction === 'auto-assign-faculty') return;
+      state.busyAction = 'auto-assign-faculty';
+      render();
+      const res = await api('/api/admin/auto-assign-faculty', {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(
+          `Auto-assigned ${res.data.assignedInchargesCount || 0} class(es) & ${res.data.assignedPeriodSlotsCount || 0} shifting periods (max ${res.data.maxLecturesPerTeacher}/${res.data.totalTeachingPeriods} per teacher)`
+        );
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not auto-assign teachers & subjects');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-course-toggle-all]').forEach((el) => {
+    el.onclick = () => {
+      const checkAll = el.dataset.courseToggleAll === 'check';
+      const form = document.getElementById('admin-assign-course-form');
+      form
+        ?.querySelectorAll<HTMLInputElement>('input[name="targetStudentIds"]')
+        .forEach((cb) => {
+          cb.checked = checkAll;
+        });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-subject-grade]').forEach((el) => {
+    el.onclick = () => {
+      state.subjectGradeFilter = el.dataset.subjectGrade!;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-subject]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.deleteSubject!;
+      const res = await api(`/api/admin/subjects/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Subject removed');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-mark-notif-read]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.markNotifRead!;
+      await api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
+      state.notifications = state.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-approve-reset]').forEach((el) => {
+    el.onclick = async () => {
+      const reqId = el.dataset.approveReset!;
+      const customInput = document.getElementById(`reset-custom-${reqId}`) as HTMLInputElement | null;
+      const newPassword = customInput?.value.trim() || undefined;
+      const res = await api(`/api/admin/password-resets/${encodeURIComponent(reqId)}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve', newPassword }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Approved reset · Password set to ${res.data.issuedPassword || 'academy123'}`);
+      } else {
+        showToast(res.data?.error || 'Could not approve reset');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reject-reset]').forEach((el) => {
+    el.onclick = async () => {
+      const reqId = el.dataset.rejectReset!;
+      const res = await api(`/api/admin/password-resets/${encodeURIComponent(reqId)}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Password reset declined');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-copy-cred]').forEach((el) => {
+    el.onclick = async () => {
+      const text = el.dataset.copyCred || '';
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(`Copied: ${text}`);
+      } catch {
+        showToast(text);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-date-chip]').forEach((el) => {
+    el.onclick = async () => {
+      state.selectedDate = el.dataset.dateChip!;
+      ws?.send(JSON.stringify({ type: 'set-date', dateKey: state.selectedDate }));
+      await reloadWorkspace();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-nudge-class]').forEach((el) => {
+    el.onclick = async () => {
+      if (el.dataset.pending === '1') return;
+      el.dataset.pending = '1';
+      try {
+        await api(`/api/admin/nudge/${el.dataset.nudgeClass}`, {
+          method: 'POST',
+          body: JSON.stringify({ dateKey: state.selectedDate }),
+        });
+        showToast('Reminder sent to Class Teacher');
+      } finally {
+        delete el.dataset.pending;
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-notify-guardian]').forEach((el) => {
+    el.onclick = async () => {
+      if (el.dataset.pending === '1') return;
+      el.dataset.pending = '1';
+      try {
+        await api(`/api/admin/watchlist/${el.dataset.notifyGuardian}/notify`, { method: 'POST' });
+        await reloadWorkspace();
+        showToast('Parent notified');
+      } finally {
+        delete el.dataset.pending;
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-class-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.classStatusFilter = el.dataset.classFilter as 'all' | 'marked' | 'pending';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-inspect-class]').forEach((el) => {
+    el.onclick = () => {
+      state.inspectingClassId = el.dataset.inspectClass || null;
+      state.inspectStudentSearch = '';
+      state.inspectStatusFilter = 'all';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-inspect-status]').forEach((el) => {
+    el.onclick = () => {
+      state.inspectStatusFilter = (el.dataset.inspectStatus as 'all' | 'P' | 'A' | 'L') || 'all';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-grade-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.gradeFilter = el.dataset.gradeFilter!;
+      state.dirPageSize = 200;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-bulk-excel]').forEach((el) => {
+    el.onclick = async () => {
+      const cls = el.dataset.bulkExcel!;
+      const res = await api('/api/admin/bulk-activate', {
+        method: 'POST',
+        body: JSON.stringify({ className: cls, reissueAll: true }),
+      });
+      if (res.ok && Array.isArray(res.data.issued) && res.data.issued.length > 0) {
+        const rows = ['Student ID,Student Name,Class,Assigned Password,Portal URL'];
+        res.data.issued.forEach((item: { id: string; name: string; className: string; password: string }) => {
+          rows.push(`${item.id},"${item.name}",${item.className},${item.password},${window.location.origin}/student`);
+        });
+        downloadExcelCsv(`${cls.replace(/\s+/g, '_')}_Credentials.csv`, rows);
+        await reloadWorkspace();
+        showToast(`Excel sheet downloaded for ${res.data.issued.length} students`);
+      } else {
+        showToast(`No students found in ${cls}`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-promote-class]').forEach((el) => {
+    el.onclick = async () => {
+      const res = await api('/api/admin/promote-class', {
+        method: 'POST',
+        body: JSON.stringify({ fromClassName: el.dataset.promoteClass }),
+      });
+      await reloadWorkspace();
+      showToast(res.ok ? `Moved ${res.data.promotedCount} students to next class` : res.data?.error || 'Failed');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-pwd-modal]').forEach((el) => {
+    el.onclick = () => {
+      const targetId = el.dataset.openPwdModal;
+      const found = state.directory.find((u) => u.id === targetId);
+      if (found) {
+        state.passwordModalUser = {
+          id: found.id,
+          name: found.name,
+          className: found.className,
+          currentPassword: found.assignedPassword,
+        };
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reset-pwd-default]').forEach((el) => {
+    el.onclick = async () => {
+      const targetId = el.dataset.resetPwdDefault;
+      if (!targetId) return;
+      state.busyAction = 'single-pwd';
+      render();
+      const res = await api(`/api/admin/users/${encodeURIComponent(targetId)}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data) {
+        state.passwordModalUser = null;
+        state.issuedCred = {
+          id: res.data.user.id,
+          name: res.data.user.name,
+          className: res.data.user.className,
+          password: res.data.issuedPassword,
+        };
+        await reloadWorkspace();
+        showToast(`Password reset for ${res.data.user.id}: ${res.data.issuedPassword}`);
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not reset password');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reset-pwd]').forEach((el) => {
+    el.onclick = async () => {
+      const res = await api(`/api/admin/users/${el.dataset.resetPwd}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        state.issuedCred = {
+          id: res.data.user.id,
+          name: res.data.user.name,
+          className: res.data.user.className,
+          password: res.data.issuedPassword,
+        };
+        await reloadWorkspace();
+        showToast(`Password reset for ${res.data.user.id}: ${res.data.issuedPassword}`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-audit-filter]').forEach((el) => {
+    el.onclick = () => {
+      state.auditFilter = el.dataset.auditFilter as PortalState['auditFilter'];
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-approve-leave]').forEach((el) => {
+    el.onclick = async () => {
+      const res = await api(`/api/leaves/${el.dataset.approveLeave}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'Approved' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Leave accepted & attendance marked as Leave (L)');
+      } else {
+        showToast(res.data?.error || 'Could not accept leave');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reject-leave]').forEach((el) => {
+    el.onclick = async () => {
+      const res = await api(`/api/leaves/${el.dataset.rejectLeave}/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status: 'Rejected' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Leave rejected');
+      } else {
+        showToast(res.data?.error || 'Could not reject leave');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-ack-audit]').forEach((el) => {
+    el.onclick = async () => {
+      await api(`/api/admin/audits/${el.dataset.ackAudit}/ack`, { method: 'POST' });
+      await reloadWorkspace();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-class]').forEach((el) => {
+    el.onclick = () => {
+      state.activeClassId = el.dataset.openClass!;
+      state.teacherReviewStage = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-batch-class]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
+      const classId = el.dataset.batchClass!;
+      const status = el.dataset.batchStatus as AttendanceStatus;
+      const clientLocalTime = getClientLocalTime();
+      const out = await callOrQueueMutation(
+        'Batch attendance',
+        '/api/teacher/attendance/batch',
+        { classId, status, dateKey: state.selectedDate, clientLocalTime },
+        () => {
+          state.classes = state.classes.map((c) =>
+            c.id === classId
+              ? {
+                  ...c,
+                  submittedTime: clientLocalTime,
+                  students: c.students.map((s) => (s.acceptedLeaveLocked ? s : { ...s, status })),
+                }
+              : c
+          );
+        }
+      );
+      if (!out.queued) {
+        if (!out.ok && out.data?.error) showToast(out.data.error);
+        await reloadWorkspace();
+      } else {
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-mark-student]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
+      const studentId = el.dataset.markStudent!;
+      const classId = state.activeClassId!;
+      const activeCls = state.classes.find((c) => c.id === classId);
+      const stu = activeCls?.students.find((s) => s.id === studentId);
+      if (stu?.acceptedLeaveLocked) {
+        showToast('Student has an Accepted Leave on this date and cannot be modified.');
+        return;
+      }
+      const status = el.dataset.markStatus as AttendanceStatus;
+      if (status === 'L') {
+        state.leaveModalStudentId = studentId;
+        render();
+        return;
+      }
+      const clientLocalTime = getClientLocalTime();
+      const out = await callOrQueueMutation(
+        `Mark ${studentId}`,
+        '/api/teacher/attendance/student',
+        { classId, studentId, status, dateKey: state.selectedDate, clientLocalTime },
+        () => {
+          state.classes = state.classes.map((c) =>
+            c.id === classId
+              ? {
+                  ...c,
+                  submittedTime: clientLocalTime,
+                  students: c.students.map((s) =>
+                    s.id === studentId ? { ...s, status, leaveReason: undefined } : s
+                  ),
+                }
+              : c
+          );
+        }
+      );
+      if (!out.queued) {
+        if (!out.ok && out.data?.error) showToast(out.data.error);
+        await reloadWorkspace();
+      } else {
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-mark-leave-reason]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
+      const leaveReason = el.dataset.markLeaveReason!;
+      const studentId = el.dataset.studentId!;
+      const classId = state.activeClassId!;
+      const clientLocalTime = getClientLocalTime();
+      state.leaveModalStudentId = null;
+      const out = await callOrQueueMutation(
+        `Leave mark ${studentId}`,
+        '/api/teacher/attendance/student',
+        { classId, studentId, status: 'L', leaveReason, dateKey: state.selectedDate, clientLocalTime },
+        () => {
+          state.classes = state.classes.map((c) =>
+            c.id === classId
+              ? {
+                  ...c,
+                  submittedTime: clientLocalTime,
+                  students: c.students.map((s) =>
+                    s.id === studentId ? { ...s, status: 'L', leaveReason } : s
+                  ),
+                }
+              : c
+          );
+        }
+      );
+      if (!out.queued) {
+        if (!out.ok && out.data?.error) showToast(out.data.error);
+        await reloadWorkspace();
+      } else {
+        render();
+      }
+    };
+  });
+
+  document.querySelector('[data-close-leave-sheet]')?.addEventListener('click', () => {
+    state.leaveModalStudentId = null;
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-submit-class]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
+      const classId = el.dataset.submitClass!;
+      const clientLocalTime = getClientLocalTime();
+      state.busyAction = 'submit-class';
+      render();
+      const out = await callOrQueueMutation(
+        `Save class attendance`,
+        '/api/teacher/attendance/submit',
+        { classId, dateKey: state.selectedDate, clientLocalTime },
+        () => {
+          state.classes = state.classes.map((c) =>
+            c.id === classId ? { ...c, status: 'marked', submittedTime: clientLocalTime } : c
+          );
+          state.activeClassId = null;
+          state.teacherReviewStage = false;
+        }
+      );
+      state.busyAction = null;
+      if (!out.queued && out.ok) {
+        state.activeClassId = null;
+        state.teacherReviewStage = false;
+        await reloadWorkspace();
+        showToast(`Attendance saved at ${clientLocalTime} & Admin notified!`);
+      } else {
+        if (!out.queued && !out.ok && out.data?.error) showToast(out.data.error);
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-onboarding-dot]').forEach((el) => {
+    el.onclick = () => {
+      const idx = Number(el.dataset.onboardingDot);
+      if (!Number.isNaN(idx)) {
+        state.onboardingSlide = Math.max(0, Math.min(3, idx));
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-post-onboard-dot]').forEach((el) => {
+    el.onclick = () => {
+      const idx = Number(el.dataset.postOnboardDot);
+      if (!Number.isNaN(idx)) {
+        state.postLoginSlide = Math.max(0, idx);
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-leave-preset]').forEach((el) => {
+    el.onclick = () => {
+      const dateStr = el.dataset.leavePreset;
+      if (!dateStr) return;
+      const form = document.getElementById('student-leave-form') as HTMLFormElement | null;
+      const fromInput = form?.querySelector<HTMLInputElement>('input[name="fromDate"]');
+      const toInput = form?.querySelector<HTMLInputElement>('input[name="toDate"]');
+      if (fromInput) fromInput.value = dateStr;
+      if (toInput) toInput.value = dateStr;
+    };
+  });
+
+
+
+  document.getElementById('swap-incharge-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const codeA = String(fd.get('codeA') || '').trim();
+    const codeB = String(fd.get('codeB') || '').trim();
+    if (!codeA || !codeB) return;
+    state.busyAction = 'swap-incharge';
+    render();
+    const res = await api('/api/admin/incharge/swap', {
+      method: 'POST',
+      body: JSON.stringify({ codeA, codeB }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Swapped Class Teachers (${codeA} ↔ ${codeB})`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not swap class teachers');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-section]').forEach((el) => {
+    el.onclick = async () => {
+      const gradeCode = el.dataset.toggleSection;
+      const sectionLetter = el.dataset.sectionLetter;
+      const active = el.dataset.nextActive === 'true';
+      if (!gradeCode || !sectionLetter) return;
+      const res = await api('/api/admin/sections', {
+        method: 'POST',
+        body: JSON.stringify({ gradeCode, sectionLetter, active }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Section ${sectionLetter} ${active ? 'enabled' : 'disabled'}`);
+      } else {
+        showToast(res.data?.error || 'Could not update section');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-student-section]').forEach((el) => {
+    el.onchange = async () => {
+      const studentId = el.dataset.studentSection;
+      const sectionLetter = el.value;
+      if (!studentId || !sectionLetter) return;
+      const res = await api('/api/admin/students/assign-section', {
+        method: 'POST',
+        body: JSON.stringify({ studentId, sectionLetter }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`${studentId} moved to Section ${res.data.sectionCode}`);
+      } else {
+        showToast(res.data?.error || 'Could not assign section');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reset-account]').forEach((el) => {
+    el.onclick = async () => {
+      const targetId = el.dataset.resetAccount;
+      if (!targetId) return;
+      const res = await api(`/api/admin/users/${encodeURIComponent(targetId)}/reset-account`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.ok && res.data) {
+        state.issuedCred = {
+          id: res.data.user.id,
+          name: res.data.user.name || '(Blank — Reset ID)',
+          className: res.data.user.className || '',
+          password: res.data.issuedPassword,
+        };
+        await reloadWorkspace();
+        showToast(`ID ${res.data.user.id} wiped & reset (Password: ${res.data.issuedPassword})`);
+      } else {
+        showToast(res.data?.error || 'Could not reset ID');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-edit-timetable-slot]').forEach((el) => {
+    el.onclick = () => {
+      const slotId = el.dataset.editTimetableSlot;
+      const found = state.timetableSlots.find((t) => t.id === slotId);
+      if (found) {
+        state.editingTimetableSlot = found;
+        state.timetableModalOpen = true;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-timetable-slot]').forEach((el) => {
+    el.onclick = async () => {
+      const slotId = el.dataset.deleteTimetableSlot;
+      if (!slotId) return;
+      const res = await api(`/api/admin/timetable/${encodeURIComponent(slotId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Timetable slot removed');
+      } else {
+        showToast(res.data?.error || 'Could not delete timetable slot');
+      }
+    };
+  });
+
+  document.getElementById('timetable-slot-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const id = fd.get('id') ? String(fd.get('id')) : undefined;
+    const className = String(fd.get('className') || 'Nursery');
+    const periodNumber = Number(fd.get('periodNumber') || 1);
+    const isBreak = form.querySelector<HTMLInputElement>('input[name="isBreak"]')?.checked ?? false;
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const teacherId = String(fd.get('teacherId') || '').trim() || undefined;
+    const startTime = String(fd.get('startTime') || '').trim();
+    const endTime = String(fd.get('endTime') || '').trim();
+    const room = String(fd.get('room') || '').trim() || undefined;
+    state.busyAction = 'save-timetable';
+    render();
+    const res = await api('/api/admin/timetable', {
+      method: 'POST',
+      body: JSON.stringify({
+        id,
+        className,
+        periodNumber,
+        isBreak,
+        subjectName,
+        teacherId,
+        startTime,
+        endTime,
+        room,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.timetableModalOpen = false;
+      state.editingTimetableSlot = null;
+      state.timetableGradeFilter = className;
+      await reloadWorkspace();
+      showToast('Timetable slot saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save timetable slot');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-bank-preset]').forEach((el) => {
+    el.onclick = () => {
+      const prov = el.dataset.bankPreset || 'easypaisa';
+      const label = el.dataset.bankLabel || 'Easypaisa';
+      const form = document.getElementById('bank-account-form') as HTMLFormElement | null;
+      const sel = form?.querySelector<HTMLSelectElement>('select[name="provider"]');
+      const nameInput = form?.querySelector<HTMLInputElement>('input[name="bankName"]');
+      if (sel) sel.value = prov;
+      if (nameInput) nameInput.value = label;
+    };
+  });
+
+  document.getElementById('bank-account-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'save-bank';
+    render();
+    const res = await api('/api/admin/banks', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider: String(fd.get('provider') || 'easypaisa'),
+        bankName: String(fd.get('bankName') || '').trim(),
+        accountTitle: String(fd.get('accountTitle') || '').trim(),
+        accountNumber: String(fd.get('accountNumber') || '').trim(),
+        iban: String(fd.get('iban') || '').trim() || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Payment bank account added!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save bank account');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-bank]').forEach((el) => {
+    el.onclick = async () => {
+      const bankId = el.dataset.deleteBank;
+      if (!bankId) return;
+      const res = await api(`/api/admin/banks/${encodeURIComponent(bankId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Bank account removed');
+      } else {
+        showToast(res.data?.error || 'Could not remove bank account');
+      }
+    };
+  });
+
+  document.getElementById('launch-fees-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const scope = String(fd.get('scope') || state.feeLaunchScope || 'class');
+    const autoLockOnOverdue = form.querySelector<HTMLInputElement>('input[name="autoLockOnOverdue"]')?.checked ?? true;
+    state.busyAction = 'launch-fees';
+    render();
+    const res = await api('/api/admin/fees/launch', {
+      method: 'POST',
+      body: JSON.stringify({
+        scope,
+        className: fd.get('className') ? String(fd.get('className')) : undefined,
+        sectionCode: fd.get('sectionCode') ? String(fd.get('sectionCode')) : undefined,
+        studentId: fd.get('studentId') ? String(fd.get('studentId')) : undefined,
+        title: String(fd.get('title') || 'Monthly Tuition Fee').trim(),
+        monthLabel: String(fd.get('monthLabel') || '').trim(),
+        issueDate: String(fd.get('issueDate') || getTodayDateKey()),
+        dueDate: String(fd.get('dueDate') || ''),
+        tuitionFee: Number(fd.get('tuitionFee') || 0),
+        examFee: Number(fd.get('examFee') || 0),
+        otherFee: Number(fd.get('otherFee') || 0),
+        lateFine: Number(fd.get('lateFine') || 0),
+        dailyFineRate: fd.get('dailyFineRate') ? Number(fd.get('dailyFineRate')) : 100,
+        graceDays: 5,
+        autoLockOnOverdue,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Launched ${res.data.createdCount} Fee Challan(s)!`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not launch fees');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-fee-menu]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.toggleFeeMenu || null;
+      state.openFeeMenuId = state.openFeeMenuId === id ? null : id;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-scholarship-modal]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.openScholarshipModal || null;
+      const ch = state.feeChallans.find((c) => c.id === id);
+      state.openFeeMenuId = null;
+      state.scholarshipModalChallanId = id;
+      state.scholarshipPreviewPercent = ch?.scholarshipPercent ?? 0;
+      render();
+    };
+  });
+
+  document.getElementById('scholarship-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const challanId = form.dataset.challanId;
+    if (!challanId) return;
+    const fd = new FormData(form);
+    const scholarshipPercent = Math.max(0, Math.min(100, Number(fd.get('scholarshipPercent') || 0)));
+    const scholarshipReason = String(fd.get('scholarshipReason') || '').trim();
+    state.busyAction = 'save-scholarship';
+    render();
+    const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ scholarshipPercent, scholarshipReason }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.scholarshipModalChallanId = null;
+      await reloadWorkspace();
+      showToast(`${scholarshipPercent}% Scholarship applied! New Net Payable: Rs. ${res.data.challan.netAmount.toLocaleString()}`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not apply scholarship');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-edit-fee-modal]').forEach((el) => {
+    el.onclick = () => {
+      state.openFeeMenuId = null;
+      state.editFeeModalChallanId = el.dataset.openEditFeeModal || null;
+      render();
+    };
+  });
+
+  document.getElementById('edit-fee-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const challanId = form.dataset.challanId;
+    if (!challanId) return;
+    const fd = new FormData(form);
+    const autoLockOnOverdue = form.querySelector<HTMLInputElement>('input[name="autoLockOnOverdue"]')?.checked ?? true;
+    state.busyAction = 'save-edit-fee';
+    render();
+    const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: String(fd.get('title') || '').trim(),
+        issueDate: String(fd.get('issueDate') || ''),
+        dueDate: String(fd.get('dueDate') || ''),
+        tuitionFee: Number(fd.get('tuitionFee') || 0),
+        examFee: Number(fd.get('examFee') || 0),
+        otherFee: Number(fd.get('otherFee') || 0),
+        lateFine: Number(fd.get('lateFine') || 0),
+        status: String(fd.get('status') || 'Unpaid'),
+        autoLockOnOverdue,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.editFeeModalChallanId = null;
+      await reloadWorkspace();
+      showToast('Fee challan updated!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not update fee challan');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-fee-mark-status]').forEach((el) => {
+    el.onclick = async () => {
+      const challanId = el.dataset.feeMarkStatus;
+      const nextStatus = el.dataset.nextStatus;
+      if (!challanId || !nextStatus) return;
+      state.openFeeMenuId = null;
+      const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Fee challan marked ${nextStatus}`);
+      } else {
+        showToast(res.data?.error || 'Could not update fee status');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-fee-lock-student]').forEach((el) => {
+    el.onclick = async () => {
+      const studentId = el.dataset.feeLockStudent;
+      const locked = el.dataset.nextLocked === 'true';
+      if (!studentId) return;
+      state.openFeeMenuId = null;
+      const res = await api(`/api/admin/students/${encodeURIComponent(studentId)}/fee-lock`, {
+        method: 'POST',
+        body: JSON.stringify({ locked }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`${studentId} portal ${locked ? 'locked for pending fee' : 'unlocked'}`);
+      } else {
+        showToast(res.data?.error || 'Could not update fee lock');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-invoice]').forEach((el) => {
+    el.onclick = () => {
+      state.openFeeMenuId = null;
+      state.invoiceChallanId = el.dataset.openInvoice || null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-invoice-pdf]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.downloadInvoicePdf;
+      if (!id) return;
+      const ch =
+        state.feeChallans.find((c) => c.id === id) ||
+        state.feeLockNotice?.challans.find((c) => c.id === id);
+      if (!ch) return;
+      const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
+      const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
+      await downloadVoucherAsPdf(ch, schoolName, logo, state.bankAccounts);
+      showToast('Fee Voucher (.pdf) downloaded to device');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-invoice-png]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.downloadInvoicePng;
+      if (!id) return;
+      const ch =
+        state.feeChallans.find((c) => c.id === id) ||
+        state.feeLockNotice?.challans.find((c) => c.id === id);
+      if (!ch) return;
+      const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
+      const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
+      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts);
+      showToast('Fee Voucher (.png) downloaded to device');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-invoice]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.downloadInvoice;
+      if (!id) return;
+      const ch =
+        state.feeChallans.find((c) => c.id === id) ||
+        state.feeLockNotice?.challans.find((c) => c.id === id);
+      if (!ch) return;
+      const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
+      const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
+      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts);
+      showToast('Fee Voucher (.png) downloaded to device');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-fee-filter-tab]').forEach((el) => {
+    el.onclick = () => {
+      state.feeFilterTab = (el.dataset.feeFilterTab as PortalState['feeFilterTab']) || 'all';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-class-lock-modal]').forEach((el) => {
+    el.onclick = () => {
+      const cls = el.dataset.openClassLockModal;
+      state.selectedClassForLock = cls && cls !== 'All' ? cls : null;
+      state.classLockModalOpen = true;
+      render();
+    };
+  });
+
+  document.getElementById('class-fee-lock-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'class-fee-lock') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const className = String(fd.get('className') || 'Nursery');
+    const locked = String(fd.get('locked') || 'true') === 'true';
+    const reason = String(fd.get('reason') || '').trim() || undefined;
+    state.busyAction = 'class-fee-lock';
+    render();
+    const res = await api('/api/admin/fees/class-lock', {
+      method: 'POST',
+      body: JSON.stringify({ className, locked, reason }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.classLockModalOpen = false;
+      await reloadWorkspace();
+      showToast(`${className}: ${res.data.affectedCount ?? 0} unpaid student(s) ${locked ? 'locked' : 'unlocked'}`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not update class fee lock');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-verify-trx]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.verifyTrx;
+      if (!id) return;
+      const res = await api(`/api/admin/fees/${encodeURIComponent(id)}/verify-proof`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'verify' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Payment TRX verified & marked PAID!');
+      } else {
+        showToast(res.data?.error || 'Could not verify TRX proof');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-reject-trx]').forEach((el) => {
+    el.onclick = () => {
+      state.rejectTrxModalChallanId = el.dataset.openRejectTrx || null;
+      render();
+    };
+  });
+
+  document.getElementById('reject-trx-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const id = form.dataset.challanId;
+    if (!id || state.busyAction === 'reject-trx') return;
+    const fd = new FormData(form);
+    const rejectionReason = String(fd.get('rejectionReason') || '').trim();
+    state.busyAction = 'reject-trx';
+    render();
+    const res = await api(`/api/admin/fees/${encodeURIComponent(id)}/verify-proof`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'reject', rejectionReason }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.rejectTrxModalChallanId = null;
+      await reloadWorkspace();
+      showToast('TRX payment rejected & student notified.');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not reject TRX');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-dismiss-fee-alert]').forEach((el) => {
+    el.onclick = () => {
+      state.dismissedFeeAlertChallanId = el.dataset.dismissFeeAlert || null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-ack-announcement]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.ackAnnouncement;
+      if (!id) return;
+      state.announcements = state.announcements.map((a) =>
+        a.id === id ? { ...a, acknowledgedBy: [...(a.acknowledgedBy || []), state.currentUser.id] } : a
+      );
+      render();
+      await api(`/api/announcements/${encodeURIComponent(id)}/ack`, { method: 'POST' });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-announcement]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.deleteAnnouncement;
+      if (!id) return;
+      const res = await api(`/api/admin/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Announcement deleted');
+      } else {
+        showToast(res.data?.error || 'Could not delete announcement');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLFormElement>('[data-submit-fee-proof]').forEach((form) => {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const challanId = form.dataset.submitFeeProof;
+      if (!challanId) return;
+      const fd = new FormData(form);
+      const bankProvider = String(fd.get('bankProvider') || 'easypaisa');
+      const paymentReference = String(fd.get('paymentReference') || '').trim();
+      if (!paymentReference) return;
+      const res = await api(`/api/student/fees/${encodeURIComponent(challanId)}/submit-proof`, {
+        method: 'POST',
+        body: JSON.stringify({ bankProvider, paymentReference }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Payment proof sent to Principal for verification!');
+      } else {
+        showToast(res.data?.error || 'Could not submit payment proof');
+      }
+    };
+  });
+
+  document.getElementById('lockscreen-fee-proof-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!state.feeLockNotice) return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const challanId = String(fd.get('challanId') || '').trim();
+    const bankProvider = String(fd.get('bankProvider') || 'easypaisa');
+    const paymentReference = String(fd.get('paymentReference') || '').trim();
+    if (!challanId || !paymentReference) return;
+    state.busyAction = 'lockscreen-proof';
+    render();
+    const res = await api(`/api/student/fees/${encodeURIComponent(challanId)}/submit-proof`, {
+      method: 'POST',
+      body: JSON.stringify({
+        studentId: state.feeLockNotice.studentId,
+        schoolId: state.selectedLoginSchoolId || undefined,
+        bankProvider,
+        paymentReference,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.challan) {
+      state.feeLockNotice = {
+        ...state.feeLockNotice,
+        challans: state.feeLockNotice.challans.map((c) =>
+          c.id === challanId ? { ...c, ...res.data.challan } : c
+        ),
+      };
+      showToast('Payment TRX sent to Principal! Portal unlocks once verified.');
+    } else {
+      showToast(res.data?.error || 'Could not submit TRX proof');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-lock-school]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.openLockSchool;
+      const found = state.superAdminOverview?.schools.find((s) => s.id === schoolId);
+      if (found) {
+        state.lockingSchool = found;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-lock-preset]').forEach((el) => {
+    el.onclick = () => {
+      const preset = el.dataset.lockPreset || '';
+      const ta = document.querySelector<HTMLTextAreaElement>(
+        '#superadmin-lock-school-form textarea[name="lockReason"]'
+      );
+      if (ta) {
+        ta.value = preset;
+        ta.focus();
+      }
+    };
+  });
+
+  document.getElementById('superadmin-lock-school-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'lock-school') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const schoolId = String(fd.get('schoolId') || '').trim();
+    const lockReason = String(fd.get('lockReason') || '').trim();
+    const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+    const rechargeMessage = String(fd.get('rechargeMessage') || '').trim();
+    if (!schoolId) return;
+    state.busyAction = 'lock-school';
+    render();
+    const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        isLocked: true,
+        lockReason: lockReason || 'Portal locked by Super Admin.',
+        ...(rechargePhone ? { rechargePhone } : {}),
+        ...(rechargeMessage ? { rechargeMessage } : {}),
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.superAdminOverview = res.data.overview;
+      state.lockingSchool = null;
+      showToast('Whole school locked & Super Admin recharge number updated!');
+    } else {
+      showToast(res.data?.error || 'Failed to lock school');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-print-school-lock]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.printSchoolLock;
+      const school = state.superAdminOverview?.schools.find((s) => s.id === schoolId);
+      if (!school) return;
+      const phone = state.superAdminOverview?.superAdminAccount?.rechargePhone || '+92 300 0000000';
+      const customNote =
+        state.superAdminOverview?.superAdminAccount?.rechargeMessage ||
+        'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school subscription.';
+      triggerPdfExport({
+        title: `Official Portal Lock & Recharge Notice — ${school.name}`,
+        subtitle: `School Code: ${school.code} · Super Admin Contact: ${phone}`,
+        documentType: 'Subscription Renewal & Portal Notice',
+        generatedBy: state.currentUser.name || 'Super Admin',
+        generatedAt: getTodayDateKey(),
+        fileName: `MarkIt-Lock-Notice-${school.name.replace(/[^a-z0-9]+/gi, '-')}`,
+        sections: [
+          {
+            heading: 'Locked School Details',
+            body: `School: ${school.name} (${school.code})\nPrincipal: ${school.principalName}\nLock Notice: ${school.lockReason || 'Subscription paused or expired.'}`,
+          },
+          {
+            heading: 'Recharge & Renewal Instructions',
+            body: customNote,
+            bullets: [
+              `Super Admin WhatsApp / Call: ${phone}`,
+              `Admin ID: ${school.adminId}`,
+              'Send your payment receipt / TRX on WhatsApp above to unlock immediately.',
+            ],
+          },
+        ],
+      });
+      showToast(`Lock & Recharge PDF downloaded for ${school.name}`);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-school-lock]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.toggleSchoolLock;
+      const nextLock = el.dataset.nextLock === 'true';
+      if (!schoolId) return;
+      state.busyAction = `lock-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          isLocked: nextLock,
+          lockReason: nextLock ? 'Portal locked by Super Admin' : undefined,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data) {
+        state.superAdminOverview = res.data.overview;
+        showToast(nextLock ? 'School portal locked' : 'School portal unlocked');
+      } else {
+        showToast(res.data?.error || 'Failed to update school lock status');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-extend-school]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.extendSchool;
+      const extendDays = Number(el.dataset.extendDays);
+      if (!schoolId || Number.isNaN(extendDays)) return;
+      state.busyAction = `extend-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ extendDays }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data) {
+        state.superAdminOverview = res.data.overview;
+        showToast(`Extended access by +${extendDays} days`);
+      } else {
+        showToast(res.data?.error || 'Failed to extend school access');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-edit-school]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.editSchool;
+      const found = state.superAdminOverview?.schools.find((s) => s.id === schoolId);
+      if (found) {
+        state.editingSchool = found;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-expire-school]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.expireSchool;
+      if (!schoolId) return;
+      const form = document.getElementById('superadmin-edit-school-form') as HTMLFormElement | null;
+      const lockReasonInput = form?.querySelector<HTMLInputElement>('input[name="lockReason"]');
+      const lockReason = lockReasonInput?.value.trim() || undefined;
+      state.busyAction = 'edit-school';
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          expireNow: true,
+          ...(lockReason ? { lockReason } : {}),
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data) {
+        state.superAdminOverview = res.data.overview;
+        state.editingSchool = null;
+        showToast('School trial/plan expired immediately — Whole school locked');
+      } else {
+        showToast(res.data?.error || 'Failed to expire school plan');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="open-delete-school"], [data-delete-school]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.schoolId || el.dataset.deleteSchool;
+      if (!schoolId) return;
+      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
+      if (school) {
+        state.schoolToDelete = school;
+        state.editingSchool = null;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="close-delete-school-modal"]').forEach((el) => {
+    el.onclick = () => {
+      state.schoolToDelete = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="confirm-delete-school"]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.schoolId || state.schoolToDelete?.id;
+      if (!schoolId) return;
+      const schoolName = state.schoolToDelete?.name || 'School';
+      state.busyAction = 'delete-school';
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+        method: 'DELETE',
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        state.schoolToDelete = null;
+        state.editingSchool = null;
+        await reloadSuperAdminOverview();
+        showToast(`School "${schoolName}" permanently deleted successfully.`);
+      } else {
+        showToast(res.data?.error || 'Failed to delete school');
+      }
+      render();
+    };
+  });
+
+  document.getElementById('superadmin-create-school-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-school') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const name = String(fd.get('name') || '').trim();
+    const code = String(fd.get('code') || '').trim();
+    const principalName = String(fd.get('principalName') || '').trim();
+    const adminIdOrEmail = String(fd.get('adminIdOrEmail') || fd.get('adminEmail') || '').trim();
+    const adminPhone = String(fd.get('adminPhone') || '').trim();
+    const adminPassword = String(fd.get('adminPassword') || '').trim();
+    const seedMode = (String(fd.get('seedMode') || 'empty')) as 'empty' | 'demo';
+    const planType = (String(fd.get('planType') || 'yearly')) as SchoolPlanType;
+    const customDays = fd.get('customDays') ? Number(fd.get('customDays')) : undefined;
+    const rawMaxStudents = String(fd.get('maxStudents') ?? '').trim();
+    const rawMaxTeachers = String(fd.get('maxTeachers') ?? '').trim();
+    const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : 0;
+    const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : 0;
+
+    const fbEnabled = fd.get('fbEnabled') === 'on';
+    const fbProjectId = String(fd.get('fbProjectId') || '').trim();
+    const fbOwnerEmail = String(fd.get('fbOwnerEmail') || '').trim();
+    const fbApiKey = String(fd.get('fbApiKey') || '').trim();
+    const fbAppId = String(fd.get('fbAppId') || '').trim();
+    const customFirebaseConfig: SchoolFirebaseConfig | null =
+      fbEnabled && fbProjectId
+        ? {
+            enabled: true,
+            projectId: fbProjectId,
+            ownerEmail: fbOwnerEmail || (adminIdOrEmail.includes('@') ? adminIdOrEmail : undefined),
+            ...(fbApiKey ? { apiKey: fbApiKey } : {}),
+            ...(fbAppId ? { appId: fbAppId } : {}),
+          }
+        : null;
+
+    state.busyAction = 'create-school';
+    render();
+    const res = await api('/api/superadmin/schools', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        code: code || undefined,
+        principalName: principalName || undefined,
+        adminId: adminIdOrEmail,
+        adminEmail: adminIdOrEmail.includes('@') ? adminIdOrEmail : undefined,
+        adminPhone: adminPhone || undefined,
+        adminPassword: adminPassword || undefined,
+        seedMode,
+        planType,
+        customDays,
+        maxStudents,
+        maxTeachers,
+        customFirebaseConfig,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      if (state.prefillCustomerSchool?.requestId) {
+        await api('/api/superadmin/customer-requests/status', {
+          method: 'POST',
+          body: JSON.stringify({
+            requestId: state.prefillCustomerSchool.requestId,
+            provisionedSchoolId: res.data.school.id,
+          }),
+        });
+        state.prefillCustomerSchool = null;
+      }
+      state.superAdminOverview = res.data.overview;
+      state.superAdminTab = 'schools';
+      await reloadSuperAdminOverview();
+      showToast(`School "${res.data.school.name}" created successfully! Admin ID: ${res.data.school.adminId}`);
+    } else {
+      showToast(res.data?.error || 'Failed to create school');
+      render();
+    }
+  });
+
+  document.getElementById('superadmin-edit-school-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const schoolId = String(fd.get('schoolId') || '');
+    if (!schoolId) return;
+
+    const name = String(fd.get('name') || '').trim();
+    const code = String(fd.get('code') || '').trim();
+    const principalName = String(fd.get('principalName') || '').trim();
+    const adminId = String(fd.get('adminId') || '').trim();
+    const adminEmail = String(fd.get('adminEmail') || '').trim();
+    const adminPhone = String(fd.get('adminPhone') || '').trim();
+    const adminPassword = String(fd.get('adminPassword') || '').trim();
+    const planType = String(fd.get('planType') || '') as SchoolPlanType | '';
+    const lockReason = String(fd.get('lockReason') || '').trim();
+    const rawMaxStudents = String(fd.get('maxStudents') ?? '').trim();
+    const rawMaxTeachers = String(fd.get('maxTeachers') ?? '').trim();
+    const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : undefined;
+    const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : undefined;
+
+    const hxModeRaw = String(fd.get('hxaiMode') || 'inherit');
+    const hxaiMode: 'inherit' | 'enabled' | 'disabled' =
+      hxModeRaw === 'enabled' || hxModeRaw === 'disabled' ? hxModeRaw : 'inherit';
+    const hxEngineRaw = String(fd.get('hxaiEngineMode') || 'inherit');
+    const hxEngineMode =
+      hxEngineRaw === 'auto' || hxEngineRaw === 'builtin_only' || hxEngineRaw === 'gemini_required'
+        ? hxEngineRaw
+        : undefined;
+    const hxaiOverride = {
+      mode: hxaiMode,
+      ...(hxEngineMode ? { engineMode: hxEngineMode } : {}),
+      allowAdminUrlAnalysis: fd.get('hxaiAllowAdminUrls') === 'on',
+      roles: {
+        admin: fd.get('hxaiRoleAdmin') === 'on',
+        teacher: fd.get('hxaiRoleTeacher') === 'on',
+        student: fd.get('hxaiRoleStudent') === 'on',
+      },
+    };
+
+    const fbEnabled = fd.get('fbEnabled') === 'on';
+    const fbOwnerEmail = String(fd.get('fbOwnerEmail') || '').trim();
+    const fbProjectId = String(fd.get('fbProjectId') || '').trim();
+    const fbApiKey = String(fd.get('fbApiKey') || '').trim();
+    const fbAppId = String(fd.get('fbAppId') || '').trim();
+    const fbAuthDomain = String(fd.get('fbAuthDomain') || '').trim();
+    const fbDatabaseId = String(fd.get('fbDatabaseId') || '').trim();
+
+    if (fbEnabled && !fbProjectId) {
+      showToast('Enter at least the Firebase Project ID (minimum requirement).');
+      return;
+    }
+
+    const customFirebaseConfig: SchoolFirebaseConfig | null = fbEnabled
+      ? {
+          enabled: true,
+          ownerEmail: fbOwnerEmail || adminEmail,
+          projectId: fbProjectId,
+          ...(fbApiKey ? { apiKey: fbApiKey } : {}),
+          ...(fbAppId ? { appId: fbAppId } : {}),
+          ...(fbAuthDomain ? { authDomain: fbAuthDomain } : {}),
+          ...(fbDatabaseId ? { firestoreDatabaseId: fbDatabaseId } : {}),
+        }
+      : null;
+
+    const saRechargePhone = String(fd.get('rechargePhone') || '').trim();
+    state.busyAction = 'edit-school';
+    render();
+    const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name,
+        code,
+        principalName,
+        ...(adminId ? { adminId } : {}),
+        adminPhone: adminPhone || undefined,
+        ...(adminEmail ? { adminEmail } : {}),
+        ...(adminPassword ? { adminPassword } : {}),
+        ...(planType ? { planType } : {}),
+        lockReason: lockReason || undefined,
+        ...(saRechargePhone ? { rechargePhone: saRechargePhone } : {}),
+        ...(maxStudents !== undefined && !Number.isNaN(maxStudents) ? { maxStudents } : {}),
+        ...(maxTeachers !== undefined && !Number.isNaN(maxTeachers) ? { maxTeachers } : {}),
+        customFirebaseConfig,
+        hxaiOverride,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.superAdminOverview = res.data.overview;
+      if (res.data.overview?.hxaiConfig) state.hxaiConfig = res.data.overview.hxaiConfig;
+      state.editingSchool = null;
+      showToast('School settings, HxAI & Cloud DB updated!');
+    } else {
+      showToast(res.data?.error || 'Failed to update school');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-lock-suggestion]').forEach((el) => {
+    el.onclick = () => {
+      const suggestion = el.dataset.lockSuggestion || '';
+      const input = document.querySelector<HTMLInputElement>(
+        '#superadmin-edit-school-form input[name="lockReason"]'
+      );
+      if (input) {
+        input.value = suggestion;
+        input.focus();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-recharge-suggestion]').forEach((el) => {
+    el.onclick = () => {
+      const suggestion = el.dataset.rechargeSuggestion || '';
+      const ta = document.querySelector<HTMLTextAreaElement>(
+        '#superadmin-recharge-form textarea[name="rechargeMessage"]'
+      );
+      if (ta) {
+        ta.value = suggestion;
+        const preview = document.querySelector<HTMLElement>('[data-recharge-preview-msg]');
+        if (preview) preview.textContent = suggestion;
+        ta.focus();
+      }
+    };
+  });
+
+  const rechargeFormEl = document.getElementById('superadmin-recharge-form') as HTMLFormElement | null;
+  if (rechargeFormEl) {
+    rechargeFormEl.querySelector<HTMLInputElement>('input[name="rechargePhone"]')?.addEventListener('input', (e) => {
+      const val = (e.target as HTMLInputElement).value.trim() || '+92 300 0000000';
+      const p = rechargeFormEl.querySelector<HTMLElement>('[data-recharge-preview-phone]');
+      if (p) p.textContent = `📞 ${val}`;
+    });
+    rechargeFormEl
+      .querySelector<HTMLTextAreaElement>('textarea[name="rechargeMessage"]')
+      ?.addEventListener('input', (e) => {
+        const val = (e.target as HTMLTextAreaElement).value;
+        const p = rechargeFormEl.querySelector<HTMLElement>('[data-recharge-preview-msg]');
+        if (p) p.textContent = val;
+      });
+    rechargeFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.busyAction === 'superadmin-recharge') return;
+      const fd = new FormData(rechargeFormEl);
+      const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+      const contactEmail = String(fd.get('contactEmail') || '').trim();
+      const rechargeMessage = String(fd.get('rechargeMessage') || '').trim();
+      const monthlyPrice = fd.get('monthlyPrice');
+      const yearlyPrice = fd.get('yearlyPrice');
+      state.busyAction = 'superadmin-recharge';
+      render();
+      const res = await api('/api/superadmin/recharge-contact', {
+        method: 'POST',
+        body: JSON.stringify({
+          rechargePhone,
+          contactEmail: contactEmail || undefined,
+          rechargeMessage,
+          ...(monthlyPrice !== null ? { monthlyPrice } : {}),
+          ...(yearlyPrice !== null ? { yearlyPrice } : {}),
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        if (res.data.publicPricing) {
+          state.publicPricing = res.data.publicPricing;
+        }
+        showToast(`Recharge number (${rechargePhone}) & email saved!`);
+      } else {
+        showToast(res.data?.error || 'Could not save recharge contact settings.');
+      }
+      render();
+    });
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-preview-receipt]').forEach((btn) => {
+    btn.onclick = () => {
+      const url = btn.getAttribute('data-preview-receipt') || '';
+      if (!url) return;
+      state.previewReceiptImageUrl = url;
+      render();
+    };
+  });
+
+  const quickRechargeFormEl = document.getElementById('superadmin-quick-recharge-form') as HTMLFormElement | null;
+  if (quickRechargeFormEl) {
+    quickRechargeFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.busyAction === 'superadmin-recharge') return;
+      const fd = new FormData(quickRechargeFormEl);
+      const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+      if (!rechargePhone) return;
+      state.busyAction = 'superadmin-recharge';
+      render();
+      const res = await api('/api/superadmin/recharge-contact', {
+        method: 'POST',
+        body: JSON.stringify({ rechargePhone }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        if (res.data.publicPricing) {
+          state.publicPricing = res.data.publicPricing;
+        }
+        showToast(`Super Admin recharge number saved: ${rechargePhone}`);
+      } else {
+        showToast(res.data?.error || 'Could not update recharge number.');
+      }
+      render();
+    });
+  }
+
+  document.getElementById('superadmin-saas-contact-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'superadmin-saas-contact') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+    const contactEmail = String(fd.get('contactEmail') || '').trim();
+    const provider = String(fd.get('platformBankProvider') || 'easypaisa').trim();
+    const bankName = String(fd.get('platformBankName') || '').trim();
+    const accountTitle = String(fd.get('platformBankTitle') || '').trim();
+    const accountNumber = String(fd.get('platformBankNumber') || '').trim();
+    const iban = String(fd.get('platformBankIban') || '').trim();
+    const instructions = String(fd.get('platformBankInstructions') || '').trim();
+
+    if (!rechargePhone && !contactEmail) {
+      showToast('Enter at least a WhatsApp number or Admin email.');
+      return;
+    }
+
+    const baseSaas =
+      state.superAdminOverview?.superAdminAccount?.saasConfig ||
+      state.publicPricing?.saasConfig ||
+      DEFAULT_SAAS_LANDING_CONFIG;
+
+    state.busyAction = 'superadmin-saas-contact';
+    render();
+    const res = await api('/api/superadmin/saas', {
+      method: 'POST',
+      body: JSON.stringify({
+        rechargePhone: rechargePhone || undefined,
+        contactEmail: contactEmail || undefined,
+        saasConfig: {
+          ...baseSaas,
+          contactEmail: contactEmail || baseSaas.contactEmail,
+          platformBank: {
+            provider,
+            bankName,
+            accountTitle,
+            accountNumber,
+            iban,
+            instructions,
+          },
+        },
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.overview) {
+      state.superAdminOverview = res.data.overview;
+      if (res.data.publicPricing) state.publicPricing = res.data.publicPricing;
+      showToast('Super Admin WhatsApp, Email & Pakistani Bank details updated!');
+    } else {
+      showToast(res.data?.error || 'Could not update contact & bank details.');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-saas-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'superadmin-saas') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const rechargePhone = String(fd.get('rechargePhone') || '').trim();
+    const contactEmail = String(fd.get('contactEmail') || '').trim();
+    const demoEmailRequired = form.querySelector<HTMLInputElement>('input[name="demoEmailRequired"]')?.checked ?? true;
+    const requirePaymentVerification =
+      form.querySelector<HTMLInputElement>('input[name="requirePaymentVerification"]')?.checked ?? false;
+    const existingBank =
+      state.superAdminOverview?.superAdminAccount?.saasConfig?.platformBank ||
+      state.publicPricing?.saasConfig?.platformBank;
+
+    const saasConfig = {
+      brandName: String(fd.get('brandName') || '').trim(),
+      brandSubtitle: String(fd.get('brandSubtitle') || '').trim(),
+      trustLabel: String(fd.get('trustLabel') || '').trim(),
+      heroHeadlineStart: String(fd.get('heroHeadlineStart') || '').trim(),
+      heroHeadlineHighlight: String(fd.get('heroHeadlineHighlight') || '').trim(),
+      heroSubtitle: String(fd.get('heroSubtitle') || '').trim(),
+      primaryCtaLabel: String(fd.get('primaryCtaLabel') || '').trim(),
+      demoCtaLabel: String(fd.get('demoCtaLabel') || '').trim(),
+      featuresTitle: String(fd.get('featuresTitle') || '').trim(),
+      featuresSubtitle: String(fd.get('featuresSubtitle') || '').trim(),
+      modulesTitle: String(fd.get('modulesTitle') || '').trim(),
+      modulesSubtitle: String(fd.get('modulesSubtitle') || '').trim(),
+      pricingTitle: String(fd.get('pricingTitle') || '').trim(),
+      pricingSubtitle: String(fd.get('pricingSubtitle') || '').trim(),
+      monthlyCardHint: String(fd.get('monthlyCardHint') || '').trim(),
+      yearlyCardHint: String(fd.get('yearlyCardHint') || '').trim(),
+      contactTitle: String(fd.get('contactTitle') || '').trim(),
+      contactSubtitle: String(fd.get('contactSubtitle') || '').trim(),
+      contactEmail,
+      demoEmailRequired,
+      demoAccessLabel: String(fd.get('demoAccessLabel') || '').trim(),
+      requirePaymentVerification,
+      platformBank: existingBank,
+    };
+
+    const pricingFormula = {
+      pricingMode: String(fd.get('pricingMode') || 'formula') === 'fixed' ? 'fixed' : 'formula',
+      monthlyUnder5kPrice: Number(fd.get('monthlyUnder5kPrice') ?? 6000),
+      monthlyAround5kPrice: Number(fd.get('monthlyAround5kPrice') ?? 8500),
+      monthlyAbove5kPrice: Number(fd.get('monthlyAbove5kPrice') ?? 15000),
+      monthlyAbove10kPrice: Number(fd.get('monthlyAbove10kPrice') ?? 30000),
+      yearlyUnder5kPrice: Number(fd.get('yearlyUnder5kPrice') ?? 25000),
+      yearlyAround5kPrice: Number(fd.get('yearlyAround5kPrice') ?? 30000),
+      yearlyAbove5kPrice: Number(fd.get('yearlyAbove5kPrice') ?? 35000),
+      yearlyAbove10kPrice: Number(fd.get('yearlyAbove10kPrice') ?? 40000),
+      incrementPerExtra5k: Number(fd.get('incrementPerExtra5k') ?? 5000),
+    };
+
+    state.busyAction = 'superadmin-saas';
+    render();
+    const res = await api('/api/superadmin/saas', {
+      method: 'POST',
+      body: JSON.stringify({
+        rechargePhone,
+        contactEmail,
+        saasConfig,
+        pricingFormula,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.overview) {
+      state.superAdminOverview = res.data.overview;
+      if (res.data.publicPricing) {
+        state.publicPricing = res.data.publicPricing;
+      }
+      showToast('SaaS landing copy, contact, and pricing formula published!');
+    } else {
+      showToast(res.data?.error || 'Could not save SaaS settings.');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-credentials-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'superadmin-credentials') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const currentPassword = String(fd.get('currentPassword') || '');
+    const newId = String(fd.get('newId') || '').trim();
+    const newName = String(fd.get('newName') || '').trim();
+    const newPassword = String(fd.get('newPassword') || '').trim();
+    const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+
+    if (newPassword && newPassword !== confirmPassword) {
+      showToast('New password and confirm password do not match.');
+      return;
+    }
+
+    state.busyAction = 'superadmin-credentials';
+    render();
+    const res = await api('/api/superadmin/credentials', {
+      method: 'POST',
+      body: JSON.stringify({
+        currentPassword,
+        newId: newId || undefined,
+        newName: newName || undefined,
+        newPassword: newPassword || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      if (res.data.user) {
+        state.currentUser = res.data.user as UserProfile;
+        localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
+      }
+      if (res.data.overview) {
+        state.superAdminOverview = res.data.overview;
+      }
+      showToast(`Super Admin credentials saved (${state.currentUser.id})`);
+    } else {
+      showToast(res.data?.error || 'Could not update Super Admin credentials.');
+    }
+    render();
+  });
+
+  document.getElementById('school-firebase-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'save-cloud-db-config') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const enabled = fd.get('enabled') === 'on';
+    const ownerEmail = String(fd.get('ownerEmail') || '').trim();
+    const projectId = String(fd.get('projectId') || '').trim();
+    const apiKey = String(fd.get('apiKey') || '').trim();
+    const appId = String(fd.get('appId') || '').trim();
+    const authDomain = String(fd.get('authDomain') || '').trim();
+    const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
+
+    if (enabled && !projectId) {
+      showToast('Enter at least the Firebase Project ID (minimum requirement).');
+      return;
+    }
+
+    const config: SchoolFirebaseConfig | null = enabled
+      ? {
+          enabled: true,
+          ownerEmail,
+          projectId,
+          ...(apiKey ? { apiKey } : {}),
+          ...(appId ? { appId } : {}),
+          ...(authDomain ? { authDomain } : {}),
+          ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
+        }
+      : null;
+
+    state.busyAction = 'save-cloud-db-config';
+    render();
+    const res = await api('/api/admin/cloud-db-config', {
+      method: 'POST',
+      body: JSON.stringify({ config }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.schoolFirebaseConfig = res.data.schoolFirebaseConfig || null;
+      await releaseCustomSchoolFirebase(state.currentUser.schoolId || 'default-school');
+      showToast(
+        enabled
+          ? `Own School Firebase (${projectId}) saved!`
+          : 'Own School Firebase disconnected.'
+      );
+    } else {
+      showToast(res.data?.error || 'Could not save School Firebase config.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-autofill]').forEach((btn) => {
+    btn.onclick = () => {
+      const schoolId = btn.getAttribute('data-sa-fb-autofill') || '';
+      const ta = document.querySelector<HTMLTextAreaElement>(`textarea[data-sa-fb-snippet="${schoolId}"]`);
+      if (!ta || !ta.value.trim()) {
+        showToast('Paste your firebaseConfig snippet first.');
+        return;
+      }
+      const parsed = parseFirebaseSnippetInput(ta.value);
+      const form = document.querySelector<HTMLFormElement>(`form[data-sa-fb-form="${schoolId}"]`);
+      if (form) {
+        if (parsed.projectId) (form.elements.namedItem('projectId') as HTMLInputElement).value = parsed.projectId;
+        if (parsed.apiKey) (form.elements.namedItem('apiKey') as HTMLInputElement).value = parsed.apiKey;
+        if (parsed.appId) (form.elements.namedItem('appId') as HTMLInputElement).value = parsed.appId;
+        if (parsed.authDomain) (form.elements.namedItem('authDomain') as HTMLInputElement).value = parsed.authDomain;
+        if (parsed.firestoreDatabaseId) (form.elements.namedItem('firestoreDatabaseId') as HTMLInputElement).value = parsed.firestoreDatabaseId;
+        showToast(`Auto-filled fields for ${parsed.projectId || 'school project'}!`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-edit-fb-autofill]').forEach((btn) => {
+    btn.onclick = () => {
+      const inp = document.querySelector<HTMLInputElement>('input[data-sa-edit-fb-snippet]');
+      if (!inp || !inp.value.trim()) {
+        showToast('Paste your firebaseConfig snippet first.');
+        return;
+      }
+      const parsed = parseFirebaseSnippetInput(inp.value);
+      const form = document.getElementById('superadmin-edit-school-form') as HTMLFormElement | null;
+      if (form) {
+        if (parsed.projectId) (form.elements.namedItem('fbProjectId') as HTMLInputElement).value = parsed.projectId;
+        if (parsed.apiKey) (form.elements.namedItem('fbApiKey') as HTMLInputElement).value = parsed.apiKey;
+        if (parsed.appId) (form.elements.namedItem('fbAppId') as HTMLInputElement).value = parsed.appId;
+        if (parsed.authDomain) (form.elements.namedItem('fbAuthDomain') as HTMLInputElement).value = parsed.authDomain;
+        if (parsed.firestoreDatabaseId) (form.elements.namedItem('fbDatabaseId') as HTMLInputElement).value = parsed.firestoreDatabaseId;
+        showToast(`Auto-filled fields for ${parsed.projectId || 'school project'}!`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLFormElement>('form[data-sa-fb-form]').forEach((form) => {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const schoolId = form.getAttribute('data-sa-fb-form') || '';
+      if (!schoolId) return;
+      const fd = new FormData(form);
+      const projectId = String(fd.get('projectId') || '').trim();
+      const ownerEmail = String(fd.get('ownerEmail') || '').trim();
+      const apiKey = String(fd.get('apiKey') || '').trim();
+      const appId = String(fd.get('appId') || '').trim();
+      const authDomain = String(fd.get('authDomain') || '').trim();
+      const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
+
+      if (!projectId) {
+        showToast('Firebase Project ID is required (minimum requirement).');
+        return;
+      }
+
+      const config: SchoolFirebaseConfig = {
+        enabled: true,
+        projectId,
+        ...(ownerEmail ? { ownerEmail } : {}),
+        ...(apiKey ? { apiKey } : {}),
+        ...(appId ? { appId } : {}),
+        ...(authDomain ? { authDomain } : {}),
+        ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
+      };
+
+      state.busyAction = `sa-fb-save-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-config`, {
+        method: 'POST',
+        body: JSON.stringify({ config }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        await releaseCustomSchoolFirebase(schoolId);
+        showToast(`Firebase DB configured for school (${projectId})!`);
+      } else {
+        showToast(res.data?.error || 'Could not save Firebase config.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-clear]').forEach((btn) => {
+    btn.onclick = async () => {
+      const schoolId = btn.getAttribute('data-sa-fb-clear') || '';
+      if (!schoolId) return;
+      state.busyAction = `sa-fb-save-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-config`, {
+        method: 'POST',
+        body: JSON.stringify({ config: null }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        await releaseCustomSchoolFirebase(schoolId);
+        showToast('School Firebase disconnected; reverted to platform shared DB.');
+      } else {
+        showToast(res.data?.error || 'Could not reset Firebase config.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-copy-rules]').forEach((btn) => {
+    btn.onclick = async () => {
+      const email = btn.getAttribute('data-sa-fb-copy-rules') || '';
+      const rules = buildSuggestedSchoolFirestoreRules(email);
+      try {
+        await navigator.clipboard.writeText(rules);
+        showToast('Firestore Security Rules copied to clipboard!');
+      } catch {
+        showToast('Rules ready for Firebase Console.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-test]').forEach((btn) => {
+    btn.onclick = async () => {
+      const schoolId = btn.getAttribute('data-sa-fb-test') || '';
+      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
+      const cfg = school?.customFirebaseConfig;
+      if (!cfg || !cfg.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
+        showToast('Please enter and save Project ID, API Key, and App ID to test live connection.');
+        return;
+      }
+      state.busyAction = `sa-fb-save-${schoolId}`;
+      render();
+      const res = await (await cloud()).testCustomSchoolFirestoreConnection(schoolId, cfg);
+      state.busyAction = null;
+      render();
+      if (res.ok) {
+        showToast(`Connected cleanly to school Firebase (${res.projectId}) · Email: ${res.email}`);
+      } else {
+        showToast(res.error || 'Connection to school Firebase failed.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-fb-sync]').forEach((btn) => {
+    btn.onclick = async () => {
+      const schoolId = btn.getAttribute('data-sa-fb-sync') || '';
+      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
+      const cfg = school?.customFirebaseConfig;
+      if (!cfg || !cfg.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
+        showToast('Configure API Key and App ID before storing data in school Firebase.');
+        return;
+      }
+      state.busyAction = `sa-fb-sync-${schoolId}`;
+      render();
+      try {
+        const snapRes = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-snapshot`);
+        if (!snapRes.ok || !snapRes.data?.snapshot) {
+          showToast(snapRes.data?.error || 'Could not fetch school workspace snapshot.');
+          return;
+        }
+        const snap = snapRes.data.snapshot;
+        const out = await (await cloud()).syncWorkspaceToCustomSchoolFirestore({
+          schoolId,
+          schoolName: snap.schoolName,
+          schoolCode: snap.schoolCode,
+          cfg,
+          dateKey: state.selectedDate,
+          classes: snap.classes,
+          leaveRequests: snap.leaveRequests,
+          auditLogs: snap.auditLogs,
+          teacherAllocations: snap.teacherAllocations,
+          passwordResetRequests: snap.passwordResetRequests,
+          notifications: snap.notifications,
+        });
+        const ack = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-synced`, {
+          method: 'POST',
+          body: JSON.stringify({ ownerEmail: out.email }),
+        });
+        if (ack.ok && ack.data?.overview) {
+          state.superAdminOverview = ack.data.overview;
+        }
+        showToast(`Successfully stored ${out.syncedClasses} classes in school Firebase (${out.projectId})!`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to sync school data to Firebase.');
+      } finally {
+        state.busyAction = null;
+        render();
+      }
+    };
+  });
+
+  document.getElementById('factory-reset-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const confirmText = String(fd.get('confirmText') || '').trim();
+    if (confirmText.toUpperCase() !== 'RESET') {
+      showToast('Please type RESET exactly to confirm');
+      return;
+    }
+    state.busyAction = 'factory-reset';
+    render();
+    const res = await api('/api/admin/factory-reset', {
+      method: 'POST',
+      body: JSON.stringify({ confirmText: 'RESET' }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      state.factoryResetModalOpen = false;
+      applyWorkspace(res.data);
+      showToast('All school records wiped clean to fresh state!');
+    } else {
+      showToast(res.data?.error || 'Failed to reset school data');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-course-teacher-pick]').forEach((el) => {
+    el.onclick = () => {
+      state.courseTeacherFilter = el.dataset.courseTeacherPick || 'All';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pick-teacher-subject]').forEach((el) => {
+    el.onclick = () => {
+      state.courseSelectedSubjectId = el.dataset.pickTeacherSubject || '';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-course-subject-chip]').forEach((el) => {
+    el.onclick = () => {
+      state.courseClassFilter = el.dataset.courseSubjectChip || 'All';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-action="course-select-subject"]').forEach((sel) => {
+    sel.onchange = () => {
+      state.courseSelectedSubjectId = sel.value;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="voice-lang-select"]').forEach((btn) => {
+    btn.onclick = () => {
+      const lang = btn.dataset.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
+      state.voiceLogLang = lang;
+      render();
+    };
+  });
+
+  const voiceTranscriptArea = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
+  if (voiceTranscriptArea) {
+    voiceTranscriptArea.oninput = () => {
+      state.voiceLogTranscript = voiceTranscriptArea.value;
+    };
+  }
+
+  const voiceBulletsArea = document.querySelector<HTMLTextAreaElement>('[data-voice-bullets]');
+  if (voiceBulletsArea) {
+    voiceBulletsArea.oninput = () => {
+      state.voiceLogBulletsText = voiceBulletsArea.value;
+    };
+  }
+
+  const formatVoiceToBullets = async (rawTranscript: string) => {
+    const clean = rawTranscript.trim();
+    if (!clean) {
+      showToast('Speak or write your lesson notes first.');
+      return;
+    }
+    const localBullets = splitSpokenTextToBulletsLocal(clean);
+    if (localBullets.length > 0) {
+      state.voiceLogBulletsText = localBullets.map((b) => `• ${b}`).join('\n');
+    }
+    if (!state.isOnline) {
+      render();
+      showToast('Formatted spoken points into clean bullets!');
+      return;
+    }
+    state.busyAction = 'voice-bullets';
+    render();
+    const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
+    const res = await api('/api/teacher/voice-bullets', {
+      method: 'POST',
+      body: JSON.stringify({
+        transcript: clean,
+        subjectName: selectedSub?.subjectName,
+        className: selectedSub?.className,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && Array.isArray(res.data?.bullets) && res.data.bullets.length > 0) {
+      state.voiceLogBulletsText = res.data.bullets
+        .map((b: string) => (b.startsWith('•') ? b : `• ${b}`))
+        .join('\n');
+      showToast('Lesson formatted into clean bullet points!');
+    } else if (localBullets.length > 0) {
+      showToast('Lesson formatted into bullet points!');
+    }
+    render();
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-action="convert-voice-bullets"]').forEach((btn) => {
+    btn.onclick = () => {
+      void formatVoiceToBullets(state.voiceLogTranscript);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="toggle-course-voice"]').forEach((btn) => {
+    btn.onclick = () => {
+      if (state.voiceLogRecording && voiceRecognition) {
+        try {
+          voiceRecognition.stop();
+        } catch {
+          // ignore
+        }
+        state.voiceLogRecording = false;
+        void formatVoiceToBullets(state.voiceLogTranscript);
+        return;
+      }
+
+      const SpeechRec =
+        (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
+        (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+
+      if (!SpeechRec) {
+        showToast('Voice mic is unavailable in this browser — type your points and tap Format Bullets.');
+        return;
+      }
+
+      try {
+        const rec = new SpeechRec();
+        rec.lang = state.voiceLogLang || 'en-US';
+        rec.continuous = true;
+        rec.interimResults = true;
+        const baseText = state.voiceLogTranscript.trim();
+        rec.onresult = (ev: any) => {
+          let finalStr = '';
+          let interimStr = '';
+          for (let i = 0; i < ev.results.length; i += 1) {
+            const txt = ev.results[i][0]?.transcript || '';
+            if (ev.results[i].isFinal) finalStr += `${txt} `;
+            else interimStr += txt;
+          }
+          const combined = [baseText, finalStr.trim(), interimStr.trim()].filter(Boolean).join(' ');
+          state.voiceLogTranscript = combined;
+          const ta = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
+          if (ta) ta.value = combined;
+        };
+        rec.onerror = () => {
+          state.voiceLogRecording = false;
+          voiceRecognition = null;
+          render();
+          showToast('Microphone stopped or permission denied.');
+        };
+        rec.onend = () => {
+          const wasRecording = state.voiceLogRecording;
+          state.voiceLogRecording = false;
+          voiceRecognition = null;
+          if (wasRecording && state.voiceLogTranscript.trim()) {
+            void formatVoiceToBullets(state.voiceLogTranscript);
+          } else {
+            render();
+          }
+        };
+        voiceRecognition = rec;
+        state.voiceLogRecording = true;
+        rec.start();
+        render();
+        showToast(`Listening (${state.voiceLogLang === 'ur-PK' ? 'Urdu' : 'English'}) — say "point number 1..."`);
+      } catch {
+        state.voiceLogRecording = false;
+        showToast('Could not start microphone.');
+        render();
+      }
+    };
+  });
+
+  const teacherPhotoInput = document.getElementById('teacher-course-photo-input') as HTMLInputElement | null;
+  const teacherPhotoPreviewWrap = document.getElementById('teacher-photo-preview-wrap');
+  const teacherPhotoPreviewName = document.getElementById('teacher-photo-preview-name');
+  const teacherPhotoClearBtn = document.getElementById('teacher-photo-clear-btn');
+
+  if (teacherPhotoInput) {
+    teacherPhotoInput.onchange = async () => {
+      const file = teacherPhotoInput.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file);
+        state.courseDraftPdfDataUrl = out.dataUrl;
+        state.courseDraftPdfName = out.photoOriginalMeta.fileName;
+        state.courseDraftPdfSize = file.size;
+        courseDraftMimeType = out.photoOriginalMeta.mimeType;
+        courseDraftPhotoMeta = out.photoOriginalMeta;
+        if (teacherPhotoPreviewWrap && teacherPhotoPreviewName) {
+          teacherPhotoPreviewName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          teacherPhotoPreviewWrap.classList.remove('hidden');
+        }
+        showToast('Photo attached!');
+      } catch (err) {
+        teacherPhotoInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not load selected photo');
+      }
+    };
+  }
+
+  if (teacherPhotoClearBtn) {
+    teacherPhotoClearBtn.onclick = () => {
+      state.courseDraftPdfDataUrl = '';
+      state.courseDraftPdfName = '';
+      state.courseDraftPdfSize = 0;
+      courseDraftMimeType = '';
+      courseDraftPhotoMeta = null;
+      if (teacherPhotoInput) teacherPhotoInput.value = '';
+      if (teacherPhotoPreviewWrap) teacherPhotoPreviewWrap.classList.add('hidden');
+    };
+  }
+
+  document.getElementById('admin-assign-course-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'assign-course') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const className = String(fd.get('className') || 'Nursery');
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const teacherId = String(fd.get('teacherId') || '').trim();
+    const schedule = String(fd.get('schedule') || '').trim() || undefined;
+    const room = String(fd.get('room') || '').trim() || undefined;
+    const allCheckboxes = Array.from(
+      form.querySelectorAll<HTMLInputElement>('input[name="targetStudentIds"]')
+    );
+    const checkedIds = allCheckboxes.filter((cb) => cb.checked).map((cb) => cb.value.trim()).filter(Boolean);
+    const allChecked = allCheckboxes.length === 0 || checkedIds.length === allCheckboxes.length;
+    const targetStudentIds = allChecked ? [] : checkedIds;
+
+    if (!subjectName || !teacherId) {
+      showToast('Please enter Subject Name and choose a Teacher');
+      return;
+    }
+
+    state.busyAction = 'assign-course';
+    render();
+    const res = await api('/api/admin/subjects', {
+      method: 'POST',
+      body: JSON.stringify({
+        className,
+        subjectName,
+        teacherId,
+        schedule: schedule || 'Course Syllabus',
+        room: room || 'Assigned Class',
+        targetStudentIds: targetStudentIds.length > 0 ? targetStudentIds : undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(
+        allChecked
+          ? `Course assigned to all students in ${className}`
+          : `Course assigned to ${targetStudentIds.length} selected student(s) in ${className}`
+      );
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not assign course');
+    }
+  });
+
+  document.getElementById('teacher-upload-course-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'upload-course') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const subjectClassId = String(fd.get('subjectClassId') || state.courseSelectedSubjectId || '').trim();
+    const chapterOrTopic = String(fd.get('chapterOrTopic') || '').trim() || undefined;
+    const uploadDateKey = String(fd.get('uploadDateKey') || getTodayDateKey()).trim();
+    const rawVoiceTranscript = String(fd.get('voiceTranscript') || state.voiceLogTranscript || '').trim();
+    const rawBulletsText = String(fd.get('voiceBulletsText') || state.voiceLogBulletsText || '').trim();
+
+    let voiceBullets: string[] = [];
+    if (rawBulletsText) {
+      voiceBullets = splitSpokenTextToBulletsLocal(rawBulletsText);
+    } else if (rawVoiceTranscript) {
+      voiceBullets = splitSpokenTextToBulletsLocal(rawVoiceTranscript);
+    }
+
+    if (!subjectClassId) {
+      showToast('No assigned subject found for your account.');
+      return;
+    }
+    if (voiceBullets.length === 0 && !rawVoiceTranscript && !state.courseDraftPdfDataUrl) {
+      showToast('Speak or enter today\'s lesson points, or attach a board photo.');
+      return;
+    }
+
+    const materialType: CourseMaterialType =
+      voiceBullets.length > 0 ? 'voice_log' : state.courseDraftPdfDataUrl ? 'photo' : 'notes';
+
+    state.busyAction = 'upload-course';
+    render();
+    const res = await api('/api/courses', {
+      method: 'POST',
+      body: JSON.stringify({
+        subjectClassId,
+        chapterOrTopic,
+        textContent: rawVoiceTranscript || undefined,
+        voiceBullets: voiceBullets.length > 0 ? voiceBullets : undefined,
+        isVoiceLog: voiceBullets.length > 0,
+        uploadDateKey,
+        materialType,
+        pdfDataUrl: state.courseDraftPdfDataUrl || undefined,
+        pdfFileName: state.courseDraftPdfName || undefined,
+        pdfSizeBytes: state.courseDraftPdfSize || undefined,
+        attachmentMimeType: courseDraftMimeType || undefined,
+        photoOriginalMeta: courseDraftPhotoMeta || undefined,
+        pdfAccessMode: 'open_and_download',
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.courseDraftPdfDataUrl = '';
+      state.courseDraftPdfName = '';
+      state.courseDraftPdfSize = 0;
+      state.courseDraftTextContent = '';
+      state.voiceLogTranscript = '';
+      state.voiceLogBulletsText = '';
+      courseDraftMimeType = '';
+      courseDraftPhotoMeta = null;
+      await reloadWorkspace();
+      showToast('Date-wise lesson entry & bullets shared with students!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not upload course entry');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-view-course-pdf]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.viewCoursePdf;
+      if (!id) return;
+      const item = state.courseMaterials.find((m) => m.id === id);
+      if (!item) return;
+
+      if (state.isDemoMode) {
+        const demoFile = getDemoCourseMaterialBlob(id);
+        if (!demoFile) {
+          showToast('No file preview available for this item');
+          return;
+        }
+        if (state.courseViewingMaterial?.blobUrl) {
+          URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+        }
+        const blobUrl = URL.createObjectURL(demoFile.blob);
+        state.courseViewingMaterial = { item, blobUrl };
+        render();
+        return;
+      }
+
+      if (!authToken) return;
+      showToast('Opening photo...');
+      try {
+        const resp = await fetch(buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file`), {
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          showToast(err?.error || 'Could not open attachment');
+          return;
+        }
+        const blob = await resp.blob();
+        if (state.courseViewingMaterial?.blobUrl) {
+          URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+        }
+        const mime = item.attachmentMimeType || resp.headers.get('content-type') || 'image/jpeg';
+        const blobUrl = URL.createObjectURL(new Blob([blob], { type: mime }));
+        state.courseViewingMaterial = { item, blobUrl };
+        render();
+      } catch {
+        showToast('Network error while loading photo');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-course-pdf]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.downloadCoursePdf;
+      if (!id) return;
+      const item = state.courseMaterials.find((m) => m.id === id);
+
+      if (state.isDemoMode) {
+        const demoFile = getDemoCourseMaterialBlob(id);
+        if (!demoFile) {
+          showToast('No downloadable photo attached');
+          return;
+        }
+        const url = URL.createObjectURL(demoFile.blob);
+        if (demoFile.blob.type.startsWith('image/')) {
+          await downloadRestoredPhoto(url, item?.photoOriginalMeta, demoFile.fileName || item?.pdfFileName || `course-${id}.jpg`);
+        } else {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = demoFile.fileName || item?.pdfFileName || `demo-course-${id}.txt`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+        URL.revokeObjectURL(url);
+        showToast('Course photo saved');
+        return;
+      }
+
+      if (!authToken) return;
+      try {
+        const resp = await fetch(
+          buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file?download=1`),
+          {
+            headers: { Authorization: `Bearer ${authToken}` },
+          }
+        );
+        if (!resp.ok) {
+          const err = await resp.json().catch(() => ({}));
+          showToast(err?.error || 'Download is restricted for this file');
+          return;
+        }
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const mime = (item?.attachmentMimeType || blob.type || '').toLowerCase();
+        if (mime.startsWith('image/') || item?.materialType === 'photo') {
+          await downloadRestoredPhoto(url, item?.photoOriginalMeta, item?.pdfFileName || `course-${id}.jpg`);
+        } else {
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = item?.pdfFileName || `course-${id}.jpg`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        }
+        URL.revokeObjectURL(url);
+        showToast('Course photo downloaded in original dimensions!');
+      } catch {
+        showToast('Network error while downloading photo');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-submission-photo]').forEach((el) => {
+    el.onclick = async () => {
+      const raw = el.dataset.downloadSubmissionPhoto || '';
+      const [matId, subId] = raw.split('|');
+      if (!matId || !subId) return;
+      const mat = state.courseMaterials.find((m) => m.id === matId);
+      const sub = mat?.submissions?.find((s) => s.id === subId);
+      if (!sub?.fileUrl) {
+        showToast('No photo attached to this submission');
+        return;
+      }
+      await downloadRestoredPhoto(sub.fileUrl, sub.photoOriginalMeta, sub.fileName || `homework-${subId}.jpg`);
+      showToast('Homework photo saved in full quality!');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-course]').forEach((el) => {
+    el.onclick = async () => {
+      const id = el.dataset.deleteCourse;
+      if (!id) return;
+      const res = await api(`/api/courses/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        if (state.courseViewingMaterial?.item.id === id) {
+          URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+          state.courseViewingMaterial = null;
+        }
+        await reloadWorkspace();
+        showToast('Course entry removed');
+      } else {
+        showToast(res.data?.error || 'Could not remove course entry');
+      }
+    };
+  });
+
+  // Teacher course subtab toggle
+  document.querySelectorAll<HTMLElement>('[data-teacher-subtab]').forEach((el) => {
+    el.onclick = () => {
+      state.teacherCourseSubTab = el.dataset.teacherSubtab === 'assignments' ? 'assignments' : 'syllabus';
+      render();
+    };
+  });
+
+  // Open assignment review modal
+  document.querySelectorAll<HTMLElement>('[data-open-assignment-review]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.openAssignmentReview;
+      if (!id) return;
+      const m = state.courseMaterials.find((c) => c.id === id);
+      if (m) {
+        state.assignmentModalMaterial = m;
+        render();
+      }
+    };
+  });
+
+  // Close assignment review modal
+  document.querySelectorAll<HTMLElement>('[data-action="close-assignment-modal"]').forEach((el) => {
+    el.onclick = () => {
+      state.assignmentModalMaterial = null;
+      render();
+    };
+  });
+
+  // Open student submit modal
+  document.querySelectorAll<HTMLElement>('[data-open-student-submit]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.openStudentSubmit;
+      if (!id) return;
+      const m = state.courseMaterials.find((c) => c.id === id);
+      if (m) {
+        studentDraftFileDataUrl = '';
+        studentDraftFileName = '';
+        studentDraftPhotoMeta = null;
+        state.studentSubmittingMaterial = m;
+        render();
+      }
+    };
+  });
+
+  // Close student submit modal
+  document.querySelectorAll<HTMLElement>('[data-action="close-student-submit"]').forEach((el) => {
+    el.onclick = () => {
+      studentDraftFileDataUrl = '';
+      studentDraftFileName = '';
+      studentDraftPhotoMeta = null;
+      state.studentSubmittingMaterial = null;
+      render();
+    };
+  });
+
+  // Teacher late penalty checkbox toggle
+  const lateCheck = document.getElementById('teacher-allow-late-checkbox') as HTMLInputElement | null;
+  const lateWrap = document.getElementById('teacher-late-penalty-wrap');
+  if (lateCheck && lateWrap) {
+    lateCheck.onchange = () => {
+      lateWrap.style.display = lateCheck.checked ? 'block' : 'none';
+    };
+  }
+
+  const teacherAssignPhotoInput = document.getElementById('teacher-assignment-photo-input') as HTMLInputElement | null;
+  const teacherAssignPhotoWrap = document.getElementById('teacher-assignment-photo-wrap');
+  const teacherAssignPhotoName = document.getElementById('teacher-assignment-photo-name');
+  const teacherAssignPhotoClear = document.getElementById('teacher-assignment-photo-clear');
+
+  if (teacherAssignPhotoInput) {
+    teacherAssignPhotoInput.onchange = async () => {
+      const file = teacherAssignPhotoInput.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file);
+        state.courseDraftPdfDataUrl = out.dataUrl;
+        state.courseDraftPdfName = out.photoOriginalMeta.fileName;
+        state.courseDraftPdfSize = file.size;
+        courseDraftMimeType = out.photoOriginalMeta.mimeType;
+        courseDraftPhotoMeta = out.photoOriginalMeta;
+        if (teacherAssignPhotoWrap && teacherAssignPhotoName) {
+          teacherAssignPhotoName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          teacherAssignPhotoWrap.classList.remove('hidden');
+        }
+        showToast('Worksheet photo attached!');
+      } catch (err) {
+        teacherAssignPhotoInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not attach worksheet photo');
+      }
+    };
+  }
+
+  if (teacherAssignPhotoClear) {
+    teacherAssignPhotoClear.onclick = () => {
+      state.courseDraftPdfDataUrl = '';
+      state.courseDraftPdfName = '';
+      state.courseDraftPdfSize = 0;
+      courseDraftMimeType = '';
+      courseDraftPhotoMeta = null;
+      if (teacherAssignPhotoInput) teacherAssignPhotoInput.value = '';
+      if (teacherAssignPhotoWrap) teacherAssignPhotoWrap.classList.add('hidden');
+    };
+  }
+
+  // Teacher create assignment form
+  document.getElementById('teacher-create-assignment-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-assignment') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const subjectClassId = String(fd.get('subjectClassId') || '').trim();
+    const title = String(fd.get('title') || '').trim();
+    const chapterOrTopic = String(fd.get('chapterOrTopic') || '').trim() || undefined;
+    const description = String(fd.get('description') || '').trim() || undefined;
+    const maxMarks = parseInt(String(fd.get('maxMarks') || '10'), 10) || 10;
+    const assignmentDeadline = String(fd.get('assignmentDeadline') || '').trim() || undefined;
+    const allowLateSubmissions = fd.get('allowLateSubmissions') === 'true';
+    const latePenaltyPercent = parseInt(String(fd.get('latePenaltyPercent') || '20'), 10) || 20;
+    const externalUrl = String(fd.get('externalUrl') || '').trim();
+
+    if (!subjectClassId || !title) {
+      showToast('Please select an assigned class & subject and enter an assignment title');
+      return;
+    }
+
+    if (!assignmentDeadline) {
+      showToast('Please specify a submission deadline');
+      return;
+    }
+
+    if (externalUrl && !/^https?:\/\//i.test(externalUrl)) {
+      showToast('Google Drive / Web Link must start with http:// or https://');
+      return;
+    }
+
+    state.busyAction = 'create-assignment';
+    render();
+    const res = await api('/api/courses', {
+      method: 'POST',
+      body: JSON.stringify({
+        subjectClassId,
+        title,
+        chapterOrTopic,
+        description,
+        materialType: 'assignment',
+        isAssignment: true,
+        assignmentDeadline,
+        allowLateSubmissions,
+        latePenaltyPercent,
+        maxMarks,
+        externalUrl: externalUrl || undefined,
+        pdfDataUrl: state.courseDraftPdfDataUrl || undefined,
+        pdfFileName: state.courseDraftPdfName || undefined,
+        pdfSizeBytes: state.courseDraftPdfSize || undefined,
+        attachmentMimeType: courseDraftMimeType || undefined,
+        photoOriginalMeta: courseDraftPhotoMeta || undefined,
+        pdfAccessMode: 'open_and_download',
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.courseDraftPdfDataUrl = '';
+      state.courseDraftPdfName = '';
+      state.courseDraftPdfSize = 0;
+      courseDraftMimeType = '';
+      courseDraftPhotoMeta = null;
+      await reloadWorkspace();
+      showToast('Homework published & opened for student submissions!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not publish assignment');
+    }
+  });
+
+  // Student assignment submission photo input
+  const studentFileInput = document.getElementById('student-submission-file-input') as HTMLInputElement | null;
+  const studentFilePreviewWrap = document.getElementById('student-file-preview-wrap');
+  const studentFilePreviewName = document.getElementById('student-file-preview-name');
+  const studentFileClearBtn = document.getElementById('student-file-clear-btn');
+
+  if (studentFileInput) {
+    studentFileInput.onchange = async () => {
+      const file = studentFileInput.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file);
+        studentDraftFileDataUrl = out.dataUrl;
+        studentDraftFileName = out.photoOriginalMeta.fileName;
+        studentDraftPhotoMeta = out.photoOriginalMeta;
+        if (studentFilePreviewWrap && studentFilePreviewName) {
+          studentFilePreviewName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          studentFilePreviewWrap.classList.remove('hidden');
+        }
+        showToast('Homework photo ready!');
+      } catch (err) {
+        studentFileInput.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not load selected photo');
+      }
+    };
+  }
+
+  if (studentFileClearBtn) {
+    studentFileClearBtn.onclick = () => {
+      studentDraftFileDataUrl = '';
+      studentDraftFileName = '';
+      studentDraftPhotoMeta = null;
+      if (studentFileInput) studentFileInput.value = '';
+      if (studentFilePreviewWrap) studentFilePreviewWrap.classList.add('hidden');
+    };
+  }
+
+  // Student assignment submit form
+  document.getElementById('student-assignment-submit-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'submit-assignment') return;
+    const form = e.target as HTMLFormElement;
+    const materialId = form.dataset.materialId;
+    if (!materialId) return;
+
+    const fd = new FormData(form);
+    const submissionText = String(fd.get('submissionText') || '').trim();
+    const driveUrl = String(fd.get('fileUrl') || '').trim();
+
+    if (!submissionText && !driveUrl && !studentDraftFileDataUrl) {
+      showToast('Please type an answer, attach a photo, or provide a Google Drive link');
+      return;
+    }
+
+    if (driveUrl && !/^https?:\/\//i.test(driveUrl)) {
+      showToast('Google Drive link must start with http:// or https://');
+      return;
+    }
+
+    const effectiveFileUrl = studentDraftFileDataUrl || driveUrl || undefined;
+    const effectiveFileName = studentDraftFileName || (driveUrl ? 'Google Drive Link' : undefined);
+
+    state.busyAction = 'submit-assignment';
+    render();
+
+    const res = await api(`/api/courses/${encodeURIComponent(materialId)}/submissions`, {
+      method: 'POST',
+      body: JSON.stringify({
+        submissionText: submissionText || undefined,
+        fileUrl: effectiveFileUrl,
+        fileName: effectiveFileName,
+        photoOriginalMeta: studentDraftFileDataUrl ? studentDraftPhotoMeta || undefined : undefined,
+      }),
+    });
+
+    state.busyAction = null;
+    if (res.ok) {
+      studentDraftFileDataUrl = '';
+      studentDraftFileName = '';
+      studentDraftPhotoMeta = null;
+      state.studentSubmittingMaterial = null;
+      await reloadWorkspace();
+      showToast('Homework submitted successfully!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not submit assignment');
+    }
+  });
+
+  // Teacher grade assignment form
+  document.querySelectorAll<HTMLFormElement>('[data-grade-assignment-form]').forEach((form) => {
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const materialId = form.dataset.materialId;
+      const submissionId = form.dataset.submissionId;
+      if (!materialId || !submissionId) return;
+
+      const fd = new FormData(form);
+      const marksObtained = parseFloat(String(fd.get('marksObtained') || '0'));
+      const teacherFeedback = String(fd.get('teacherFeedback') || '').trim();
+
+      if (Number.isNaN(marksObtained) || marksObtained < 0) {
+        showToast('Please enter valid marks');
+        return;
+      }
+
+      const res = await api(`/api/courses/${encodeURIComponent(materialId)}/grade`, {
+        method: 'POST',
+        body: JSON.stringify({
+          submissionId,
+          marksObtained,
+          teacherFeedback: teacherFeedback || undefined,
+        }),
+      });
+
+      if (res.ok) {
+        await reloadWorkspace();
+        const updatedMat = state.courseMaterials.find((c) => c.id === materialId);
+        if (updatedMat) {
+          state.assignmentModalMaterial = updatedMat;
+        }
+        render();
+        showToast('Grade & feedback saved successfully!');
+      } else {
+        showToast(res.data?.error || 'Could not save grade');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-jump-upload-subject]').forEach((el) => {
+    el.onclick = () => {
+      const subjectId = el.dataset.jumpUploadSubject || '';
+      state.teacherTab = 'courses';
+      if (subjectId) state.courseSelectedSubjectId = subjectId;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-teacher-self-att]').forEach((el) => {
+    el.onclick = async () => {
+      const todayKey = getTodayDateKey();
+      if (state.selectedDate < todayKey) {
+        showToast('Previous day attendance is locked.');
+        return;
+      }
+      const myRec = state.teacherAttendance.find(
+        (r) => r.teacherId.toLowerCase() === state.currentUser.id.toLowerCase() && r.dateKey === state.selectedDate
+      );
+      if (myRec?.acceptedLeaveLocked) {
+        showToast('Your Accepted Leave is locked for this date.');
+        return;
+      }
+      const status = (el.dataset.teacherSelfAtt || 'Present') as 'Present' | 'Late' | 'Leave';
+      const noteInput = document.getElementById('teacher-self-att-note') as HTMLInputElement | null;
+      const note = noteInput?.value?.trim() || undefined;
+      const clientLocalTime = getClientLocalTime();
+      state.busyAction = 'teacher-self-att';
+      render();
+      const res = await api('/api/teacher/self-attendance', {
+        method: 'POST',
+        body: JSON.stringify({ dateKey: state.selectedDate || todayKey, status, note, clientLocalTime }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        const endedCount = Array.isArray(res.data?.endedSubstitutions) ? res.data.endedSubstitutions.length : 0;
+        showToast(
+          status === 'Late'
+            ? `Late attendance logged at ${clientLocalTime} & Admin notified!`
+            : endedCount > 0
+            ? 'Attendance sent to Admin — active substitution completed!'
+            : `Teacher attendance sent to Admin (${clientLocalTime})!`
+        );
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not send teacher attendance');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-admin-teacher-att]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.adminTeacherAtt;
+      const status = el.dataset.attStatus;
+      if (!teacherId || !status) return;
+      const existing = state.teacherAttendance.find(
+        (r) => r.teacherId.toLowerCase() === teacherId.toLowerCase() && r.dateKey === state.selectedDate
+      );
+      if (existing?.acceptedLeaveLocked) {
+        showToast('Accepted leave is locked on this date.');
+        return;
+      }
+      const clientLocalTime = getClientLocalTime();
+      const res = await api('/api/admin/teacher-attendance', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, dateKey: state.selectedDate, status, clientLocalTime }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Teacher attendance saved: ${status}`);
+      } else {
+        showToast(res.data?.error || 'Could not update teacher attendance');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-admin-late-alert]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.adminLateAlert;
+      if (!teacherId) return;
+      const res = await api('/api/admin/teacher-late-alert', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, dateKey: state.selectedDate }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Late Teacher alert sent to teacher & logged!');
+      } else {
+        showToast(res.data?.error || 'Could not send Late Teacher alert');
+      }
+    };
+  });
+
+  document.getElementById('teacher-substitution-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-sub') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const substituteTeacherId = String(fd.get('substituteTeacherId') || '').trim();
+    const startDate = String(fd.get('startDate') || getTodayDateKey()).trim();
+    const durationDays = Number(fd.get('durationDays') || 1);
+    const reason = String(fd.get('reason') || '').trim() || undefined;
+    if (!substituteTeacherId) {
+      showToast('Please select a Substitute Teacher');
+      return;
+    }
+    state.busyAction = 'create-sub';
+    render();
+    const res = await api('/api/teacher/substitutions', {
+      method: 'POST',
+      body: JSON.stringify({ substituteTeacherId, startDate, durationDays, reason }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Class assigned to substitute for ${durationDays} day(s)`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not create substitution');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-end-substitution]').forEach((el) => {
+    el.onclick = async () => {
+      const subId = el.dataset.endSubstitution;
+      if (!subId) return;
+      const res = await api(`/api/teacher/substitutions/${encodeURIComponent(subId)}/end`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Substitution ended — regular class resumed');
+      } else {
+        showToast(res.data?.error || 'Could not end substitution');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-teacher-leave-preset]').forEach((el) => {
+    el.onclick = () => {
+      const dateStr = el.dataset.teacherLeavePreset;
+      if (!dateStr) return;
+      const form = document.getElementById('teacher-leave-form') as HTMLFormElement | null;
+      const fromInput = form?.querySelector<HTMLInputElement>('input[name="fromDate"]');
+      const toInput = form?.querySelector<HTMLInputElement>('input[name="toDate"]');
+      if (fromInput) fromInput.value = dateStr;
+      if (toInput) toInput.value = dateStr;
+    };
+  });
+
+  document.getElementById('teacher-leave-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'teacher-leave') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const type = String(fd.get('type') || 'Sick') as 'Sick' | 'Family' | 'Other';
+    const fromDate = String(fd.get('fromDate') || getTodayDateKey());
+    const toDate = String(fd.get('toDate') || fromDate);
+    const reason = String(fd.get('reason') || '').trim();
+    const coverTeacherId = String(fd.get('coverTeacherId') || '').trim() || undefined;
+    state.busyAction = 'teacher-leave';
+    render();
+    const res = await api('/api/teacher/leaves', {
+      method: 'POST',
+      body: JSON.stringify({ type, fromDate, toDate, reason, coverTeacherId }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(
+        coverTeacherId
+          ? 'Teacher leave submitted & substitute teacher assigned!'
+          : 'Teacher leave request sent to Admin!'
+      );
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not submit teacher leave');
+    }
+  });
+
+  // ==================== HxAI GOVERNANCE & ASSISTANT HANDLERS ====================
+  const submitHxAIChatPrompt = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean || state.busyAction === 'hxai-chat') return;
+    const userMsg: HxAIChatMessage = {
+      id: `hxai-u-${Date.now()}`,
+      role: 'user',
+      text: clean,
+      createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    };
+    const history = state.hxaiMessages.slice(-8).map((m) => ({
+      role: m.role,
+      text: m.text,
+    }));
+    state.hxaiMessages = [...state.hxaiMessages, userMsg];
+    state.busyAction = 'hxai-chat';
+    render();
+    const res = await api('/api/hxai/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: clean,
+        history,
+        dateKey: state.selectedDate,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.message) {
+      if (res.data.hxaiAccess) state.hxaiAccess = res.data.hxaiAccess;
+      state.hxaiMessages = [...state.hxaiMessages, res.data.message as HxAIChatMessage];
+      render();
+      const scrollBox = document.querySelector<HTMLElement>('[data-scroll-box="hxai-chat"]');
+      if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+    } else {
+      if (res.data?.hxaiAccess) state.hxaiAccess = res.data.hxaiAccess;
+      const errMsg = res.data?.error || 'HxAI could not process your request right now.';
+      state.hxaiMessages = [
+        ...state.hxaiMessages,
+        {
+          id: `hxai-err-${Date.now()}`,
+          role: 'assistant',
+          text: errMsg,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          isRefusal: Boolean(res.data?.locked),
+        },
+      ];
+      render();
+      showToast(errMsg);
+    }
+  };
+
+  document.getElementById('hxai-chat-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const message = String(fd.get('message') || '').trim();
+    if (!message) return;
+    await submitHxAIChatPrompt(message);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-prompt]').forEach((el) => {
+    el.onclick = () => {
+      const prompt = el.dataset.hxaiPrompt || '';
+      if (prompt) void submitHxAIChatPrompt(prompt);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-clear-chat"]').forEach((el) => {
+    el.onclick = () => {
+      state.hxaiMessages = [];
+      render();
+    };
+  });
+
+  const triggerFormattedExport = (
+    docObj: NonNullable<HxAIChatMessage['documentExport']>,
+    fmt: 'pdf' | 'doc' | 'xlsx' | 'png'
+  ) => {
+    if (fmt === 'pdf') {
+      triggerPdfExport(docObj);
+      showToast(`PDF downloaded: ${docObj.title}`);
+    } else if (fmt === 'doc') {
+      triggerDocExport(docObj);
+      showToast(`Word document (.doc) downloaded: ${docObj.title}`);
+    } else if (fmt === 'png') {
+      triggerPngExport(docObj);
+      showToast(`PNG image downloaded: ${docObj.title}`);
+    } else {
+      triggerDocumentExcelExport(docObj);
+      showToast(`Excel workbook (.xlsx) downloaded: ${docObj.title}`);
+    }
+    if (state.currentUser.role === 'teacher' && !state.isDemoMode) {
+      void api('/api/hxai/teacher/export-log', {
+        method: 'POST',
+        body: JSON.stringify({
+          format: fmt,
+          title: docObj.title,
+        }),
+      });
+    }
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-doc-export]').forEach((el) => {
+    el.onclick = () => {
+      const msgId = el.dataset.hxaiDocExport;
+      const fmtRaw = el.dataset.exportFmt;
+      const fmt: 'pdf' | 'doc' | 'xlsx' | 'png' =
+        fmtRaw === 'pdf' || fmtRaw === 'doc' || fmtRaw === 'png' ? fmtRaw : 'xlsx';
+      const msg = state.hxaiMessages.find((m) => m.id === msgId);
+      if (!msg) return;
+      const docObj =
+        msg.documentExport ||
+        buildDocumentFromTableOrText({
+          title: msg.table?.title || 'HxAI MarkIt Report',
+          subtitle: msg.table?.subtitle || `${state.currentUser.campusName} · Institutional Record`,
+          text: msg.text,
+          table: msg.table,
+          fileName: msg.table?.fileName,
+          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+        });
+      try {
+        triggerFormattedExport(docObj, fmt);
+      } catch {
+        showToast(`Could not generate ${fmt.toUpperCase()} export.`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-export-msg]').forEach((el) => {
+    el.onclick = () => {
+      const msgId = el.dataset.hxaiExportMsg;
+      const msg = state.hxaiMessages.find((m) => m.id === msgId);
+      if (!msg?.table) {
+        showToast('No table report found to export.');
+        return;
+      }
+      try {
+        triggerXlsxDownload({
+          fileName:
+            msg.table.fileName ||
+            `${(msg.table.title || 'HxAI_Report').replace(/[^a-z0-9]+/gi, '_')}.xlsx`,
+          sheetName: msg.table.sheetName || msg.table.title || 'HxAI Report',
+          title: msg.table.title,
+          subtitle: msg.table.subtitle,
+          headers: msg.table.columns,
+          rows: msg.table.rows,
+        });
+        showToast(`Excel workbook (.xlsx) downloaded: ${msg.table.title}`);
+        if (state.currentUser.role === 'teacher' && !state.isDemoMode) {
+          void api('/api/hxai/teacher/export-log', {
+            method: 'POST',
+            body: JSON.stringify({
+              format: 'xlsx',
+              title: msg.table.title,
+            }),
+          });
+        }
+      } catch {
+        showToast('Could not generate Excel file.');
+      }
+    };
+  });
+
+  const handleHxAIActionDecision = async (msgId: string, cancelled: boolean) => {
+    if (state.busyAction === 'hxai-confirm') return;
+    const msg = state.hxaiMessages.find((m) => m.id === msgId);
+    if (!msg?.pendingAction || msg.pendingAction.status !== 'pending') return;
+    state.busyAction = 'hxai-confirm';
+    render();
+    const res = await api('/api/hxai/confirm', {
+      method: 'POST',
+      body: JSON.stringify({
+        actionType: msg.pendingAction.actionType,
+        payload: msg.pendingAction.payload,
+        cancelled,
+        title: msg.pendingAction.title,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      const nextStatus: HxAIPendingAction['status'] = cancelled ? 'cancelled' : 'confirmed';
+      state.hxaiMessages = state.hxaiMessages.map((m) =>
+        m.id === msgId && m.pendingAction
+          ? { ...m, pendingAction: { ...m.pendingAction, status: nextStatus } }
+          : m
+      );
+      if (!cancelled && res.data?.workspace) {
+        applyWorkspace({
+          user: state.currentUser,
+          workspace: res.data.workspace as Record<string, unknown>,
+        });
+      }
+      render();
+      showToast(res.data?.summary || (cancelled ? 'Operation cancelled.' : 'Operation executed.'));
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not process HxAI operation.');
+    }
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-confirm]').forEach((el) => {
+    el.onclick = () => {
+      const msgId = el.dataset.hxaiConfirm;
+      if (msgId) void handleHxAIActionDecision(msgId, false);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-cancel]').forEach((el) => {
+    el.onclick = () => {
+      const msgId = el.dataset.hxaiCancel;
+      if (msgId) void handleHxAIActionDecision(msgId, true);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-teacher-mode]').forEach((el) => {
+    el.onclick = () => {
+      const mode = el.dataset.hxaiTeacherMode;
+      if (
+        mode === 'assignment_check' ||
+        mode === 'plagiarism_check' ||
+        mode === 'ai_detection' ||
+        mode === 'quiz_builder'
+      ) {
+        state.hxaiTeacherMode = mode;
+        state.hxaiTeacherResult = null;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-quiz-subject]').forEach((el) => {
+    el.onchange = () => {
+      state.hxaiQuizSubjectId = el.value;
+      render();
+    };
+  });
+
+  const hxaiQuizInstructionArea = document.querySelector<HTMLTextAreaElement>(
+    '#hxai-teacher-quiz-form textarea[name="instruction"]'
+  );
+  if (hxaiQuizInstructionArea) {
+    hxaiQuizInstructionArea.oninput = () => {
+      state.hxaiQuizInstruction = hxaiQuizInstructionArea.value;
+    };
+  }
+
+  document.getElementById('hxai-teacher-quiz-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'hxai-quiz') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const subjectId = String(fd.get('subjectId') || state.hxaiQuizSubjectId || '').trim();
+    const materialIds = fd
+      .getAll('materialIds')
+      .map((v) => String(v))
+      .filter(Boolean);
+    const instruction = String(fd.get('instruction') || state.hxaiQuizInstruction || '').trim();
+    state.hxaiQuizSubjectId = subjectId;
+    state.hxaiQuizInstruction = instruction;
+
+    if (!instruction) {
+      showToast('Enter quiz instructions (topics, question count, or marks) to build quiz.');
+      return;
+    }
+
+    state.busyAction = 'hxai-quiz';
+    render();
+    const res = await api('/api/hxai/teacher/quiz', {
+      method: 'POST',
+      body: JSON.stringify({
+        subjectId: subjectId || undefined,
+        materialIds,
+        instruction,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.quiz) {
+      state.hxaiQuizResult = res.data.quiz;
+      render();
+      showToast('HxAI Quiz & Course Coverage generated!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not build quiz.');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-quiz-export]').forEach((el) => {
+    el.onclick = () => {
+      const quiz = state.hxaiQuizResult;
+      if (!quiz) return;
+      const fmtRaw = el.dataset.hxaiQuizExport;
+      const fmt: 'pdf' | 'doc' | 'xlsx' | 'png' =
+        fmtRaw === 'pdf' || fmtRaw === 'doc' || fmtRaw === 'png' ? fmtRaw : 'xlsx';
+      const docObj =
+        quiz.documentExport ||
+        buildDocumentFromTableOrText({
+          title: quiz.title,
+          subtitle: `${quiz.className} · ${quiz.subjectName} · Total Marks: ${quiz.totalMarks}`,
+          text: `${quiz.coveredTopicsSummary}\n\n${quiz.questions
+            .map(
+              (q, i) =>
+                `Q${i + 1} (${q.marks}m · ${q.type}): ${q.question}\n${
+                  q.options?.length ? q.options.join(' | ') + '\n' : ''
+                }Answer: ${q.answer}`
+            )
+            .join('\n\n')}`,
+          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+        });
+      try {
+        triggerFormattedExport(docObj, fmt);
+      } catch {
+        showToast(`Could not export quiz as ${fmt.toUpperCase()}.`);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-usage-filter]').forEach((el) => {
+    el.onchange = () => {
+      state.hxaiUsageTeacherFilter = el.value || 'all';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-usage-export]').forEach((el) => {
+    el.onclick = () => {
+      const fmt = el.dataset.hxaiUsageExport === 'pdf' ? 'pdf' : 'xlsx';
+      const logs = (state.hxaiTeacherUsageLogs || []).filter(
+        (l) => !state.hxaiUsageTeacherFilter || state.hxaiUsageTeacherFilter === 'all' || l.teacherId === state.hxaiUsageTeacherFilter
+      );
+      if (logs.length === 0) {
+        showToast('No teacher HxTools activity to export.');
+        return;
+      }
+      const docObj = buildDocumentFromTableOrText({
+        title: 'Teacher HxTools Usage & Purpose History',
+        subtitle: `${state.currentUser.campusName} · ${logs.length} recorded actions`,
+        table: {
+          title: 'Teacher HxTools Usage & Purpose History',
+          subtitle: `${state.currentUser.campusName} · Filter: ${state.hxaiUsageTeacherFilter || 'All Teachers'}`,
+          columns: ['Time', 'Teacher', 'Teacher ID', 'Purpose', 'Class / Subject', 'Summary'],
+          rows: logs.map((l) => [
+            l.createdAt.slice(0, 16).replace('T', ' '),
+            l.teacherName,
+            l.teacherId,
+            l.purposeLabel,
+            [l.className, l.subjectName].filter(Boolean).join(' · ') || '—',
+            l.summary,
+          ]),
+          fileName: 'MarkIt_Teacher_HxTools_Usage.xlsx',
+        },
+        fileName: 'MarkIt_Teacher_HxTools_Usage',
+        generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+      });
+      if (fmt === 'pdf') {
+        triggerPdfExport(docObj);
+        showToast('Teacher HxTools usage PDF downloaded.');
+      } else {
+        triggerDocumentExcelExport(docObj);
+        showToast('Teacher HxTools usage Excel downloaded.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-material-select]').forEach((el) => {
+    el.onchange = () => {
+      state.hxaiSelectedMaterialId = el.value;
+      state.hxaiSelectedStudentId = '';
+      state.hxaiTeacherResult = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-student-select]').forEach((el) => {
+    el.onchange = () => {
+      state.hxaiSelectedStudentId = el.value;
+    };
+  });
+
+  const hxaiCustomTextArea = document.querySelector<HTMLTextAreaElement>(
+    '#hxai-teacher-analyze-form textarea[name="customText"]'
+  );
+  if (hxaiCustomTextArea) {
+    hxaiCustomTextArea.oninput = () => {
+      state.hxaiCustomText = hxaiCustomTextArea.value;
+    };
+  }
+
+  document.getElementById('hxai-teacher-analyze-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'hxai-analyze') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
+    const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
+    const customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
+    state.hxaiSelectedMaterialId = materialId;
+    state.hxaiSelectedStudentId = studentId;
+    state.hxaiCustomText = customText;
+
+    if (!studentId && !customText) {
+      showToast('Select a student submission or paste text to run HxAI review.');
+      return;
+    }
+
+    state.busyAction = 'hxai-analyze';
+    render();
+    const res = await api('/api/hxai/teacher/analyze', {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: state.hxaiTeacherMode || 'assignment_check',
+        materialId: materialId || undefined,
+        studentId: studentId || undefined,
+        customText: customText || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.analysis) {
+      state.hxaiTeacherResult = res.data.analysis;
+      render();
+      showToast('HxAI teacher review complete.');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not analyze assignment.');
+    }
+  });
+
+  const updateSuperAdminHxAIConfig = async (body: Record<string, unknown>, successMsg: string) => {
+    if (state.busyAction === 'hxai-config') return;
+    state.busyAction = 'hxai-config';
+    render();
+    const res = await api('/api/superadmin/hxai', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data) {
+      if (res.data.hxaiConfig) state.hxaiConfig = res.data.hxaiConfig;
+      if (res.data.overview) state.superAdminOverview = res.data.overview;
+      render();
+      showToast(successMsg);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not update HxAI configuration.');
+    }
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-toggle-global]').forEach((el) => {
+    el.onclick = () => {
+      const nextGlobal = el.dataset.hxaiToggleGlobal === 'true';
+      void updateSuperAdminHxAIConfig(
+        { globalEnabled: nextGlobal },
+        nextGlobal ? 'HxAI enabled globally!' : 'HxAI locked globally (Coming Soon mode).'
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-hxai-global-engine]').forEach((el) => {
+    el.onchange = () => {
+      const engineMode = el.value as 'auto' | 'builtin_only' | 'gemini_required';
+      void updateSuperAdminHxAIConfig(
+        { engineMode },
+        `Global HxAI Engine set to ${engineMode === 'builtin_only' ? 'Zero-API Built-In' : engineMode === 'gemini_required' ? 'Gemini Required' : 'Auto Hybrid'}.`
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-hxai-toggle-url-analysis]').forEach((el) => {
+    el.onchange = () => {
+      void updateSuperAdminHxAIConfig(
+        { allowAdminUrlAnalysis: el.checked },
+        `Admin live web link analysis ${el.checked ? 'enabled' : 'disabled'}.`
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-hxai-toggle-role]').forEach((el) => {
+    el.onchange = () => {
+      const roleKey = el.dataset.hxaiToggleRole as 'admin' | 'teacher' | 'student' | undefined;
+      if (!roleKey) return;
+      void updateSuperAdminHxAIConfig(
+        { roleAccess: { [roleKey]: el.checked } },
+        `HxAI ${roleKey} access ${el.checked ? 'enabled' : 'disabled'}.`
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-hxai-toggle-future]').forEach((el) => {
+    el.onchange = () => {
+      const modKey = el.dataset.hxaiToggleFuture as
+        | 'studentAssistant'
+        | 'smartTimetable'
+        | 'advancedAnalytics'
+        | undefined;
+      if (!modKey) return;
+      void updateSuperAdminHxAIConfig(
+        { futureModules: { [modKey]: el.checked } },
+        `HxAI module flag updated.`
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-school-mode]').forEach((el) => {
+    el.onclick = () => {
+      const schoolId = el.dataset.hxaiSchoolMode;
+      const mode = el.dataset.mode as 'inherit' | 'enabled' | 'disabled' | undefined;
+      if (!schoolId || !mode) return;
+      const msg =
+        mode === 'enabled'
+          ? 'HxAI granted for school.'
+          : mode === 'disabled'
+          ? 'HxAI revoked for school.'
+          : 'School set to inherit global HxAI rules.';
+      void updateSuperAdminHxAIConfig({ schoolOverride: { schoolId, mode } }, msg);
+    };
+  });
+
+  // ==================== EXAM SCHEDULER, SEATING, INVIGILATORS, PAPERS & OCR ====================
+  document.querySelectorAll<HTMLElement>('[data-admin-exam-subtab]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.getAttribute('data-admin-exam-subtab') as PortalState['adminExamSubTab'];
+      if (val === 'rooms' || val === 'scheduler' || val === 'seating' || val === 'results') {
+        state.adminExamSubTab = val;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-teacher-exam-subtab]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.getAttribute('data-teacher-exam-subtab') as PortalState['teacherExamSubTab'];
+      if (val === 'duty' || val === 'papers' || val === 'ocr') {
+        state.teacherExamSubTab = val;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-student-exam-subtab]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.getAttribute('data-student-exam-subtab') as PortalState['studentExamSubTab'];
+      if (val === 'datesheet' || val === 'results') {
+        state.studentExamSubTab = val;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-select-exam-cycle]').forEach((sel) => {
+    sel.onchange = () => {
+      state.selectedExamCycleId = sel.value;
+      render();
+    };
+  });
+
+  document.getElementById('exam-room-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'exam-room') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const roomNumber = String(fd.get('roomNumber') || '').trim();
+    const name = String(fd.get('name') || '').trim() || undefined;
+    const rowsCount = Number(fd.get('rowsCount') || 4);
+    const seatsPerRow = Number(fd.get('seatsPerRow') || 6);
+    const isHall = Boolean(form.querySelector<HTMLInputElement>('input[name="isHall"]')?.checked);
+    if (!roomNumber) {
+      showToast('Enter a room or hall number.');
+      return;
+    }
+    state.busyAction = 'exam-room';
+    render();
+    const res = await api('/api/exams/rooms', {
+      method: 'POST',
+      body: JSON.stringify({ roomNumber, name, rowsCount, seatsPerRow, isHall, active: true }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Exam room ${roomNumber} saved (${rowsCount}×${seatsPerRow})!`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save exam room.');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-exam-room]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute('data-toggle-exam-room') || '';
+      const room = state.examRooms.find((r) => r.id === id);
+      if (!room) return;
+      const res = await api('/api/exams/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ ...room, active: !room.active }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`${room.roomNumber} ${!room.active ? 'activated' : 'disabled'}.`);
+      } else {
+        showToast(res.data?.error || 'Could not update exam room.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-exam-room]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute('data-delete-exam-room') || '';
+      if (!id) return;
+      const res = await api(`/api/exams/rooms/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Exam room removed.');
+      } else {
+        showToast(res.data?.error || 'Could not delete room.');
+      }
+    };
+  });
+
+  document.getElementById('exam-generate-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'exam-generate') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const title = String(fd.get('title') || '').trim();
+    const startDate = String(fd.get('startDate') || state.selectedDate).trim();
+    const endDate = String(fd.get('endDate') || '').trim() || undefined;
+    const startTime = String(fd.get('startTime') || '09:00').trim();
+    const endTime = String(fd.get('endTime') || '12:00').trim();
+    const mode = String(fd.get('mode') || 'auto_with_seating');
+    const defaultMaxMarks = Number(fd.get('defaultMaxMarks') || 100);
+    const autoPublish = Boolean(form.querySelector<HTMLInputElement>('input[name="autoPublish"]')?.checked);
+
+    state.busyAction = 'exam-generate';
+    render();
+    const res = await api('/api/exams/schedule/generate', {
+      method: 'POST',
+      body: JSON.stringify({
+        title,
+        startDate,
+        endDate,
+        startTime,
+        endTime,
+        mode,
+        defaultMaxMarks,
+        autoPublish,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.cycle) {
+      state.selectedExamCycleId = res.data.cycle.id;
+      await reloadWorkspace();
+      showToast('Exam DateSheet & Mixed Seating Plan generated!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not generate exam schedule.');
+    }
+  });
+
+  document.getElementById('exam-manual-slot-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const cycleId = String(fd.get('cycleId') || state.selectedExamCycleId || '').trim();
+    const cycle = state.examCycles.find((c) => c.id === cycleId);
+    if (!cycle) return;
+    const dateKey = String(fd.get('dateKey') || cycle.startDate).trim();
+    const className = String(fd.get('className') || '').trim();
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const startTime = String(fd.get('startTime') || '09:00').trim();
+    const endTime = String(fd.get('endTime') || '12:00').trim();
+    const maxMarks = Number(fd.get('maxMarks') || 100);
+    if (!className || !subjectName) {
+      showToast('Enter Class and Subject for manual slot.');
+      return;
+    }
+    const newSlot = {
+      id: `slot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dateKey,
+      startTime,
+      endTime,
+      shiftLabel: `${startTime} – ${endTime}`,
+      className,
+      subjectName,
+      maxMarks,
+      allocations: [],
+    };
+    const updatedCycle = { ...cycle, slots: [...cycle.slots, newSlot] };
+    const res = await api('/api/exams/cycles', {
+      method: 'POST',
+      body: JSON.stringify({ cycle: updatedCycle }),
+    });
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Manual exam paper slot added!');
+    } else {
+      showToast(res.data?.error || 'Could not add exam slot.');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-exam-slot]').forEach((btn) => {
+    btn.onclick = async () => {
+      const slotId = btn.getAttribute('data-remove-exam-slot') || '';
+      const cycle = state.examCycles.find((c) => c.id === state.selectedExamCycleId) || state.examCycles[0];
+      if (!cycle || !slotId) return;
+      const updatedCycle = { ...cycle, slots: cycle.slots.filter((s) => s.id !== slotId) };
+      const res = await api('/api/exams/cycles', {
+        method: 'POST',
+        body: JSON.stringify({ cycle: updatedCycle }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Paper slot removed.');
+      } else {
+        showToast(res.data?.error || 'Could not remove paper slot.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-exam-status]').forEach((btn) => {
+    btn.onclick = async () => {
+      const cycleId = btn.getAttribute('data-toggle-exam-status') || '';
+      const cycle = state.examCycles.find((c) => c.id === cycleId);
+      if (!cycle) return;
+      const nextStatus: 'draft' | 'published' = cycle.status === 'published' ? 'draft' : 'published';
+      const res = await api('/api/exams/cycles', {
+        method: 'POST',
+        body: JSON.stringify({ cycle: { ...cycle, status: nextStatus } }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(nextStatus === 'published' ? 'DateSheet published to teachers & students!' : 'DateSheet set to Draft.');
+      } else {
+        showToast(res.data?.error || 'Could not update exam status.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-exam-cycle]').forEach((btn) => {
+    btn.onclick = async () => {
+      const cycleId = btn.getAttribute('data-delete-exam-cycle') || '';
+      if (!cycleId) return;
+      const res = await api(`/api/exams/cycles/${encodeURIComponent(cycleId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        if (state.selectedExamCycleId === cycleId) state.selectedExamCycleId = '';
+        await reloadWorkspace();
+        showToast('Exam cycle deleted.');
+      } else {
+        showToast(res.data?.error || 'Could not delete exam cycle.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="save-exam-cycle-edits"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const cycle = state.examCycles.find((c) => c.id === state.selectedExamCycleId) || state.examCycles[0];
+      if (!cycle) return;
+      const invigMap = new Map<string, { id: string; name: string }>();
+      document.querySelectorAll<HTMLSelectElement>('[data-invigilator-date][data-invigilator-room]').forEach((sel) => {
+        const dKey = sel.dataset.invigilatorDate || '';
+        const rId = sel.dataset.invigilatorRoom || '';
+        const tId = sel.value;
+        const opt = sel.selectedOptions?.[0];
+        const tName = tId ? opt?.textContent || tId : '';
+        invigMap.set(`${dKey}::${rId}`, { id: tId, name: tName });
+      });
+
+      const rowMap = new Map<string, string>();
+      document.querySelectorAll<HTMLSelectElement>('[data-row-date][data-row-room][data-row-idx]').forEach((sel) => {
+        const key = `${sel.dataset.rowDate}::${sel.dataset.rowRoom}::${sel.dataset.rowIdx}`;
+        rowMap.set(key, sel.value);
+      });
+
+      const updatedCycle = {
+        ...cycle,
+        slots: cycle.slots.map((sl) => ({
+          ...sl,
+          allocations: sl.allocations.map((al) => {
+            const inv = invigMap.get(`${sl.dateKey}::${al.roomId}`);
+            return {
+              ...al,
+              invigilatorTeacherId: inv ? inv.id || undefined : al.invigilatorTeacherId,
+              invigilatorTeacherName: inv ? inv.name || undefined : al.invigilatorTeacherName,
+              rows: al.rows.map((row, rIdx) => {
+                const nextClass = rowMap.get(`${sl.dateKey}::${al.roomId}::${rIdx}`);
+                return nextClass ? { ...row, className: nextClass } : row;
+              }),
+            };
+          }),
+        })),
+      };
+
+      const res = await api('/api/exams/cycles', {
+        method: 'POST',
+        body: JSON.stringify({ cycle: updatedCycle }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Mixed-class seating rows & invigilator duties saved!');
+      } else {
+        showToast(res.data?.error || 'Could not save seating & duty updates.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-approve-result]').forEach((btn) => {
+    btn.onclick = async () => {
+      const subId = btn.getAttribute('data-approve-result') || '';
+      if (!subId) return;
+      const res = await api(`/api/exams/results/${encodeURIComponent(subId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'approve' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Result list approved & published to Students!');
+      } else {
+        showToast(res.data?.error || 'Could not approve result list.');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-reject-result]').forEach((btn) => {
+    btn.onclick = async () => {
+      const subId = btn.getAttribute('data-reject-result') || '';
+      if (!subId) return;
+      const res = await api(`/api/exams/results/${encodeURIComponent(subId)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'reject', rejectionReason: 'Returned for verification by Admin' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Result list returned to teacher.');
+      } else {
+        showToast(res.data?.error || 'Could not return result list.');
+      }
+    };
+  });
+
+  document.getElementById('teacher-exam-paper-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'exam-paper') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const examId = String(fd.get('examId') || 'custom').trim();
+    const cycleMatch = state.examCycles.find((c) => c.id === examId);
+    const className = String(fd.get('className') || '').trim();
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const title = String(fd.get('title') || '').trim();
+    const durationMinutes = Number(fd.get('durationMinutes') || 120);
+    const maxMarks = Number(fd.get('maxMarks') || 100);
+    const questionsText = String(fd.get('questionsText') || '').trim();
+
+    if (!title || !className || !subjectName || !questionsText) {
+      showToast('Please enter exam paper heading, class, subject, and questions.');
+      return;
+    }
+    const sections = questionsText
+      .split(/\n{2,}/)
+      .map((blk, i) => ({
+        heading: `Section ${String.fromCharCode(65 + i)}`,
+        marks: Math.max(5, Math.round(maxMarks / Math.max(1, questionsText.split(/\n{2,}/).length))),
+        questionText: blk.trim(),
+      }))
+      .filter((s) => s.questionText);
+
+    state.busyAction = 'exam-paper';
+    render();
+    const res = await api('/api/exams/papers', {
+      method: 'POST',
+      body: JSON.stringify({
+        examId,
+        examTitle: cycleMatch?.title || 'Term Assessment',
+        className,
+        subjectName,
+        title,
+        durationMinutes,
+        maxMarks,
+        sections,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Exam Paper saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save exam paper.');
+    }
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-action="ocr-marks-image-input"]').forEach((inp) => {
+    inp.onchange = async () => {
+      const file = inp.files?.[0];
+      if (!file) return;
+      try {
+        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        state.ocrSourceImageUrl = out.dataUrl;
+        render();
+        showToast('Marks sheet photo loaded — click Detect & Computerize Marks List!');
+      } catch (err) {
+        inp.value = '';
+        showToast(err instanceof Error ? err.message : 'Could not load marks photo.');
+      }
+    };
+  });
+
+  document.getElementById('teacher-ocr-scan-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'ocr-scan') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const examId = String(fd.get('examId') || 'Mid-Term Exam').trim();
+    const className = String(fd.get('className') || '').trim();
+    const subjectName = String(fd.get('subjectName') || '').trim();
+    const maxMarks = Math.max(1, Number(fd.get('maxMarks') || 100));
+    const rawText = String(fd.get('rawText') || '').trim();
+
+    state.ocrExamId = examId;
+    state.ocrClassName = className;
+    state.ocrSubjectName = subjectName;
+    state.ocrMaxMarks = maxMarks;
+
+    if (!state.ocrSourceImageUrl && !rawText) {
+      showToast('Upload a handwritten/printed marks sheet photo or paste marks lines first.');
+      return;
+    }
+
+    state.busyAction = 'ocr-scan';
+    render();
+    const res = await api('/api/exams/ocr-marks', {
+      method: 'POST',
+      body: JSON.stringify({
+        imageBase64: state.ocrSourceImageUrl || undefined,
+        mimeType: 'image/jpeg',
+        rawText: rawText || undefined,
+        className,
+        subjectName,
+        maxMarks,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok && Array.isArray(res.data?.rows)) {
+      state.ocrMarksRows = res.data.rows;
+      showToast(`Detected ${res.data.rows.length} student mark entry/entries!`);
+    } else {
+      showToast(res.data?.error || 'Could not detect marks from sheet.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-ocr-field]').forEach((inp) => {
+    inp.oninput = () => {
+      const idx = Number(inp.dataset.ocrIdx);
+      const field = inp.dataset.ocrField as keyof ExamMarkRow | undefined;
+      if (Number.isNaN(idx) || !field || !state.ocrMarksRows[idx]) return;
+      const cur = state.ocrMarksRows[idx];
+      if (field === 'obtainedMarks') {
+        const val = Math.max(0, Math.min(cur.maxMarks || state.ocrMaxMarks || 100, Number(inp.value) || 0));
+        state.ocrMarksRows[idx] = { ...cur, obtainedMarks: val };
+      } else if (field === 'studentId' || field === 'studentName') {
+        state.ocrMarksRows[idx] = { ...cur, [field]: inp.value };
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="add-ocr-row"]').forEach((btn) => {
+    btn.onclick = () => {
+      const maxM = state.ocrMaxMarks || 100;
+      state.ocrMarksRows = [
+        ...state.ocrMarksRows,
+        {
+          studentId: '',
+          studentName: '',
+          className: state.ocrClassName || 'Class 1',
+          obtainedMarks: 0,
+          maxMarks: maxM,
+          grade: 'F',
+        },
+      ];
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="submit-ocr-results"]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (state.busyAction === 'submit-ocr-results' || state.ocrMarksRows.length === 0) return;
+      const cycle = state.examCycles.find((c) => c.id === state.ocrExamId);
+      state.busyAction = 'submit-ocr-results';
+      render();
+      const res = await api('/api/exams/results/submit', {
+        method: 'POST',
+        body: JSON.stringify({
+          examId: state.ocrExamId || 'Mid-Term Exam',
+          examTitle: cycle?.title || state.ocrExamId || 'Term Exam',
+          className: state.ocrClassName || 'Class 1',
+          subjectName: state.ocrSubjectName || 'Mathematics',
+          maxMarks: state.ocrMaxMarks || 100,
+          rows: state.ocrMarksRows,
+          ocrSourceImageUrl: state.ocrSourceImageUrl || undefined,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        state.ocrMarksRows = [];
+        state.ocrSourceImageUrl = '';
+        await reloadWorkspace();
+        showToast('Computerized marks list sent to Admin for final approval!');
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not submit marks list.');
+      }
+    };
+  });
+}
+
+async function bootstrap() {
+
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
+      if (!state.isAuthenticated) {
+        e.preventDefault();
+        state.loginUserId = 'Hassan@9';
+        const idInput = document.querySelector<HTMLInputElement>('[data-action="login-user-id"]');
+        if (idInput) idInput.value = 'Hassan@9';
+        const pwdInput = document.querySelector<HTMLInputElement>('[data-action="login-password"]');
+        pwdInput?.focus();
+      }
+    }
+  });
+
+  window.addEventListener('online', () => {
+    state.isOnline = true;
+    render();
+    connectWs();
+    void flushOfflineQueue();
+    void pollDeviceNotifications();
+  });
+
+  window.addEventListener('offline', () => {
+    state.isOnline = false;
+    render();
+  });
+
+  void registerNotificationServiceWorker();
+  setupFirstOpenNotificationPermissionPrompt();
+
+  render();
+
+  const statusRes = await api('/api/auth/status');
+  if(statusRes.ok && statusRes.data?.publicPricing)sendAndroid({type:'connected'});
+  if (statusRes.ok) {
+    state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
+    if (statusRes.data?.publicPricing) {
+      state.publicPricing = statusRes.data.publicPricing;
+    }
+  } else if (statusRes.networkError) {
+    state.isOnline = false;
+  }
+
+  if (authToken) {
+    state.showSplash = false;
+    if (state.isOnline) {
+      await reloadWorkspace();
+      if (state.isAuthenticated) {
+        state.showSplash = false;
+        void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+        if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
+          void fetchYearAnalytics();
+        }
+        if (state.currentUser.role === 'superadmin') {
+          void reloadSuperAdminOverview();
+        }
+        connectWs();
+        void flushOfflineQueue();
+        void pollDeviceNotifications();
+      }
+    } else {
+      const cached = loadCachedWorkspaceForRememberedUser();
+      if (cached) {
+        applyWorkspace(cached);
+        state.showSplash = false;
+      }
+    }
+  } else {
+    const lastUserId = localStorage.getItem(STORAGE_ACTIVE_USER_KEY);
+    if (lastUserId) {
+      void syncDeviceUserToServiceWorker(state.deviceId, lastUserId, getConfiguredApiBaseUrl());
+      if (state.isOnline) {
+        void pollDeviceNotifications();
+      }
+    }
+  }
+
+  devicePollTimer = window.setInterval(() => {
+    if (
+      !state.isDemoMode &&
+      state.isOnline &&
+      (state.isAuthenticated || Boolean(localStorage.getItem(STORAGE_ACTIVE_USER_KEY)))
+    ) {
+      void pollDeviceNotifications();
+    }
+  }, 20000);
+  void devicePollTimer;
+
+  render();
+}
+
+window.addEventListener('popstate',()=>{state.routePath=location.pathname;render()});
+bootstrap().catch(()=>{if(!document.querySelector('#app > *'))document.body.dataset.startError='INIT'});
+
+
+
+

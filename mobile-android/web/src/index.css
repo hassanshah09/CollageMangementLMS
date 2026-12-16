@@ -1,0 +1,285 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  :root {
+    --canvas: #ffffff;
+    --surface: #ffffff;
+    --surface-subtle: #f8fafc;
+    --ink: #0f172a;
+    --ink-muted: #64748b;
+    --border-hairline: #e2e8f0;
+    --navy-primary: #0a2463;
+    --navy-deep: #071947;
+    --navy-hover: #13368a;
+    --gold-accent: #eab308;
+    --gold-warm: #f59e0b;
+    --topbar-bg: rgba(255, 255, 255, 0.94);
+  }
+
+  .dark {
+    --canvas: #070d1b;
+    --surface: #0f172a;
+    --surface-subtle: #162238;
+    --ink: #f8fafc;
+    --ink-muted: #94a3b8;
+    --border-hairline: #1e293b;
+    --navy-primary: #1d4ed8;
+    --navy-deep: #09183b;
+    --navy-hover: #2563eb;
+    --gold-accent: #fbbf24;
+    --gold-warm: #fbbf24;
+    --topbar-bg: rgba(11, 20, 40, 0.94);
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: clip;
+    overscroll-behavior-x: none;
+    font-family: var(--font-sans);
+    background-color: var(--canvas);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  /* Fix high-contrast input & placeholder colors in both Light and Dark mode */
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    color: #0f172a;
+    background-color: #ffffff;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .dark input:not([type="checkbox"]):not([type="radio"]),
+  .dark select,
+  .dark textarea {
+    color: #f8fafc;
+    background-color: #0f172a;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: #94a3b8;
+    opacity: 1;
+  }
+
+  .dark input::placeholder,
+  .dark textarea::placeholder {
+    color: #94a3b8;
+    opacity: 1;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Crisp Card Surface */
+.card-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 0.95rem;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.035);
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.card-surface > * {
+  min-width: 0;
+}
+
+@media (max-width: 639px) {
+  .card-surface {
+    padding: 0.9rem;
+  }
+
+  .card-surface input:not([type="checkbox"]):not([type="radio"]),
+  .card-surface select,
+  .card-surface textarea {
+    max-width: 100%;
+    font-size: 13px;
+  }
+
+  .card-surface table {
+    font-size: 12px;
+  }
+}
+
+.dark .card-surface {
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+}
+
+/* Executive Midnight Navy + Subtle Gold Sidebar across ALL UIs */
+.sidebar-navy-gold {
+  background: linear-gradient(180deg, #091d4a 0%, #061333 100%);
+  color: #ffffff;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Clean Frosted Top Bar */
+.topbar-suited {
+  background-color: var(--topbar-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+/* Motion & Splash Animations */
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes splashScaleIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes splashProgressFill {
+  from {
+    width: 0%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+@keyframes pulseRing {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.2;
+  }
+}
+
+@keyframes spinLoop {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-enter {
+  animation: fadeSlideUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-splash-logo {
+  animation: splashScaleIn 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-splash-progress {
+  animation: splashProgressFill 1.8s linear forwards;
+}
+
+.animate-pulse-ring {
+  animation: pulseRing 2.2s ease-in-out infinite;
+}
+
+.spinner-ring {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  animation: spinLoop 0.65s linear infinite;
+  display: inline-block;
+}
+
+/* Subtle scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.25);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+}
+
+/* Crisp A4 Family Fee Invoice Printing */
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  body * {
+    visibility: hidden !important;
+  }
+  #printable-family-invoice,
+  #printable-family-invoice * {
+    visibility: visible !important;
+  }
+  #printable-family-invoice {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+    border: none !important;
+    overflow: visible !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
+
+
+/* Keep v1.1 utilities when building outside the original website. */
+@source inline("static top-1 -right-1 right-2 left-1 container mx-0 -mt-1 mt-0 ml-1 h-1 w-1 -translate-y-1 transform gap-0 space-y-0 border-indigo-200 border-white bg-blue-500 bg-indigo-50 bg-indigo-500 bg-sky-50 from-emerald-50 from-indigo-50 from-sky-50 via-blue-50 via-slate-200 to-amber-50 to-amber-500 to-blue-50 to-slate-50 to-slate-300 to-teal-50 p-0 py-0 pt-0 pb-0 pl-3 ring-amber-400 ease-in-out");
