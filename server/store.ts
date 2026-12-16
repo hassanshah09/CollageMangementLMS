@@ -1804,6 +1804,23 @@ export class MarkItStore {
     }
   }
 
+  public reassignDevicePushUser(deviceId: string, nextUserId: string) {
+    const cleanDevice = deviceId.trim().slice(0, 128);
+    if (!cleanDevice || !nextUserId) return;
+    const list = this.state.pushSubscriptions || [];
+    let changed = false;
+    for (const sub of list) {
+      if (sub.deviceId === cleanDevice && sub.userId.toLowerCase() !== nextUserId.toLowerCase()) {
+        sub.userId = nextUserId;
+        sub.updatedAt = Date.now();
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.save();
+    }
+  }
+
   public removeExpiredPushEndpoints(endpoints: string[]) {
     if (!endpoints.length) return;
     const goneSet = new Set(endpoints);

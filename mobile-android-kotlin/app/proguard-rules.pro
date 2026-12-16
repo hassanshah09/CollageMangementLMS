@@ -1,3 +1,0 @@
--keep class com.markit.campus.model.** { *; }
--keepattributes Signature
--keepattributes *Annotation*

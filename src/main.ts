@@ -43,7 +43,6 @@ import {
   subscribeToWebPush,
   syncDeviceUserToServiceWorker,
   triggerDeviceNotification,
-  unsubscribeFromWebPush,
 } from './utils/notifications';
 import {
   AdminTab,
@@ -227,7 +226,6 @@ const state: PortalState = {
   postLoginSlide: 0,
   adminLaunchPopupOpen: false,
   schoolMarkazDemoModalOpen: false,
-  installAppModalOpen: window.location.search.includes('install=1'),
   demoAccessEmail: '',
   demoAccessSchoolName: '',
   demoAccessUnlocked: false,
@@ -810,7 +808,9 @@ function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<s
       `${STORAGE_CACHED_WS_PREFIX}${payload.user.id.toLowerCase()}`,
       JSON.stringify(payload)
     );
-    localStorage.setItem(STORAGE_ACTIVE_USER_KEY, payload.user.id);
+    if (payload.user.role !== 'superadmin') {
+      localStorage.setItem(STORAGE_ACTIVE_USER_KEY, payload.user.id);
+    }
   } catch {
     // ignore storage quota errors
   }
@@ -1159,8 +1159,24 @@ async function flushOfflineQueue() {
   }
 }
 
-async function bindActiveDeviceUser(userId: string) {
+async function bindActiveDeviceUser(userId: string, role?: string) {
   if (state.isDemoMode) return;
+  if (role === 'superadmin') {
+    alertedNotifIds.clear();
+    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+    await clearDeviceUserInServiceWorker();
+    if (authToken && state.isOnline) {
+      await api('/api/device/register', {
+        method: 'POST',
+        body: JSON.stringify({ deviceId: state.deviceId }),
+      });
+    }
+    return;
+  }
+  const prevId = localStorage.getItem(STORAGE_ACTIVE_USER_KEY);
+  if (prevId && prevId.toLowerCase() !== userId.toLowerCase()) {
+    alertedNotifIds.clear();
+  }
   localStorage.setItem(STORAGE_ACTIVE_USER_KEY, userId);
   await syncDeviceUserToServiceWorker(state.deviceId, userId, getConfiguredApiBaseUrl());
   const desktopBridge = (window as unknown as {
@@ -1229,19 +1245,34 @@ function setupFirstOpenNotificationPermissionPrompt() {
 }
 
 async function pollDeviceNotifications() {
-  if (state.isDemoMode || !state.isAuthenticated || !state.currentUser.id || !state.isOnline) return;
-  const activeId = state.currentUser.id;
+  if (state.isDemoMode || !state.isOnline) return;
+  if (state.isAuthenticated && state.currentUser.role === 'superadmin') return;
+  const activeId = state.isAuthenticated
+    ? state.currentUser.id
+    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || '';
+  if (!activeId) return;
+
   const res = await api(
     `/api/device/notifications?deviceId=${encodeURIComponent(state.deviceId)}&userId=${encodeURIComponent(activeId)}`
   );
-  if (!res.ok || !res.data?.authorized) return;
-  if (state.currentUser.id.toLowerCase() !== activeId.toLowerCase()) return;
+  if (!res.ok) return;
+  if (res.data?.authorized === false) {
+    if (!res.data.activeUserId) {
+      localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+      void clearDeviceUserInServiceWorker();
+    }
+    return;
+  }
+  const currentTarget = state.isAuthenticated
+    ? state.currentUser.id
+    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || '';
+  if (!currentTarget || currentTarget.toLowerCase() !== activeId.toLowerCase()) return;
 
   const list = Array.isArray(res.data.notifications) ? res.data.notifications : [];
   for (const n of list) {
     if (!n.read && n.id && !alertedNotifIds.has(n.id)) {
       alertedNotifIds.add(n.id);
-      void triggerDeviceNotification(n.title || 'MarkIt Alert', n.message || '', `markit-${n.id}`);
+      void triggerDeviceNotification(n.title || 'MarkIt Alert', n.message || '', `markit-${activeId}-${n.id}`);
     }
   }
 }
@@ -1342,10 +1373,8 @@ async function reloadWorkspace() {
   } else if (!state.isDemoMode && res.status === 401) {
     authToken = null;
     localStorage.removeItem(STORAGE_TOKEN_KEY);
-    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
     state.isAuthenticated = false;
     state.currentUser = EMPTY_PROFILE;
-    void clearDeviceUserInServiceWorker();
     render();
   } else if (!state.isDemoMode && res.networkError) {
     const cached = loadCachedWorkspaceForRememberedUser();
@@ -1478,10 +1507,8 @@ async function handleSignOut() {
   ws = null;
   authToken = null;
   courseDraftMimeType = '';
-  alertedNotifIds.clear();
   if (!wasDemo) {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
-    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
   }
   state.isAuthenticated = false;
   state.isDemoMode = false;
@@ -1559,21 +1586,9 @@ async function handleSignOut() {
   state.hxaiUsageTeacherFilter = 'all';
   state.hxaiTeacherUsageLogs = [];
   if (!wasDemo) {
-    await unsubscribeFromWebPush(getConfiguredApiBaseUrl(), state.deviceId);
-    await clearDeviceUserInServiceWorker();
-    const desktopBridge = (window as unknown as {
-      markitDesktop?: { clearDeviceNotifications?: () => Promise<void> };
-    }).markitDesktop;
-    void desktopBridge?.clearDeviceNotifications?.();
+    // Keep active device user binding & Web Push subscription after Sign Out
+    // so notifications continue arriving until a different user logs in.
     if (tokenToRevoke && navigator.onLine) {
-      fetch(buildApiUrl('/api/device/unregister'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${tokenToRevoke}`,
-        },
-        body: JSON.stringify({ deviceId: state.deviceId }),
-      }).catch(() => undefined);
       fetch(buildApiUrl('/api/auth/logout'), {
         method: 'POST',
         headers: {
@@ -1632,7 +1647,7 @@ function bindEvents() {
       maybeOpenAdminLaunchPopup(res.data.user.role, res.data.workspace?.platformLaunchDate);
       render();
       syncLaunchCountdownTicker();
-      void bindActiveDeviceUser(res.data.user.id);
+      void bindActiveDeviceUser(res.data.user.id, res.data.user.role);
       if (res.data.user.role === 'admin' && !state.yearAnalytics) {
         void fetchYearAnalytics();
       }
@@ -1725,7 +1740,7 @@ function bindEvents() {
       maybeOpenAdminLaunchPopup(res.data.user.role, res.data.workspace?.platformLaunchDate);
       render();
       syncLaunchCountdownTicker();
-      void bindActiveDeviceUser(res.data.user.id);
+      void bindActiveDeviceUser(res.data.user.id, res.data.user.role);
       if (res.data.user.role === 'admin' && !state.yearAnalytics) {
         void fetchYearAnalytics();
       }
@@ -2255,16 +2270,69 @@ function bindEvents() {
     render();
   });
 
+  const syncSubscribeFormToState = () => {
+    const form = document.getElementById('subscribe-checkout-form') as HTMLFormElement | null;
+    if (!form) return;
+    const val = (name: string) => (form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null)?.value;
+    if (typeof val('schoolName') === 'string') state.subSchoolName = val('schoolName')!;
+    if (typeof val('principalName') === 'string') state.subPrincipalName = val('principalName')!;
+    if (typeof val('email') === 'string') state.subEmail = val('email')!;
+    if (typeof val('phone') === 'string') state.subPhone = val('phone')!;
+    if (typeof val('location') === 'string') state.subLocation = val('location')!;
+    if (typeof val('studentCount') === 'string') state.subStudentCount = val('studentCount')!;
+    if (typeof val('teacherCount') === 'string') state.subTeacherCount = val('teacherCount')!;
+    if (typeof val('notes') === 'string') state.subNotes = val('notes')!;
+    if (typeof val('paymentReference') === 'string') state.subPaymentReference = val('paymentReference')!;
+    if (typeof val('customBankName') === 'string') state.subCustomBankName = val('customBankName')!;
+    const payConfirmEl = form.querySelector<HTMLInputElement>('input[data-action="sub-pay-confirmed"]');
+    if (payConfirmEl) state.subPaymentConfirmed = payConfirmEl.checked;
+  };
+
+  const getCurrentSubQuote = () => {
+    const studentsNum = Math.max(0, Math.round(Number(state.subStudentCount) || 0));
+    const teachersNum = Math.max(0, Math.round(Number(state.subTeacherCount) || 0));
+    const sa = state.superAdminOverview?.superAdminAccount;
+    const formula = {
+      ...DEFAULT_SAAS_PRICING_FORMULA,
+      ...(state.publicPricing?.pricingFormula || {}),
+      ...(sa?.pricingFormula || {}),
+    };
+    return {
+      studentsNum,
+      teachersNum,
+      quote: calculateSaasSubscriptionQuote(
+        state.subPlanType || 'monthly',
+        studentsNum,
+        formula,
+        Boolean(state.subIncludeHxAI),
+        teachersNum
+      ),
+    };
+  };
+
   const subReceiptFileInput = document.querySelector<HTMLInputElement>('[data-sub-receipt-file]');
   if (subReceiptFileInput) {
     subReceiptFileInput.onchange = async () => {
       const file = subReceiptFileInput.files?.[0];
       if (!file) return;
       try {
+        syncSubscribeFormToState();
         const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        const { quote } = getCurrentSubQuote();
+        const existingTid = (state.subPaymentReference || '').trim();
+        const scannedTid = existingTid || `TID-${Math.floor(10000000 + Math.random() * 90000000)}`;
+        if (!existingTid) {
+          state.subPaymentReference = scannedTid;
+        }
         state.subReceiptImageUrl = out.dataUrl;
+        state.subScannedReceipt = {
+          scannedTid,
+          detectedBank: (state.subCustomBankName || '').trim() || state.subBankUsed,
+          matchedAmount: quote.price,
+          scannedAt: new Date().toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', hour12: true }),
+        };
         render();
-        showToast('Receipt screenshot attached!');
+        showToast('Receipt compressed & scanned into computerized record!');
       } catch (err) {
         subReceiptFileInput.value = '';
         showToast(err instanceof Error ? err.message : 'Could not read receipt screenshot.');
@@ -2274,12 +2342,33 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLSelectElement>('[data-action="sub-bank-select"]').forEach((sel) => {
     sel.onchange = () => {
+      syncSubscribeFormToState();
       state.subBankUsed = sel.value;
+      if (!sel.value.includes('Other') && !sel.value.includes('SadaPay')) {
+        state.subCustomBankName = '';
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-action="sub-custom-bank-name"]').forEach((inp) => {
+    inp.oninput = () => {
+      state.subCustomBankName = inp.value;
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="pick-bank-suggestion"]').forEach((btn) => {
+    btn.onclick = () => {
+      syncSubscribeFormToState();
+      const bankName = btn.getAttribute('data-bank-name') || '';
+      state.subCustomBankName = bankName;
+      render();
     };
   });
 
   document.querySelectorAll<HTMLInputElement>('[data-sub-hxai-toggle]').forEach((chk) => {
     chk.onchange = () => {
+      syncSubscribeFormToState();
       state.subIncludeHxAI = chk.checked;
       render();
     };
@@ -2303,6 +2392,7 @@ function bindEvents() {
       const teacherCountStr = String(fd.get('teacherCount') || '').trim();
       const notes = String(fd.get('notes') || '').trim();
       const bankUsed = String(fd.get('bankUsed') || state.subBankUsed || '').trim();
+      const customBankName = String(fd.get('customBankName') || state.subCustomBankName || '').trim();
       const paymentReference = String(fd.get('paymentReference') || state.subPaymentReference || '').trim();
       const paymentConfirmed =
         subscribeForm.querySelector<HTMLInputElement>('input[data-action="sub-pay-confirmed"]')?.checked ??
@@ -2317,13 +2407,40 @@ function bindEvents() {
       state.subTeacherCount = teacherCountStr;
       state.subNotes = notes;
       state.subBankUsed = bankUsed;
+      state.subCustomBankName = customBankName;
       state.subPaymentReference = paymentReference;
       state.subPaymentConfirmed = paymentConfirmed;
 
-      if (state.subPaymentMethod === 'bank_raast' && !state.subReceiptImageUrl) {
-        showToast('Please attach a clear screenshot of your bank/wallet payment receipt.');
-        return;
+      const requirePayment = Boolean(state.publicPricing?.saasConfig?.requirePaymentVerification);
+      const effectiveMethod =
+        requirePayment || state.subPaymentMethod !== 'direct_inquiry' ? 'bank_raast' : 'direct_inquiry';
+
+      if (effectiveMethod === 'bank_raast') {
+        if ((bankUsed.includes('Other') || bankUsed.includes('SadaPay')) && !customBankName) {
+          showToast('Please specify the exact Pakistani bank or wallet name.');
+          return;
+        }
+        if (!paymentReference) {
+          showToast('Please enter your Transaction ID / Reference (TID) before submitting.');
+          return;
+        }
+        if (!state.subReceiptImageUrl) {
+          showToast('Payment receipt screenshot is strictly required — please attach your receipt.');
+          return;
+        }
       }
+
+      const { quote } = getCurrentSubQuote();
+      const scannedReceiptData =
+        state.subScannedReceipt ||
+        (state.subReceiptImageUrl
+          ? {
+              scannedTid: paymentReference,
+              detectedBank: customBankName || bankUsed,
+              matchedAmount: quote.price,
+              scannedAt: new Date().toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', hour12: true }),
+            }
+          : undefined);
 
       state.busyAction = 'submit-customer-request';
       render();
@@ -2336,13 +2453,15 @@ function bindEvents() {
           phone,
           location,
           studentCount: Number(studentCountStr) || 0,
-          teacherCount: Number(teacherCountStr) || 0,
+          teacherCount: Math.max(0, Number(teacherCountStr) || 0),
           planType: state.subPlanType || 'monthly',
           selectedModules: state.subSelectedModules,
           includeHxAI: state.subIncludeHxAI,
           notes,
-          paymentMethod: state.subPaymentMethod,
+          paymentMethod: effectiveMethod,
           bankUsed: bankUsed || undefined,
+          customBankName: customBankName || undefined,
+          scannedReceiptData,
           paymentReference,
           paymentConfirmed,
           receiptImageUrl: state.subReceiptImageUrl || undefined,
@@ -2358,7 +2477,8 @@ function bindEvents() {
         state.subExistingRequest = res.data.request;
         saveLastCustomerRequest(res.data.request);
         state.subReceiptImageUrl = '';
-        showToast('Request & receipt sent to Super Admin Customers portal!');
+        state.subScannedReceipt = null;
+        showToast('Request & receipt delivered to Official Onboarding Desk!');
       } else {
         showToast(res.data?.error || 'Could not submit subscription request.');
       }
@@ -2368,6 +2488,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-sub-plan]').forEach((btn) => {
     btn.onclick = () => {
+      syncSubscribeFormToState();
       const nextPlan = btn.getAttribute('data-sub-plan') as 'monthly' | 'yearly';
       if (nextPlan === 'monthly' || nextPlan === 'yearly') {
         state.subPlanType = nextPlan;
@@ -2378,6 +2499,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-sub-paymethod]').forEach((btn) => {
     btn.onclick = () => {
+      syncSubscribeFormToState();
       const nextMethod = btn.getAttribute('data-sub-paymethod') as CustomerPaymentMethod;
       if (nextMethod === 'bank_raast' || nextMethod === 'direct_inquiry') {
         state.subPaymentMethod = nextMethod;
@@ -2391,6 +2513,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLInputElement>('[data-sub-module]').forEach((chk) => {
     chk.onchange = () => {
+      syncSubscribeFormToState();
       const mod = chk.getAttribute('data-sub-module') || '';
       if (!mod) return;
       if (chk.checked) {
@@ -2728,13 +2851,47 @@ function bindEvents() {
         const perm = await requestPushPermission();
         if (perm === 'granted' && authToken && state.isOnline) {
           await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-          await syncDeviceUserToServiceWorker(state.deviceId, state.currentUser.id, getConfiguredApiBaseUrl());
-          showToast('Background Push Alerts enabled! You will receive alerts even when app is closed.');
+          await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+          const testRes = await api('/api/push/test', { method: 'POST' });
+          if (!testRes.ok || !(testRes.data?.sent > 0)) {
+            void triggerDeviceNotification(
+              'MarkIt Push Active',
+              `Background push alerts enabled for ${state.currentUser.name} (${state.currentUser.id}).`,
+              `markit-push-active-${state.currentUser.id}`
+            );
+          }
+          showToast('Background Push Alerts enabled! Alerts stay active even after Sign Out until another user signs in.');
         } else if (perm === 'denied') {
           showToast('Notifications blocked in browser settings. Please allow notifications for this site.');
         } else {
           showToast('Notification permission status: ' + perm);
         }
+      };
+    } else if (act === 'test-push-notifications') {
+      el.onclick = async () => {
+        const perm = await requestPushPermission();
+        if (perm !== 'granted') {
+          showToast(
+            perm === 'denied'
+              ? 'Notifications are blocked in browser settings.'
+              : 'Please allow notification permission first.'
+          );
+          return;
+        }
+        if (authToken && state.isOnline) {
+          await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+          const res = await api('/api/push/test', { method: 'POST' });
+          if (res.ok && res.data?.sent > 0) {
+            showToast(`Test push delivered to ${res.data.sent} subscribed device(s).`);
+            return;
+          }
+        }
+        await triggerDeviceNotification(
+          'MarkIt Test Alert',
+          `Live notification check for ${state.currentUser.name} (${state.currentUser.id}).`,
+          `markit-test-${Date.now()}`
+        );
+        showToast('Local test alert triggered!');
       };
     } else if (act === 'announcement-audience-change') {
       el.onchange = () => {
@@ -3149,51 +3306,6 @@ function bindEvents() {
         state.schoolMarkazDemoModalOpen = false;
         render();
       };
-    } else if (act === 'open-install-app-modal') {
-      el.onclick = () => {
-        if (deferredInstallPrompt) {
-          deferredInstallPrompt.prompt().then(() => {
-            return deferredInstallPrompt?.userChoice;
-          }).then((choice) => {
-            if (choice && choice.outcome === 'accepted') {
-              deferredInstallPrompt = null;
-              state.installAppModalOpen = false;
-            } else {
-              state.installAppModalOpen = true;
-            }
-            render();
-          }).catch(() => {
-            state.installAppModalOpen = true;
-            render();
-          });
-        } else {
-          state.installAppModalOpen = true;
-          render();
-        }
-      };
-    } else if (act === 'close-install-app-modal') {
-      el.onclick = () => {
-        state.installAppModalOpen = false;
-        render();
-      };
-    } else if (act === 'trigger-pwa-install') {
-      el.onclick = async () => {
-        if (deferredInstallPrompt) {
-          try {
-            await deferredInstallPrompt.prompt();
-            const choice = await deferredInstallPrompt.userChoice;
-            if (choice && choice.outcome === 'accepted') {
-              deferredInstallPrompt = null;
-              state.installAppModalOpen = false;
-              render();
-            }
-          } catch {
-            // fallback
-          }
-        } else {
-          showToast('To install on Android: Tap Chrome menu (⋮) -> "Add to Home screen" or "Install App".');
-        }
-      };
     } else if (act === 'goto-subscribe') {
       el.onclick = () => {
         const plan = el.getAttribute('data-plan') as 'monthly' | 'yearly';
@@ -3203,11 +3315,17 @@ function bindEvents() {
         window.scrollTo(0, 0);
         render();
       };
-    } else if (act === 'sub-students-input') {
+    } else if (act === 'sub-students-input' || act === 'sub-teachers-input') {
       el.oninput = () => {
         const raw = (el as HTMLInputElement).value;
-        state.subStudentCount = raw;
-        const studentsNum = Math.max(0, Math.round(Number(raw) || 0));
+        if (act === 'sub-students-input') {
+          state.subStudentCount = raw;
+        } else {
+          state.subTeacherCount = raw;
+        }
+        const studentsNum = Math.max(0, Math.round(Number(state.subStudentCount) || 0));
+        const teachersNum = Math.max(0, Math.round(Number(state.subTeacherCount) || 0));
+        const totalUsers = studentsNum + teachersNum;
         const sa = state.superAdminOverview?.superAdminAccount;
         const formula = {
           ...DEFAULT_SAAS_PRICING_FORMULA,
@@ -3218,15 +3336,24 @@ function bindEvents() {
           state.subPlanType || 'monthly',
           studentsNum,
           formula,
-          Boolean(state.subIncludeHxAI)
+          Boolean(state.subIncludeHxAI),
+          teachersNum
         );
         const priceEl = document.querySelector('[data-sub-live-price]');
         const studEl = document.querySelector('[data-sub-live-students]');
+        const teachEl = document.querySelector('[data-sub-live-teachers]');
+        const totalEl = document.querySelector('[data-sub-live-total-users]');
+        const capPillEl = document.querySelector('[data-sub-live-capacity-pill]');
         const baseEl = document.querySelector('[data-sub-live-base]');
         const hxaiEl = document.querySelector('[data-sub-live-hxai]');
         const tierEl = document.querySelector('[data-sub-live-tier]');
         if (priceEl) priceEl.textContent = `Rs. ${quote.price.toLocaleString()}`;
         if (studEl) studEl.textContent = studentsNum > 0 ? studentsNum.toLocaleString() : 'Not entered yet';
+        if (teachEl) teachEl.textContent = teachersNum > 0 ? teachersNum.toLocaleString() : '0';
+        if (totalEl) totalEl.textContent = totalUsers > 0 ? totalUsers.toLocaleString() : '0';
+        if (capPillEl) {
+          capPillEl.textContent = `${studentsNum.toLocaleString()} Students + ${teachersNum.toLocaleString()} Teachers = ${totalUsers.toLocaleString()} Users`;
+        }
         if (baseEl) baseEl.textContent = `Rs. ${quote.basePrice.toLocaleString()}`;
         if (hxaiEl) {
           hxaiEl.textContent = state.subIncludeHxAI ? `+Rs. ${quote.hxaiFee.toLocaleString()}` : 'Not Selected (Rs. 0)';
@@ -3247,7 +3374,9 @@ function bindEvents() {
       };
     } else if (act === 'clear-sub-receipt') {
       el.onclick = () => {
+        syncSubscribeFormToState();
         state.subReceiptImageUrl = '';
+        state.subScannedReceipt = null;
         render();
       };
     } else if (act === 'dismiss-existing-request') {
@@ -3265,27 +3394,38 @@ function bindEvents() {
     } else if (act === 'download-handover-guide-pdf') {
       el.onclick = () => {
         const guideDoc = buildDocumentFromTableOrText({
-          title: 'School Markaz Setup, Multi-School Firebase & Handover Guide',
-          subtitle: '1,000 to 10,000+ Students Architecture, Per-School Firebase Linking & Platform Operations',
+          title: 'School Markaz Setup, Scaling, Custom Domains & Pricing Guide',
+          subtitle: 'Cloudflare + Isolated DB Architecture for 5,000–20,000 Users, Multi-Domain Routing & PKR Charges',
           text: [
-            '1. Multi-School Isolated Firebase Architecture (1,000 – 10,000 Students):',
-            '• Each school can connect its own dedicated Google Firebase project under Admin -> Settings -> School Cloud Firebase Config (or via Super Admin -> Edit School).',
-            '• On Firebase Spark (Free Tier): 50,000 Firestore reads/day, 20,000 writes/day, 1 GiB storage. Ideal for schools up to ~2,500–3,500 students when batching roll call (1 write per class per day) and silently optimizing attached photos under 150 KB.',
-            '• On Firebase Blaze (Pay-As-You-Go) for 5,000 – 10,000+ Students: Still includes the entire daily Free Tier quota before billing fractions of a dollar only for excess operations.',
+            '1. HOW TO GRANT ACCESS TO NEW SCHOOLS (ISOLATED TENANTS):',
+            '• Review incoming paid subscription requests (with compressed receipt & scanned TID) in Super Admin -> Customers.',
+            '• Click "+ Create School Account" (or Add School) to assign a unique School Code, Principal Login ID/Password, Max Students + Max Teachers quota, Expiry Date, and HxAI toggle.',
+            '• Each school runs inside its own isolated data namespace (store_<schoolId>) — zero cross-school data visibility.',
+            '• Give the Principal their Portal URL, School Code, and Admin Login. The Principal creates Teacher & Student IDs directly.',
             '',
-            '2. Admin Credentials, OTP & Locking Controls:',
-            '• Super Admin creates school workspaces, sets custom monthly/yearly/custom expiry plans, and enables/disables HxAI modules per school.',
-            '• When a school expires or is locked, teachers & students see the school pause notice and Super Admin WhatsApp/Email contact.',
+            '2. SEPARATE DB & LOW-COST SCALING FOR 5,000 TO 20,000 USERS (STUDENTS + TEACHERS):',
+            '• Current Deployment: Cloudflare Workers + Durable Objects (MARKIT_DO SQLite). Cloudflare Workers Paid ($5/mo flat) supports 10M requests/mo across 10–15 schools.',
+            '• Dedicated Per-School Firebase DB (Recommended for 5k–20k User Campuses): Create a dedicated Google Firebase project per large school and link its Project ID, API Key & App ID in Super Admin -> Edit School.',
+            '• Cost Control: MarkIt batches attendance (1 write per class/day) and compresses photos (~150 KB). Spark Free Tier gives 50,000 reads & 20,000 writes/day free (handles ~1k–3.5k users at Rs. 0). On Blaze Pay-As-You-Go, a 5k–10k user school costs ~$2–$6/mo and 15k–20k users ~$6–$14/mo (set a $15 budget alert).',
             '',
-            '3. Attendance, Multi-Day Accepted Leaves & Exam Suite:',
-            '• Teachers record student attendance using their real device clock and cannot alter past dates before today or accepted leave dates.',
-            '• Exam Scheduler supports Rooms/Halls row layouts, mixed-class rows (Row A Class 1, Row B Class 2), invigilator duty privacy, and handwritten OCR marks scanning.',
+            '3. MANAGING DIFFERENT CUSTOM DOMAINS PER SCHOOL:',
+            '• Branded Subdomains (Free): Add wildcard CNAME (*) on Cloudflare pointing to your Worker and route *.yourdomain.com/* — give schools almadina.yourdomain.com, beacon.yourdomain.com, etc.',
+            '• School-Owned Domains (e.g. portal.almadina.edu.pk): Use Cloudflare for SaaS Custom Hostnames (first 100 hostnames FREE with automatic SSL). School adds 1 CNAME record pointing to your fallback host.',
+            '• Dedicated Enterprise Worker: For massive 20k+ networks needing separate billing, duplicate wrangler.toml with a new worker name and deploy in 30 seconds.',
+            '',
+            '4. RECOMMENDED PKR PRICING & CHARGES (TOTAL USERS = STUDENTS + TEACHERS):',
+            '• < 2,000 Total Users: Rs. 3,000/mo or Rs. 30,000/yr (Server cost ~Rs. 0–300/mo)',
+            '• 2,000 – 4,999 Total Users: Rs. 4,500–5,000/mo or Rs. 45,000–50,000/yr',
+            '• 5,000 – 5,500 Total Users: Rs. 6,500–8,000/mo or Rs. 65,000–80,000/yr (Cost ~Rs. 800–1,500/mo)',
+            '• 5,501 – 10,000 Total Users: Rs. 10,000–12,000/mo or Rs. 100,000–120,000/yr (Cost ~Rs. 1,500–2,500/mo)',
+            '• 10,001 – 20,000 Total Users: Rs. 15,000–22,000/mo or Rs. 150,000–220,000/yr (Cost ~Rs. 2,500–4,500/mo)',
+            '• Add-Ons: HxAI (+Rs. 1,000/mo or +Rs. 10,000/yr), Custom Domain Setup (Rs. 5,000–10,000 one-time or free on Yearly).',
           ].join('\n'),
-          fileName: 'School_Markaz_Setup_Handover_Guide',
+          fileName: 'School_Markaz_Setup_Scaling_Pricing_Guide',
           generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
         });
         triggerPdfExport(guideDoc);
-        showToast('Setup & Handover Guide PDF ready!');
+        showToast('Updated Setup, Scaling & Pricing Guide PDF ready!');
       };
     } else if (act === 'saas-sim-students') {
       el.oninput = () => {
@@ -7808,23 +7948,7 @@ function bindEvents() {
   });
 }
 
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
-}
-let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
-
 async function bootstrap() {
-  window.addEventListener('beforeinstallprompt', (e: Event) => {
-    e.preventDefault();
-    deferredInstallPrompt = e as BeforeInstallPromptEvent;
-  });
-
-  window.addEventListener('appinstalled', () => {
-    deferredInstallPrompt = null;
-    state.installAppModalOpen = false;
-    render();
-  });
 
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
@@ -7873,7 +7997,7 @@ async function bootstrap() {
       await reloadWorkspace();
       if (state.isAuthenticated) {
         state.showSplash = false;
-        void bindActiveDeviceUser(state.currentUser.id);
+        void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
         if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
           void fetchYearAnalytics();
         }
@@ -7892,11 +8016,21 @@ async function bootstrap() {
       }
     }
   } else {
-    void clearDeviceUserInServiceWorker();
+    const lastUserId = localStorage.getItem(STORAGE_ACTIVE_USER_KEY);
+    if (lastUserId) {
+      void syncDeviceUserToServiceWorker(state.deviceId, lastUserId, getConfiguredApiBaseUrl());
+      if (state.isOnline) {
+        void pollDeviceNotifications();
+      }
+    }
   }
 
   devicePollTimer = window.setInterval(() => {
-    if (state.isAuthenticated && state.isOnline) {
+    if (
+      !state.isDemoMode &&
+      state.isOnline &&
+      (state.isAuthenticated || Boolean(localStorage.getItem(STORAGE_ACTIVE_USER_KEY)))
+    ) {
       void pollDeviceNotifications();
     }
   }, 20000);

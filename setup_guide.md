@@ -1,42 +1,92 @@
-# School Markaz / MarkIt Management System — Complete Setup & Scaling Guide (Roman Urdu)
-
-## 1. System Overview (System ka Taaruf)
-**School Markaz (MarkIt)** aik multi-tenant Web + Android School Management platform hai jis mein **HxAI** (AI Assistant), **Pakistani Bank/Wallet Checkout & Receipt Verification**, **Teacher Voice Diary & Smart Photos**, **Exam Scheduler + Mixed-Class Seating + OCR Marks Scanner**, aur **Attendance Lock & Leave Sync** shamil hain.
+# School Markaz / MarkIt — Complete Multi-School Setup, Cloudflare Scaling, Separate DB, Custom Domains & Pricing Guide (Roman Urdu)
 
 ---
 
-## 2. Subscription Checkout, Pakistani Banks & Receipt Upload
-1. **Simple Checkout (No Gateway Lock):** Jab koi school subscription buy karta hai, toh woh school info, student strength, **Monthly / Yearly** billing, aur optional **HxAI (+Rs. 1,000/mo ya +Rs. 10,000/yr)** select kar sakta hai.
-2. **Pakistani Banks & Wallets:** EasyPaisa, JazzCash, Meezan Bank, HBL, UBL, Alfalah, MCB aur Saddapay/NayaPay waghera Super Admin ke configured details ke mutabiq show hote hain.
-3. **Solid Receipt & Duplicate Email Recovery:** Customer payment screenshot (Max 2 MB photo) upload kar sakta hai. Agar user same email se dubara portal kholta hai ya request submit karta hai toh system us ki existing request detect kar ke direct **Upload Solid Receipt** aur **Contact With Admin (WhatsApp)** ka option dikhata hai.
-4. **Super Admin Controls:** Super Admin SaaS Settings se apna **WhatsApp Number, Email, aur Bank Details** live update kar sakta hai, receipts preview kar sakta hai, aur school ko approve/extend/lock kar sakta hai.
+## 1. System Overview & Current Cloudflare Deployment
+Aap ka system abhi **Cloudflare Workers + Durable Objects (`MARKIT_DO` SQLite)** par deployed hai (`wrangler.toml` & `worker.ts`).
+- Har school jab add hota hai, toh us ka data alag `schoolId` namespace (`store_<schoolId>`) mein **100% isolated** store hota hai.
+- Aik school ka Student, Teacher, Fee Challan, Attendance ya Exam data **kabhi kisi doosre school ko nazar nahi aata**.
+- **Billing Calculation:** Ab billing mein **Total Users = Students + Teachers & Staff** dono count hote hain (Checkout form aur Server Quote dono par).
 
 ---
 
-## 3. 1,000 se 10,000+ Students Wale Schools ka Firebase Backend Setup
-Har school ko alag aur mehfooz Firebase database dene ke liye:
-1. **Isolated Per-School Firebase:** Har naye school ke liye un ki school Gmail par `console.firebase.google.com` par alag Firebase project banayein (`Firestore Database` + `Authentication` enable karein) aur Super Admin -> Edit School (ya School Admin -> Settings) mein us school ka **Firebase Config (Project ID, API Key, App ID)** laga dein. Is se aik school ka 10,000 students ka load doosre school ya aap ke central portal par nahi aata.
-2. **Free (Spark) Tier vs Blaze (Pay-As-You-Go) Tier:**
-   - **Firebase Spark (Free Tier):** Rozana **50,000 Firestore reads**, **20,000 writes**, aur **1 GiB storage** free milti hai. Kyunkay MarkIt roll call ko class-wise batch kar ke save karta hai (har class ke liye aik batched write) aur photos ko optimize kar ke save karta hai, **1,000 se ~3,000 students** wale schools Spark Free Tier par asaani se chal sakte hain.
-   - **5,000 se 10,000+ Students Wale Schools:** Barray schools jahan rozana hazaron students, teachers aur parents login karte hain, un ke liye **Firebase Blaze Plan** enable karna zaroori hai (is mein rozana Free Tier quota pehle free milta hai, us ke baad sirf extra usage ka mamooli bill aata hai — $5–$15 monthly budget alert set kar dein).
+## 2. Agle Schools Ko Access Kaise Dein? (Step-by-Step Onboarding)
+Jab koi naya school aap se subscribe kare:
+1. **Customer Request Review:** Customer `/subscribe` par apna school form, Student + Teacher count, Pakistani Bank/Wallet payment receipt screenshot aur TID submit karta hai.
+2. **Super Admin -> Customers Tab:** Yahan aap ko **Verified Paid (Green)** request, compressed receipt photo aur computerized scanned TID nazar aayegi. Receipt check karne ke baad **"+ Create School Account"** par click karein (ya **Add School** tab use karein).
+3. **School Setup & Access Grant:**
+   - **School Name & Unique Code** set karein (e.g. `ALMADINA`).
+   - **Principal Admin Login ID & Password** generate karein (e.g. `ADM-ALMADINA`).
+   - **Max Students & Max Teachers Quota** set karein (e.g. `5000` ya `20000`, ya `0` for Unlimited).
+   - **Expiry Date** (Monthly / Yearly / Custom) aur **HxAI Unlock** toggle set karein.
+4. **Principal Ko Handover:** Principal ko sirf un ka **Portal Link + School Code + Admin ID & Password** WhatsApp kar dein. Principal khud apne **Directory** se apne Teachers aur Students ke IDs/Passwords banayega.
 
 ---
 
-## 4. Attendance Rules (Real Clock + Past-Day & Accepted Leave Lock)
-- **Real Device Time:** Teacher aur Student attendance mark karte waqt user ki device ka asal local time (`clientLocalTime`) server aur audit logs mein save hota hai.
-- **Previous-Day Lock:** Teacher pichli dates (`date < today`) ki attendance change nahi kar sakta — pichli dates read-only lock rehti hain.
-- **Multi-Day Accepted Leave Lock:** Jab student ya teacher ki chutti (`Approved`) manzoor ho jaye (chahe 1 din ki ho ya multiple days ki), toh un tamam approved dates par us ki attendance automatic **Present / Leave Lock** (`acceptedLeaveLocked`) ho jati hai taake ghalti se Absent na lage.
+## 3. Separate Database (DB) Kaise Rakhein Taake 5,000 – 20,000 Users Par Load Na Aaye & Cost Kam Rahe?
+Jab schools ki tadaad barhe ya kisi school ke **5,000 se 20,000 users (Students + Teachers)** hon, toh aap ke paas **2 best aur saste tareeqay** hain:
+
+### Option A (Best & Cheapest for 5k – 20k Users): Per-School Dedicated Google Firebase DB
+Har baray school ke liye un ki apni school Gmail (ya aap ki managed Gmail) par aik **alag Firebase Project** banayein (`console.firebase.google.com` -> Firestore Database enable karein):
+1. **Super Admin -> Schools -> Edit School** (ya School Admin -> Settings) mein ja kar us school ka **Firebase Config (`Project ID`, `Web API Key`, `App ID`)** paste kar ke save karein.
+2. **Kyun sasta aur fast hai?**
+   - **Spark (Free Tier):** Rozana **50,000 Reads + 20,000 Writes + 1 GB Storage** bilkul FREE milta hai. Kyunkay MarkIt attendance ko class-wise batch kar ke save karta hai aur photos ko ~150 KB par compress karta hai, **1,000 se 3,500 users** wale schools **Rs. 0 (Bilkul Free)** par chalte hain!
+   - **Blaze (Pay-As-You-Go) for 5,000 – 20,000 Users:** Free daily quota (50k reads/20k writes) is mein bhi pehle free milta hai! Sirf us ke oopar ki usage par mamooli charge aata hai:
+     - **5,000 – 10,000 Users:** Taqreeban **$2 – $6 / month** (Rs. 600 – 1,700/mo).
+     - **15,000 – 20,000 Users:** Taqreeban **$6 – $14 / month** (Rs. 1,700 – 4,000/mo).
+   - **Tip:** Firebase Billing mein **$15 monthly budget alert** zaroor lagayein aur har school ka **Backup (.json)** haftay mein aik baar export ya auto-sync karwa lein.
+
+### Option B (Cloudflare Workers + Durable Objects Scaling — Lowest Fixed Cost)
+Abhi aap ka Cloudflare Worker aik central `MARKIT_DO` (`markit-campus-main`) use kar raha hai:
+- **Cloudflare Workers Free Plan:** 100,000 requests/day free — shuru ke **1–3 chote schools** ke liye kaafi hai.
+- **Cloudflare Workers Paid ($5 / month flat ~ Rs. 1,400/mo):** Is mein **10 Million requests/month** aur Durable Object SQLite storage shamil hoti hai — matlab **$5/mo mein aap 10–15 schools** asaani se host kar sakte hain!
+- **Important Scaling Tip (15k–20k+ Users ke liye):** Agar aik hi `MARKIT_DO` par 5–10 baray 20k-user schools aa jayein, toh sub-domain / hostname ke mutabiq **per-school Durable Object ID** (`env.MARKIT_DO.idFromName(schoolSlug)`) ya **Option A (Separate Firebase per school)** use karne se har school ka DB 100% alag SQLite/Firestore instance mein chalta hai — zero slowdown!
 
 ---
 
-## 5. Teacher Voice Diary & Assignments (No PDFs)
-- **Syllabus / Course Diary:** Teacher **Voice Mic (English / Urdu)** bol kar lesson record kar sakta hai — `"point number 1..."` ya `"پوائنٹ نمبر ۱"` bolne par automatic clean bullet points ban jate hain, upload date change ho sakti hai, aur optional **Photo (Max 2 MB)** attach hoti hai.
-- **PDF & Quiz Removed:** Teachers aur Students ke liye PDF uploads aur quizzes band hain; sirf crisp photos (download par full original quality restore hoti hai) aur voice/text diary notes use hote hain.
+## 4. Different Different Domains Kaise Manage Karein? (Custom Domains & Subdomains)
+Aap ko har school ke liye alag server ya code deploy karne ki **zaroorat nahi hai**. Aik hi Cloudflare Worker par aap sab schools ke different domains manage kar sakte hain:
+
+### Tareeqa 1: Branded Subdomains (Bilkul Free & Instant)
+Apna aik main domain Cloudflare par add karein (e.g. `schoolmarkaz.com`):
+1. Cloudflare DNS mein Wildcard CNAME add karein:
+   - Type: `CNAME` | Name: `*` | Target: `attandance.<your-subdomain>.workers.dev` (Proxied ON ☁️)
+2. Worker Routes mein add karein: `*.schoolmarkaz.com/*` -> Worker `attandance`.
+3. Ab har school ko un ka apna branded URL mil jayega:
+   - `almadina.schoolmarkaz.com`
+   - `beacon.schoolmarkaz.com`
+   - `alfalah.schoolmarkaz.com`
+
+### Tareeqa 2: School Ka Apna Personal Domain (e.g. `portal.almadina.edu.pk`)
+Agar koi bara school (5k–20k users) apna khud ka domain chahta hai:
+1. **Cloudflare for SaaS (Custom Hostnames):** Cloudflare Dashboard -> aap ki site -> **SSL/TLS -> Custom Hostnames** par jayein (**First 100 Custom Hostnames bilkul FREE hain!**).
+2. Wahan school ka domain (`portal.almadina.edu.pk`) add karein.
+3. School ke domain panel mein sirf **1 DNS CNAME record** lagwayein:
+   - `portal` -> `saas.schoolmarkaz.com`
+4. Cloudflare automatic un ko **Free SSL (HTTPS)** aur direct Worker routing de dega!
+5. **Agar koi Enterprise school 100% alag hosting chahe:** Toh bas `wrangler.toml` ki copy mein `name = "school-almadina"` badal kar `npx wrangler deploy` chala dein — 30 seconds mein un ka bilkul alag Cloudflare Worker + alag SQLite DB + un ka apna custom domain ready ho jayega!
 
 ---
 
-## 6. Exam Scheduler, Mixed Seating, Invigilator Duty & OCR Marks
-1. **Rooms & Halls:** Admin classrooms (rows × seats per row) ya baray halls (custom capacity) configure karta hai.
-2. **AI / Manual Date Sheet & Mixed Seating:** Admin date range aur time slot deta hai; system smart date sheet aur **mixed-class seating plan** (Row A: Class 1, Row B: Class 2, etc.) tayar karta hai.
-3. **Invigilator Privacy:** Teachers ko sirf apni duty date, time aur room nazar aata hai; **Students ko invigilator ka naam kabhi show nahi hota**.
-4. **Exam Papers & Handwritten OCR Results:** Teachers Exam Paper add kar sakte hain aur handwritten ya printed marks sheet ki photo scan kar ke computerized marks table bana sakte hain, jo Admin approval ke baad Student portal par publish hota hai.
+## 5. Each School Se Kitne Charges Lein? (PKR Pricing & Profit Guide)
+Billing mein **Total Users = Students + Teachers & Staff** dono count kar ke aap yeh realistic Pakistani market rates charge karein:
+
+| Campus Tier (Students + Teachers) | Monthly Charge (PKR) | Yearly Charge (PKR - 2 Months Free) | Aap ki Estimated Server/DB Cost | Aap ka Net Profit |
+| :--- | :--- | :--- | :--- | :--- |
+| **Starter Campus (< 2,000 Users)** | Rs. 3,000 / mo | Rs. 30,000 / yr | Rs. 0 – 300 / mo | ~95% Profit |
+| **Standard Campus (2,000 – 4,999 Users)** | Rs. 4,500 – 5,000 / mo | Rs. 45,000 – 50,000 / yr | Rs. 300 – 800 / mo | ~85–90% Profit |
+| **Mid-Large Campus (5,000 – 5,500 Users)** | Rs. 6,500 – 8,000 / mo | Rs. 65,000 – 80,000 / yr | Rs. 800 – 1,500 / mo | ~80–85% Profit |
+| **Mega Campus (5,501 – 10,000 Users)** | Rs. 10,000 – 12,000 / mo | Rs. 100,000 – 120,000 / yr | Rs. 1,500 – 2,500 / mo | ~80% Profit |
+| **Enterprise / Network (10,001 – 20,000 Users)** | Rs. 15,000 – 22,000 / mo | Rs. 150,000 – 220,000 / yr | Rs. 2,500 – 4,500 / mo | ~75–80% Profit |
+
+### Extra Paid Add-Ons (Mazeed Earning):
+- **HxAI Smart Assistant (AI Quiz / Voice Diary / Analytics):** `+Rs. 1,000 / month` ya `+Rs. 10,000 / year`
+- **Custom Personal Domain Setup (`portal.school.edu.pk`):** `Rs. 5,000 – 10,000` one-time setup fee (Yearly plan mein free offer kar dein to conversion barhti hai).
+- **Isolated Dedicated Firebase / Worker Setup:** `+Rs. 2,500 – 3,000 / month` (ya school khud apna Blaze card attach kare).
+
+---
+
+## 6. Daily Operations & Security Checklist
+1. **Receipts Cleanup:** Super Admin -> **Customers** mein jab payment verify kar lein aur school activate ho jaye, purani compressed receipts delete kar sakte hain taake DB clean rahe.
+2. **Weekly Backups:** Super Admin header se **Export Backup** par click kar ke poori multi-school registry ki JSON copy apni drive mein save rakhein.
+3. **Locked / Expired Schools:** Expiry date poori hone par portal khud lock ho jata hai aur staff/students ko aap ka **WhatsApp & Renewal Notice** show hota hai — payment milte hi aap 1 click mein extend kar sakte hain.

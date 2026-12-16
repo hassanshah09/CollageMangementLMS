@@ -457,17 +457,6 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   const path = url.pathname;
   const method = req.method.toUpperCase();
 
-  if (method === 'GET' && path === '/api/download-apk') {
-    // Redirect to web app home with install trigger so mobile browsers trigger PWA native install without package parsing error
-    return new Response(null, {
-      status: 302,
-      headers: {
-        ...cors,
-        Location: '/?install=1',
-      },
-    });
-  }
-
   if (method === 'GET' && path === '/api/health') {
     return jsonResponse(
       {
@@ -567,6 +556,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       paymentConfirmed?: boolean;
       receiptImageUrl?: string;
       bankUsed?: string;
+      customBankName?: string;
+      scannedReceiptData?: {
+        scannedTid: string;
+        detectedBank: string;
+        matchedAmount: number;
+        scannedAt: string;
+      };
       includeHxAI?: boolean;
       forceNew?: boolean;
     }>(req);
@@ -585,7 +581,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       phone: String(body.phone || ''),
       location: String(body.location || ''),
       studentCount: Number(body.studentCount) || 1,
-      teacherCount: Number(body.teacherCount) || 1,
+      teacherCount: Math.max(0, Number(body.teacherCount) || 0),
       planType: body.planType === 'yearly' ? 'yearly' : 'monthly',
       selectedModules: Array.isArray(body.selectedModules) ? body.selectedModules.map(String) : [],
       notes: typeof body.notes === 'string' ? body.notes : undefined,
@@ -594,6 +590,16 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       paymentConfirmed: Boolean(body.paymentConfirmed),
       receiptImageUrl: receiptStr,
       bankUsed: typeof body.bankUsed === 'string' ? body.bankUsed : undefined,
+      customBankName: typeof body.customBankName === 'string' ? body.customBankName : undefined,
+      scannedReceiptData:
+        body.scannedReceiptData && typeof body.scannedReceiptData === 'object'
+          ? {
+              scannedTid: String(body.scannedReceiptData.scannedTid || ''),
+              detectedBank: String(body.scannedReceiptData.detectedBank || ''),
+              matchedAmount: Number(body.scannedReceiptData.matchedAmount) || 0,
+              scannedAt: String(body.scannedReceiptData.scannedAt || ''),
+            }
+          : undefined,
       includeHxAI: Boolean(body.includeHxAI),
       forceNew: Boolean(body.forceNew),
     });
@@ -723,13 +729,20 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : getTodayDateKey();
 
     if (result.kind === 'superadmin') {
+      const cleanDev = typeof deviceId === 'string' ? deviceId.trim() : '';
+      if (cleanDev) {
+        manager.clearDeviceBinding(cleanDev);
+        for (const s of manager.getSchools()) {
+          manager.getSchoolStore(s.id)?.removePushSubscription({ deviceId: cleanDev });
+        }
+      }
       manager.saveSession({
         token,
         userId: manager.getSuperAdminUserRecord().id,
         role: 'superadmin',
         schoolId: SUPERADMIN_SCHOOL_ID,
         dateKey: resolvedDate,
-        deviceId: typeof deviceId === 'string' ? deviceId.trim() : undefined,
+        deviceId: cleanDev || undefined,
         createdAt: Date.now(),
       });
       return jsonResponse(
@@ -743,13 +756,25 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       );
     }
 
+    const cleanLoginDev = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (cleanLoginDev) {
+      for (const s of manager.getSchools()) {
+        const scStore = manager.getSchoolStore(s.id);
+        if (!scStore) continue;
+        if (s.id !== result.tenant.id) {
+          scStore.removePushSubscription({ deviceId: cleanLoginDev });
+        } else {
+          scStore.reassignDevicePushUser(cleanLoginDev, result.user.id);
+        }
+      }
+    }
     manager.saveSession({
       token,
       userId: result.user.id,
       role: result.user.role,
       schoolId: result.tenant.id,
       dateKey: resolvedDate,
-      deviceId: typeof deviceId === 'string' ? deviceId.trim() : undefined,
+      deviceId: cleanLoginDev || undefined,
       createdAt: Date.now(),
     });
     return jsonResponse(
@@ -799,13 +824,25 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const token = crypto.randomBytes(32).toString('hex');
     const resolvedDate =
       body.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(body.dateKey) ? body.dateKey : getTodayDateKey();
+    const cleanOtpDev = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+    if (cleanOtpDev) {
+      for (const s of manager.getSchools()) {
+        const scStore = manager.getSchoolStore(s.id);
+        if (!scStore) continue;
+        if (s.id !== verified.tenant.id) {
+          scStore.removePushSubscription({ deviceId: cleanOtpDev });
+        } else {
+          scStore.reassignDevicePushUser(cleanOtpDev, verified.user.id);
+        }
+      }
+    }
     manager.saveSession({
       token,
       userId: verified.user.id,
       role: verified.user.role,
       schoolId: verified.tenant.id,
       dateKey: resolvedDate,
-      deviceId: typeof body.deviceId === 'string' ? body.deviceId.trim() : undefined,
+      deviceId: cleanOtpDev || undefined,
       createdAt: Date.now(),
     });
     return jsonResponse(
@@ -861,14 +898,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
   if (method === 'POST' && path === '/api/auth/logout') {
     const auth = authenticateRequest(req, manager, cors, { allowFeeLocked: true });
     if (auth instanceof Response) return auth;
-    const body = await readJsonBody<{ deviceId?: string }>(req);
-    if (body.deviceId && typeof body.deviceId === 'string') {
-      manager.clearDeviceBinding(body.deviceId);
-    } else if (auth.session.deviceId) {
-      manager.clearDeviceBinding(auth.session.deviceId);
-    }
+    // Keep device notification binding and push subscription active after logout until a different user signs in
     manager.deleteSession(auth.session.token);
-    return jsonResponse({ ok: true }, 200, cors);
+    return jsonResponse({ ok: true, notificationsPreserved: true }, 200, cors);
   }
 
   if (method === 'GET' && path === '/api/workspace') {
@@ -3928,8 +3960,23 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!deviceId || typeof deviceId !== 'string' || !deviceId.trim()) {
       return jsonResponse({ error: 'deviceId is required.' }, 400, cors);
     }
+    const cleanDev = deviceId.trim();
     if (auth.kind === 'school') {
-      manager.registerDeviceUser(deviceId, auth.userRecord.id, auth.tenant.id);
+      for (const s of manager.getSchools()) {
+        const scStore = manager.getSchoolStore(s.id);
+        if (!scStore) continue;
+        if (s.id !== auth.tenant.id) {
+          scStore.removePushSubscription({ deviceId: cleanDev });
+        } else {
+          scStore.reassignDevicePushUser(cleanDev, auth.userRecord.id);
+        }
+      }
+      manager.registerDeviceUser(cleanDev, auth.userRecord.id, auth.tenant.id);
+    } else {
+      manager.clearDeviceBinding(cleanDev);
+      for (const s of manager.getSchools()) {
+        manager.getSchoolStore(s.id)?.removePushSubscription({ deviceId: cleanDev });
+      }
     }
     return jsonResponse({ ok: true, activeUserId: auth.userRecord.id }, 200, cors);
   }
@@ -4109,11 +4156,19 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     ) {
       return jsonResponse({ error: 'Valid HTTPS push subscription is required.' }, 400, cors);
     }
+    const cleanDev = typeof body.deviceId === 'string' && body.deviceId.trim()
+      ? body.deviceId.trim()
+      : auth.session.deviceId || 'web';
+    for (const s of manager.getSchools()) {
+      if (s.id !== auth.tenant.id) {
+        manager.getSchoolStore(s.id)?.removePushSubscription({ endpoint, deviceId: cleanDev });
+      }
+    }
     auth.store.savePushSubscription({
       endpoint,
       keys: { p256dh, auth: authKey },
       userId: auth.userRecord.id,
-      deviceId: typeof body.deviceId === 'string' ? body.deviceId : auth.session.deviceId || 'web',
+      deviceId: cleanDev,
     });
     return jsonResponse({ ok: true, userId: auth.userRecord.id }, 200, cors);
   }

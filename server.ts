@@ -202,58 +202,6 @@ async function startServer() {
   });
 
   // Node-only Admin Source Archive Exports
-  app.get('/api/android-files', requireAuth, requireRole('admin', 'superadmin'), (_req, res) => {
-    const rootDir = path.resolve(process.cwd(), 'mobile-android-kotlin');
-    if (!fs.existsSync(rootDir)) {
-      res.json({ files: [] });
-      return;
-    }
-    const files: Array<{ path: string; size: number }> = [];
-    const walk = (dir: string) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else {
-          files.push({
-            path: path.relative(rootDir, full).replace(/\\/g, '/'),
-            size: fs.statSync(full).size,
-          });
-        }
-      }
-    };
-    walk(rootDir);
-    files.sort((a, b) => a.path.localeCompare(b.path));
-    res.json({ files });
-  });
-
-  app.get('/api/android-project.zip', requireAuth, requireRole('admin', 'superadmin'), async (_req, res) => {
-    const rootDir = path.resolve(process.cwd(), 'mobile-android-kotlin');
-    if (!fs.existsSync(rootDir)) {
-      res.status(404).json({ error: 'Kotlin project directory not found.' });
-      return;
-    }
-    const { execFile } = await import('child_process');
-    const outZip = '/tmp/markit-android-kotlin.zip';
-    const pyScript = `
-import os, zipfile
-root = ${JSON.stringify(rootDir)}
-out = ${JSON.stringify(outZip)}
-with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
-    for folder, _, filenames in os.walk(root):
-        for fn in filenames:
-            fp = os.path.join(folder, fn)
-            arc = os.path.join('MarkItCampus-Kotlin', os.path.relpath(fp, root))
-            zf.write(fp, arc)
-`;
-    execFile('python3', ['-c', pyScript], (err) => {
-      if (err || !fs.existsSync(outZip)) {
-        res.status(500).json({ error: 'Could not bundle Kotlin Android project zip.' });
-        return;
-      }
-      res.download(outZip, 'MarkItCampus-Kotlin.zip');
-    });
-  });
-
   app.get('/api/desktop-project.zip', requireAuth, requireRole('admin', 'superadmin'), async (_req, res) => {
     const rootDir = path.resolve(process.cwd(), 'desktop-app');
     if (!fs.existsSync(rootDir)) {

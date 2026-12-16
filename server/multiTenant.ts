@@ -904,6 +904,13 @@ export class MarkItMultiTenantManager {
     paymentConfirmed?: boolean;
     receiptImageUrl?: string;
     bankUsed?: string;
+    customBankName?: string;
+    scannedReceiptData?: {
+      scannedTid: string;
+      detectedBank: string;
+      matchedAmount: number;
+      scannedAt: string;
+    };
     includeHxAI?: boolean;
     forceNew?: boolean;
   }): {
@@ -919,7 +926,7 @@ export class MarkItMultiTenantManager {
     const phone = params.phone.trim();
     const location = params.location.trim();
     const studentCount = Math.max(1, Math.round(Number(params.studentCount) || 0));
-    const teacherCount = Math.max(1, Math.round(Number(params.teacherCount) || 0));
+    const teacherCount = Math.max(0, Math.round(Number(params.teacherCount) || 0));
 
     if (!schoolName || !principalName || !email || !phone || !location) {
       return { ok: false, error: 'Please complete all required school and contact fields.' };
@@ -932,7 +939,7 @@ export class MarkItMultiTenantManager {
         duplicateEmail: true,
         existingRequest: existing,
         error:
-          'A request for this email is already submitted to Super Admin. You can upload or update your payment receipt picture below.',
+          'A request for this email is already submitted to our onboarding desk. You can upload or update your payment receipt picture below.',
       };
     }
 
@@ -940,23 +947,24 @@ export class MarkItMultiTenantManager {
     const formula = this.getSaasPricingFormula();
     const saas = this.getSaasLandingConfig();
     const includeHxAI = Boolean(params.includeHxAI);
-    const quote = calculateSaasSubscriptionQuote(planType, studentCount, formula, includeHxAI);
+    const quote = calculateSaasSubscriptionQuote(planType, studentCount, formula, includeHxAI, teacherCount);
 
     const paymentMethod: CustomerPaymentMethod =
       params.paymentMethod === 'direct_inquiry' ? 'direct_inquiry' : 'bank_raast';
     const paymentReference = (params.paymentReference || '').trim();
     const receiptImageUrl = (params.receiptImageUrl || '').trim();
     const bankUsed = (params.bankUsed || '').trim();
+    const customBankName = (params.customBankName || '').trim();
     const paymentVerified =
       Boolean(params.paymentConfirmed) ||
       Boolean(receiptImageUrl) ||
       (paymentReference.length >= 4 && paymentMethod !== 'direct_inquiry');
 
-    if (saas.requirePaymentVerification && !paymentVerified) {
+    if (saas.requirePaymentVerification && (!receiptImageUrl || !paymentReference)) {
       return {
         ok: false,
         error:
-          'Payment confirmation, receipt screenshot or transaction TID is required before sending your request.',
+          'Payment receipt screenshot and Transaction ID (TID) are strictly required before submitting your request.',
       };
     }
 
@@ -977,7 +985,9 @@ export class MarkItMultiTenantManager {
       paymentMethod,
       paymentReference: paymentReference || undefined,
       receiptImageUrl: receiptImageUrl || undefined,
-      bankUsed: bankUsed || undefined,
+      bankUsed: customBankName ? `${bankUsed || 'Other'} (${customBankName})` : bankUsed || undefined,
+      customBankName: customBankName || undefined,
+      scannedReceiptData: params.scannedReceiptData || undefined,
       includeHxAI,
       paymentVerified,
       paymentVerifiedAt: paymentVerified ? new Date().toISOString() : undefined,

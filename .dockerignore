@@ -1,7 +1,6 @@
 node_modules/
 dist/
 .git/
-mobile-android-kotlin/
 desktop-app/
 design/
 Repository_Audit_Report.md
