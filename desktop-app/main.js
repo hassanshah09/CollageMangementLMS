@@ -201,62 +201,20 @@ function closeSplashAndRevealMain() {
 function showOfflineScreen(reason) {
   portalRendered = false;
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  closeSplashAndRevealMain();
-  const q = reason ? `?reason=${encodeURIComponent(reason)}` : '';
-  mainWindow.loadFile(path.join(__dirname, 'offline.html'), { search: q ? q.slice(1) : '' }).catch(() => {});
-}
-
-function showOnboardingScreen() {
-  portalRendered = false;
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (portalReadyTimer) {
-    clearTimeout(portalReadyTimer);
-    portalReadyTimer = null;
-  }
-  closeSplashAndRevealMain();
-  mainWindow.loadFile(path.join(__dirname, 'onboarding.html')).catch(() => {
-    loadTarget(readServerUrl());
-  });
-}
-
-function checkPortalUsableContent(attemptsLeft) {
-  if (!mainWindow || mainWindow.isDestroyed() || portalRendered) return;
-  mainWindow.webContents
-    .executeJavaScript(
-      "(function(){var a=document.getElementById('app');return !!(a&&a.firstElementChild&&a.innerText.trim().length>4&&a.firstElementChild.getBoundingClientRect().height>0)})()",
-      true
-    )
-    .then((ok) => {
-      if (portalRendered) return;
-      if (ok) {
-        portalRendered = true;
-        closeSplashAndRevealMain();
-      } else if (attemptsLeft > 0) {
-        setTimeout(() => checkPortalUsableContent(attemptsLeft - 1), 220);
-      } else {
-        showOfflineScreen('Portal did not finish rendering. Please verify your internet connection.');
-      }
-    })
-    .catch(() => {
-      if (attemptsLeft > 0) {
-        setTimeout(() => checkPortalUsableContent(attemptsLeft - 1), 250);
-      } else {
-        showOfflineScreen('Unable to verify portal startup.');
-      }
-    });
+  // Instead of hijacking the user with a configuration form, retry loading the portal
+  console.log('Portal load retry:', reason);
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.loadURL(readServerUrl()).catch(() => {});
+    }
+  }, 4000);
 }
 
 function loadTarget(url) {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   portalRendered = false;
-  if (portalReadyTimer) clearTimeout(portalReadyTimer);
-  portalReadyTimer = setTimeout(() => {
-    if (!portalRendered) {
-      showOfflineScreen('Connection timed out while opening MarkIt.');
-    }
-  }, 15000);
   mainWindow.loadURL(url).catch(() => {
-    showOfflineScreen('Network error while connecting to portal.');
+    showOfflineScreen('Retrying connection to portal...');
   });
 }
 
@@ -309,13 +267,8 @@ function createWindow() {
     },
   });
 
-  const cfg = readConfig();
-  if (!cfg.onboardingDone) {
-    showOnboardingScreen();
-  } else {
-    const serverUrl = readServerUrl();
-    loadTarget(serverUrl);
-  }
+  const serverUrl = readServerUrl();
+  loadTarget(serverUrl);
 
   mainWindow.on('close', (event) => {
     const cfg = readConfig();
@@ -325,18 +278,17 @@ function createWindow() {
     }
   });
 
+  mainWindow.webContents.on('dom-ready', () => {
+    closeSplashAndRevealMain();
+  });
+
   mainWindow.webContents.on('did-finish-load', () => {
-    const currentUrl = mainWindow?.webContents.getURL() || '';
-    if (currentUrl.startsWith('file://')) {
-      closeSplashAndRevealMain();
-    } else if (isTrustedOrigin(currentUrl)) {
-      checkPortalUsableContent(45);
-    }
+    closeSplashAndRevealMain();
   });
 
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDesc) => {
     if (errorCode !== -3) {
-      showOfflineScreen(`Could not load portal (${errorDesc || errorCode}).`);
+      showOfflineScreen(`Retrying portal (${errorDesc || errorCode})...`);
     }
   });
 
@@ -575,7 +527,21 @@ ipcMain.handle('complete-onboarding', (event, skipNextTime) => {
 });
 ipcMain.handle('open-onboarding', (event) => {
   if (!validateIpcSender(event)) return;
-  showOnboardingScreen();
+  loadTarget(readServerUrl());
+});
+ipcMain.handle('trigger-ota-update', async (event) => {
+  if (!validateIpcSender(event)) return false;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      await session.defaultSession.clearCache();
+      mainWindow.webContents.reloadIgnoringCache();
+      return true;
+    } catch {
+      mainWindow.webContents.reload();
+      return true;
+    }
+  }
+  return false;
 });
 
 app.whenReady().then(() => {

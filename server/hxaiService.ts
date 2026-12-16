@@ -3902,7 +3902,12 @@ export function executeConfirmedHxAIAction(params: {
   throw new Error(`Unsupported HxAI action type: ${actionType}`);
 }
 
-function buildFallbackVoiceBullets(transcript: string, subjectName?: string): {
+function buildFallbackVoiceBullets(
+  transcript: string,
+  subjectName?: string,
+  isUrdu = false
+): {
+  chapterOrTopic: string;
   title: string;
   bullets: string[];
   usedAi: boolean;
@@ -3911,16 +3916,42 @@ function buildFallbackVoiceBullets(transcript: string, subjectName?: string): {
     .replace(/\s+/g, ' ')
     .replace(/\b(?:point\s*(?:number|no\.?)?\s*\d+|نکتہ\s*نمبر\s*[\d۰-۹]+|پوائنٹ\s*نمبر\s*[\d۰-۹]+|bullet\s*(?:number|no\.?)?\s*\d+)\s*[:\-–.]?\s*/gi, '\n• ')
     .trim();
+
+  // Smart detect chapter number and topic
+  const chMatch = clean.match(/\b(?:chapter|lesson|unit|baab|sabaq|باب|سبق)\s*(?:number|no\.?|نمبر)?\s*([a-zA-Z0-9\u0600-\u06FF]+)/i);
+  let chNum = '1';
+  let chLabel = isUrdu ? 'سبق نمبر ۱' : 'Lesson 1';
+  if (chMatch) {
+    chNum = chMatch[1];
+    chLabel = isUrdu ? `سبق نمبر ${chNum}` : `Chapter ${chNum}`;
+  }
+
+  const topicMatch = clean.match(/\b(?:topic|mozu|موضوع|title|about)\s*[:\-]?\s*([a-zA-Z0-9\s\u0600-\u06FF]{3,28})/i);
+  if (topicMatch) {
+    const rawTopic = topicMatch[1].trim();
+    chLabel = `${chLabel}: ${rawTopic}`.slice(0, 36);
+  }
+
   const rawParts = clean
-    .split(/[\n\r]+|(?<=[.!?۔])\s+|,\s*(?=(?:aur|or|then|next|also|phir|uske bad|today|homework|chapter|unit)\b)/i)
+    .split(/[\n\r]+|(?<=[.!?۔])\s+|,\s*(?=(?:aur|or|then|next|also|phir|uske bad|today|homework|classwork)\b)/i)
     .map((s) => s.trim().replace(/^[•\-*\d.)]+\s*/, ''))
     .filter((s) => s.length >= 2);
-  const bullets = (rawParts.length > 0 ? rawParts : [clean]).slice(0, 20).map((b) =>
-    b.charAt(0).toUpperCase() + b.slice(1)
-  );
-  const firstShort = (bullets[0] || `${subjectName || 'Class'} Lesson Summary`).slice(0, 68);
+
+  const bullets = (rawParts.length > 0 ? rawParts : [clean]).slice(0, 10).map((b) => {
+    let cleanB = b.charAt(0).toUpperCase() + b.slice(1);
+    // Convert common phrases to clean school English if not Urdu
+    if (!isUrdu) {
+      cleanB = cleanB
+        .replace(/\b(aaj humne parha|humne seekha)\b/gi, 'Covered')
+        .replace(/\b(classwork me|class mein)\b/gi, 'Classwork:')
+        .replace(/\b(homework me|ghar ka kaam)\b/gi, 'Homework:');
+    }
+    return cleanB;
+  });
+
   return {
-    title: subjectName ? `${subjectName}: ${firstShort}` : firstShort,
+    chapterOrTopic: chLabel,
+    title: `${subjectName || 'Class'} Lesson Diary`,
     bullets,
     usedAi: false,
   };
@@ -3930,11 +3961,14 @@ export async function convertVoiceTranscriptToBullets(params: {
   transcript: string;
   subjectName?: string;
   className?: string;
-}): Promise<{ title: string; bullets: string[]; usedAi: boolean }> {
+  lang?: string;
+}): Promise<{ chapterOrTopic: string; title: string; bullets: string[]; usedAi: boolean }> {
   const clean = params.transcript.trim();
   if (!clean) {
-    return { title: 'Daily Teaching Diary', bullets: [], usedAi: false };
+    return { chapterOrTopic: 'Lesson 1', title: 'Daily Teaching Diary', bullets: [], usedAi: false };
   }
+
+  const isUrdu = params.lang === 'ur-PK' || params.lang === 'ur' || /[\u0600-\u06FF]/.test(clean);
 
   try {
     if (process.env.GEMINI_API_KEY) {
@@ -3946,11 +3980,24 @@ export async function convertVoiceTranscriptToBullets(params: {
             role: 'user',
             parts: [
               {
-                text: `Convert this teacher's spoken class summary into clear, crisp, well-structured bullet points for students and parents (keep the exact same language—English, Urdu, or Roman Urdu—as spoken, fixing speech recognition punctuation cleanly).
-If the speaker says cues like "point number 1", "point 2", "first point", "secondly", or "پوائنٹ نمبر 1 / 2", turn each spoken point into its own dedicated bullet point without leaving "point number 1:" clutter at the start unless helpful.
+                text: `You are an AI teaching assistant for a school management platform.
+Analyze this teacher's spoken lesson diary and extract:
+1. "chapterOrTopic": SHORT chapter/topic name (maximum 5 words, e.g. "Chapter 1: Fractions", "Lesson 3: Photosynthesis", "Unit 2: Algebra"). NEVER put sentences or paragraphs here.
+2. "title": A short heading for the daily diary (e.g. "Mathematics: Fractions & Exercise 2.1").
+3. "bullets": 2 to 5 structured points covering:
+   - Concepts Covered in today's class
+   - Classwork done (e.g. "Solved Exercise 2.1 questions in class notebook")
+   - Homework assigned (e.g. "Review remaining questions at home")
+
+CRITICAL LANGUAGE CONSTRAINTS:
+- ABSOLUTELY NO HINDI vocabulary (no path, adhyay, etc.) and NO Devanagari script under any circumstances!
+- If Target Language is English (${!isUrdu}): Translate any spoken Urdu or Roman Urdu into formal, standard, professional school English. Do NOT leave Roman Urdu or conversational slang.
+- If Target Language is Urdu (${isUrdu}): Write strictly in pure Urdu Nastaliq script (e.g. "باب نمبر ۱: کسر").
+
 Subject: ${params.subjectName || 'Class Subject'}
 Class: ${params.className || 'Assigned Class'}
-Spoken Transcript:
+Target Language: ${isUrdu ? 'Urdu' : 'English'}
+Teacher Transcript:
 ${clean.slice(0, 4000)}`,
               },
             ],
@@ -3961,14 +4008,19 @@ ${clean.slice(0, 4000)}`,
           responseSchema: {
             type: Type.OBJECT,
             properties: {
+              chapterOrTopic: { type: Type.STRING },
               title: { type: Type.STRING },
               bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
             },
-            required: ['title', 'bullets'],
+            required: ['chapterOrTopic', 'title', 'bullets'],
           },
         },
       });
-      const parsed = JSON.parse(response.text || '{}') as { title?: string; bullets?: string[] };
+      const parsed = JSON.parse(response.text || '{}') as {
+        chapterOrTopic?: string;
+        title?: string;
+        bullets?: string[];
+      };
       const cleanBullets = Array.isArray(parsed.bullets)
         ? parsed.bullets
             .map((b) => String(b || '').trim().replace(/^[•\-*]+\s*/, ''))
@@ -3976,18 +4028,20 @@ ${clean.slice(0, 4000)}`,
             .slice(0, 20)
         : [];
       if (cleanBullets.length > 0) {
+        const shortCh = String(parsed.chapterOrTopic || '').trim().slice(0, 38) || (isUrdu ? 'سبق نمبر ۱' : 'Lesson 1');
         return {
-          title: String(parsed.title || '').trim() || `${params.subjectName || 'Class'} Teaching Diary`,
+          chapterOrTopic: shortCh,
+          title: String(parsed.title || '').trim().slice(0, 60) || `${params.subjectName || 'Class'} Teaching Diary`,
           bullets: cleanBullets,
           usedAi: true,
         };
       }
     }
   } catch {
-    // Fall back cleanly to deterministic clause-splitting
+    // Fall back cleanly to deterministic local parser
   }
 
-  return buildFallbackVoiceBullets(clean, params.subjectName);
+  return buildFallbackVoiceBullets(clean, params.subjectName, isUrdu);
 }
 
 // ==================== EXAM AI SCHEDULER & HANDWRITTEN MARKS OCR ====================

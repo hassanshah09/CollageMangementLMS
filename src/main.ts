@@ -134,7 +134,11 @@ function getConfiguredApiBaseUrl(): string {
   const fromSaved = normalizeBaseUrl(saved);
   if (fromSaved) return fromSaved;
   const fromEnv = normalizeBaseUrl((import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL);
-  return fromEnv;
+  if (fromEnv) return fromEnv;
+  if (typeof window !== 'undefined' && !window.location.hostname.includes('workers.dev')) {
+    return 'https://collagemangementlms.65912.workers.dev';
+  }
+  return '';
 }
 
 function buildApiUrl(path: string): string {
@@ -332,6 +336,9 @@ const state: PortalState = {
   forgotModalOpen: false,
   forgotStatusText: null,
   apiBaseUrl: getConfiguredApiBaseUrl(),
+  appUpdateAvailable: false,
+  appUpdating: false,
+  appUpdateMeta: undefined,
   backendUnreachable: false,
   toast: null,
   loginUserId: '',

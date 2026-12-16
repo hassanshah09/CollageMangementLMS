@@ -13,4 +13,5 @@ contextBridge.exposeInMainWorld('markitDesktop', {
   showNotification: (payload) => ipcRenderer.invoke('show-notification', payload),
   completeOnboarding: (skipNextTime) => ipcRenderer.invoke('complete-onboarding', skipNextTime),
   openOnboarding: () => ipcRenderer.invoke('open-onboarding'),
+  triggerOtaUpdate: () => ipcRenderer.invoke('trigger-ota-update'),
 });

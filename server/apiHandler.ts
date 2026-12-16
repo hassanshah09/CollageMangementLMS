@@ -2974,6 +2974,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       transcript?: string;
       subjectName?: string;
       className?: string;
+      lang?: string;
     }>(req);
     const transcript = String(body.transcript || '').trim();
     if (!transcript) {
@@ -2983,6 +2984,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       transcript,
       subjectName: typeof body.subjectName === 'string' ? body.subjectName : undefined,
       className: typeof body.className === 'string' ? body.className : undefined,
+      lang: typeof body.lang === 'string' ? body.lang : undefined,
     });
     return jsonResponse({ ok: true, ...result }, 200, cors);
   }

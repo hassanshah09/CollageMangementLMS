@@ -313,6 +313,23 @@ export class MarkItMultiTenantManager {
     const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
     const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'HassanShah@9';
     const superAdminHash = hashPassword(envAdminPassword);
+    const oneItTenant: SchoolTenant = {
+      id: 'school-oneit-5862',
+      name: 'OneIt',
+      code: '5862',
+      principalName: 'Campus Principal',
+      adminId: 'admin',
+      adminEmail: 'admin@oneit.edu.pk',
+      adminPhone: '03001234567',
+      planType: 'lifetime',
+      startsAt: new Date().toISOString(),
+      expiresAt: null,
+      isLocked: false,
+      maxStudents: 500,
+      maxTeachers: 50,
+      createdAt: new Date().toISOString(),
+    };
+
     this.registry = {
       version: 2,
       superAdmin: {
@@ -320,7 +337,7 @@ export class MarkItMultiTenantManager {
         name: 'Hassan Shah',
         passwordHash: superAdminHash,
       },
-      schools: [],
+      schools: [oneItTenant],
       emailLogs: [],
       adminOtps: {},
       purgedLegacyAdmin: true,
@@ -330,6 +347,25 @@ export class MarkItMultiTenantManager {
       demoLeads: [],
       customerRequests: [],
     };
+
+    try {
+      const store = new MarkItStore({
+        persistence: this.createSchoolPersistence('school-oneit-5862'),
+        adminPasscode: '',
+        seedMode: 'demo',
+        schoolId: 'school-oneit-5862',
+        schoolName: 'OneIt',
+        schoolCode: '5862',
+        initialAdmin: {
+          adminId: 'admin',
+          principalName: 'Campus Principal',
+          passwordHash: hashPassword('admin'),
+        },
+      });
+      this.schoolStores.set('school-oneit-5862', store);
+    } catch {
+      // ignore
+    }
 
     this.saveRegistry();
     this.saveGlobalSessions();

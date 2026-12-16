@@ -382,6 +382,15 @@ export interface PortalState {
     desktopSha256?: string;
     desktopNotice?: string;
   };
+  appUpdateAvailable: boolean;
+  appUpdating: boolean;
+  appUpdateMeta?: {
+    versionName: string;
+    versionCode: number;
+    title: string;
+    releaseNotes: string[];
+    futureFeatures: string[];
+  };
 }
 
 export function esc(val: unknown): string {
@@ -2054,28 +2063,21 @@ function renderOfflineBanner(state: PortalState): string {
   if (state.isOnline && state.offlineQueue.length === 0) return '';
   if (!state.isOnline) {
     return `
-      <div class="mx-4 sm:mx-6 mt-4 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3 animate-enter">
-        <div class="flex items-center gap-2.5 text-xs font-semibold">
-          <span class="w-8 h-8 rounded-lg bg-amber-200/70 dark:bg-amber-900 text-amber-800 dark:text-amber-200 flex items-center justify-center shrink-0">
-            ${icon('wifi-off', 'w-4 h-4')}
-          </span>
-          <div>
-            <p>No Internet Connection — Working Offline</p>
-            <p class="font-normal text-[11px] opacity-85">Saved changes (${state.offlineQueue.length} waiting) will upload automatically when internet comes back.</p>
-          </div>
+      <div class="mx-4 sm:mx-6 mt-3 flex items-center gap-2">
+        <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-900/90 dark:bg-slate-800 text-slate-300 text-xs font-semibold border border-slate-700 shadow-sm">
+          <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
+          <span>No Internet</span>
+          ${state.offlineQueue.length > 0 ? `<span class="px-1.5 py-0.2 rounded-full bg-amber-400/20 text-amber-300 text-[10px] font-mono">(${state.offlineQueue.length} saved)</span>` : ''}
         </div>
       </div>
     `;
   }
   return `
-    <div class="mx-4 sm:mx-6 mt-4 p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-blue-950 dark:text-blue-100 flex flex-wrap items-center justify-between gap-3 animate-enter">
-      <div class="flex items-center gap-2.5 text-xs font-semibold">
-        <span class="spinner-ring text-blue-600 dark:text-blue-300"></span>
-        <span>Internet is back! ${state.offlineQueue.length} offline change(s) ready to save.</span>
+    <div class="mx-4 sm:mx-6 mt-3 flex items-center gap-2">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-950/80 text-cyan-200 text-xs font-semibold border border-cyan-800 shadow-sm">
+        <span class="spinner-ring text-cyan-400 w-3 h-3"></span>
+        <span>Syncing offline updates to cloud...</span>
       </div>
-      <button type="button" data-action="sync-offline-now" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold cursor-pointer">
-        ${state.isSyncingOffline ? 'Saving...' : 'Sync Now'}
-      </button>
     </div>
   `;
 }
@@ -2464,40 +2466,195 @@ function renderDesktopApkBannerCard(): string {
   if (isMobileOrAndroidClient()) return '';
   return `
     <section class="hidden md:block">
-      <div class="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#140c38] via-[#2b1566] to-[#0f255e] text-white border border-violet-400/45 shadow-[0_18px_48px_rgba(88,28,135,0.28)] p-6 sm:p-8 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
-        <div class="pointer-events-none absolute -top-16 -right-12 w-56 h-56 rounded-full bg-fuchsia-500/20 blur-3xl"></div>
-        <div class="pointer-events-none absolute -bottom-16 left-1/3 w-56 h-56 rounded-full bg-cyan-400/20 blur-3xl"></div>
-        <div class="relative z-10 flex items-center gap-4 min-w-0">
-          <div class="w-14 h-14 rounded-2xl bg-white/10 p-1 border border-cyan-300/60 shrink-0 shadow-[0_0_20px_rgba(139,92,246,0.45)]">
-            <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
-          </div>
-          <div class="space-y-1 min-w-0">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-violet-500 to-cyan-500 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Mobile App &amp; Desktop Setup</span>
-              <span class="text-[11px] text-cyan-200 font-medium">Direct Instant Download</span>
+      <div class="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#120a33] via-[#241357] to-[#0c1d4a] text-white border border-violet-400/40 shadow-[0_20px_50px_rgba(88,28,135,0.32)] p-6 sm:p-8 space-y-6">
+        <div class="pointer-events-none absolute -top-16 -right-12 w-64 h-64 rounded-full bg-fuchsia-500/20 blur-3xl"></div>
+        <div class="pointer-events-none absolute -bottom-16 left-1/3 w-64 h-64 rounded-full bg-cyan-400/20 blur-3xl"></div>
+
+        <div class="relative z-10 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 pb-5 border-b border-white/10">
+          <div class="flex items-center gap-4 min-w-0">
+            <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-500/30 to-cyan-400/30 p-1 border border-cyan-300/60 shrink-0 shadow-[0_0_24px_rgba(139,92,246,0.5)]">
+              <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
             </div>
-            <h3 class="font-display text-lg sm:text-xl font-extrabold text-white leading-tight">Install MarkIt on Mobile &amp; Windows Desktop</h3>
-            <p class="text-xs text-indigo-100/90 max-w-2xl leading-relaxed">
-              Download the Android app (<span class="font-mono text-cyan-300">MarkIt.apk</span>) or Windows Desktop Setup directly from this portal. Both stay synced to the live server.
-            </p>
+            <div class="space-y-1.5 min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-violet-500 via-fuchsia-500 to-cyan-500 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Mobile App &amp; Desktop Setup</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 text-[10px] font-bold">In-App OTA Auto-Updating</span>
+                <span class="text-[11px] text-cyan-200 font-mono">v1.2.0 Active</span>
+              </div>
+              <h3 class="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight">Install MarkIt on Mobile &amp; Windows Desktop</h3>
+              <p class="text-xs text-indigo-100/90 max-w-2xl leading-relaxed">
+                Download the verified Android APK (<span class="font-mono text-cyan-300 font-bold">2.45 MB</span>) or Windows Setup Wizard (<span class="font-mono text-cyan-300 font-bold">793 KB</span>). All devices stay synchronized in real time with offline attendance queuing and zero-redownload auto updates.
+              </p>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              data-action="open-install-apk-modal"
+              class="install-aura-btn h-12 px-6 rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-cyan-500 text-white border border-white/30 font-display font-extrabold text-xs inline-flex items-center gap-2.5 transition-transform hover:scale-[1.03] cursor-pointer whitespace-nowrap shadow-lg shadow-violet-900/40"
+            >
+              ${icon('download', 'w-4 h-4 text-cyan-100')}
+              <span>Download &amp; Install MarkIt</span>
+            </button>
           </div>
         </div>
-        <div class="relative z-10 flex flex-wrap items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            data-action="open-install-apk-modal"
-            class="install-aura-btn h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-cyan-500 text-white border border-white/30 font-display font-extrabold text-xs inline-flex items-center gap-2 transition-transform hover:scale-[1.03] cursor-pointer whitespace-nowrap"
-          >
-            ${icon('download', 'w-4 h-4 text-cyan-100')}
-            <span>Install MarkIt</span>
-          </button>
+
+        <!-- Upcoming Future Features Roadmap -->
+        <div class="relative z-10 space-y-2.5 pt-1">
+          <div class="flex items-center justify-between text-xs">
+            <span class="font-display font-bold uppercase tracking-wider text-[11px] text-cyan-300 flex items-center gap-1.5">
+              <span>🚀</span>
+              <span>Coming Soon in Future Releases (Roadmap)</span>
+            </span>
+            <span class="text-[10px] text-indigo-300/80">Delivered via In-App Auto Update without redownloading</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div class="p-3 rounded-2xl bg-white/[0.04] border border-white/10 hover:border-cyan-400/50 transition-colors">
+              <div class="flex items-center gap-2 text-cyan-300 text-xs font-bold mb-1">
+                <span>🎙️</span>
+                <span>Smart Voice AI Teacher Log</span>
+              </div>
+              <p class="text-[11px] text-indigo-200/80 leading-relaxed">Auto-detects spoken chapter, topics, and homework in Urdu/English and formats bullet notes.</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-white/[0.04] border border-white/10 hover:border-violet-400/50 transition-colors">
+              <div class="flex items-center gap-2 text-violet-300 text-xs font-bold mb-1">
+                <span>💬</span>
+                <span>WhatsApp Parent Bot</span>
+              </div>
+              <p class="text-[11px] text-indigo-200/80 leading-relaxed">Direct automated absence and fee payment reminders sent to parents' WhatsApp numbers.</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-white/[0.04] border border-white/10 hover:border-fuchsia-400/50 transition-colors">
+              <div class="flex items-center gap-2 text-fuchsia-300 text-xs font-bold mb-1">
+                <span>📅</span>
+                <span>AI Timetable Generator</span>
+              </div>
+              <p class="text-[11px] text-indigo-200/80 leading-relaxed">Smart automated period scheduling preventing teacher overlaps and balancing weekly workload.</p>
+            </div>
+            <div class="p-3 rounded-2xl bg-white/[0.04] border border-white/10 hover:border-cyan-400/50 transition-colors">
+              <div class="flex items-center gap-2 text-cyan-300 text-xs font-bold mb-1">
+                <span>🍎</span>
+                <span>macOS &amp; Linux Apps</span>
+              </div>
+              <p class="text-[11px] text-indigo-200/80 leading-relaxed">Dedicated desktop releases for Apple Silicon, Intel macOS (.dmg), and Linux (.AppImage).</p>
+            </div>
+          </div>
         </div>
       </div>
     </section>
   `;
 }
 
+function renderMandatoryAppUpdateModal(state: PortalState): string {
+  if (!state.appUpdateAvailable) return '';
+  const meta = state.appUpdateMeta || {
+    versionName: '1.2.0',
+    versionCode: 3,
+    title: 'MarkIt Campus System Update Available',
+    releaseNotes: [
+      'Smart Voice-to-Course AI: Auto-detects chapters, topics, lessons and fills fields instantly',
+      'Direct In-App Seamless OTA Auto-Updater: Never redownload APK or EXE again',
+      'Offline Attendance Queuing: Teachers can mark attendance without internet and sync when back',
+      'Super Admin Real-time School & Session Monitor',
+    ],
+    futureFeatures: [
+      'Biometric Fingerprint & Face Recognition Attendance Sync',
+      'Automated WhatsApp Attendance & Fee Alert Bot',
+      'Smart AI Timetable Generator with Teacher Workload Balancer',
+      'Student Progress & Exam Performance Prediction Engine',
+    ],
+  };
+
+  return `
+    <div class="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-lg no-print select-none">
+      <div class="relative overflow-hidden w-full max-w-xl rounded-3xl bg-gradient-to-br from-[#0f1435] via-[#151c4a] to-[#0a102b] text-white border-2 border-cyan-400/60 shadow-[0_0_80px_rgba(6,182,212,0.45)] p-6 sm:p-7 space-y-5 animate-modal-pop">
+        <div class="pointer-events-none absolute -top-24 -left-16 w-60 h-60 rounded-full bg-violet-600/30 blur-3xl"></div>
+        <div class="pointer-events-none absolute -bottom-24 -right-16 w-60 h-60 rounded-full bg-cyan-500/25 blur-3xl"></div>
+
+        <div class="relative z-10 flex items-center gap-3.5">
+          <div class="w-12 h-12 rounded-2xl bg-gradient-to-br from-cyan-400 to-violet-600 p-0.5 shadow-[0_0_25px_rgba(56,189,248,0.6)] shrink-0">
+            <div class="w-full h-full rounded-[14px] bg-[#0c122f] flex items-center justify-center text-xl">
+              🚀
+            </div>
+          </div>
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-full bg-gradient-to-r from-cyan-500 to-violet-600 text-[10px] font-extrabold uppercase tracking-wider text-white">Mandatory System Update</span>
+              <span class="text-xs font-mono text-cyan-300 font-bold">v${esc(meta.versionName)}</span>
+            </div>
+            <h3 class="font-display text-lg sm:text-xl font-extrabold text-white tracking-tight mt-0.5">${esc(meta.title)}</h3>
+          </div>
+        </div>
+
+        <div class="relative z-10 p-3.5 rounded-2xl bg-cyan-950/40 border border-cyan-400/30 text-xs text-cyan-100/90 leading-relaxed space-y-1">
+          <p class="font-bold text-white flex items-center gap-1.5">
+            <span>⚡</span>
+            <span>Zero-Redownload In-App Update Active</span>
+          </p>
+          <p>This update installs automatically inside the app. No need to visit the website or redownload the APK/EXE. Your attendance, data, and active school session remain completely preserved.</p>
+        </div>
+
+        <div class="relative z-10 space-y-2">
+          <h4 class="text-xs font-display font-bold uppercase tracking-wider text-cyan-300">What's New in this Release:</h4>
+          <div class="space-y-1.5">
+            ${meta.releaseNotes
+              .map(
+                (n) => `
+              <div class="flex items-start gap-2 text-xs text-indigo-100/90">
+                <span class="text-cyan-400 font-bold shrink-0">✓</span>
+                <span>${esc(n)}</span>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="relative z-10 space-y-2 pt-1 border-t border-white/10">
+          <h4 class="text-xs font-display font-bold uppercase tracking-wider text-indigo-300">Coming Soon in Next Releases:</h4>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-indigo-200/80">
+            ${meta.futureFeatures
+              .map(
+                (f) => `
+              <div class="flex items-center gap-1.5 p-2 rounded-xl bg-white/[0.03] border border-white/5">
+                <span class="text-violet-400">✦</span>
+                <span class="truncate">${esc(f)}</span>
+              </div>
+            `
+              )
+              .join('')}
+          </div>
+        </div>
+
+        <div class="relative z-10 pt-2">
+          ${
+            state.appUpdating
+              ? `<div class="space-y-2">
+                  <div class="flex items-center justify-between text-xs font-bold text-cyan-200">
+                    <span data-app-update-status>Applying update &amp; reloading app...</span>
+                    <span class="spinner-ring w-4 h-4 text-cyan-300"></span>
+                  </div>
+                  <div class="w-full h-3 rounded-full bg-white/10 overflow-hidden">
+                    <div class="h-full rounded-full bg-gradient-to-r from-cyan-400 via-violet-500 to-fuchsia-500 animate-pulse w-full"></div>
+                  </div>
+                </div>`
+              : `<button
+                  type="button"
+                  data-action="perform-in-app-update"
+                  class="install-aura-btn w-full h-12 px-6 rounded-2xl bg-gradient-to-r from-[#0891b2] via-[#6366f1] to-[#9333ea] hover:brightness-110 text-white border border-cyan-300/60 font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-transform hover:scale-[1.02] shadow-[0_0_30px_rgba(56,189,248,0.5)]"
+                >
+                  <span>✨</span>
+                  <span>Update Now &amp; Sync Portal</span>
+                </button>`
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderInstallApkModal(state: PortalState): string {
+  const updateModal = renderMandatoryAppUpdateModal(state);
+  if (updateModal) return updateModal;
   if (!state.installApkModalOpen || isMobileOrAndroidClient()) return '';
   const dl = state.installDownloadState;
   const apkBusy = dl.activeTarget === 'apk';
