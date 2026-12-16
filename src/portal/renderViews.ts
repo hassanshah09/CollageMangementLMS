@@ -248,6 +248,8 @@ export interface PortalState {
   subSubmittedRequest: CustomerSubscriptionRequest | null;
   saasSimStudents: string;
   customerSearch: string;
+  notifFilterTab: 'all' | 'teacher' | 'student' | 'queries';
+  notifSearchId: string;
   customerSortBy: 'newest' | 'verified' | 'amount' | 'students' | 'name';
   customerFilterStatus: 'all' | 'verified' | 'pending';
   expandedCustomerId: string | null;
@@ -3440,6 +3442,8 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
       : 0;
   const phoneDigits = pricing.rechargePhone.replace(/\D/g, '') || '923000000000';
 
+  const effectiveLogo = state.schoolLogo || (typeof localStorage !== 'undefined' ? localStorage.getItem('markit_custom_school_logo') : null) || ASSETS.logo;
+
   return `
     <div class="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-sans selection:bg-amber-400 selection:text-slate-950 relative transition-colors duration-200">
       <div class="hidden sm:block absolute top-0 left-1/4 w-[520px] h-[520px] rounded-full bg-blue-500/10 dark:bg-blue-600/15 blur-[140px] pointer-events-none"></div>
@@ -3449,7 +3453,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
       <header class="sticky top-0 z-40 w-full bg-white/90 dark:bg-slate-950/85 backdrop-blur-md border-b border-slate-200 dark:border-white/10 px-2 sm:px-8 h-16 sm:h-20 flex items-center justify-between gap-2 sm:gap-8 no-print">
         <a href="/" class="flex items-center gap-2 min-w-0 shrink-0">
           <div class="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-0.5 border border-amber-400/60 shadow-md flex items-center justify-center shrink-0">
-            <img src="${ASSETS.logo}" alt="${esc(saas.brandName)} Logo" class="w-full h-full object-cover rounded-lg" />
+            <img src="${esc(effectiveLogo)}" alt="${esc(saas.brandName)} Logo" class="w-full h-full object-cover rounded-lg" />
           </div>
           <span class="font-display text-sm sm:text-lg font-extrabold tracking-tight text-slate-900 dark:text-white truncate max-w-[110px] sm:max-w-none">${esc(saas.brandName)}</span>
         </a>
@@ -4272,6 +4276,27 @@ function getNavItems(
 function renderNotificationDrawer(state: PortalState): string {
   if (!state.notifPanelOpen) return '';
   const unread = state.notifications.filter((n) => !n.read);
+  const activeTab = state.notifFilterTab || 'all';
+  const querySearch = (state.notifSearchId || '').trim().toLowerCase();
+
+  const filteredNotifs = state.notifications.filter((n) => {
+    const titleLower = (n.title || '').toLowerCase();
+    const msgLower = (n.message || '').toLowerCase();
+    const isTeacher = titleLower.includes('teacher') || msgLower.includes('teacher') || (n as any).senderRole === 'teacher';
+    const isStudent = titleLower.includes('student') || msgLower.includes('student') || (n as any).senderRole === 'student';
+    const isQuery = titleLower.includes('query') || titleLower.includes('support') || titleLower.includes('fee') || titleLower.includes('leave') || msgLower.includes('query') || msgLower.includes('question') || titleLower.includes('attendance');
+
+    if (activeTab === 'teacher' && !isTeacher) return false;
+    if (activeTab === 'student' && !isStudent) return false;
+    if (activeTab === 'queries' && !isQuery) return false;
+
+    if (querySearch) {
+      const matchText = `${n.title} ${n.message} ${(n as any).senderId || ''} ${(n as any).id || ''}`.toLowerCase();
+      if (!matchText.includes(querySearch)) return false;
+    }
+    return true;
+  });
+
   return `
     <div class="fixed inset-0 z-50 flex justify-end">
       <div data-action="close-notif-panel" class="fixed inset-0 bg-slate-950/55 backdrop-blur-xs"></div>
@@ -4293,26 +4318,38 @@ function renderNotificationDrawer(state: PortalState): string {
               </button>
             </div>
           </div>
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+
+          <!-- Category Tabs -->
+          <div class="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
+            <button type="button" data-notif-tab="all" class="h-7 px-3 rounded-lg font-bold shrink-0 cursor-pointer ${activeTab === 'all' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">All</button>
+            <button type="button" data-notif-tab="teacher" class="h-7 px-3 rounded-lg font-bold shrink-0 cursor-pointer ${activeTab === 'teacher' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Teacher</button>
+            <button type="button" data-notif-tab="student" class="h-7 px-3 rounded-lg font-bold shrink-0 cursor-pointer ${activeTab === 'student' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Student</button>
+            <button type="button" data-notif-tab="queries" class="h-7 px-3 rounded-lg font-bold shrink-0 cursor-pointer ${activeTab === 'queries' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Queries</button>
+          </div>
+
+          <!-- Search by ID Bar -->
+          <div class="relative">
+            <span class="absolute inset-y-0 left-3 flex items-center pointer-events-none text-slate-400">${icon('search', 'w-3.5 h-3.5')}</span>
+            <input name="notifSearchId" data-notif-search-id type="text" value="${esc(state.notifSearchId || '')}" placeholder="Search by ID (e.g. S001, T002)..." class="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white" />
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
             <div class="flex items-center gap-2">
               <button type="button" data-action="enable-push-notifications" class="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer">
                 ${icon('bell', 'w-3.5 h-3.5')}
                 <span>Enable Push Alerts</span>
               </button>
-              <button type="button" data-action="test-push-notifications" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold cursor-pointer">
-                Test Push
-              </button>
             </div>
             <p class="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
-              Alerts remain active on this device after Sign Out until another user logs in.
+              Push alerts active.
             </p>
           </div>
         </div>
         <div class="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
           ${
-            state.notifications.length === 0
-              ? `<div class="p-10 text-center text-xs text-slate-500">No notifications yet.</div>`
-              : state.notifications
+            filteredNotifs.length === 0
+              ? `<div class="p-10 text-center text-xs text-slate-500">No notifications match your filter or search ID.</div>`
+              : filteredNotifs
                   .map(
                     (n) => `
                   <div class="p-4 ${n.read ? 'opacity-65' : 'bg-blue-50/40 dark:bg-blue-950/20'} flex items-start justify-between gap-3">

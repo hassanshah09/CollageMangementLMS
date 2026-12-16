@@ -225,7 +225,7 @@ const state: PortalState = {
   timetableSlots: [],
   bankAccounts: [],
   feeChallans: [],
-  schoolLogo: undefined,
+  schoolLogo: (typeof localStorage !== 'undefined' ? localStorage.getItem('markit_custom_school_logo') : undefined) || undefined,
   platformLaunchDate: PLATFORM_LAUNCH_DATE,
   postLoginOnboardingOpen: false,
   postLoginSlide: 0,
@@ -333,6 +333,8 @@ const state: PortalState = {
   lockedModuleModal: null,
   mobileDrawerOpen: false,
   notifPanelOpen: false,
+  notifFilterTab: 'all',
+  notifSearchId: '',
   forgotModalOpen: false,
   forgotStatusText: null,
   apiBaseUrl: getConfiguredApiBaseUrl(),
@@ -951,7 +953,11 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.timetableSlots = w.timetableSlots || [];
   state.bankAccounts = w.bankAccounts || [];
   state.feeChallans = w.feeChallans || [];
-  state.schoolLogo = w.schoolLogo ?? payload.user.schoolLogo ?? undefined;
+  const resolvedLogo = w.schoolLogo ?? payload.user.schoolLogo ?? undefined;
+  state.schoolLogo = resolvedLogo;
+  if (resolvedLogo) {
+    try { localStorage.setItem('markit_custom_school_logo', resolvedLogo); } catch {}
+  }
   if (w.platformLaunchDate) state.platformLaunchDate = w.platformLaunchDate;
   if (w.yearAnalytics) {
     state.yearAnalytics = w.yearAnalytics;
@@ -4196,6 +4202,19 @@ function bindEvents() {
       render();
     };
   });
+
+  document.querySelectorAll<HTMLElement>('[data-notif-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      state.notifFilterTab = (btn.getAttribute('data-notif-tab') as any) || 'all';
+      render();
+    };
+  });
+  const notifSearchInput = document.querySelector<HTMLInputElement>('[data-notif-search-id]');
+  if (notifSearchInput) {
+    notifSearchInput.oninput = () => {
+      state.notifSearchId = notifSearchInput.value;
+    };
+  }
 
   document.querySelectorAll<HTMLElement>('[data-approve-reset]').forEach((el) => {
     el.onclick = async () => {
