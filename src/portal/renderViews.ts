@@ -357,6 +357,31 @@ export interface PortalState {
   ocrExamId: string;
   ocrMaxMarks: number;
   previewReceiptImageUrl: string | null;
+  installApkModalOpen: boolean;
+  apkReleaseInfo: {
+    loading: boolean;
+    checked: boolean;
+    available: boolean;
+    versionName?: string;
+    versionCode?: number;
+    sizeBytes?: number;
+    sha256?: string;
+    signerSha256?: string;
+    downloadUrl?: string;
+    releasePageUrl: string;
+    error?: string;
+  };
+  installDownloadState: {
+    activeTarget: 'apk' | 'desktop' | null;
+    progress: number;
+    statusText: string;
+    animateOpenOnce: boolean;
+    desktopAvailable: boolean;
+    desktopFilename: string;
+    desktopSizeBytes?: number;
+    desktopSha256?: string;
+    desktopNotice?: string;
+  };
 }
 
 export function esc(val: unknown): string {
@@ -573,6 +598,7 @@ type IconName =
   | 'swap'
   | 'link'
   | 'file-text'
+  | 'monitor'
   | 'hxai';
 
 function icon(name: IconName, cls = 'w-4 h-4'): string {
@@ -671,6 +697,8 @@ function icon(name: IconName, cls = 'w-4 h-4'): string {
       '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
     'file-text':
       '<path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/>',
+    monitor:
+      '<rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>',
     hxai:
       '<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/>',
   };
@@ -2402,6 +2430,272 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
   `;
 }
 
+export function isMobileOrAndroidClient(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const w = window as unknown as Record<string, unknown>;
+  const ua = navigator.userAgent || '';
+  const isElectronDesktop = Boolean(w.markitDesktop) || /Electron\//i.test(ua);
+  if (isElectronDesktop) return false;
+  if (Boolean(w.__MARKIT_ANDROID__) || Boolean(w.AndroidBridge) || /;\s*wv\)/i.test(ua)) return true;
+  return false;
+}
+
+function renderFloatingInstallApkWidget(): string {
+  if (isMobileOrAndroidClient()) return '';
+  return `
+    <button
+      type="button"
+      data-action="open-install-apk-modal"
+      title="Install MarkIt (Windows Setup &amp; Mobile APK)"
+      class="install-aura-btn fixed bottom-20 right-4 md:bottom-6 md:right-6 z-40 h-12 pl-2.5 pr-4 rounded-2xl bg-gradient-to-r from-[#1a0f44] via-[#3b187a] to-[#102c6e] text-white border border-violet-300/70 inline-flex items-center gap-2.5 transition-transform duration-200 hover:scale-[1.05] cursor-pointer no-print"
+    >
+      <span class="relative w-7 h-7 rounded-xl bg-gradient-to-br from-violet-500/40 to-cyan-400/40 p-0.5 border border-cyan-300/70 shadow-[0_0_12px_rgba(56,189,248,0.5)] overflow-hidden shrink-0">
+        <img src="${ASSETS.logo}" alt="MarkIt" class="w-full h-full object-cover rounded-lg" />
+      </span>
+      <span class="flex items-center gap-1.5 relative z-10">
+        ${icon('download', 'w-4 h-4 text-cyan-300 shrink-0')}
+        <span class="font-display font-extrabold text-xs tracking-wide text-white drop-shadow">Install</span>
+      </span>
+    </button>
+  `;
+}
+
+function renderDesktopApkBannerCard(): string {
+  if (isMobileOrAndroidClient()) return '';
+  return `
+    <section class="hidden md:block">
+      <div class="relative overflow-hidden rounded-3xl bg-gradient-to-r from-[#140c38] via-[#2b1566] to-[#0f255e] text-white border border-violet-400/45 shadow-[0_18px_48px_rgba(88,28,135,0.28)] p-6 sm:p-8 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
+        <div class="pointer-events-none absolute -top-16 -right-12 w-56 h-56 rounded-full bg-fuchsia-500/20 blur-3xl"></div>
+        <div class="pointer-events-none absolute -bottom-16 left-1/3 w-56 h-56 rounded-full bg-cyan-400/20 blur-3xl"></div>
+        <div class="relative z-10 flex items-center gap-4 min-w-0">
+          <div class="w-14 h-14 rounded-2xl bg-white/10 p-1 border border-cyan-300/60 shrink-0 shadow-[0_0_20px_rgba(139,92,246,0.45)]">
+            <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
+          </div>
+          <div class="space-y-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-violet-500 to-cyan-500 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Mobile App &amp; Desktop Setup</span>
+              <span class="text-[11px] text-cyan-200 font-medium">Direct Instant Download</span>
+            </div>
+            <h3 class="font-display text-lg sm:text-xl font-extrabold text-white leading-tight">Install MarkIt on Mobile &amp; Windows Desktop</h3>
+            <p class="text-xs text-indigo-100/90 max-w-2xl leading-relaxed">
+              Download the Android app (<span class="font-mono text-cyan-300">MarkIt.apk</span>) or Windows Desktop Setup directly from this portal. Both stay synced to the live server.
+            </p>
+          </div>
+        </div>
+        <div class="relative z-10 flex flex-wrap items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            data-action="open-install-apk-modal"
+            class="install-aura-btn h-11 px-5 rounded-xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-cyan-500 text-white border border-white/30 font-display font-extrabold text-xs inline-flex items-center gap-2 transition-transform hover:scale-[1.03] cursor-pointer whitespace-nowrap"
+          >
+            ${icon('download', 'w-4 h-4 text-cyan-100')}
+            <span>Install MarkIt</span>
+          </button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderInstallApkModal(state: PortalState): string {
+  if (!state.installApkModalOpen || isMobileOrAndroidClient()) return '';
+  const dl = state.installDownloadState;
+  const apkBusy = dl.activeTarget === 'apk';
+  const desktopBusy = dl.activeTarget === 'desktop';
+  const anyBusy = Boolean(dl.activeTarget);
+  const apkBytes = state.apkReleaseInfo.sizeBytes || 2574186;
+  const desktopBytes = dl.desktopSizeBytes || 475981;
+  const apkSize = formatCourseBytes(apkBytes);
+  const desktopSize = formatCourseBytes(desktopBytes);
+  const popClass = dl.animateOpenOnce ? 'animate-modal-pop' : '';
+
+  const comingSoonPlatforms = [
+    { name: 'macOS', pkg: 'MarkIt-Universal.dmg', spec: 'Apple Silicon & Intel' },
+    { name: 'Linux', pkg: 'MarkIt-x86_64.AppImage', spec: 'Ubuntu / Debian / Fedora' },
+    { name: 'iOS', pkg: 'MarkIt-Mobile.ipa', spec: 'iPhone & iPad' },
+  ];
+
+  return `
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#050816]/80 backdrop-blur-md no-print">
+      <div class="${popClass} relative overflow-hidden w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-3xl bg-gradient-to-br from-[#0e1330] via-[#12193d] to-[#0a1433] text-white border border-violet-400/50 shadow-[0_0_60px_rgba(124,58,237,0.38),0_0_95px_rgba(6,182,212,0.18)] p-5 sm:p-6 space-y-5">
+        <div class="pointer-events-none absolute -top-24 -left-16 w-60 h-60 rounded-full bg-violet-600/25 blur-3xl"></div>
+        <div class="pointer-events-none absolute -bottom-24 -right-16 w-60 h-60 rounded-full bg-cyan-500/20 blur-3xl"></div>
+
+        <div class="relative z-10 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-500/35 to-cyan-400/35 p-1 border border-violet-300/60 shadow-[0_0_20px_rgba(139,92,246,0.45)] overflow-hidden shrink-0">
+              <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
+            </div>
+            <div class="min-w-0">
+              <h3 class="font-display text-lg font-extrabold text-white tracking-tight">Install MarkIt</h3>
+              <p class="text-xs text-indigo-200/90">1-click download for Android &amp; Windows · Synced to live backend</p>
+            </div>
+          </div>
+          <button type="button" data-action="close-install-apk-modal" aria-label="Close Install Modal" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-indigo-100 shrink-0 cursor-pointer transition-colors">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <div class="relative z-10 grid grid-cols-1 md:grid-cols-2 gap-4">
+          <!-- Card 1: Mobile App (1-Click Direct APK Download) -->
+          <div class="group rounded-2xl bg-gradient-to-b from-white/[0.08] to-white/[0.03] border border-violet-400/45 hover:border-fuchsia-400/75 shadow-[0_0_28px_rgba(139,92,246,0.18)] p-5 flex flex-col justify-between gap-4 transition-all duration-300">
+            <div class="space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Android APK</span>
+                <span class="text-[11px] font-mono text-indigo-200">${esc(apkSize)}</span>
+              </div>
+
+              <div class="py-2 flex items-center justify-center">
+                <div class="animate-float-bob relative w-20 h-32 rounded-[20px] bg-gradient-to-b from-[#1e1b4b] to-[#090d24] p-1.5 border-2 border-violet-400/80 shadow-[0_0_26px_rgba(168,85,247,0.55)] flex flex-col items-center justify-between">
+                  <div class="w-7 h-1 rounded-full bg-violet-300/60 mt-0.5"></div>
+                  <div class="w-full flex-1 my-1 rounded-[12px] bg-gradient-to-br from-[#3b1578] via-[#1d1b5c] to-[#0d2759] border border-white/15 flex flex-col items-center justify-center p-1.5 gap-1">
+                    <div class="w-10 h-10 rounded-xl bg-white/15 p-0.5 border border-fuchsia-300/70 shadow-[0_0_12px_rgba(217,70,239,0.5)] overflow-hidden">
+                      <img src="${ASSETS.logo}" alt="MarkIt Mobile" class="w-full h-full object-cover rounded-lg" />
+                    </div>
+                    <span class="text-[8px] font-display font-extrabold tracking-wide text-indigo-100">MarkIt</span>
+                  </div>
+                  <div class="w-6 h-0.5 rounded-full bg-cyan-300/60 mb-0.5"></div>
+                </div>
+              </div>
+
+              <div class="text-center space-y-0.5">
+                <h4 class="font-display text-base font-extrabold text-white">MarkIt Mobile</h4>
+                <p class="text-[11px] text-fuchsia-200/90 font-mono">MarkIt.apk · v1.1 · Android 8.0+</p>
+              </div>
+
+              <div class="p-2.5 rounded-xl bg-white/[0.05] border border-white/12 text-[11px] text-indigo-100/90 space-y-1 leading-relaxed">
+                <p>1-click direct install package (<span class="font-mono text-cyan-200">2.45 MB</span>).</p>
+                <p>Active internet required (live cloud &amp; WebSocket sync).</p>
+              </div>
+            </div>
+
+            ${
+              apkBusy
+                ? `<div class="space-y-2 pt-1">
+                    <div class="flex items-center justify-between text-[11px] font-bold text-cyan-200">
+                      <span data-install-apk-status>${esc(dl.statusText || 'Preparing MarkIt.apk...')}</span>
+                      <span data-install-apk-pct class="tabular-nums font-mono">${dl.progress}%</span>
+                    </div>
+                    <div class="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
+                      <div data-install-apk-bar class="h-full rounded-full bg-gradient-to-r from-violet-500 via-fuchsia-500 to-cyan-400 transition-[width] duration-200 shadow-[0_0_12px_rgba(168,85,247,0.8)]" style="width: ${dl.progress}%"></div>
+                    </div>
+                    <div data-install-apk-meta class="text-[10px] font-mono text-indigo-200/90 flex items-center justify-between">
+                      <span>0 KB / ${esc(apkSize)}</span>
+                      <span>SHA-256 Checking...</span>
+                    </div>
+                  </div>`
+                : `<button
+                    type="button"
+                    data-action="start-install-apk"
+                    ${anyBusy ? 'disabled' : ''}
+                    class="install-aura-btn w-full h-11 px-4 rounded-xl bg-gradient-to-r from-[#6d28d9] via-[#a21caf] to-[#4f46e5] hover:brightness-110 disabled:opacity-50 text-white border border-fuchsia-300/50 font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-transform hover:scale-[1.02]"
+                  >
+                    ${icon('download', 'w-4 h-4 text-cyan-200')}
+                    <span>Download MarkIt.apk</span>
+                  </button>`
+            }
+          </div>
+
+          <!-- Card 2: Windows Desktop Setup (Downloads GUI Setup Kit) -->
+          <div class="group rounded-2xl bg-gradient-to-b from-white/[0.08] to-white/[0.03] border border-cyan-400/45 hover:border-cyan-300/80 shadow-[0_0_28px_rgba(56,189,248,0.18)] p-5 flex flex-col justify-between gap-4 transition-all duration-300">
+            <div class="space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-indigo-600 to-cyan-500 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Windows Desktop</span>
+                <span class="text-[11px] font-mono text-cyan-200">${esc(desktopSize)}</span>
+              </div>
+
+              <div class="py-2 flex flex-col items-center justify-center">
+                <div class="animate-float-bob flex flex-col items-center">
+                  <div class="w-36 h-24 rounded-xl bg-gradient-to-b from-[#172554] to-[#08102a] p-1.5 border-2 border-cyan-400/80 shadow-[0_0_26px_rgba(56,189,248,0.52)] flex flex-col">
+                    <div class="flex items-center gap-1 px-1 pb-1">
+                      <span class="w-1.5 h-1.5 rounded-full bg-fuchsia-400/80"></span>
+                      <span class="w-1.5 h-1.5 rounded-full bg-violet-400/80"></span>
+                      <span class="w-1.5 h-1.5 rounded-full bg-cyan-400/80"></span>
+                    </div>
+                    <div class="flex-1 rounded-lg bg-gradient-to-br from-[#0e235c] via-[#1c1a5c] to-[#0a1333] border border-white/15 flex items-center justify-center gap-2 px-2">
+                      <div class="w-9 h-9 rounded-lg bg-white/15 p-0.5 border border-cyan-300/75 shadow-[0_0_12px_rgba(56,189,248,0.55)] overflow-hidden shrink-0">
+                        <img src="${ASSETS.logo}" alt="MarkIt Desktop" class="w-full h-full object-cover rounded-md" />
+                      </div>
+                      <div class="text-left leading-tight">
+                        <div class="text-[9px] font-display font-extrabold text-white">MarkIt</div>
+                        <div class="text-[7px] text-cyan-200/90 font-mono">Windows x64</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="w-5 h-3 bg-gradient-to-b from-cyan-400/70 to-indigo-500/70"></div>
+                  <div class="w-16 h-1.5 rounded-full bg-gradient-to-r from-violet-400/80 via-cyan-300/90 to-indigo-400/80 shadow-[0_0_10px_rgba(56,189,248,0.6)]"></div>
+                </div>
+              </div>
+
+              <div class="text-center space-y-0.5">
+                <h4 class="font-display text-base font-extrabold text-white">MarkIt Desktop Setup</h4>
+                <p class="text-[11px] text-cyan-200/90 font-mono">${esc(dl.desktopFilename || 'MarkIt-Desktop-Setup.zip')} · ~118 MB on disk</p>
+              </div>
+
+              <div class="p-2.5 rounded-xl bg-white/[0.05] border border-white/12 text-[11px] text-indigo-100/90 space-y-1 leading-relaxed">
+                <p>Open <strong class="text-cyan-200">MarkIt-Campus-Setup</strong> after extracting for the Light/Dark GUI Installing Wizard (no CMD).</p>
+                <p>Active internet required (does not run offline).</p>
+              </div>
+            </div>
+
+            ${
+              desktopBusy
+                ? `<div class="space-y-2 pt-1">
+                    <div class="flex items-center justify-between text-[11px] font-bold text-cyan-200">
+                      <span data-install-desk-status>${esc(dl.statusText || 'Preparing Desktop Setup...')}</span>
+                      <span data-install-desk-pct class="tabular-nums font-mono">${dl.progress}%</span>
+                    </div>
+                    <div class="w-full h-2.5 rounded-full bg-white/10 overflow-hidden">
+                      <div data-install-desk-bar class="h-full rounded-full bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-400 transition-[width] duration-200 shadow-[0_0_12px_rgba(56,189,248,0.8)]" style="width: ${dl.progress}%"></div>
+                    </div>
+                    <div data-install-desk-meta class="text-[10px] font-mono text-cyan-100/90 flex items-center justify-between">
+                      <span>0 KB / ${esc(desktopSize)}</span>
+                      <span>SHA-256 Checking...</span>
+                    </div>
+                  </div>`
+                : `<button
+                    type="button"
+                    data-action="start-install-desktop"
+                    ${anyBusy ? 'disabled' : ''}
+                    class="install-aura-btn w-full h-11 px-4 rounded-xl bg-gradient-to-r from-[#2563eb] via-[#4f46e5] to-[#0891b2] hover:brightness-110 disabled:opacity-50 text-white border border-cyan-300/50 font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-transform hover:scale-[1.02]"
+                  >
+                    ${icon('download', 'w-4 h-4 text-cyan-100')}
+                    <span>Download Windows Setup</span>
+                  </button>`
+            }
+          </div>
+        </div>
+
+        <!-- Coming Soon Platforms (Non-Downloadable) -->
+        <div class="relative z-10 pt-1 border-t border-white/10 space-y-2.5">
+          <div class="flex items-center justify-between text-[11px] text-indigo-200/85">
+            <span class="font-display font-bold uppercase tracking-wider text-[10px] text-cyan-200">Other Platforms</span>
+            <span class="text-[10px] text-indigo-300/80">Coming Soon · Downloads currently active for Android &amp; Windows only</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            ${comingSoonPlatforms
+              .map(
+                (p) => `
+              <div class="rounded-xl bg-white/[0.04] border border-white/10 p-3 flex flex-col justify-between gap-2 opacity-80">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-display font-bold text-xs text-white">${p.name}</span>
+                  <span class="px-2 py-0.5 rounded bg-violet-500/25 border border-violet-300/35 text-[9px] font-display font-extrabold uppercase tracking-wider text-cyan-200">Coming Soon</span>
+                </div>
+                <div class="text-[10px] font-mono text-indigo-300 truncate">${p.pkg}</div>
+                <button type="button" disabled aria-disabled="true" class="w-full py-1.5 rounded-lg bg-white/[0.05] border border-white/10 text-[10px] font-bold text-indigo-300/70 cursor-not-allowed">
+                  ${p.spec} · Coming Soon
+                </button>
+              </div>
+            `,
+              )
+              .join('')}
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 
 export function renderSubscriptionCheckoutPage(state: PortalState): string {
   const pricing = getEffectiveLandingPricing(state);
@@ -2509,6 +2803,8 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
             </div>
           </div>
         </main>
+        ${renderInstallApkModal(state)}
+        ${renderFloatingInstallApkWidget()}
       </div>
     `;
   }
@@ -2993,6 +3289,8 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
           </div>
         </form>
       </main>
+      ${renderInstallApkModal(state)}
+      ${renderFloatingInstallApkWidget()}
     </div>
   `;
 }
@@ -3053,6 +3351,8 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
       </header>
 
       ${renderSchoolMarkazDemoModal(state)}
+      ${renderInstallApkModal(state)}
+      ${renderFloatingInstallApkWidget()}
 
       <!-- Hero Section -->
       <main class="relative z-10 max-w-7xl mx-auto px-3.5 sm:px-8 pt-8 sm:pt-12 pb-16 sm:pb-20 space-y-16 sm:space-y-24">
@@ -3363,6 +3663,8 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
             </div>
           </div>
         </section>
+
+        ${renderDesktopApkBannerCard()}
 
         <!-- Footer -->
         <footer class="pt-10 pb-8 border-t border-slate-200 dark:border-white/10 flex flex-col md:flex-row items-center justify-between gap-5 text-xs text-slate-500 dark:text-slate-400">
@@ -3759,6 +4061,8 @@ export function renderLoginScreen(state: PortalState): string {
           : ''
       }
       ${renderFamilyInvoiceModal(state)}
+      ${renderInstallApkModal(state)}
+      ${renderFloatingInstallApkWidget()}
     </div>
   `;
 }
@@ -4251,6 +4555,7 @@ export function renderAppShell(state: PortalState): string {
       ${renderCoursePdfViewerModal(state)}
       ${renderAssignmentReviewModal(state)}
       ${renderStudentAssignmentSubmitModal(state)}
+      ${renderInstallApkModal(state)}
 
       <div class="flex-1 min-w-0 w-full flex flex-col bg-white dark:bg-[#070d1b]">
         ${
@@ -4361,6 +4666,7 @@ export function renderAppShell(state: PortalState): string {
       </div>
 
       ${mobileBottomNav}
+      ${renderFloatingInstallApkWidget()}
     </div>
   `;
 }

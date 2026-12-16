@@ -1,0 +1,379 @@
+name: MarkIt Android Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: Optional test build label (uploads private TEST APK only, never publishes)
+        required: false
+        default: manual-test
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'mobile-android/**'
+      - '!mobile-android/private-test/**'
+      - '.github/workflows/markit-android.yml'
+  push:
+    branches: [main, master]
+    paths:
+      - 'mobile-android/**'
+      - '!mobile-android/private-test/**'
+      - '.github/workflows/markit-android.yml'
+    tags:
+      - 'android-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: markit-android-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build & Verify Android APK (No Secrets)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version_name: ${{ steps.meta.outputs.version_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      apk_filename: ${{ steps.meta.outputs.apk_filename }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: mobile-android/web/package-lock.json
+
+      - name: Ensure Android SDK Platform 35 & Build Tools 35.0.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) {
+            $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT
+          }
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) {
+            throw 'ANDROID_HOME is not set on Windows runner.'
+          }
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+          if (!(Test-Path -LiteralPath $sdkmanager)) {
+            throw "sdkmanager.bat not found at $sdkmanager"
+          }
+          "y`ny`ny`ny`ny`ny`ny`n" | & $sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager install failed ($LASTEXITCODE)" }
+
+      - name: Validate Android manifest, Gradle version monotonicity, and tag contract
+        id: meta
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [xml]$manifestXml = Get-Content -LiteralPath 'mobile-android/app/src/main/AndroidManifest.xml' -Raw
+          $androidNs = 'http://schemas.android.com/apk/res/android'
+          $pkg = [string]$manifestXml.manifest.package
+          $vCode = [int]$manifestXml.manifest.GetAttribute('versionCode', $androidNs)
+          $vName = [string]$manifestXml.manifest.GetAttribute('versionName', $androidNs)
+
+          $gradleRaw = Get-Content -LiteralPath 'mobile-android/app/build.gradle' -Raw
+          $gPkg = ([regex]::Match($gradleRaw, "applicationId\s+['""]([^'""]+)['""]")).Groups[1].Value
+          $gCode = [int]([regex]::Match($gradleRaw, "versionCode\s+(\d+)")).Groups[1].Value
+          $gName = ([regex]::Match($gradleRaw, "versionName\s+['""]([^'""]+)['""]")).Groups[1].Value
+
+          if ($pkg -ne 'com.markit.campus' -or $gPkg -ne 'com.markit.campus') {
+            throw "Android package ID must be com.markit.campus (manifest=$pkg, gradle=$gPkg)"
+          }
+          if ($vCode -ne $gCode -or $vName -ne $gName) {
+            throw "Version mismatch: manifest=($vName / $vCode) vs gradle=($gName / $gCode)"
+          }
+
+          $mainActivity = Get-Content -LiteralPath 'mobile-android/app/src/main/java/com/markit/campus/MainActivity.java' -Raw
+          if ($mainActivity -notmatch 'https://collagemangementlms\.65912\.workers\.dev') {
+            throw 'MainActivity.java must use live origin https://collagemangementlms.65912.workers.dev'
+          }
+
+          $refName = '${{ github.ref_name }}'
+          $isTag = '${{ github.ref }}'.StartsWith('refs/tags/android-v')
+          if ($isTag) {
+            if ($refName -notmatch '^android-v([0-9]+\.[0-9]+(?:\.[0-9]+)?)$') {
+              throw "Invalid Android release tag '$refName'. Expected android-vX.Y or android-vX.Y.Z"
+            }
+            $tagVer = $Matches[1]
+            if ($tagVer -ne $vName) {
+              throw "Tag version '$tagVer' does not match AndroidManifest/Gradle versionName '$vName'."
+            }
+            if ($vCode -le 2) {
+              throw "Release versionCode ($vCode) must be strictly greater than baseline debug versionCode 2."
+            }
+
+            $priorMetaJson = gh release list --limit 20 --json tagName 2>$null
+            if ($LASTEXITCODE -eq 0 -and $priorMetaJson) {
+              $androidTags = ($priorMetaJson | ConvertFrom-Json) | Where-Object { $_.tagName -like 'android-v*' } | Select-Object -ExpandProperty tagName
+              foreach ($prevTag in $androidTags) {
+                $prevMetaRaw = gh release download $prevTag -p 'release-metadata.json' -O - 2>$null
+                if ($LASTEXITCODE -eq 0 -and $prevMetaRaw) {
+                  $prevMeta = $prevMetaRaw | ConvertFrom-Json
+                  if ($prevMeta.versionCode -and ([int]$vCode -le [int]$prevMeta.versionCode)) {
+                    throw "Release versionCode ($vCode) must be higher than prior release $prevTag versionCode ($($prevMeta.versionCode))."
+                  }
+                }
+              }
+            }
+          }
+
+          $apkName = "MarkIt-Android-$vName.apk"
+          "version_name=$vName" >> $env:GITHUB_OUTPUT
+          "version_code=$vCode" >> $env:GITHUB_OUTPUT
+          "tag_name=$refName" >> $env:GITHUB_OUTPUT
+          "apk_filename=$apkName" >> $env:GITHUB_OUTPUT
+
+      - name: Install pinned Android web dependencies (npm ci)
+        working-directory: mobile-android/web
+        run: npm ci --no-audit
+
+      - name: Build & verify Android debug APK (checks assets, POSIX paths, zipalign)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\mobile-android\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "mobile-android/build.ps1 failed ($LASTEXITCODE)" }
+          if (!(Test-Path -LiteralPath 'mobile-android/MarkIt.apk')) {
+            throw 'Expected mobile-android/MarkIt.apk was not created.'
+          }
+
+      - name: Upload private TEST Android APK artifact (excludes private-test/)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: markit-android-TEST-${{ steps.meta.outputs.version_name }}-${{ github.run_id }}
+          path: mobile-android/MarkIt.apk
+          retention-days: 14
+          if-no-files-found: error
+
+  sign:
+    name: Build & Sign Production Android APK (Fail-Closed)
+    needs: build
+    if: ${{ startsWith(github.ref, 'refs/tags/android-v') }}
+    runs-on: windows-latest
+    environment: android-release
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Setup JDK 21 (Temurin)
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: mobile-android/web/package-lock.json
+
+      - name: Ensure Android SDK Platform 35 & Build Tools 35.0.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) { $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT }
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools\latest\bin\sdkmanager.bat'
+          "y`ny`ny`ny`ny`ny`ny`n" | & $sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+          if ($LASTEXITCODE -ne 0) { throw "sdkmanager failed ($LASTEXITCODE)" }
+
+      - name: Install pinned Android web dependencies (npm ci)
+        working-directory: mobile-android/web
+        run: npm ci --no-audit
+
+      - name: Build & sign release APK with approved production keystore (Fail-Closed)
+        shell: pwsh
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_SIGNER_SHA256: ${{ secrets.ANDROID_SIGNER_SHA256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $blockedTestSha = '3a7441d84c08da3a336a7a9a823f207e7d38b1f17620fb9e6fe668e4b7843410'
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_KEYSTORE_BASE64) -or
+              [string]::IsNullOrWhiteSpace($env:ANDROID_KEYSTORE_PASSWORD) -or
+              [string]::IsNullOrWhiteSpace($env:ANDROID_KEY_ALIAS) -or
+              [string]::IsNullOrWhiteSpace($env:ANDROID_KEY_PASSWORD) -or
+              [string]::IsNullOrWhiteSpace($env:ANDROID_SIGNER_SHA256)) {
+            throw 'FAIL-CLOSED: All 5 Android release secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD, ANDROID_SIGNER_SHA256) are required in android-release environment.'
+          }
+
+          $expectedSigner = ($env:ANDROID_SIGNER_SHA256.Trim().ToLowerInvariant() -replace '[^a-f0-9]', '')
+          if ($expectedSigner.Length -ne 64 -or $expectedSigner -eq $blockedTestSha) {
+            throw 'FAIL-CLOSED: ANDROID_SIGNER_SHA256 must be a valid 64-char hex production certificate fingerprint and never the local debug test certificate.'
+          }
+
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_HOME)) { $env:ANDROID_HOME = $env:ANDROID_SDK_ROOT }
+          $bt = Join-Path $env:ANDROID_HOME 'build-tools\35.0.0'
+          $apksigner = Join-Path $bt 'apksigner.bat'
+          if (!(Test-Path -LiteralPath $apksigner)) {
+            throw "apksigner.bat not found at $apksigner"
+          }
+
+          # Clean any prior out-* folders before running untouched mobile-android/build.ps1
+          Get-ChildItem -LiteralPath 'mobile-android' -Directory -Filter 'out-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+
+          & .\mobile-android\build.ps1
+          if ($LASTEXITCODE -ne 0) { throw "mobile-android/build.ps1 failed ($LASTEXITCODE)" }
+
+          $alignedItem = Get-ChildItem -LiteralPath 'mobile-android' -Directory -Filter 'out-*' |
+            ForEach-Object { Join-Path $_.FullName 'aligned.apk' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+          if (-not $alignedItem) {
+            throw 'Could not locate zipaligned intermediate aligned.apk produced by mobile-android/build.ps1.'
+          }
+
+          $releaseDir = 'mobile-android/release-dist'
+          New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+          $outApkPath = Join-Path $releaseDir '${{ needs.build.outputs.apk_filename }}'
+
+          $ksPath = Join-Path $env:RUNNER_TEMP ('markit-release-' + [guid]::NewGuid().ToString('N') + '.jks')
+          try {
+            [IO.File]::WriteAllBytes($ksPath, [Convert]::FromBase64String($env:ANDROID_KEYSTORE_BASE64.Trim()))
+            & $apksigner sign `
+              --ks $ksPath `
+              --ks-key-alias $env:ANDROID_KEY_ALIAS `
+              --ks-pass 'env:ANDROID_KEYSTORE_PASSWORD' `
+              --key-pass 'env:ANDROID_KEY_PASSWORD' `
+              --out $outApkPath `
+              $alignedItem
+            if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed ($LASTEXITCODE)" }
+          } finally {
+            if (Test-Path -LiteralPath $ksPath) {
+              Remove-Item -LiteralPath $ksPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          $verifyOutput = (& $apksigner verify --verbose --print-certs $outApkPath 2>&1) | Out-String
+          if ($LASTEXITCODE -ne 0) {
+            throw "apksigner verify failed ($LASTEXITCODE): $verifyOutput"
+          }
+          $shaMatch = [regex]::Match($verifyOutput, 'Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)')
+          if (-not $shaMatch.Success) {
+            throw "Could not read Signer #1 SHA-256 digest from apksigner output: $verifyOutput"
+          }
+          $actualSigner = ($shaMatch.Groups[1].Value.ToLowerInvariant() -replace '[^a-f0-9]', '')
+          if ($actualSigner -eq $blockedTestSha) {
+            throw 'FAIL-CLOSED: Signed APK uses blocked local debug test certificate!'
+          }
+          if ($actualSigner -ne $expectedSigner) {
+            throw "FAIL-CLOSED: Signer SHA-256 mismatch. Expected $expectedSigner, got $actualSigner"
+          }
+
+          $apkHash = (Get-FileHash -LiteralPath $outApkPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $apkFile = Get-Item -LiteralPath $outApkPath
+          Set-Content -LiteralPath (Join-Path $releaseDir 'SHA256SUMS.txt') -Value "$apkHash  $($apkFile.Name)" -Encoding ASCII
+          $metaObj = [ordered]@{
+            applicationId = 'com.markit.campus'
+            versionName = '${{ needs.build.outputs.version_name }}'
+            versionCode = [int]'${{ needs.build.outputs.version_code }}'
+            filename = $apkFile.Name
+            sizeBytes = $apkFile.Length
+            sha256 = $apkHash
+            signerSha256 = $actualSigner
+            backendUrl = 'https://collagemangementlms.65912.workers.dev/'
+          }
+          $metaObj | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $releaseDir 'release-metadata.json') -Encoding UTF8
+
+          # Clean temporary debug build output
+          Get-ChildItem -LiteralPath 'mobile-android' -Directory -Filter 'out-*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+
+      - name: Upload signed Android release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: markit-android-SIGNED-${{ needs.build.outputs.version_name }}-${{ github.run_id }}
+          path: |
+            mobile-android/release-dist/${{ needs.build.outputs.apk_filename }}
+            mobile-android/release-dist/SHA256SUMS.txt
+            mobile-android/release-dist/release-metadata.json
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Create Draft Android GitHub Release
+    needs: [build, sign]
+    if: ${{ startsWith(github.ref, 'refs/tags/android-v') }}
+    runs-on: windows-latest
+    environment: android-release
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - name: Download signed Android release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: markit-android-SIGNED-${{ needs.build.outputs.version_name }}-${{ github.run_id }}
+          path: release-upload
+
+      - name: Re-verify SHA-256 and publish draft release (never overwrite)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ needs.build.outputs.tag_name }}'
+          $ver = '${{ needs.build.outputs.version_name }}'
+          $vCode = '${{ needs.build.outputs.version_code }}'
+          $apkName = '${{ needs.build.outputs.apk_filename }}'
+          $apkPath = (Resolve-Path (Join-Path 'release-upload' $apkName)).Path
+
+          $sumLine = (Get-Content -LiteralPath 'release-upload/SHA256SUMS.txt' | Select-Object -First 1).Trim()
+          $expectedSha = ($sumLine -split '\s+')[0].ToLowerInvariant()
+          $actualSha = (Get-FileHash -LiteralPath $apkPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expectedSha -ne $actualSha) {
+            throw "SHA-256 mismatch before release upload: expected=$expectedSha actual=$actualSha"
+          }
+
+          $existing = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "Release tag '$tag' already exists. Refusing to overwrite existing release or APK."
+          }
+
+          $meta = Get-Content -LiteralPath 'release-upload/release-metadata.json' -Raw | ConvertFrom-Json
+          $notesFile = Join-Path $env:RUNNER_TEMP 'android-release-notes.md'
+          $notesBody = @"
+          ## MarkIt Campus for Android v$ver (versionCode $vCode)
+
+          - **APK File:** ``$apkName``
+          - **Application ID:** ``com.markit.campus``
+          - **Live Portal Backend:** https://collagemangementlms.65912.workers.dev/
+          - **APK SHA-256:** ``$actualSha``
+          - **Signer Certificate SHA-256:** ``$($meta.signerSha256)``
+          - **Minimum Android:** Android 8.0 Oreo (API 26) · Target SDK 35
+
+          ### Upgrade & First-Time Release Key Notice
+          - If upgrading from the earlier local debug-signed test APK (signer ``3a7441d8...410``), Android requires uninstalling the old debug test build before installing the production-signed release APK. Back up or sync pending attendance first.
+          - Future production updates signed with the same release key install directly in place.
+
+          > Note: Android APKs are published independently under ``android-v*`` tags. Windows installers are published separately under ``windows-v*`` tags.
+          "@
+          Set-Content -LiteralPath $notesFile -Value $notesBody -Encoding UTF8
+
+          gh release create $tag `
+            $apkPath `
+            'release-upload/SHA256SUMS.txt' `
+            'release-upload/release-metadata.json' `
+            --draft `
+            --latest=false `
+            --title "MarkIt for Android v$ver" `
+            --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }

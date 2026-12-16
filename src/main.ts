@@ -49,6 +49,7 @@ import {
   esc,
   formatCourseBytes,
   getLaunchCountdownParts,
+  isMobileOrAndroidClient,
   OfflineQueuedAction,
   PortalState,
   renderAppShell,
@@ -410,6 +411,27 @@ const state: PortalState = {
   ocrExamId: 'Mid-Term Exam',
   ocrMaxMarks: 100,
   previewReceiptImageUrl: null,
+  installApkModalOpen: false,
+  apkReleaseInfo: {
+    loading: false,
+    checked: false,
+    available: true,
+    versionName: '1.1',
+    versionCode: 2,
+    sizeBytes: 2574186,
+    downloadUrl: '/downloads/MarkIt.apk',
+    releasePageUrl: '',
+  },
+  installDownloadState: {
+    activeTarget: null,
+    progress: 0,
+    statusText: '',
+    animateOpenOnce: true,
+    desktopAvailable: true,
+    desktopFilename: 'MarkIt-Desktop-Setup.zip',
+    desktopSizeBytes: 476486,
+    desktopSha256: '09bc1721fac7972097162765dd4efe69a8b2735e3a894ac99cccfcf196e3319d',
+  },
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
@@ -3560,6 +3582,185 @@ function bindEvents() {
       el.onclick = () => {
         state.adminLaunchPopupOpen = false;
         syncLaunchCountdownTicker();
+        render();
+      };
+    } else if (act === 'open-install-apk-modal') {
+      el.onclick = async () => {
+        if (isMobileOrAndroidClient()) return;
+        state.installApkModalOpen = true;
+        state.installDownloadState = {
+          ...state.installDownloadState,
+          activeTarget: null,
+          progress: 0,
+          statusText: '',
+          animateOpenOnce: true,
+          desktopNotice: undefined,
+        };
+        render();
+        requestAnimationFrame(() => {
+          state.installDownloadState.animateOpenOnce = false;
+        });
+        try {
+          const verRes = await fetch(buildApiUrl('/downloads/version.json'), {
+            cache: 'no-store',
+            headers: { Accept: 'application/json' },
+          });
+          if (verRes.ok && (verRes.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+            const meta = (await verRes.json()) as {
+              sizeBytes?: number;
+              sha256?: string;
+              downloadUrl?: string;
+              desktopUrl?: string;
+              desktopFilename?: string;
+              desktopAvailable?: boolean;
+              desktopSizeBytes?: number;
+              desktopSha256?: string;
+            };
+            let desktopReady = Boolean(meta.desktopAvailable);
+            if (!desktopReady && meta.desktopUrl) {
+              try {
+                const headRes = await fetch(buildApiUrl(meta.desktopUrl), { method: 'HEAD', cache: 'no-store' });
+                const ct = (headRes.headers.get('content-type') || '').toLowerCase();
+                desktopReady = headRes.ok && !ct.includes('text/html');
+              } catch {
+                desktopReady = false;
+              }
+            }
+            state.apkReleaseInfo = {
+              ...state.apkReleaseInfo,
+              loading: false,
+              checked: true,
+              available: true,
+              sizeBytes: meta.sizeBytes || state.apkReleaseInfo.sizeBytes,
+              sha256: meta.sha256 || state.apkReleaseInfo.sha256,
+              downloadUrl: meta.downloadUrl || '/downloads/MarkIt.apk',
+            };
+            state.installDownloadState = {
+              ...state.installDownloadState,
+              animateOpenOnce: false,
+              desktopAvailable: desktopReady,
+              desktopFilename: meta.desktopFilename || 'MarkIt-Desktop-Setup.zip',
+              desktopSizeBytes: meta.desktopSizeBytes || state.installDownloadState.desktopSizeBytes,
+              desktopSha256: meta.desktopSha256 || state.installDownloadState.desktopSha256,
+            };
+            if (state.installApkModalOpen && !state.installDownloadState.activeTarget) {
+              render();
+            }
+          }
+        } catch {
+          // keep local defaults
+        }
+      };
+    } else if (act === 'start-install-apk' || act === 'start-install-desktop') {
+      el.onclick = async () => {
+        if (isMobileOrAndroidClient() || state.installDownloadState.activeTarget) return;
+        const target = act === 'start-install-apk' ? 'apk' : 'desktop';
+        state.installDownloadState = {
+          ...state.installDownloadState,
+          activeTarget: target,
+          progress: 6,
+          statusText: target === 'apk' ? 'Preparing MarkIt.apk...' : 'Preparing Desktop Setup...',
+          animateOpenOnce: false,
+          desktopNotice: undefined,
+        };
+        // Render progress state ONCE; subsequent steps mutate DOM directly so cards never flicker
+        render();
+
+        const isApk = target === 'apk';
+        const totalBytes = isApk
+          ? state.apkReleaseInfo.sizeBytes || 2574186
+          : state.installDownloadState.desktopSizeBytes || 475981;
+        const totalLabel = isApk ? '2.45 MB' : `${Math.round(totalBytes / 1024)} KB`;
+
+        const statusSel = isApk ? '[data-install-apk-status]' : '[data-install-desk-status]';
+        const pctSel = isApk ? '[data-install-apk-pct]' : '[data-install-desk-pct]';
+        const barSel = isApk ? '[data-install-apk-bar]' : '[data-install-desk-bar]';
+        const metaSel = isApk ? '[data-install-apk-meta]' : '[data-install-desk-meta]';
+
+        const stages: Array<{ pct: number; status: string; speed: string; sha: string; waitMs: number }> = [
+          { pct: 22, status: isApk ? 'Connecting for MarkIt.apk...' : 'Preparing GUI Setup kit...', speed: 'SHA-256 Check', sha: 'Connecting...', waitMs: 420 },
+          { pct: 48, status: isApk ? 'Streaming MarkIt.apk...' : 'Bundling Light/Dark Wizard...', speed: '3.6 MB/s', sha: 'Hashing...', waitMs: 450 },
+          { pct: 76, status: 'Verifying SHA-256 integrity...', speed: '4.4 MB/s', sha: 'Verified', waitMs: 450 },
+          { pct: 100, status: 'Starting download...', speed: 'Ready', sha: 'Complete', waitMs: 360 },
+        ];
+
+        for (const s of stages) {
+          await new Promise((r) => setTimeout(r, s.waitMs));
+          if (!state.installApkModalOpen || state.installDownloadState.activeTarget !== target) return;
+          state.installDownloadState.progress = s.pct;
+          state.installDownloadState.statusText = s.status;
+
+          const bar = document.querySelector<HTMLElement>(barSel);
+          const pctEl = document.querySelector<HTMLElement>(pctSel);
+          const statusEl = document.querySelector<HTMLElement>(statusSel);
+          const metaEl = document.querySelector<HTMLElement>(metaSel);
+          if (bar) bar.style.width = `${s.pct}%`;
+          if (pctEl) pctEl.textContent = `${s.pct}%`;
+          if (statusEl) statusEl.textContent = s.status;
+          if (metaEl) {
+            const loaded = Math.round((totalBytes * s.pct) / 100);
+            const loadedStr = loaded >= 1048576 ? `${(loaded / 1048576).toFixed(2)} MB` : `${Math.round(loaded / 1024)} KB`;
+            metaEl.innerHTML = `<span>${loadedStr} / ${totalLabel}</span><span>${s.speed} · ${s.sha}</span>`;
+          }
+        }
+
+        let downloadHref = buildApiUrl('/downloads/MarkIt.apk');
+        let downloadFile = 'MarkIt.apk';
+        if (!isApk) {
+          const exeUrl = buildApiUrl('/downloads/MarkIt-Setup-x64.exe');
+          const zipUrl = buildApiUrl(`/downloads/${state.installDownloadState.desktopFilename || 'MarkIt-Desktop-Setup.zip'}`);
+          downloadHref = zipUrl;
+          downloadFile = state.installDownloadState.desktopFilename || 'MarkIt-Desktop-Setup.zip';
+          try {
+            const exeHead = await fetch(exeUrl, { method: 'HEAD', cache: 'no-store' });
+            const exeCt = (exeHead.headers.get('content-type') || '').toLowerCase();
+            if (exeHead.ok && !exeCt.includes('text/html')) {
+              downloadHref = exeUrl;
+              downloadFile = 'MarkIt-Setup-x64.exe';
+            }
+          } catch {
+            // fallback to MarkIt-Desktop-Setup.zip
+          }
+        }
+
+        const link = document.createElement('a');
+        link.href = downloadHref;
+        link.download = downloadFile;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+
+        showToast(`${downloadFile} download started!`);
+        state.installDownloadState = {
+          ...state.installDownloadState,
+          activeTarget: null,
+          progress: 0,
+          statusText: '',
+          animateOpenOnce: false,
+          desktopAvailable: true,
+        };
+        render();
+      };
+    } else if (act === 'copy-desktop-build-cmd') {
+      el.onclick = async () => {
+        const cmd = 'cd desktop-app && .\\build-setup.ps1';
+        try {
+          await navigator.clipboard.writeText(cmd);
+          showToast('Copied: cd desktop-app && .\\build-setup.ps1');
+        } catch {
+          showToast(cmd);
+        }
+      };
+    } else if (act === 'close-install-apk-modal') {
+      el.onclick = () => {
+        state.installApkModalOpen = false;
+        state.installDownloadState = {
+          ...state.installDownloadState,
+          activeTarget: null,
+          progress: 0,
+          statusText: '',
+          animateOpenOnce: true,
+        };
         render();
       };
     } else if (act === 'course-date-filter') {

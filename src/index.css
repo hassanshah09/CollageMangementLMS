@@ -223,6 +223,70 @@
   display: inline-block;
 }
 
+@keyframes installAuraPulse {
+  0%, 100% {
+    box-shadow: 0 0 18px rgba(139, 92, 246, 0.58), 0 0 38px rgba(56, 189, 248, 0.28), 0 10px 26px rgba(15, 23, 42, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 28px rgba(168, 85, 247, 0.85), 0 0 56px rgba(56, 189, 248, 0.48), 0 14px 32px rgba(15, 23, 42, 0.55);
+  }
+}
+
+@keyframes installGlintSweep {
+  0% {
+    transform: translateX(-160%) skewX(-22deg);
+  }
+  45%, 100% {
+    transform: translateX(260%) skewX(-22deg);
+  }
+}
+
+@keyframes modalPopSpring {
+  0% {
+    opacity: 0;
+    transform: scale(0.88) translateY(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes floatBob {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@layer components {
+  .install-aura-btn {
+    position: relative;
+    overflow: hidden;
+    animation: installAuraPulse 2.8s ease-in-out infinite;
+  }
+
+  .install-aura-btn::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 45%;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+    animation: installGlintSweep 3.8s ease-in-out infinite;
+    pointer-events: none;
+  }
+}
+
+.animate-modal-pop {
+  animation: modalPopSpring 0.28s cubic-bezier(0.22, 1.12, 0.36, 1) both;
+}
+
+.animate-float-bob {
+  animation: floatBob 3.2s ease-in-out infinite;
+}
+
 /* Subtle scrollbar */
 ::-webkit-scrollbar {
   width: 6px;

@@ -1,0 +1,322 @@
+name: MarkIt Windows Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: Optional test build label (never publishes a release)
+        required: false
+        default: manual-test
+  pull_request:
+    branches: [main, master]
+    paths:
+      - 'desktop-app/**'
+      - '.github/workflows/markit-windows.yml'
+  push:
+    branches: [main, master]
+    paths:
+      - 'desktop-app/**'
+      - '.github/workflows/markit-windows.yml'
+    tags:
+      - 'windows-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: markit-windows-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build & Verify Windows Setup (No Secrets)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      is_release_tag: ${{ steps.meta.outputs.is_release_tag }}
+      setup_filename: ${{ steps.meta.outputs.setup_filename }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Validate version, tag contract, and Electron security settings
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = Get-Content -LiteralPath 'desktop-app/package.json' -Raw | ConvertFrom-Json
+          $pkgVer = [string]$pkg.version
+          if ($pkgVer -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "desktop-app/package.json version '$pkgVer' must match MAJOR.MINOR.PATCH."
+          }
+
+          $refName = '${{ github.ref_name }}'
+          $isTag = '${{ github.ref }}'.StartsWith('refs/tags/windows-v')
+          if ($isTag) {
+            if ($refName -notmatch '^windows-v([0-9]+\.[0-9]+\.[0-9]+)$') {
+              throw "Invalid Windows release tag '$refName'. Expected windows-vX.Y.Z"
+            }
+            $tagVer = $Matches[1]
+            if ($tagVer -ne $pkgVer) {
+              throw "Tag version '$tagVer' does not match desktop-app/package.json version '$pkgVer'."
+            }
+          }
+
+          $mainJs = Get-Content -LiteralPath 'desktop-app/main.js' -Raw
+          if ($mainJs -notmatch 'https://collagemangementlms\.65912\.workers\.dev') {
+            throw 'desktop-app/main.js must default to https://collagemangementlms.65912.workers.dev'
+          }
+          if ($mainJs -notmatch 'contextIsolation:\s*true' -or $mainJs -notmatch 'sandbox:\s*true' -or $mainJs -notmatch 'nodeIntegration:\s*false' -or $mainJs -notmatch 'webSecurity:\s*true') {
+            throw 'Electron BrowserWindow security hardening flags are incomplete in desktop-app/main.js'
+          }
+          if (!(Test-Path -LiteralPath 'desktop-app/assets/markit_logo.ico') -or !(Test-Path -LiteralPath 'desktop-app/assets/markit_logo.jpg')) {
+            throw 'Original MarkIt logo artwork (.ico and .jpg) must exist in desktop-app/assets/'
+          }
+
+          $setupName = "MarkIt-Setup-$pkgVer-x64.exe"
+          "version=$pkgVer" >> $env:GITHUB_OUTPUT
+          "tag_name=$refName" >> $env:GITHUB_OUTPUT
+          "is_release_tag=$($isTag.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          "setup_filename=$setupName" >> $env:GITHUB_OUTPUT
+
+      - name: Install pinned desktop dependencies (npm ci)
+        working-directory: desktop-app
+        run: npm ci --no-audit
+
+      - name: Syntax check desktop scripts
+        working-directory: desktop-app
+        run: npm run check:syntax
+
+      - name: Build Windows NSIS Setup installer
+        working-directory: desktop-app
+        run: npm run build:win
+
+      - name: Verify primary Windows Setup artifact and metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = '${{ steps.meta.outputs.version }}'
+          $expectedName = "MarkIt-Setup-$ver-x64.exe"
+          $setupFiles = @(Get-ChildItem -Path 'desktop-app/dist' -Filter 'MarkIt-Setup-*-x64.exe' -File)
+          if ($setupFiles.Count -ne 1 -or $setupFiles[0].Name -ne $expectedName) {
+            throw "Expected strictly one setup installer '$expectedName' in desktop-app/dist, found: $($setupFiles.Name -join ', ')"
+          }
+          $setupPath = $setupFiles[0].FullName
+          $sha256 = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = $setupFiles[0].Length
+          if ($size -lt 10485760) {
+            throw "Unexpectedly small Windows Setup binary ($size bytes)."
+          }
+
+          New-Item -ItemType Directory -Path 'desktop-app/test-artifact' -Force | Out-Null
+          Copy-Item -LiteralPath $setupPath -Destination (Join-Path 'desktop-app/test-artifact' $expectedName) -Force
+          "$sha256  $expectedName" | Set-Content -LiteralPath 'desktop-app/test-artifact/SHA256SUMS.txt' -Encoding UTF8
+          $meta = [ordered]@{
+            platform      = 'windows-x64'
+            appId         = 'com.markit.campus.desktop'
+            productName   = 'MarkIt Campus'
+            version       = $ver
+            filename      = $expectedName
+            sizeBytes     = $size
+            sha256        = $sha256
+            commitSha     = '${{ github.sha }}'
+            signed        = $false
+            builtAtUtc    = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          }
+          ($meta | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath 'desktop-app/test-artifact/release-metadata.json' -Encoding UTF8
+          Write-Host "Built unsigned setup artifact: $expectedName ($size bytes, sha256=$sha256)"
+
+      - name: Upload private TEST Windows build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: markit-windows-TEST-${{ steps.meta.outputs.version }}-${{ github.run_id }}
+          path: |
+            desktop-app/test-artifact/MarkIt-Setup-${{ steps.meta.outputs.version }}-x64.exe
+            desktop-app/test-artifact/SHA256SUMS.txt
+            desktop-app/test-artifact/release-metadata.json
+          retention-days: 14
+          if-no-files-found: error
+
+  sign:
+    name: Build & Sign Windows App + Setup (Fail-Closed)
+    needs: build
+    if: ${{ startsWith(github.ref, 'refs/tags/windows-v') }}
+    runs-on: windows-latest
+    environment: windows-release
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: desktop-app/package-lock.json
+
+      - name: Install pinned desktop dependencies (npm ci)
+        working-directory: desktop-app
+        run: npm ci --no-audit
+
+      - name: Build, Authenticode sign, and verify MarkIt Campus.exe & Setup (Fail-Closed)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64) -or [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PASSWORD)) {
+            throw 'FAIL-CLOSED: WINDOWS_CERT_PFX_BASE64 and WINDOWS_CERT_PASSWORD secrets must be configured in the windows-release environment.'
+          }
+
+          $ver = '${{ needs.build.outputs.version }}'
+          $setupName = '${{ needs.build.outputs.setup_filename }}'
+          $signtool = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter 'signtool.exe' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\signtool\.exe$' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+          if ([string]::IsNullOrWhiteSpace($signtool)) {
+            throw 'signtool.exe (x64) not found on Windows runner.'
+          }
+
+          $pfxPath = Join-Path $env:RUNNER_TEMP ('markit-win-' + [guid]::NewGuid().ToString('N') + '.pfx')
+          $appExe = (Join-Path (Resolve-Path 'desktop-app').Path 'dist\win-unpacked\MarkIt Campus.exe')
+          $setupPath = (Join-Path (Resolve-Path 'desktop-app').Path "dist\$setupName")
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64.Trim()))
+            $env:CSC_LINK = $pfxPath
+            $env:CSC_KEY_PASSWORD = $env:WINDOWS_CERT_PASSWORD
+
+            Push-Location 'desktop-app'
+            try {
+              npm.cmd run build:win
+              if ($LASTEXITCODE -ne 0) { throw "Signed build:win failed with exit code $LASTEXITCODE" }
+            } finally {
+              Pop-Location
+            }
+
+            foreach ($bin in @($appExe, $setupPath)) {
+              if (!(Test-Path -LiteralPath $bin)) { throw "Expected signed binary missing: $bin" }
+              $auth = Get-AuthenticodeSignature -LiteralPath $bin
+              if ($auth.Status -ne 'Valid') {
+                throw "Authenticode signature invalid for '$bin': $($auth.Status) - $($auth.StatusMessage)"
+              }
+              & $signtool verify /pa /v $bin
+              if ($LASTEXITCODE -ne 0) { throw "signtool verify /pa failed for '$bin' ($LASTEXITCODE)" }
+            }
+          } finally {
+            Remove-Item Env:CSC_LINK -ErrorAction SilentlyContinue
+            Remove-Item Env:CSC_KEY_PASSWORD -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $pfxPath) {
+              Remove-Item -LiteralPath $pfxPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          New-Item -ItemType Directory -Path 'signed-dist' -Force | Out-Null
+          Copy-Item -LiteralPath $setupPath -Destination (Join-Path 'signed-dist' $setupName) -Force
+          $signedSetup = Join-Path 'signed-dist' $setupName
+          $sha256 = (Get-FileHash -LiteralPath $signedSetup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $signedSetup).Length
+          $setupAuth = Get-AuthenticodeSignature -LiteralPath $signedSetup
+          "$sha256  $setupName" | Set-Content -LiteralPath 'signed-dist/SHA256SUMS.txt' -Encoding UTF8
+
+          $meta = [ordered]@{
+            platform         = 'windows-x64'
+            appId            = 'com.markit.campus.desktop'
+            productName      = 'MarkIt Campus'
+            version          = $ver
+            tag              = '${{ needs.build.outputs.tag_name }}'
+            filename         = $setupName
+            sizeBytes        = $size
+            sha256           = $sha256
+            commitSha        = '${{ github.sha }}'
+            signed           = $true
+            signerSubject    = $setupAuth.SignerCertificate.Subject
+            signerThumbprint = $setupAuth.SignerCertificate.Thumbprint
+            builtAtUtc       = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          }
+          ($meta | ConvertTo-Json -Depth 4) | Set-Content -LiteralPath 'signed-dist/release-metadata.json' -Encoding UTF8
+
+      - name: Upload signed Windows release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: markit-windows-SIGNED-${{ needs.build.outputs.version }}-${{ github.run_id }}
+          path: |
+            signed-dist/${{ needs.build.outputs.setup_filename }}
+            signed-dist/SHA256SUMS.txt
+            signed-dist/release-metadata.json
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Create Draft Windows GitHub Release
+    needs: [build, sign]
+    if: ${{ startsWith(github.ref, 'refs/tags/windows-v') }}
+    runs-on: windows-latest
+    environment: windows-release
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - name: Download signed Windows release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: markit-windows-SIGNED-${{ needs.build.outputs.version }}-${{ github.run_id }}
+          path: release-upload
+
+      - name: Re-verify SHA-256 and publish draft release (never overwrite)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ needs.build.outputs.tag_name }}'
+          $ver = '${{ needs.build.outputs.version }}'
+          $setupName = '${{ needs.build.outputs.setup_filename }}'
+          $setupPath = (Resolve-Path (Join-Path 'release-upload' $setupName)).Path
+
+          $sumLine = (Get-Content -LiteralPath 'release-upload/SHA256SUMS.txt' | Select-Object -First 1).Trim()
+          $expectedSha = ($sumLine -split '\s+')[0].ToLowerInvariant()
+          $actualSha = (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($expectedSha -ne $actualSha) {
+            throw "SHA-256 mismatch before release upload: expected=$expectedSha actual=$actualSha"
+          }
+
+          $existing = gh release view $tag 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            throw "Release tag '$tag' already exists. Refusing to overwrite existing release or binaries."
+          }
+
+          $notesFile = Join-Path $env:RUNNER_TEMP 'windows-release-notes.md'
+          $notesBody = @"
+          ## MarkIt Campus for Windows v$ver (x64)
+
+          - **Installer:** ``$setupName``
+          - **Live Portal Backend:** https://collagemangementlms.65912.workers.dev/
+          - **SHA-256:** ``$actualSha``
+          - **Supported OS:** Windows 10 / Windows 11 (64-bit x64)
+          - **Install Type:** Per-user assisted NSIS setup (custom folder choice, Desktop & Start Menu shortcuts, preserves app data on upgrade/uninstall).
+
+          > Note: Windows installers are published independently under ``windows-v*`` tags. Android APKs are published separately under ``android-v*`` tags.
+          "@
+          Set-Content -LiteralPath $notesFile -Value $notesBody -Encoding UTF8
+
+          gh release create $tag `
+            $setupPath `
+            'release-upload/SHA256SUMS.txt' `
+            'release-upload/release-metadata.json' `
+            --draft `
+            --latest=false `
+            --title "MarkIt Campus for Windows v$ver" `
+            --notes-file $notesFile
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MarkIt Campus — Loading</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        height: 100%;
+        width: 100%;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: linear-gradient(155deg, #122f70 0%, #071947 52%, #040e27 100%);
+        color: #ffffff;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        user-select: none;
+        overflow: hidden;
+      }
+      .wrap {
+        text-align: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        padding: 24px;
+      }
+      .logo-box {
+        width: 104px;
+        height: 104px;
+        border-radius: 26px;
+        background: #ffffff;
+        padding: 4px;
+        border: 2px solid rgba(251, 191, 36, 0.72);
+        box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45);
+        animation: popIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+      }
+      .logo-box img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        border-radius: 20px;
+        display: block;
+      }
+      h1 {
+        margin: 18px 0 2px;
+        font-size: 28px;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+      }
+      .sub {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.22em;
+        color: #fbbf24;
+        text-transform: uppercase;
+      }
+      .track {
+        margin-top: 28px;
+        width: 210px;
+        height: 4px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.22);
+        overflow: hidden;
+      }
+      .fill {
+        height: 100%;
+        width: 38%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #eab308, #fbbf24);
+        animation: slideLoad 1.3s ease-in-out infinite;
+      }
+      .hint {
+        margin-top: 14px;
+        font-size: 12px;
+        color: #c5d5f4;
+      }
+      @keyframes popIn {
+        from { opacity: 0; transform: scale(0.84); }
+        to { opacity: 1; transform: scale(1); }
+      }
+      @keyframes slideLoad {
+        0% { transform: translateX(-110%); }
+        100% { transform: translateX(300%); }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <div class="logo-box">
+        <img src="assets/markit_logo.jpg" alt="MarkIt Logo" />
+      </div>
+      <h1>MarkIt</h1>
+      <div class="sub">School Markaz</div>
+      <div class="track"><div class="fill"></div></div>
+      <div class="hint">Opening live cloud portal...</div>
+      <div class="hint" style="margin-top: 6px; font-size: 11px; color: #fbbf24; opacity: 0.92;">
+        Active Internet Required &middot; Does Not Work Offline
+      </div>
+    </div>
+  </body>
+</html>

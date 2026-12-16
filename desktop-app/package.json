@@ -5,9 +5,12 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win nsis portable",
+    "build:win": "electron-builder --win nsis portable --x64",
+    "build:win:nsis": "electron-builder --win nsis --x64",
     "build:mac": "electron-builder --mac dmg",
-    "build:linux": "electron-builder --linux AppImage"
+    "build:linux": "electron-builder --linux AppImage",
+    "pack:dir": "electron-builder --dir --x64",
+    "check:syntax": "node --check main.js && node --check preload.js"
   },
   "build": {
     "appId": "com.markit.campus.desktop",
@@ -18,12 +21,42 @@
     "files": [
       "main.js",
       "preload.js",
+      "splash.html",
+      "onboarding.html",
       "offline.html",
       "assets/**/*"
     ],
     "win": {
-      "target": ["nsis", "portable"],
-      "icon": "assets/markit_logo.jpg"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/markit_logo.ico",
+      "verifyUpdateCodeSignature": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "MarkIt Campus",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "assets/markit_logo.ico",
+      "uninstallerIcon": "assets/markit_logo.ico",
+      "installerHeaderIcon": "assets/markit_logo.ico",
+      "artifactName": "MarkIt-Setup-${version}-x64.exe"
+    },
+    "portable": {
+      "artifactName": "MarkIt-Portable-${version}-x64.exe"
     },
     "mac": {
       "target": ["dmg"],
@@ -36,7 +69,7 @@
   },
   "dependencies": {},
   "devDependencies": {
-    "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron": "33.2.0",
+    "electron-builder": "25.1.8"
   }
 }

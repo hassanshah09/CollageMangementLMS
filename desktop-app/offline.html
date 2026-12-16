@@ -3,12 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>MarkIt Desktop — Connect Server</title>
+    <title>MarkIt Campus Desktop — Connection &amp; Settings</title>
     <style>
       body {
         margin: 0;
-        font-family: system-ui, -apple-system, sans-serif;
-        background: #091d4a;
+        font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+        background: linear-gradient(155deg, #091d4a 0%, #061333 100%);
         color: #f8fafc;
         min-height: 100vh;
         display: flex;
@@ -18,26 +18,27 @@
       }
       .card {
         width: 100%;
-        max-width: 460px;
+        max-width: 480px;
         background: #ffffff;
         color: #0f172a;
         border-radius: 18px;
         padding: 28px;
-        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
-        border-top: 6px solid #f59e0b;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.38);
+        border-top: 6px solid #eab308;
       }
       .brand {
         display: flex;
         align-items: center;
         gap: 12px;
-        margin-bottom: 18px;
+        margin-bottom: 16px;
       }
       .brand img {
-        width: 48px;
-        height: 48px;
+        width: 50px;
+        height: 50px;
         border-radius: 12px;
         object-fit: cover;
         border: 1px solid #cbd5e1;
+        background: #ffffff;
       }
       h1 {
         font-size: 20px;
@@ -48,16 +49,16 @@
         font-size: 13px;
         color: #475569;
         line-height: 1.5;
-        margin: 6px 0 18px;
+        margin: 6px 0 14px;
       }
-      label {
+      label.field-label {
         display: block;
         font-size: 12px;
         font-weight: 700;
         color: #334155;
         margin-bottom: 6px;
       }
-      input {
+      input[type="url"] {
         width: 100%;
         box-sizing: border-box;
         height: 42px;
@@ -65,7 +66,7 @@
         border: 1px solid #cbd5e1;
         padding: 0 12px;
         font-size: 13px;
-        margin-bottom: 14px;
+        margin-bottom: 12px;
       }
       .row {
         display: flex;
@@ -74,6 +75,7 @@
       }
       button {
         flex: 1;
+        min-width: 120px;
         height: 42px;
         border-radius: 10px;
         border: none;
@@ -85,16 +87,39 @@
         background: #0a2463;
         color: #ffffff;
       }
+      .gold {
+        background: #eab308;
+        color: #071947;
+      }
       .secondary {
         background: #f1f5f9;
         color: #0f172a;
         border: 1px solid #cbd5e1;
       }
-      .preset {
-        margin-top: 10px;
-        width: 100%;
+      .prefs {
+        margin-top: 16px;
+        padding-top: 14px;
+        border-top: 1px solid #e2e8f0;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .toggle {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
         font-size: 12px;
-        height: 36px;
+        color: #334155;
+        cursor: pointer;
+      }
+      .status {
+        margin-top: 8px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: #fef3c7;
+        color: #92400e;
+        font-size: 12px;
+        display: none;
       }
     </style>
   </head>
@@ -104,37 +129,81 @@
         <img src="assets/markit_logo.jpg" alt="MarkIt Logo" />
         <div>
           <h1>MarkIt Campus Desktop</h1>
-          <span style="font-size: 12px; color: #64748b;">Server Connection &amp; Offline Settings</span>
+          <span style="font-size: 12px; color: #64748b;">Server Connection &amp; Privacy Settings</span>
         </div>
       </div>
       <p>
-        Could not reach your MarkIt backend server. Enter your deployed Cloud URL (or local PC URL
-        <code>http://127.0.0.1:3000</code>) and click Connect.
+        <strong>Active Internet Connection Required:</strong> MarkIt Campus Desktop runs live on the
+        School Markaz cloud portal and <strong>does not work without internet</strong>. Check your
+        Wi-Fi or LAN connection, click <strong>Retry Connection</strong>, or open the portal in your browser.
       </p>
-      <label for="urlInput">Backend Server URL</label>
-      <input id="urlInput" type="url" placeholder="https://your-markit-server.run.app" />
+      <div id="statusBox" class="status"></div>
+      <label class="field-label" for="urlInput">Verified Portal URL (Pre-Configured Automatically)</label>
+      <input id="urlInput" type="url" placeholder="https://collagemangementlms.65912.workers.dev" />
       <div class="row">
-        <button class="primary" id="saveBtn">Save &amp; Connect</button>
-        <button class="secondary" id="retryBtn">Retry</button>
+        <button class="primary" id="retryBtn">Retry Connection</button>
+        <button class="gold" id="openWebBtn">Open Website</button>
       </div>
-      <button class="secondary preset" id="localBtn">Use Local Server (http://127.0.0.1:3000)</button>
+      <div class="row" style="margin-top: 10px;">
+        <button class="secondary" id="saveBtn">Save Server URL</button>
+        <button class="secondary" id="prodBtn">Reset to Production</button>
+      </div>
+      <div class="row" style="margin-top: 10px;">
+        <button class="secondary" id="guideBtn">Desktop Usage &amp; Internet Guide</button>
+      </div>
+      <div class="prefs">
+        <label class="toggle">
+          <input type="checkbox" id="trayChk" />
+          <span>Keep MarkIt running in System Tray when closing window (recommended on personal PCs only)</span>
+        </label>
+        <label class="toggle">
+          <input type="checkbox" id="notifChk" />
+          <span>Enable Windows desktop notifications for my signed-in account (keep off on shared PCs)</span>
+        </label>
+      </div>
     </div>
     <script>
+      const PROD_URL = 'https://collagemangementlms.65912.workers.dev';
       const input = document.getElementById('urlInput');
+      const statusBox = document.getElementById('statusBox');
+      const trayChk = document.getElementById('trayChk');
+      const notifChk = document.getElementById('notifChk');
+      const params = new URLSearchParams(window.location.search);
+      const reason = params.get('reason');
+      if (reason) {
+        statusBox.textContent = reason;
+        statusBox.style.display = 'block';
+      }
       if (window.markitDesktop) {
         window.markitDesktop.getServerUrl().then((url) => {
-          input.value = url || '';
+          input.value = url || PROD_URL;
+        });
+        window.markitDesktop.getPreferences().then((prefs) => {
+          trayChk.checked = Boolean(prefs && prefs.closeToTray);
+          notifChk.checked = Boolean(prefs && prefs.notificationsOptIn);
         });
       }
-      document.getElementById('saveBtn').onclick = () => {
-        window.markitDesktop?.setServerUrl(input.value);
-      };
       document.getElementById('retryBtn').onclick = () => {
         window.markitDesktop?.retryLoad();
       };
-      document.getElementById('localBtn').onclick = () => {
-        input.value = 'http://127.0.0.1:3000';
-        window.markitDesktop?.setServerUrl('http://127.0.0.1:3000');
+      document.getElementById('openWebBtn').onclick = () => {
+        window.markitDesktop?.openWebsite();
+      };
+      document.getElementById('guideBtn').onclick = () => {
+        window.markitDesktop?.openOnboarding();
+      };
+      document.getElementById('saveBtn').onclick = () => {
+        window.markitDesktop?.setServerUrl(input.value);
+      };
+      document.getElementById('prodBtn').onclick = () => {
+        input.value = PROD_URL;
+        window.markitDesktop?.setServerUrl(PROD_URL);
+      };
+      trayChk.onchange = () => {
+        window.markitDesktop?.setPreferences({ closeToTray: trayChk.checked });
+      };
+      notifChk.onchange = () => {
+        window.markitDesktop?.setPreferences({ notificationsOptIn: notifChk.checked });
       };
     </script>
   </body>

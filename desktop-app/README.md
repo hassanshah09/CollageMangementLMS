@@ -1,26 +1,24 @@
-# MarkIt Campus Desktop App (Windows / macOS / Linux)
+# MarkIt Campus Desktop App (Windows 10/11 x64)
 
-## Quick Run
+- **Verified Live Portal:** `https://collagemangementlms.65912.workers.dev/`
+- **Package ID:** `com.markit.campus.desktop` (`MarkIt Campus`)
+- **Primary Installer Artifact:** `dist/MarkIt-Setup-<version>-x64.exe`
+
+## Quick Run & Build (Inside `desktop-app/`)
 1. Install Node.js 20+
-2. Open terminal inside this folder and run:
+2. Install pinned dependencies:
    ```bash
-   npm install
+   npm ci
+   ```
+3. Launch locally:
+   ```bash
    npm start
    ```
+4. Build Windows NSIS Setup & Portable `.exe`:
+   ```bash
+   npm run build:win
+   ```
 
-## Build Installers (.exe / .dmg / .AppImage)
-- Windows installer & portable `.exe`:
-  ```bash
-  npm run build:win
-  ```
-- Linux `.AppImage`:
-  ```bash
-  npm run build:linux
-  ```
-- macOS `.dmg`:
-  ```bash
-  npm run build:mac
-  ```
-
-## Switching Server URL
-- Use **MarkIt → Switch to Cloud Server**, **MarkIt → Switch to Local PC Server**, or **MarkIt → Change Server Settings** in the top menu bar.
+## Installer & Privacy Behavior
+- Per-user NSIS assisted installer (`oneClick: false`), allowing custom install folder, Desktop/Start Menu shortcuts, clean Windows Settings uninstall, and in-place upgrades without deleting user data.
+- **Close to Tray** and **Desktop Notifications** default to OFF on shared computers and can be toggled from the **MarkIt** menu or **Connection & Privacy Settings**.

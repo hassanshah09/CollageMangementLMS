@@ -1,0 +1,270 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Pages /Kids [6 0 R 13 0 R 15 0 R 17 0 R] /Count 4 >>
+endobj
+5 0 obj
+<< /Length 3909 >>
+stream
+0.078 0.047 0.220 rg
+0.00 560.00 595.28 282.00 re f
+0.220 0.740 0.970 rg
+0.00 554.00 595.28 6.00 re f
+BT 1.000 1.000 1.000 rg /F2 28.00 Tf 1 0 0 1 42.00 775.00 Tm (MARKIT CAMPUS) Tj ET
+BT 0.650 0.900 1.000 rg /F2 12.20 Tf 1 0 0 1 42.00 745.00 Tm (Mukammal Setup, 1-Click Download aur GUI Wizard Guide \(Roman Urdu\)) Tj ET
+BT 0.880 0.910 0.990 rg /F1 10.00 Tf 1 0 0 1 42.00 710.00 Tm (Yeh guide aapko aur clients ko batati hai ke Website par simple 1-click) Tj ET
+BT 0.880 0.910 0.990 rg /F1 10.00 Tf 1 0 0 1 42.00 696.00 Tm (downloading \(Android APK aur Windows Setup + macOS/Linux/iOS Coming Soon\)) Tj ET
+BT 0.880 0.910 0.990 rg /F1 10.00 Tf 1 0 0 1 42.00 682.00 Tm (kaise kaam karti hai aur Windows par bina .bat file ke Light/Dark GUI Setup) Tj ET
+BT 0.880 0.910 0.990 rg /F1 10.00 Tf 1 0 0 1 42.00 668.00 Tm (Wizard kaise chalaya jata hai.) Tj ET
+0.125 0.086 0.350 rg
+0.350 0.650 0.950 RG 0.90 w
+42.00 578.00 511.00 86.00 re B
+BT 0.450 0.880 1.000 rg /F2 9.20 Tf 1 0 0 1 56.00 646.00 Tm (LIVE SERVER & DOWNLOAD SUMMARY) Tj ET
+BT 1.000 1.000 1.000 rg /F3 8.20 Tf 1 0 0 1 56.00 630.00 Tm (Backend URL   : https://collagemangementlms.65912.workers.dev/) Tj ET
+BT 1.000 1.000 1.000 rg /F3 8.20 Tf 1 0 0 1 56.00 616.00 Tm (Live WebSocket: wss://collagemangementlms.65912.workers.dev/ws) Tj ET
+BT 0.820 0.940 1.000 rg /F3 8.20 Tf 1 0 0 1 56.00 602.00 Tm (Android APK   : /downloads/MarkIt.apk \(2.45 MB | 1-Click Install\)) Tj ET
+BT 0.820 0.940 1.000 rg /F3 8.20 Tf 1 0 0 1 56.00 588.00 Tm (Windows Setup : /downloads/MarkIt-Desktop-Setup.zip \(465 KB | GUI Wizard\)) Tj ET
+BT 0.120 0.080 0.360 rg /F2 13.00 Tf 1 0 0 1 42.00 514.00 Tm (TABLE OF CONTENTS \(Section par click karein\)) Tj ET
+0.480 0.230 0.930 rg
+42.00 506.00 511.00 1.50 re f
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+42.00 462.00 511.00 30.00 re B
+BT 0.100 0.140 0.280 rg /F2 10.00 Tf 1 0 0 1 54.00 472.00 Tm (1. Backend aur Live Cloud Sync Architecture) Tj ET
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 500.00 472.00 Tm (Page 2) Tj ET
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+42.00 424.00 511.00 30.00 re B
+BT 0.100 0.140 0.280 rg /F2 10.00 Tf 1 0 0 1 54.00 434.00 Tm (2. Website ka Simple 1-Click Download Popup \(+ Coming Soon\)) Tj ET
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 500.00 434.00 Tm (Page 2) Tj ET
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+42.00 386.00 511.00 30.00 re B
+BT 0.100 0.140 0.280 rg /F2 10.00 Tf 1 0 0 1 54.00 396.00 Tm (3. Windows GUI Setup Wizard \(MarkIt-Campus-Setup - Light/Dark\)) Tj ET
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 500.00 396.00 Tm (Page 3) Tj ET
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+42.00 348.00 511.00 30.00 re B
+BT 0.100 0.140 0.280 rg /F2 10.00 Tf 1 0 0 1 54.00 358.00 Tm (4. Android 1-Click APK Setup \(Koi Wizard Nahi\)) Tj ET
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 500.00 358.00 Tm (Page 3) Tj ET
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+42.00 310.00 511.00 30.00 re B
+BT 0.100 0.140 0.280 rg /F2 10.00 Tf 1 0 0 1 54.00 320.00 Tm (5. App Layout, Portals aur Client Handover Checklist) Tj ET
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 500.00 320.00 Tm (Page 4) Tj ET
+0.950 0.960 1.000 rg
+0.480 0.230 0.930 RG 1.00 w
+42.00 130.00 511.00 120.00 re B
+BT 0.350 0.160 0.720 rg /F2 10.50 Tf 1 0 0 1 56.00 230.00 Tm (ZARORI BAAT: ACTIVE INTERNET LAZMI HAI) Tj ET
+BT 0.120 0.150 0.260 rg /F1 9.50 Tf 1 0 0 1 56.00 210.00 Tm (Website, Windows Desktop EXE aur Android APK sab ek hi live backend se synced) Tj ET
+BT 0.120 0.150 0.260 rg /F1 9.50 Tf 1 0 0 1 56.00 196.00 Tm (hain. Attendance, WebSocket notifications, aur fees ke liye internet connection) Tj ET
+BT 0.120 0.150 0.260 rg /F1 9.50 Tf 1 0 0 1 56.00 182.00 Tm (lazmi chahiye ? offline mode par kaam nahi karta.) Tj ET
+BT 0.300 0.360 0.500 rg /F3 8.00 Tf 1 0 0 1 56.00 148.00 Tm (Guide v2.1  |  Android 1-Click APK  |  Windows Light/Dark GUI Wizard  |  macOS/Linux/iOS Coming Soon) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 5 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Link /Rect [42.00 462.00 553.00 492.00] /Border [0 0 0] /Dest [13 0 R /Fit] >>
+endobj
+8 0 obj
+<< /Type /Annot /Subtype /Link /Rect [42.00 424.00 553.00 454.00] /Border [0 0 0] /Dest [13 0 R /Fit] >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Link /Rect [42.00 386.00 553.00 416.00] /Border [0 0 0] /Dest [15 0 R /Fit] >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Link /Rect [42.00 348.00 553.00 378.00] /Border [0 0 0] /Dest [15 0 R /Fit] >>
+endobj
+11 0 obj
+<< /Type /Annot /Subtype /Link /Rect [42.00 310.00 553.00 340.00] /Border [0 0 0] /Dest [17 0 R /Fit] >>
+endobj
+12 0 obj
+<< /Length 3508 >>
+stream
+0.086 0.055 0.259 rg
+0.00 795.89 595.28 46.00 re f
+0.220 0.740 0.970 rg
+0.00 793.89 595.28 2.00 re f
+BT 1.000 1.000 1.000 rg /F2 9.50 Tf 1 0 0 1 36.00 812.89 Tm (MARKIT CAMPUS  |  COMPLETE SETUP & ARCHITECTURE GUIDE) Tj ET
+BT 0.650 0.900 1.000 rg /F3 8.50 Tf 1 0 0 1 420.00 812.89 Tm (HISSA 1 - 2) Tj ET
+0.820 0.850 0.920 rg
+36.00 36.00 523.28 0.60 re f
+BT 0.350 0.410 0.550 rg /F3 7.80 Tf 1 0 0 1 36.00 22.00 Tm (Live Server: https://collagemangementlms.65912.workers.dev/) Tj ET
+BT 0.250 0.160 0.620 rg /F2 8.20 Tf 1 0 0 1 495.00 22.00 Tm (Page 2 / 4) Tj ET
+BT 0.120 0.080 0.360 rg /F2 13.50 Tf 1 0 0 1 36.00 764.00 Tm (1. Shared Live Cloud Backend) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 742.00 Tm (Desktop aur Mobile dono same Cloudflare Worker aur WebSocket server par chalte hain.) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 728.50 Tm (Kisi bhi device par attendance ya fee update ho to sab jagah foran reflect hoti hai.) Tj ET
+0.950 0.970 1.000 rg
+0.780 0.840 0.960 RG 0.80 w
+36.00 618.00 523.00 76.00 re B
+BT 0.250 0.140 0.620 rg /F2 9.50 Tf 1 0 0 1 48.00 678.00 Tm (Backend Technical Connection) Tj ET
+BT 0.080 0.110 0.220 rg /F3 8.20 Tf 1 0 0 1 48.00 662.00 Tm (Main API Server : https://collagemangementlms.65912.workers.dev/) Tj ET
+BT 0.080 0.110 0.220 rg /F3 8.20 Tf 1 0 0 1 48.00 648.00 Tm (Live WebSocket  : wss://collagemangementlms.65912.workers.dev/ws) Tj ET
+BT 0.080 0.110 0.220 rg /F3 8.20 Tf 1 0 0 1 48.00 634.00 Tm (Release JSON    : /downloads/version.json \(File sizes & SHA-256\)) Tj ET
+BT 0.120 0.080 0.360 rg /F2 13.50 Tf 1 0 0 1 36.00 584.00 Tm (2. Website ka Simple 1-Click Download Popup) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 562.00 Tm (Bottom-right corner par glowing Purple/Cyan 'Install' button mojood hai \(mobile APK ke) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 548.50 Tm (andar nahi aata\). Click karne par bina kisi extra steps ke seedha Download cards khulte) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 535.00 Tm (hain:) Tj ET
+0.980 0.980 1.000 rg
+0.860 0.880 0.960 RG 0.60 w
+36.00 464.00 523.00 46.00 re B
+BT 0.350 0.160 0.720 rg /F2 9.20 Tf 1 0 0 1 48.00 492.00 Tm (Android APK \(1-Click\)) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.70 Tf 1 0 0 1 200.00 492.00 Tm (Mobile icon card mein 'Download MarkIt.apk' dabane par zero) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.70 Tf 1 0 0 1 200.00 480.20 Tm (flicker loading bar ke saath seedha 2.45 MB APK download hoti) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.70 Tf 1 0 0 1 200.00 468.40 Tm (hai ? koi wizard nahi.) Tj ET
+0.980 0.980 1.000 rg
+0.860 0.880 0.960 RG 0.60 w
+36.00 410.00 523.00 46.00 re B
+BT 0.350 0.160 0.720 rg /F2 9.20 Tf 1 0 0 1 48.00 438.00 Tm (Windows Desktop \(1-Click\)) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.70 Tf 1 0 0 1 200.00 438.00 Tm (Monitor icon card mein 'Download Windows Setup' dabane par) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.70 Tf 1 0 0 1 200.00 426.20 Tm (MarkIt-Desktop-Setup.zip \(465 KB\) download hoti hai \(ya staged) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.70 Tf 1 0 0 1 200.00 414.40 Tm (.exe\).) Tj ET
+0.980 0.980 1.000 rg
+0.860 0.880 0.960 RG 0.60 w
+36.00 356.00 523.00 46.00 re B
+BT 0.350 0.160 0.720 rg /F2 9.20 Tf 1 0 0 1 48.00 384.00 Tm (macOS / Linux / iOS) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.70 Tf 1 0 0 1 200.00 384.00 Tm (Yeh teeno cards 'Coming Soon' status ke saath disabled dikhte) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.70 Tf 1 0 0 1 200.00 372.20 Tm (hain taake sirf Android aur Windows hi download ho sakein.) Tj ET
+endstream
+endobj
+13 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 12 0 R >>
+endobj
+14 0 obj
+<< /Length 3880 >>
+stream
+0.086 0.055 0.259 rg
+0.00 795.89 595.28 46.00 re f
+0.220 0.740 0.970 rg
+0.00 793.89 595.28 2.00 re f
+BT 1.000 1.000 1.000 rg /F2 9.50 Tf 1 0 0 1 36.00 812.89 Tm (MARKIT CAMPUS  |  COMPLETE SETUP & ARCHITECTURE GUIDE) Tj ET
+BT 0.650 0.900 1.000 rg /F3 8.50 Tf 1 0 0 1 420.00 812.89 Tm (HISSA 3 - 4) Tj ET
+0.820 0.850 0.920 rg
+36.00 36.00 523.28 0.60 re f
+BT 0.350 0.410 0.550 rg /F3 7.80 Tf 1 0 0 1 36.00 22.00 Tm (Live Server: https://collagemangementlms.65912.workers.dev/) Tj ET
+BT 0.250 0.160 0.620 rg /F2 8.20 Tf 1 0 0 1 495.00 22.00 Tm (Page 3 / 4) Tj ET
+BT 0.120 0.080 0.360 rg /F2 13.50 Tf 1 0 0 1 36.00 764.00 Tm (3. Windows GUI Setup Wizard \(Light/Dark Themes, No .bat File\)) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 742.00 Tm (Installing Wizard sirf Windows PC par install karne ke liye hai ? aur ab koi .bat file) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 728.50 Tm (run karne ki zaroorat nahi! ZIP extract kar ke seedha MarkIt-Campus-Setup.vbs kholein:) Tj ET
+0.950 0.970 1.000 rg
+0.350 0.160 0.720 RG 0.90 w
+36.00 524.00 523.00 174.00 re B
+BT 0.350 0.160 0.720 rg /F2 10.00 Tf 1 0 0 1 48.00 680.00 Tm (Windows Setup Wizard Features) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 662.00 Tm (1. MarkIt-Desktop-Setup.zip extract karein aur MarkIt-Campus-Setup.vbs par click karein.) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 648.50 Tm (2. Top header mein MarkIt Logo + 'Dark Mode / Light Mode' theme switch button hai.) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 635.00 Tm (3. Step 1 \(Welcome\): Version, 118.4 MB disk size aur internet requirement show karta hai.) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 621.50 Tm (4. Step 2 \(Location\): Browse se install folder chunein aur Desktop Shortcut tick karein.) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 608.00 Tm (5. Step 3 \(Ready Checks\): Folder aur backend sync details verify kar ke Install dabaiye.) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 594.50 Tm (6. Step 4 \(Installing\): GUI progress bar background mein silently MarkIt Campus.exe) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 581.00 Tm (   build karti hai \(bina black CMD box ke\).) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 567.50 Tm (7. Step 5 \(Finish\): Desktop icon ban jata hai aur Finish par EXE khul jati hai!) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 554.00 Tm (Note: Pre-built .exe direct rakhne ke liye Windows par desktop-app\\build-setup.ps1 ya) Tj ET
+BT 0.080 0.110 0.220 rg /F1 8.60 Tf 1 0 0 1 48.00 540.50 Tm (GitHub Action \(.github/workflows/markit-windows.yml\) chalana zarori hai.) Tj ET
+BT 0.120 0.080 0.360 rg /F2 13.50 Tf 1 0 0 1 36.00 490.00 Tm (4. Android 1-Click APK Install \(mobile-android Bilkul Safe\)) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 468.00 Tm (Android mein koi wizard nahi ? portal par button click karte hi seedha MarkIt.apk \(2.45) Tj ET
+BT 0.120 0.160 0.260 rg /F1 9.60 Tf 1 0 0 1 36.00 454.50 Tm (MB\) download hoti hai. mobile-android/ project ko bilkul nahi chheda gaya.) Tj ET
+0.960 0.970 1.000 rg
+0.220 0.740 0.970 RG 0.90 w
+36.00 336.00 523.00 98.00 re B
+BT 0.060 0.450 0.600 rg /F2 9.80 Tf 1 0 0 1 48.00 418.00 Tm (Android Package Details) Tj ET
+BT 0.080 0.110 0.220 rg /F3 8.20 Tf 1 0 0 1 48.00 401.00 Tm (- Direct URL    : /downloads/MarkIt.apk \(2,574,186 bytes | 2.45 MB\)) Tj ET
+BT 0.080 0.110 0.220 rg /F3 8.00 Tf 1 0 0 1 48.00 387.00 Tm (- SHA-256 Hash  : e63ef8fc045142b3b4f5b03cfc94d3b73fcc66a541f866439b0d3b3bcb75086d) Tj ET
+BT 0.080 0.110 0.220 rg /F3 8.20 Tf 1 0 0 1 48.00 373.00 Tm (- App Protection: MarkIt.apk kholne par andar Install floating button chhup jata hai.) Tj ET
+BT 0.080 0.110 0.220 rg /F3 8.20 Tf 1 0 0 1 48.00 359.00 Tm (- User Flow     : Download MarkIt.apk -> File open karein -> Install tap karein.) Tj ET
+endstream
+endobj
+15 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 14 0 R >>
+endobj
+16 0 obj
+<< /Length 3152 >>
+stream
+0.086 0.055 0.259 rg
+0.00 795.89 595.28 46.00 re f
+0.220 0.740 0.970 rg
+0.00 793.89 595.28 2.00 re f
+BT 1.000 1.000 1.000 rg /F2 9.50 Tf 1 0 0 1 36.00 812.89 Tm (MARKIT CAMPUS  |  COMPLETE SETUP & ARCHITECTURE GUIDE) Tj ET
+BT 0.650 0.900 1.000 rg /F3 8.50 Tf 1 0 0 1 420.00 812.89 Tm (HISSA 5) Tj ET
+0.820 0.850 0.920 rg
+36.00 36.00 523.28 0.60 re f
+BT 0.350 0.410 0.550 rg /F3 7.80 Tf 1 0 0 1 36.00 22.00 Tm (Live Server: https://collagemangementlms.65912.workers.dev/) Tj ET
+BT 0.250 0.160 0.620 rg /F2 8.20 Tf 1 0 0 1 495.00 22.00 Tm (Page 4 / 4) Tj ET
+BT 0.120 0.080 0.360 rg /F2 13.50 Tf 1 0 0 1 36.00 764.00 Tm (5. App Layout, Portals aur Client Handover Guide) Tj ET
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+36.00 690.00 523.00 34.00 re B
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 48.00 712.00 Tm (Super Admin) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.80 Tf 1 0 0 1 156.00 712.00 Tm (Naye schools banana, SaaS pricing, billing aur Firebase isolation) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.80 Tf 1 0 0 1 156.00 700.50 Tm (control karna.) Tj ET
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+36.00 648.00 523.00 34.00 re B
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 48.00 670.00 Tm (School Admin) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.80 Tf 1 0 0 1 156.00 670.00 Tm (Hazri registry, exams/results, subjects, fee challans aur receipt) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.80 Tf 1 0 0 1 156.00 658.50 Tm (printing.) Tj ET
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+36.00 606.00 523.00 34.00 re B
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 48.00 628.00 Tm (Teacher Portal) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.80 Tf 1 0 0 1 156.00 628.00 Tm (Class hazri lagana, courses/homework upload aur OCR marksheet scan) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.80 Tf 1 0 0 1 156.00 616.50 Tm (karna.) Tj ET
+0.960 0.970 1.000 rg
+0.820 0.850 0.950 RG 0.70 w
+36.00 564.00 523.00 34.00 re B
+BT 0.350 0.160 0.720 rg /F2 9.50 Tf 1 0 0 1 48.00 586.00 Tm (Student Portal) Tj ET
+BT 0.120 0.160 0.260 rg /F1 8.80 Tf 1 0 0 1 156.00 586.00 Tm (Apni hazri %, subjects, datesheet/result aur fee vouchers live dekhna.) Tj ET
+0.950 0.960 1.000 rg
+0.350 0.160 0.720 RG 0.90 w
+36.00 300.00 523.00 198.00 re B
+BT 0.250 0.140 0.620 rg /F2 10.50 Tf 1 0 0 1 48.00 480.00 Tm (Clients ko Dene ka Mukammal Tarika) Tj ET
+BT 0.080 0.110 0.220 rg /F1 9.00 Tf 1 0 0 1 48.00 454.00 Tm ([1] Client ko portal link dein aur bottom-right par glowing 'Install' icon dabayein.) Tj ET
+BT 0.080 0.110 0.220 rg /F1 9.00 Tf 1 0 0 1 48.00 432.00 Tm ([2] Android ke liye 1-click mein seedha MarkIt.apk download aur install karwayein.) Tj ET
+BT 0.080 0.110 0.220 rg /F1 9.00 Tf 1 0 0 1 48.00 410.00 Tm ([3] Windows ke liye Download Windows Setup karein, ZIP extract kar ke) Tj ET
+BT 0.080 0.110 0.220 rg /F1 9.00 Tf 1 0 0 1 48.00 388.00 Tm (    MarkIt-Campus-Setup.vbs kholein \(Light/Dark stylish GUI Setup, no .bat\).) Tj ET
+BT 0.080 0.110 0.220 rg /F1 9.00 Tf 1 0 0 1 48.00 366.00 Tm ([4] macOS / Linux / iOS Coming Soon show honge aur download disabled rahega.) Tj ET
+BT 0.080 0.110 0.220 rg /F1 9.00 Tf 1 0 0 1 48.00 344.00 Tm ([5] Login se pehle confirm kar lein ke internet active hai.) Tj ET
+endstream
+endobj
+17 0 obj
+<< /Type /Page /Parent 4 0 R /MediaBox [0 0 595.28 841.89] /Resources << /Font << /F1 1 0 R /F2 2 0 R /F3 3 0 R >> >> /Contents 16 0 R >>
+endobj
+18 0 obj
+<< /Type /Catalog /Pages 4 0 R >>
+endobj
+xref
+0 19
+0000000000 65535 f 
+0000000015 00000 n 
+0000000112 00000 n 
+0000000214 00000 n 
+0000000309 00000 n 
+0000000387 00000 n 
+0000004348 00000 n 
+0000004542 00000 n 
+0000004662 00000 n 
+0000004782 00000 n 
+0000004902 00000 n 
+0000005023 00000 n 
+0000005144 00000 n 
+0000008705 00000 n 
+0000008859 00000 n 
+0000012792 00000 n 
+0000012946 00000 n 
+0000016151 00000 n 
+0000016305 00000 n 
+trailer
+<< /Size 19 /Root 18 0 R >>
+startxref
+16355
+%%EOF
