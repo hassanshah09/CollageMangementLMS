@@ -2663,176 +2663,25 @@ function renderInstallApkModal(state: PortalState): string {
   if (updateModal) return updateModal;
   if (!state.installApkModalOpen || isMobileOrAndroidClient()) return '';
   const dl = state.installDownloadState;
-  const apkBusy = dl.activeTarget === 'apk';
-  const desktopBusy = dl.activeTarget === 'desktop';
-  const anyBusy = Boolean(dl.activeTarget);
-  const apkBytes = state.apkReleaseInfo.sizeBytes || 2574186;
-  const desktopBytes = dl.desktopSizeBytes || 793944;
-  const apkSize = formatCourseBytes(apkBytes);
-  const desktopSize = formatCourseBytes(desktopBytes);
-  const popClass = dl.animateOpenOnce ? 'animate-modal-pop' : '';
-
-  return `
-    <div class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 dark:bg-[#050816]/90 backdrop-blur-md no-print select-none">
-      <div class="${popClass} relative overflow-hidden w-full max-w-3xl rounded-3xl bg-gradient-to-br from-[#0f1435] via-[#151c4a] to-[#0a102b] text-white border-2 border-cyan-400/60 shadow-[0_24px_80px_rgba(79,70,229,0.4),0_0_100px_rgba(6,182,212,0.25)] p-5 sm:p-7 space-y-5">
-        <div class="pointer-events-none absolute -top-28 -left-20 w-64 h-64 rounded-full bg-violet-600/30 blur-3xl"></div>
-        <div class="pointer-events-none absolute -bottom-28 -right-20 w-64 h-64 rounded-full bg-cyan-500/25 blur-3xl"></div>
-
-        <!-- Top Wizard Header -->
-        <div class="relative z-10 flex items-center justify-between gap-3 pb-3 border-b border-white/10">
-          <div class="flex items-center gap-3 min-w-0">
-            <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400 to-violet-600 p-0.5 shadow-[0_0_15px_rgba(56,189,248,0.6)] shrink-0">
-              <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-[10px]" />
-            </div>
-            <div class="min-w-0">
-              <h3 class="font-display text-base sm:text-lg font-extrabold text-white tracking-tight">MarkIt Campus — Installation Wizard</h3>
-              <p class="text-[11px] text-cyan-300 font-mono">Synced to Live Campus Backend (collagemangementlms.65912.workers.dev)</p>
-            </div>
-          </div>
-          <button type="button" data-action="close-install-apk-modal" aria-label="Close Wizard" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 flex items-center justify-center text-white shrink-0 cursor-pointer transition-colors">
-            ${icon('close', 'w-4 h-4')}
-          </button>
-        </div>
-
-        <!-- Platform Tabs -->
-        <div class="relative z-10 flex flex-wrap items-center gap-2 pb-1">
-          <button type="button" class="h-9 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-display font-extrabold text-xs shadow-[0_0_15px_rgba(56,189,248,0.4)] cursor-default">
-            Windows PC
-          </button>
-          <button type="button" data-action="start-install-apk" class="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-display font-bold text-xs border border-white/15 cursor-pointer transition-colors">
-            Android APK (${esc(apkSize)})
-          </button>
-          <span class="h-8 px-3 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1.5">
-            <span>macOS</span> <span class="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-bold">SOON</span>
-          </span>
-          <span class="h-8 px-3 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1.5">
-            <span>Linux</span> <span class="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-bold">SOON</span>
-          </span>
-          <span class="h-8 px-3 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1.5">
-            <span>iOS</span> <span class="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-bold">SOON</span>
-          </span>
-        </div>
-
-        <!-- Wizard Main Grid (Sidebar Steps + Content) -->
-        <div class="relative z-10 grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
-          <!-- Left Sidebar Steps -->
-          <div class="md:col-span-4 rounded-2xl bg-slate-900/80 border border-white/10 p-3.5 space-y-2 flex flex-col justify-between">
-            <div class="space-y-1.5">
-              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-gradient-to-r from-violet-600/40 to-cyan-500/30 border border-cyan-400/40 text-white text-xs font-bold shadow">
-                <span class="w-6 h-6 rounded-lg bg-cyan-400 text-slate-950 font-mono font-extrabold flex items-center justify-center text-xs">1</span>
-                <span>Welcome</span>
-              </div>
-              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 text-slate-300 text-xs font-medium">
-                <span class="w-6 h-6 rounded-lg bg-white/10 text-slate-400 font-mono flex items-center justify-center text-xs">2</span>
-                <span>Install Location</span>
-              </div>
-              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 text-slate-300 text-xs font-medium">
-                <span class="w-6 h-6 rounded-lg bg-white/10 text-slate-400 font-mono flex items-center justify-center text-xs">3</span>
-                <span>Ready Checks</span>
-              </div>
-              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 text-slate-300 text-xs font-medium">
-                <span class="w-6 h-6 rounded-lg bg-white/10 text-slate-400 font-mono flex items-center justify-center text-xs">4</span>
-                <span>Downloading EXE</span>
-              </div>
-              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 text-slate-300 text-xs font-medium">
-                <span class="w-6 h-6 rounded-lg bg-white/10 text-slate-400 font-mono flex items-center justify-center text-xs">5</span>
-                <span>Finish &amp; Launch</span>
-              </div>
-            </div>
-
-            <div class="p-3 rounded-xl bg-indigo-950/40 border border-indigo-400/30 text-[11px] text-indigo-200 font-mono space-y-0.5">
-              <p>Size: <strong class="text-cyan-300">${esc(desktopSize)}</strong></p>
-              <p>Disk Req: <strong class="text-cyan-300">118.4 MB</strong></p>
-            </div>
-          </div>
-
-          <!-- Right Content Panel -->
-          <div class="md:col-span-8 rounded-2xl bg-slate-900/90 border border-white/15 p-5 space-y-4 flex flex-col justify-between">
-            <div class="space-y-3">
-              <div class="flex items-center gap-4">
-                <div class="w-24 h-16 rounded-xl bg-gradient-to-br from-[#1e1b4b] to-[#090d24] border-2 border-cyan-400/60 shadow-[0_0_20px_rgba(56,189,248,0.35)] flex items-center justify-center p-1.5 shrink-0">
-                  <img src="${ASSETS.logo}" alt="MarkIt" class="w-10 h-10 object-cover rounded-lg shadow" />
-                </div>
-                <div>
-                  <h4 class="font-display text-base font-extrabold text-white">Welcome to the MarkIt Campus Installation Wizard</h4>
-                  <p class="text-xs text-indigo-200/90 leading-relaxed mt-0.5">Sealed computer-style GUI installer setup &amp; package downloader for Windows x64.</p>
-                </div>
-              </div>
-
-              <p class="text-xs text-slate-300 leading-relaxed">
-                This Setup Wizard guides you through choosing your install destination, reviewing disk space and download size, and downloading <strong class="text-cyan-300 font-mono">MarkIt-Setup-x64.exe</strong> cleanly synced to the live MarkIt backend.
-              </p>
-
-              <!-- Package & Size Summary Box -->
-              <div class="rounded-xl bg-black/40 border border-white/10 p-3.5 space-y-2 text-xs font-mono">
-                <div class="flex justify-between text-slate-400">
-                  <span>Application</span>
-                  <strong class="text-white">MarkIt Campus Desktop (x64)</strong>
-                </div>
-                <div class="flex justify-between text-slate-400">
-                  <span>Version</span>
-                  <strong class="text-cyan-300">v1.0.0 (GUI Wizard)</strong>
-                </div>
-                <div class="flex justify-between text-slate-400">
-                  <span>Download Size</span>
-                  <strong class="text-cyan-300">${esc(desktopSize)}</strong>
-                </div>
-                <div class="flex justify-between text-slate-400">
-                  <span>Space Required</span>
-                  <strong class="text-white">118.4 MB</strong>
-                </div>
-                <div class="flex justify-between text-slate-400">
-                  <span>Cloud Backend</span>
-                  <strong class="text-emerald-400 truncate max-w-[200px]">collagemangementlms.65912.workers.dev</strong>
-                </div>
-              </div>
-
-              <!-- Internet Notice -->
-              <div class="p-3 rounded-xl bg-cyan-950/40 border border-cyan-400/30 text-[11px] text-cyan-200 leading-relaxed flex items-start gap-2">
-                <span class="text-cyan-400 font-bold">ℹ</span>
-                <span><strong>Internet Notice:</strong> Active internet connection is required for real-time attendance, WebSocket sync, fees, and portal updates (does not work offline).</span>
-              </div>
-
-              ${
-                desktopBusy
-                  ? `<div class="space-y-2 pt-1">
-                      <div class="flex items-center justify-between text-[11px] font-bold text-cyan-200">
-                        <span data-install-desk-status>${esc(dl.statusText || 'Preparing MarkIt-Setup-x64.exe...')}</span>
-                        <span data-install-desk-pct class="tabular-nums font-mono">${dl.progress}%</span>
-                      </div>
-                      <div class="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
-                        <div data-install-desk-bar class="h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-500 transition-[width] duration-200 shadow-[0_0_12px_rgba(56,189,248,0.8)]" style="width: ${dl.progress}%"></div>
-                      </div>
-                    </div>`
-                  : ''
-              }
-            </div>
-
-            <!-- Bottom Wizard Action Buttons -->
-            <div class="flex items-center justify-between gap-3 pt-3 border-t border-white/10">
-              <button type="button" data-action="close-install-apk-modal" class="h-10 px-4 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold border border-white/15 cursor-pointer transition-colors">
-                Cancel
-              </button>
-              <div class="flex items-center gap-2">
-                <button type="button" disabled class="h-10 px-4 rounded-xl bg-white/5 text-slate-500 text-xs font-bold border border-white/10 cursor-not-allowed">
-                  &lt; Back
-                </button>
-                <button
-                  type="button"
-                  data-action="start-install-desktop"
-                  ${anyBusy ? 'disabled' : ''}
-                  class="install-aura-btn h-10 px-6 rounded-xl bg-gradient-to-r from-cyan-500 via-indigo-600 to-violet-600 hover:brightness-110 disabled:opacity-50 text-white font-display font-extrabold text-xs inline-flex items-center gap-2 shadow-[0_0_20px_rgba(6,182,212,0.4)] cursor-pointer transition-transform hover:scale-[1.02]"
-                >
-                  ${icon('download', 'w-4 h-4 text-cyan-100')}
-                  <span>Next &gt; Download Setup (.exe)</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
+  const logo='<img src="'+esc(ASSETS.logo)+'" alt="MarkIt" class="w-11 h-11 rounded-xl bg-white p-0.5">';
+  const platform=(desktop:boolean)=>{
+    const file=desktop?'MarkIt-Setup-x64.exe':'MarkIt.apk';
+    const size=formatCourseBytes(desktop?dl.desktopSizeBytes||793944:state.apkReleaseInfo.sizeBytes||2574186);
+    return `<section class="install-platform ${desktop?'pc':''}">
+      <div class="flex justify-between items-center"><strong>${desktop?'WINDOWS DESKTOP':'MOBILE APP'}</strong><small>${esc(size)}</small></div>
+      <div class="device-art"><div>${logo}<b>MarkIt</b></div></div>
+      <h3 class="text-xl font-extrabold">${desktop?'MarkIt Desktop Setup':'MarkIt'}</h3>
+      <p class="font-mono text-xs mb-4">${file}${desktop?'':' · Android'}</p>
+      ${desktop?'<p class="rounded-xl p-3 text-left border border-white/20 bg-white/5 mb-4 text-xs leading-5">1. Open the downloaded setup file and follow the installation steps.<br>2. Connect to the internet to access your school.</p>':''}
+      <a href="/downloads/${file}" download="${file}">${icon('download','w-4 h-4')} Download ${desktop?'Desktop Setup':'MarkIt.apk'}</a>
+    </section>`;
+  };
+  return `<div class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-3">
+    <section role="dialog" aria-modal="true" aria-label="Install MarkIt" class="install-picker">
+      <div class="flex gap-3 items-center mb-5">${logo}<div class="flex-1"><h2 class="text-xl font-bold">Install MarkIt</h2><p class="text-xs text-indigo-200">Choose your platform to download directly</p></div>
+      <button type="button" data-action="close-install-apk-modal" class="rounded-xl bg-white/10 w-10 h-10 text-xl cursor-pointer" aria-label="Close">×</button></div>
+      <div class="grid sm:grid-cols-2 gap-4">${platform(false)}${platform(true)}</div>
+    </section></div>`;
 }
 
 
@@ -3888,7 +3737,7 @@ export function renderLoginScreen(state: PortalState): string {
         <div class="hidden sm:block absolute -bottom-40 -right-40 w-[500px] h-[500px] rounded-full bg-amber-500/10 dark:bg-amber-500/20 blur-[120px] pointer-events-none"></div>
 
         <div class="relative z-10 w-full max-w-[460px] min-w-0 space-y-4">
-        <div class="w-full rounded-3xl bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden transition-all duration-300 text-slate-900 dark:text-white">
+        <div class="login-panel w-full rounded-3xl bg-white/95 dark:bg-[#0f172a]/95 backdrop-blur-2xl border border-slate-200 dark:border-slate-800 overflow-hidden transition-all duration-300 text-slate-900 dark:text-white">
           <div class="h-2 bg-gradient-to-r from-[#0a2463] via-[#13368a] to-amber-400"></div>
           <div class="p-4 sm:p-9 space-y-5">
             <div class="text-center space-y-2.5">
@@ -4703,7 +4552,7 @@ export function renderAppShell(state: PortalState): string {
   }
 
   return `
-    <div class="w-full max-w-full min-h-screen flex overflow-x-clip bg-white dark:bg-[#070d1b] text-slate-900 dark:text-slate-100">
+    <div class="campus-shell w-full max-w-full min-h-screen flex overflow-x-clip text-slate-900 dark:text-slate-100">
       <aside class="hidden lg:block w-64 shrink-0 sidebar-navy-gold sticky top-0 h-screen">
         ${sidebarContent}
       </aside>
@@ -4746,7 +4595,7 @@ export function renderAppShell(state: PortalState): string {
       ${renderStudentAssignmentSubmitModal(state)}
       ${renderInstallApkModal(state)}
 
-      <div class="flex-1 min-w-0 w-full flex flex-col bg-white dark:bg-[#070d1b]">
+      <div class="flex-1 min-w-0 w-full flex flex-col">
         ${
           state.isDemoMode
             ? `<div class="bg-[#091d4a] text-white border-b border-amber-400/40 px-3 sm:px-6 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs no-print w-full">
@@ -4840,7 +4689,7 @@ export function renderAppShell(state: PortalState): string {
         ${renderLaunchCountdownBanner(state)}
         ${renderOfflineBanner(state)}
 
-        <main class="flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5 bg-white dark:bg-[#070d1b]">
+        <main class="portal-content flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5">
           ${bodyHtml}
         </main>
       </div>
@@ -5174,7 +5023,7 @@ function renderAdminContent(state: PortalState): string {
           : ''
       }
 
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div class="admin-heading card-surface p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · Summary</h2>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Simple day-wise overview for ${esc(state.selectedDate)} · ${pendingLeavesCount} leave request(s) waiting${state.currentUser.schoolExpiresAt ? ` · Access valid until ${esc(state.currentUser.schoolExpiresAt.slice(0, 10))}` : ''}</p>
@@ -5203,7 +5052,7 @@ function renderAdminContent(state: PortalState): string {
         </div>
       </div>
 
-      <div class="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
+      <div class="metric-row grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         <div class="card-surface p-4 flex items-start justify-between gap-2">
           <div>
             <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Present Rate</span>
@@ -5241,6 +5090,16 @@ function renderAdminContent(state: PortalState): string {
           </div>
         </div>
       </div>
+      <nav aria-label="School management" class="admin-shortcuts grid grid-cols-2 xl:grid-cols-4 gap-3">
+        ${([
+          ['coordination','directory','Coordination','Accounts & requests', '#7962e7'],
+          ['fees','receipt','Finance','Fees & receipts','#069486'],
+          ['subjects','schedule','Timetable','Classes & periods','#347ada'],
+          ['reports','leave','Administration','Leaves & settings','#d68b28']
+        ] as const).map(([tab,glyph,title,hint,color])=>`<button type="button" data-nav-tab="${tab}" style="--tile:${color}" class="card-surface p-4 flex flex-wrap gap-3 text-left items-center cursor-pointer">
+          <span class="tile-icon">${icon(glyph,'w-5 h-5')}</span><span><b class="block text-sm">${title}</b><span class="text-xs text-slate-500 dark:text-slate-400">${hint}</span></span>
+        </button>`).join('')}
+      </nav>
 
       ${
         yearStats
@@ -8108,19 +7967,15 @@ function renderTeacherContent(state: PortalState): string {
                   </div>
 
                   <div>
-                    <label class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Voice Notes / Summary (Say &quot;point number 1 ..., point number 2 ...&quot;)</label>
-                    <textarea name="voiceTranscript" data-voice-transcript rows="2" placeholder="Tap Speak above or write: Point number 1 fractions intro, point number 2 solved exercise 3.2..." class="w-full p-2.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs">${esc(state.voiceLogTranscript)}</textarea>
-                  </div>
-
-                  <div>
-                    <label class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">Formatted Bullets (1 Point Per Line — Shown Date-Wise to Students)</label>
-                    <textarea name="voiceBulletsText" data-voice-bullets rows="4" placeholder="• Covered Chapter 1 concepts&#10;• Solved examples in class&#10;• Practice remaining questions at home" class="w-full p-2.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.voiceLogBulletsText)}</textarea>
+                    <label class="block mb-2">Lesson notes · Output in ${state.voiceLogLang==='ur-PK'?'Urdu':'professional English'}. Pause 6 seconds, say “next” or “dot”, or press Enter.</label>
+                    <label>Microphone language <select data-mic-language><option value="ur-PK">Urdu</option><option value="en-US">English</option></select></label>
+                    <textarea name="voiceTranscript" data-voice-transcript rows="6" dir="auto" placeholder="Speak or type your lesson here" class="w-full rounded-xl border border-emerald-300 p-3 mt-2">${esc(state.voiceLogTranscript)}</textarea>
                   </div>
                 </div>
 
                 <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2 text-xs">
-                  <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Board / Notes Photo (Optional · Max 2 MB)</label>
-                  <input id="teacher-course-photo-input" type="file" accept="image/*" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+            <label>Attach photo, PDF, DOCX or text · Smart compression to 2 MB</label>
+            <input id="teacher-course-photo-input" type="file" accept="image/*,.pdf,.txt,.docx" class="block w-full text-xs cursor-pointer"/>
                   <div id="teacher-photo-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
                     <span id="teacher-photo-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
                     <button type="button" id="teacher-photo-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
@@ -9007,6 +8862,7 @@ function renderStudentContent(state: PortalState): string {
                             </div>
 
                             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.chapterOrTopic || m.title)}</h3>
+                            <button data-assignment-print="${esc(m.id)}" class="text-xs font-bold cursor-pointer">Preview & download assignment</button>
                             ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
                             <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong> · Policy: ${lateAllowed ? `Late accepted (-${m.latePenaltyPercent ?? 20}%/day)` : 'Strict deadline (No late turn-in)'}</p>
 
@@ -10104,7 +9960,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
     const quizRes = state.hxaiQuizResult;
     const selectedSubjId = state.hxaiQuizSubjectId || state.subjectClasses[0]?.id || '';
     const selectedSubjObj = state.subjectClasses.find((s) => s.id === selectedSubjId) || null;
-    const quizCandidateMaterials = (state.courseMaterials || []).filter(
+    const quizCandidateMaterials = (state.courseMaterials || []).filter(m=>!m.isAssignment).filter(
       (m) =>
         !selectedSubjObj ||
         m.subjectClassId === selectedSubjObj.id ||
@@ -10120,6 +9976,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             </div>
             <div class="min-w-0">
               <h2 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">HxAI · Teacher Tools &amp; Quiz Builder</h2>
+              <label class="block text-xs mt-2">Smart Compress · Photos or lossless GZIP <input id="smart-pack" type="file" class="cursor-pointer"></label>
               <p class="text-xs text-slate-500 dark:text-slate-400">Scoped strictly to your assigned subjects (${state.subjectClasses.length}), uploaded course outlines, and submissions. Activity is logged for Principal review.</p>
             </div>
           </div>
@@ -10212,6 +10069,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                             <p class="text-xs text-slate-500">${esc(quizRes.className)} · ${esc(quizRes.subjectName)} · ${quizRes.questions.length} Question(s) · ${quizRes.totalMarks} Marks</p>
                           </div>
                           <div class="flex flex-wrap items-center gap-1.5">
+                            ${quizRes.questions.length?`<button class="bg-blue-900 text-white rounded-lg px-3 py-2 text-xs cursor-pointer" data-quiz-print>Student paper · Preview & export</button><button data-save-quiz class="font-bold text-xs cursor-pointer">Save to exam papers</button><span class="text-xs w-full">Teacher copy with answer key</span>`:""}
                             <button type="button" data-hxai-quiz-export="pdf" class="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer">PDF</button>
                             <button type="button" data-hxai-quiz-export="doc" class="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer">Word (.doc)</button>
                             <button type="button" data-hxai-quiz-export="xlsx" class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Excel (.xlsx)</button>
@@ -10321,7 +10179,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                           </div>
                           <div class="px-3.5 py-2 rounded-xl bg-[#0a2463] text-white text-center shrink-0">
                             <span class="text-[10px] uppercase tracking-wider text-amber-300 block">${esc(res.scoreLabel)}</span>
-                            <span class="font-display text-xl font-extrabold tabular-nums">${res.scoreValue}<span class="text-xs font-normal opacity-80">/100</span></span>
+                            <span class="text-xl font-bold">${res.unavailable?'N/A':res.scoreValue+'/100'}</span>
                           </div>
                         </div>
 
@@ -10334,6 +10192,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                         }
 
                         <p class="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">${esc(res.summary)}</p>
+                        ${res.highlightedPassages.map(p=>`<blockquote class="rounded-xl border-l-4 border-amber-500 bg-amber-50 text-slate-900 p-3 text-xs"><mark>${esc(p.excerpt)}</mark><p>${esc(p.note)} · ${esc(p.sourceRef||"Style review")}</p></blockquote>`).join("")}
 
                         ${
                           res.findings.length > 0
@@ -12495,6 +12354,9 @@ function renderTeacherAssignmentsView(
           <input name="assignmentDeadline" type="datetime-local" value="${esc(defaultDeadline)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
           <p class="text-[10px] text-slate-500 mt-1">Students will see a live due countdown based on this date &amp; time.</p>
         </div>
+        <div class="grid grid-cols-2 gap-3 text-xs"><label>Allowed text similarity %<input class="w-full border rounded-lg p-2" type="number" min="0" max="100" required name="similarityLimit" value="20"></label>
+        <label>AI style review threshold %<input class="w-full border rounded-lg p-2" type="number" min="0" max="100" required name="aiLimit" value="30"></label></div>
+        <p class="text-xs">Flags prompt teacher review only. They never reduce marks automatically.</p>
 
         <!-- Late submission policy settings -->
         <div class="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 space-y-2.5">
@@ -12517,9 +12379,10 @@ function renderTeacherAssignmentsView(
           <textarea name="description" rows="3" placeholder="Write homework instructions or textbook problem numbers clearly..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs leading-relaxed"></textarea>
         </div>
 
+        <div data-replace hidden><label><input type="checkbox" name="removeAttachment"> Remove existing file</label> · Upload to replace <button type="button" data-cancel-edit class="underline">Cancel editing</button></div>
         <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2 text-xs">
-          <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Question / Worksheet Photo (Optional · Max 2 MB)</label>
-          <input id="teacher-assignment-photo-input" type="file" accept="image/*" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+            <label>Attach photo, PDF, DOCX or text · Smart compression to 2 MB</label>
+            <input id="teacher-assignment-photo-input" type="file" accept="image/*,.pdf,.txt,.docx" class="block w-full text-xs cursor-pointer"/>
           <div id="teacher-assignment-photo-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
             <span id="teacher-assignment-photo-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
             <button type="button" id="teacher-assignment-photo-clear" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
@@ -12590,6 +12453,7 @@ function renderTeacherAssignmentsView(
                           ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
+                          ${m.teacherId===state.currentUser.id?`<button data-edit-assignment="${esc(m.id)}" class="text-xs font-bold cursor-pointer">Edit</button>`:""}
                           <button type="button" data-delete-course="${esc(m.id)}" title="Delete Assignment" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
                             ${icon('trash', 'w-3.5 h-3.5')}
                           </button>
@@ -12633,6 +12497,7 @@ function renderTeacherAssignmentsView(
                                 </button>`
                               : ''
                           }
+                          <button data-assignment-print="${esc(m.id)}" class="font-bold text-xs cursor-pointer">Preview & export</button>
                           <button type="button" data-open-assignment-review="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs">
                             ${icon('roster', 'w-3.5 h-3.5 text-amber-300')}
                             <span>Review Submissions (${subs.length})</span>
@@ -12743,7 +12608,7 @@ function renderAssignmentReviewModal(state: PortalState): string {
                             sub.fileUrl && sub.fileUrl.startsWith('data:')
                               ? `<button type="button" data-download-submission-photo="${esc(m.id)}|${esc(sub.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                                   ${icon('download', 'w-3.5 h-3.5')}
-                                  <span>Download Photo (${esc(sub.fileName || 'homework.jpg')})</span>
+                                  <span>Download submission (${esc(sub.fileName)})</span>
                                 </button>`
                               : safeSubUrl
                               ? `<a href="${esc(safeSubUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold inline-flex items-center gap-1.5">
@@ -12755,6 +12620,7 @@ function renderAssignmentReviewModal(state: PortalState): string {
                         </div>
 
                         <!-- Grade form -->
+                        ${state.hxaiAccess?.enabled?`<button type="button" class="text-xs bg-blue-900 text-white rounded-lg p-2 cursor-pointer" data-check-work="${esc(m.id)}" data-student="${esc(sub.studentId)}">Check work & similarity</button>`:""}
                         <form data-grade-assignment-form data-material-id="${esc(m.id)}" data-submission-id="${esc(sub.id)}" class="flex items-center gap-2">
                           <div class="flex items-center gap-1">
                             <span class="text-[11px] text-slate-500">Marks:</span>
@@ -12848,8 +12714,8 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
           </div>
 
           <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach Homework Photo (JPG / PNG / WebP · Max 2 MB)</label>
-            <input id="student-submission-file-input" type="file" accept="image/*" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0a2463] file:text-white cursor-pointer" />
+            <label>Attach photo, PDF, DOCX or text · Smart compression to 2 MB</label>
+            <input id="student-submission-file-input" type="file" accept="image/*,.pdf,.txt,.docx" class="block w-full text-xs cursor-pointer"/>
             <div id="student-file-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
               <span id="student-file-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
               <button type="button" id="student-file-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
@@ -13528,6 +13394,10 @@ function renderTeacherExamsView(state: PortalState): string {
             <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Paper Questions / Sections *</label>
             <textarea name="questionsText" rows="5" required placeholder="Section A (20 Marks): Attempt all MCQs...&#10;Section B (40 Marks): Short Questions...&#10;Section C (40 Marks): Long Questions..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed"></textarea>
           </div>
+          <label class="block text-xs">Instructions<input name="instructions" class="block w-full border p-2 rounded-lg mt-1" value="Attempt all questions neatly."></label>
+          <label class="block text-xs">Import questions from PDF, TXT or DOCX <input type="file" id="import-paper" accept=".txt,.docx,.pdf"></label>
+          <button type="button" data-preview-draft class="px-4 py-2 rounded-xl border cursor-pointer text-sm font-bold">Preview & export</button>
+          <button type="button" data-cancel-edit class="text-xs cursor-pointer underline">Clear</button>
           <button type="submit" ${state.busyAction === 'exam-paper' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#0a2463] text-white text-xs font-bold cursor-pointer">
             ${busyBtnContent(state, 'exam-paper', 'Save Exam Paper')}
           </button>
@@ -13542,6 +13412,7 @@ function renderTeacherExamsView(state: PortalState): string {
                   <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 text-[10px] font-bold">${p.maxMarks} Marks</span>
                 </div>
                 <p class="text-[11px] text-slate-500">${esc(p.className)} · ${esc(p.subjectName)} · ${p.durationMinutes} mins</p>
+                <div class="flex flex-wrap gap-4 text-xs font-bold"><button class="cursor-pointer" data-paper="${esc(p.id)}">Preview & export</button>${p.teacherId===state.currentUser.id?`<button class="cursor-pointer" data-edit-paper="${esc(p.id)}">Edit</button><button class="cursor-pointer text-red-600" data-remove-paper="${esc(p.id)}">Delete</button>`:""}</div>
                 <div class="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl">${p.sections.map((sec) => `${sec.heading}: ${sec.questionText}`).join('\n')}</div>
               </div>`
             )

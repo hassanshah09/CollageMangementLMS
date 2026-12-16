@@ -153,10 +153,11 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
+  if (url.pathname.startsWith('/downloads/')) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req)
+      fetch(req,{cache:'no-store'})
         .then((resp) => {
           const clone = resp.clone();
           caches.open(SHELL_CACHE).then((c) => c.put('/', clone)).catch(() => {});

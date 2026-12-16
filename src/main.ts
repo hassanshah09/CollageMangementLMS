@@ -1,3 +1,7 @@
+import './portal/portal.css';
+import {bindTeachers,selectLessons} from './portal/teachers';
+import './portal/webUpdates';
+import {prepare,unpack,pack} from './portal/uploads';
 import {bindDesk} from './portal/coordination';
 import {dueNow} from './types/coordination';
 import './portal/coordination.css';
@@ -447,6 +451,9 @@ const state: PortalState = {
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
+let courseDocumentText='',studentDocumentText='';
+let micLang='ur-PK';
+let formattedDiary='';
 let courseDraftMimeType = '';
 let courseDraftPhotoMeta: PhotoOriginalMeta | null = null;
 let studentDraftFileDataUrl = '';
@@ -708,9 +715,7 @@ async function compressPhotoSilently(
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose a valid photo (JPG, PNG, or WebP).');
   }
-  if (file.size > maxRawBytes) {
-    throw new Error('Photo exceeds maximum allowed 2 MB size.');
-  }
+  if(file.size>Math.max(maxRawBytes,32*1024*1024))throw Error('Maximum input size is 32 MB.');
 
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -734,7 +739,7 @@ async function compressPhotoSilently(
           resolve({ dataUrl: String(reader.result || ''), photoOriginalMeta });
           return;
         }
-        let maxSide = 1280;
+        let maxSide = targetChars>200000?2400:1280;
         let out = '';
         for (let pass = 0; pass < 3; pass += 1) {
           const scale = Math.min(1, maxSide / Math.max(origW, origH));
@@ -822,16 +827,14 @@ async function downloadRestoredPhoto(
 
 function splitSpokenTextToBulletsLocal(raw: string): string[] {
   const normalized = String(raw || '')
+    .replace(/\b(?:next|dot)\b|(?:نیکسٹ|ڈاٹ|اگلا نکتہ)/gi,'\n')
     .replace(/\r?\n+/g, '\n')
     .replace(
       /(?:^|\s)(?:point\s*(?:number|no\.?)?\s*\d+|نکتہ\s*نمبر\s*\d+|پوائنٹ\s*نمبر\s*\d+)\s*[:.\-]?\s*/gi,
       '\n'
     )
     .replace(/[;•]+/g, '\n');
-  const lines = normalized
-    .split('\n')
-    .map((line) => line.replace(/^[-*•\d.)\s]+/, '').trim())
-    .filter((line) => line.length >= 2);
+  const lines=normalized.split('\n').map(line=>line.replace(/^[-*•\s]+/,'').trim()).filter(Boolean);
   return Array.from(new Set(lines)).slice(0, 18);
 }
 
@@ -1459,12 +1462,33 @@ function render() {
     : lowerPath === '/login'
     ? renderLoginScreen(state)
     : renderSchoolMarkazLanding(state);
+  const draft=!authChanged&&state.currentUser.role==='teacher'
+    ? root.querySelector<HTMLFormElement>('#teacher-create-assignment-form,#teacher-exam-paper-form,#teacher-upload-course-form'):null;
 
   root.innerHTML =
     content +
     (state.toast
       ? `<div class="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(state.toast)}</span></div>`
       : '');
+  if(draft&&!draft.dataset.discard){
+    const fresh=document.getElementById(draft.id) as HTMLFormElement|null;
+    if(fresh){
+      for(const input of draft.querySelectorAll<HTMLInputElement>('input[name],textarea[name],select[name]')){
+        if(input.type==='file'||input.name==='voiceTranscript')continue;
+        const field=fresh.elements.namedItem(input.name) as HTMLInputElement;
+        if(!field)continue;
+        if(field.type==='checkbox')field.checked=input.checked;
+        else field.value=input.value;
+      }
+      if(draft.dataset.editId){
+        fresh.dataset.editId=draft.dataset.editId;
+        const opt=fresh.querySelector<HTMLElement>('[data-replace]');
+        if(opt)opt.hidden=false;
+        const action=fresh.querySelector('button[type="submit"]');
+        if(action)action.textContent='Save changes';
+      }
+    }
+  }
 
   bindEvents();
 
@@ -1608,12 +1632,27 @@ async function handleSignOut() {
 function updateFeeEdges(){
   const rows=state.isAuthenticated && state.currentUser.role==='student'?state.feeChallans:state.feeLockNotice?.challans;
   document.body.classList.toggle('fee-due',dueNow(rows||[],getTodayDateKey()));
+  const smart=document.querySelector<HTMLInputElement>('#smart-pack');
+  if(smart)smart.onchange=async()=>{
+    const file=smart.files?.[0];if(!file)return;
+    try{
+      const out=file.type.startsWith('image/')?await (await fetch((await prepare(file,compressPhotoSilently)).dataUrl)).blob():await pack(file);
+      if(out.size>=file.size){showToast('Already compressed. Original file is smaller.');return}
+      const a=document.createElement('a');a.href=URL.createObjectURL(out);a.download=file.name+(out.type==='application/gzip'?'.gz':'.jpg');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      showToast('Compressed to '+Math.ceil(out.size/1024)+' KB');
+    }catch(err){showToast(String(err))}
+  };
 }
 setInterval(updateFeeEdges,30000);
 document.addEventListener('visibilitychange',updateFeeEdges);
 
 function bindEvents() {
   updateFeeEdges();
+  bindTeachers(state,api,reloadWorkspace,showToast,async id=>{
+    const response=await fetch(buildApiUrl('/api/courses/'+encodeURIComponent(id)+'/file'),{headers:{Authorization:'Bearer '+authToken}});
+    if(!response.ok)throw Error('Unable to read attachment');
+    return response.blob();
+  },()=>{state.courseDraftPdfDataUrl='';state.courseDraftPdfName='';courseDraftPhotoMeta=null;courseDocumentText='';courseDraftMimeType='';state.courseDraftPdfSize=0});
   bindDesk(api,reloadWorkspace,showToast);
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -3633,107 +3672,6 @@ function bindEvents() {
         } catch {
           // keep local defaults
         }
-      };
-    } else if (act === 'start-install-apk' || act === 'start-install-desktop') {
-      el.onclick = async () => {
-        if (isMobileOrAndroidClient() || state.installDownloadState.activeTarget) return;
-        const target = act === 'start-install-apk' ? 'apk' : 'desktop';
-        state.installDownloadState = {
-          ...state.installDownloadState,
-          activeTarget: target,
-          progress: 6,
-          statusText: target === 'apk' ? 'Preparing MarkIt.apk...' : 'Preparing MarkIt-Setup-x64.exe...',
-          animateOpenOnce: false,
-          desktopNotice: undefined,
-        };
-        // Render progress state ONCE; subsequent steps mutate DOM directly so cards never flicker
-        render();
-
-        const isApk = target === 'apk';
-        const totalBytes = isApk
-          ? state.apkReleaseInfo.sizeBytes || 2574186
-          : state.installDownloadState.desktopSizeBytes || 843292;
-        const totalLabel = totalBytes >= 1048576 ? `${(totalBytes / 1048576).toFixed(2)} MB` : `${Math.round(totalBytes / 1024)} KB`;
-
-        const statusSel = isApk ? '[data-install-apk-status]' : '[data-install-desk-status]';
-        const pctSel = isApk ? '[data-install-apk-pct]' : '[data-install-desk-pct]';
-        const barSel = isApk ? '[data-install-apk-bar]' : '[data-install-desk-bar]';
-        const metaSel = isApk ? '[data-install-apk-meta]' : '[data-install-desk-meta]';
-
-        const stages: Array<{ pct: number; status: string; speed: string; sha: string; waitMs: number }> = [
-          { pct: 22, status: isApk ? 'Connecting for MarkIt.apk...' : 'Preparing Windows Setup EXE...', speed: 'SHA-256 Check', sha: 'Connecting...', waitMs: 360 },
-          { pct: 48, status: isApk ? 'Streaming MarkIt.apk...' : 'Verifying MarkIt-Setup-x64.exe...', speed: '8.4 MB/s', sha: 'Hashing...', waitMs: 380 },
-          { pct: 76, status: 'Verifying SHA-256 integrity...', speed: '9.6 MB/s', sha: 'Verified', waitMs: 380 },
-          { pct: 100, status: 'Starting download...', speed: 'Ready', sha: 'Complete', waitMs: 300 },
-        ];
-
-        for (const s of stages) {
-          await new Promise((r) => setTimeout(r, s.waitMs));
-          if (!state.installApkModalOpen || state.installDownloadState.activeTarget !== target) return;
-          state.installDownloadState.progress = s.pct;
-          state.installDownloadState.statusText = s.status;
-
-          const bar = document.querySelector<HTMLElement>(barSel);
-          const pctEl = document.querySelector<HTMLElement>(pctSel);
-          const statusEl = document.querySelector<HTMLElement>(statusSel);
-          const metaEl = document.querySelector<HTMLElement>(metaSel);
-          if (bar) bar.style.width = `${s.pct}%`;
-          if (pctEl) pctEl.textContent = `${s.pct}%`;
-          if (statusEl) statusEl.textContent = s.status;
-          if (metaEl) {
-            const loaded = Math.round((totalBytes * s.pct) / 100);
-            const loadedStr = loaded >= 1048576 ? `${(loaded / 1048576).toFixed(2)} MB` : `${Math.round(loaded / 1024)} KB`;
-            metaEl.innerHTML = `<span>${loadedStr} / ${totalLabel}</span><span>${s.speed} · ${s.sha}</span>`;
-          }
-        }
-
-        const downloadFile = isApk ? 'MarkIt.apk' : state.installDownloadState.desktopFilename || 'MarkIt-Setup-x64.exe';
-        const relPath = isApk ? '/downloads/MarkIt.apk' : `/downloads/${downloadFile}`;
-        const candidates = Array.from(new Set([relPath, buildApiUrl(relPath)]));
-        let verifiedHref = '';
-        for (const cand of candidates) {
-          try {
-            const headRes = await fetch(cand, { method: 'HEAD', cache: 'no-store' });
-            const ct = (headRes.headers.get('content-type') || '').toLowerCase();
-            if (headRes.ok && !ct.includes('text/html')) {
-              verifiedHref = cand;
-              break;
-            }
-          } catch {
-            // try next candidate
-          }
-        }
-
-        if (!verifiedHref) {
-          showToast(`${downloadFile} is still syncing on the server. Please retry in a moment.`);
-          state.installDownloadState = {
-            ...state.installDownloadState,
-            activeTarget: null,
-            progress: 0,
-            statusText: '',
-            animateOpenOnce: false,
-          };
-          render();
-          return;
-        }
-
-        const link = document.createElement('a');
-        link.href = verifiedHref;
-        link.download = downloadFile;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-
-        showToast(`${downloadFile} download started!`);
-        state.installDownloadState = {
-          ...state.installDownloadState,
-          activeTarget: null,
-          progress: 0,
-          statusText: '',
-          animateOpenOnce: false,
-          desktopAvailable: true,
-        };
-        render();
       };
     } else if (act === 'close-install-apk-modal') {
       el.onclick = () => {
@@ -6223,7 +6161,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="voice-lang-select"]').forEach((btn) => {
     btn.onclick = () => {
       const lang = btn.dataset.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
-      state.voiceLogLang = lang;
+      state.voiceLogLang = lang;formattedDiary='';
       render();
     };
   });
@@ -6235,13 +6173,8 @@ function bindEvents() {
     };
   }
 
-  const voiceBulletsArea = document.querySelector<HTMLTextAreaElement>('[data-voice-bullets]');
-  if (voiceBulletsArea) {
-    voiceBulletsArea.oninput = () => {
-      state.voiceLogBulletsText = voiceBulletsArea.value;
-    };
-  }
-
+  const mic=document.querySelector<HTMLSelectElement>('[data-mic-language]');
+  if(mic){mic.value=micLang;mic.onchange=()=>{micLang=mic.value}}
   const formatVoiceToBullets = async (rawTranscript: string) => {
     const clean = rawTranscript.trim();
     if (!clean) {
@@ -6249,35 +6182,30 @@ function bindEvents() {
       return;
     }
     const localBullets = splitSpokenTextToBulletsLocal(clean);
-    if (localBullets.length > 0) {
-      state.voiceLogBulletsText = localBullets.map((b) => `• ${b}`).join('\n');
-    }
-    if (!state.isOnline) {
-      render();
-      showToast('Formatted spoken points into clean bullets!');
-      return;
-    }
+    if(!state.isOnline){showToast('Connect to translate your notes.');return false;}
     state.busyAction = 'voice-bullets';
     render();
     const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
     const res = await api('/api/teacher/voice-bullets', {
       method: 'POST',
       body: JSON.stringify({
-        transcript: clean,
+        transcript:localBullets.join('\n'),
+        lang:state.voiceLogLang,
         subjectName: selectedSub?.subjectName,
         className: selectedSub?.className,
       }),
     });
     state.busyAction = null;
-    if (res.ok && Array.isArray(res.data?.bullets) && res.data.bullets.length > 0) {
-      state.voiceLogBulletsText = res.data.bullets
-        .map((b: string) => (b.startsWith('•') ? b : `• ${b}`))
-        .join('\n');
-      showToast('Lesson formatted into clean bullet points!');
-    } else if (localBullets.length > 0) {
-      showToast('Lesson formatted into bullet points!');
+    if(state.voiceLogTranscript.trim()!==clean)return false;
+    if(res.ok&&res.data?.bullets?.length){
+      const english=state.voiceLogLang==='en-US';
+      const wrong=/[\u0900-\u097f]/.test(clean)||(english?/[\u0600-\u06ff]|\b(aaj|mein|hai|hain|kaam|kal|bachon|parhaya|humne|karen|kiya|karna)\b/i.test(clean):!/[\u0600-\u06ff]/.test(clean));
+      if(!res.data.usedAi&&wrong){showToast('Translation unavailable. Check the server Gemini configuration. Original notes retained.');return false}
+      state.voiceLogTranscript=res.data.bullets.map((s:string)=>'• '+s.replace(/^•\s*/, '')).join('\n');
+      formattedDiary=state.voiceLogLang+state.voiceLogTranscript;
+      render();return true;
     }
-    render();
+    showToast(res.data?.error||'Formatting failed. Original notes retained.');return false;
   };
 
   document.querySelectorAll<HTMLElement>('[data-action="convert-voice-bullets"]').forEach((btn) => {
@@ -6294,8 +6222,7 @@ function bindEvents() {
         } catch {
           // ignore
         }
-        state.voiceLogRecording = false;
-        void formatVoiceToBullets(state.voiceLogTranscript);
+        // Wait for the recognizer's final transcript before translating.
         return;
       }
 
@@ -6310,15 +6237,23 @@ function bindEvents() {
 
       try {
         const rec = new SpeechRec();
-        rec.lang = state.voiceLogLang || 'en-US';
+        rec.lang=micLang;
         rec.continuous = true;
         rec.interimResults = true;
-        const baseText = state.voiceLogTranscript.trim();
+        let baseText = state.voiceLogTranscript.trim();
+        let stopped=false;
+        const stop=rec.stop.bind(rec);
+        rec.stop=()=>{stopped=true;stop()};
+        const breaks=new Set<number>();
+        let lastSpeech=0;
+        rec.onspeechstart=()=>{if(lastSpeech&&Date.now()-lastSpeech>=6000)breaks.add(-1)};
         rec.onresult = (ev: any) => {
+          if((breaks.has(-1)||lastSpeech&&Date.now()-lastSpeech>=6000)&&ev.resultIndex>0)breaks.add(ev.resultIndex);
+          breaks.delete(-1);lastSpeech=Date.now();
           let finalStr = '';
           let interimStr = '';
           for (let i = 0; i < ev.results.length; i += 1) {
-            const txt = ev.results[i][0]?.transcript || '';
+            const txt=(breaks.has(i)?'\n':'')+(ev.results[i][0]?.transcript||'');
             if (ev.results[i].isFinal) finalStr += `${txt} `;
             else interimStr += txt;
           }
@@ -6334,6 +6269,10 @@ function bindEvents() {
           showToast('Microphone stopped or permission denied.');
         };
         rec.onend = () => {
+          if(!stopped&&state.voiceLogRecording&&document.querySelector('[data-voice-transcript]')&&state.voiceLogTranscript.trim()!==baseText){
+            baseText=state.voiceLogTranscript.trim()+'\n';breaks.clear();lastSpeech=0;
+            try{rec.start();return}catch{/* Some recognizers cannot restart. */}
+          }
           const wasRecording = state.voiceLogRecording;
           state.voiceLogRecording = false;
           voiceRecognition = null;
@@ -6347,7 +6286,7 @@ function bindEvents() {
         state.voiceLogRecording = true;
         rec.start();
         render();
-        showToast(`Listening (${state.voiceLogLang === 'ur-PK' ? 'Urdu' : 'English'}) — say "point number 1..."`);
+        showToast('Listening · Pause six seconds or say next for a new point');
       } catch {
         state.voiceLogRecording = false;
         showToast('Could not start microphone.');
@@ -6366,17 +6305,18 @@ function bindEvents() {
       const file = teacherPhotoInput.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file);
+        const out=await prepare(file,compressPhotoSilently);
+        courseDocumentText=out.text;
         state.courseDraftPdfDataUrl = out.dataUrl;
         state.courseDraftPdfName = out.photoOriginalMeta.fileName;
-        state.courseDraftPdfSize = file.size;
+        state.courseDraftPdfSize=Math.floor(out.dataUrl.split(',')[1].length*0.75);
         courseDraftMimeType = out.photoOriginalMeta.mimeType;
         courseDraftPhotoMeta = out.photoOriginalMeta;
         if (teacherPhotoPreviewWrap && teacherPhotoPreviewName) {
-          teacherPhotoPreviewName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          teacherPhotoPreviewName.textContent=out.photoOriginalMeta.fileName+' · '+Math.ceil(out.dataUrl.length*0.75/1024)+' KB';
           teacherPhotoPreviewWrap.classList.remove('hidden');
         }
-        showToast('Photo attached!');
+        // Preserve unsaved form values while the attachment preview is visible.
       } catch (err) {
         teacherPhotoInput.value = '';
         showToast(err instanceof Error ? err.message : 'Could not load selected photo');
@@ -6453,14 +6393,11 @@ function bindEvents() {
     const chapterOrTopic = String(fd.get('chapterOrTopic') || '').trim() || undefined;
     const uploadDateKey = String(fd.get('uploadDateKey') || getTodayDateKey()).trim();
     const rawVoiceTranscript = String(fd.get('voiceTranscript') || state.voiceLogTranscript || '').trim();
-    const rawBulletsText = String(fd.get('voiceBulletsText') || state.voiceLogBulletsText || '').trim();
-
-    let voiceBullets: string[] = [];
-    if (rawBulletsText) {
-      voiceBullets = splitSpokenTextToBulletsLocal(rawBulletsText);
-    } else if (rawVoiceTranscript) {
-      voiceBullets = splitSpokenTextToBulletsLocal(rawVoiceTranscript);
+    if(state.voiceLogRecording||state.busyAction==='voice-bullets'){showToast('Finish recording and formatting first.');return}
+    if(rawVoiceTranscript&&formattedDiary!==state.voiceLogLang+rawVoiceTranscript){
+      if(!await formatVoiceToBullets(rawVoiceTranscript))return;
     }
+    const voiceBullets=splitSpokenTextToBulletsLocal(state.voiceLogTranscript);
 
     if (!subjectClassId) {
       showToast('No assigned subject found for your account.');
@@ -6481,7 +6418,7 @@ function bindEvents() {
       body: JSON.stringify({
         subjectClassId,
         chapterOrTopic,
-        textContent: rawVoiceTranscript || undefined,
+        textContent:[voiceBullets.join('\n'),state.courseDraftPdfDataUrl&&courseDocumentText].filter(Boolean).join('\n')||undefined,
         voiceBullets: voiceBullets.length > 0 ? voiceBullets : undefined,
         isVoiceLog: voiceBullets.length > 0,
         uploadDateKey,
@@ -6496,6 +6433,7 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok) {
+      document.getElementById('teacher-upload-course-form')?.setAttribute('data-discard','true');
       state.courseDraftPdfDataUrl = '';
       state.courseDraftPdfName = '';
       state.courseDraftPdfSize = 0;
@@ -6545,11 +6483,11 @@ function bindEvents() {
           showToast(err?.error || 'Could not open attachment');
           return;
         }
-        const blob = await resp.blob();
+        const blob=await unpack(await resp.blob(),item.pdfFileName||'');
         if (state.courseViewingMaterial?.blobUrl) {
           URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
         }
-        const mime = item.attachmentMimeType || resp.headers.get('content-type') || 'image/jpeg';
+        const mime=blob.type||'application/octet-stream';
         const blobUrl = URL.createObjectURL(new Blob([blob], { type: mime }));
         state.courseViewingMaterial = { item, blobUrl };
         render();
@@ -6600,10 +6538,10 @@ function bindEvents() {
           showToast(err?.error || 'Download is restricted for this file');
           return;
         }
-        const blob = await resp.blob();
+        const blob=await unpack(await resp.blob(),item?.pdfFileName||'');
         const url = URL.createObjectURL(blob);
         const mime = (item?.attachmentMimeType || blob.type || '').toLowerCase();
-        if (mime.startsWith('image/') || item?.materialType === 'photo') {
+        if(mime.startsWith('image/')){
           await downloadRestoredPhoto(url, item?.photoOriginalMeta, item?.pdfFileName || `course-${id}.jpg`);
         } else {
           const a = document.createElement('a');
@@ -6632,8 +6570,12 @@ function bindEvents() {
         showToast('No photo attached to this submission');
         return;
       }
-      await downloadRestoredPhoto(sub.fileUrl, sub.photoOriginalMeta, sub.fileName || `homework-${subId}.jpg`);
-      showToast('Homework photo saved in full quality!');
+      if(sub.fileUrl.startsWith('data:image/'))await downloadRestoredPhoto(sub.fileUrl,sub.photoOriginalMeta,sub.fileName);
+      else {
+        const blob=await unpack(await (await fetch(sub.fileUrl)).blob(),sub.fileName||'');
+        const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=sub.fileName||'submission';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      }
+      showToast('Submission downloaded');
     };
   });
 
@@ -6641,6 +6583,7 @@ function bindEvents() {
     el.onclick = async () => {
       const id = el.dataset.deleteCourse;
       if (!id) return;
+      if(!confirm('Delete this entry and any submitted work permanently?'))return;
       const res = await api(`/api/courses/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
         if (state.courseViewingMaterial?.item.id === id) {
@@ -6658,6 +6601,10 @@ function bindEvents() {
   // Teacher course subtab toggle
   document.querySelectorAll<HTMLElement>('[data-teacher-subtab]').forEach((el) => {
     el.onclick = () => {
+      if(el.dataset.teacherSubtab!==state.teacherCourseSubTab){
+        state.courseDraftPdfDataUrl='';state.courseDraftPdfName='';state.courseDraftPdfSize=0;
+        courseDraftMimeType='';courseDraftPhotoMeta=null;courseDocumentText='';
+      }
       state.teacherCourseSubTab = el.dataset.teacherSubtab === 'assignments' ? 'assignments' : 'syllabus';
       render();
     };
@@ -6730,17 +6677,18 @@ function bindEvents() {
       const file = teacherAssignPhotoInput.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file);
+        const out=await prepare(file,compressPhotoSilently);
+        courseDocumentText=out.text;
         state.courseDraftPdfDataUrl = out.dataUrl;
         state.courseDraftPdfName = out.photoOriginalMeta.fileName;
-        state.courseDraftPdfSize = file.size;
+        state.courseDraftPdfSize=Math.floor(out.dataUrl.split(',')[1].length*0.75);
         courseDraftMimeType = out.photoOriginalMeta.mimeType;
         courseDraftPhotoMeta = out.photoOriginalMeta;
         if (teacherAssignPhotoWrap && teacherAssignPhotoName) {
-          teacherAssignPhotoName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          teacherAssignPhotoName.textContent=out.photoOriginalMeta.fileName+' · '+Math.ceil(out.dataUrl.length*0.75/1024)+' KB';
           teacherAssignPhotoWrap.classList.remove('hidden');
         }
-        showToast('Worksheet photo attached!');
+        // Preserve unsaved form values while the attachment preview is visible.
       } catch (err) {
         teacherAssignPhotoInput.value = '';
         showToast(err instanceof Error ? err.message : 'Could not attach worksheet photo');
@@ -6796,13 +6744,15 @@ function bindEvents() {
     const res = await api('/api/courses', {
       method: 'POST',
       body: JSON.stringify({
+        editId:form.dataset.editId,removeAttachment:fd.has('removeAttachment'),
         subjectClassId,
         title,
         chapterOrTopic,
         description,
+        textContent:state.courseDraftPdfDataUrl&&courseDocumentText||undefined,
         materialType: 'assignment',
         isAssignment: true,
-        assignmentDeadline,
+        assignmentDeadline,similarityLimit:Number(fd.get('similarityLimit')),aiLimit:Number(fd.get('aiLimit')),
         allowLateSubmissions,
         latePenaltyPercent,
         maxMarks,
@@ -6817,6 +6767,7 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok) {
+      document.getElementById('teacher-create-assignment-form')?.setAttribute('data-discard','true');
       state.courseDraftPdfDataUrl = '';
       state.courseDraftPdfName = '';
       state.courseDraftPdfSize = 0;
@@ -6841,15 +6792,16 @@ function bindEvents() {
       const file = studentFileInput.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file);
+        const out=await prepare(file,compressPhotoSilently);
+        studentDocumentText=out.text;
         studentDraftFileDataUrl = out.dataUrl;
         studentDraftFileName = out.photoOriginalMeta.fileName;
         studentDraftPhotoMeta = out.photoOriginalMeta;
         if (studentFilePreviewWrap && studentFilePreviewName) {
-          studentFilePreviewName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          studentFilePreviewName.textContent=out.photoOriginalMeta.fileName+' · '+Math.ceil(out.dataUrl.length*0.75/1024)+' KB';
           studentFilePreviewWrap.classList.remove('hidden');
         }
-        showToast('Homework photo ready!');
+        // Preserve unsaved form values while the attachment preview is visible.
       } catch (err) {
         studentFileInput.value = '';
         showToast(err instanceof Error ? err.message : 'Could not load selected photo');
@@ -6898,7 +6850,7 @@ function bindEvents() {
     const res = await api(`/api/courses/${encodeURIComponent(materialId)}/submissions`, {
       method: 'POST',
       body: JSON.stringify({
-        submissionText: submissionText || undefined,
+        submissionText:[submissionText,studentDraftFileDataUrl&&studentDocumentText].filter(Boolean).join('\n')||undefined,
         fileUrl: effectiveFileUrl,
         fileName: effectiveFileName,
         photoOriginalMeta: studentDraftFileDataUrl ? studentDraftPhotoMeta || undefined : undefined,
@@ -7156,6 +7108,22 @@ function bindEvents() {
     state.hxaiMessages = [...state.hxaiMessages, userMsg];
     state.busyAction = 'hxai-chat';
     render();
+    if(state.currentUser.role==='teacher'&&/(?:\b(?:quiz|quizzes|mcqs?|outline|question paper)\b|کوئز|کویز|پرچہ|آؤٹ لائن)/i.test(clean)){
+      const materials=selectLessons(state,clean);
+      const ids=[...new Map(materials.map(m=>[m.className+' / '+m.subjectName,m.subjectClassId])).values()];
+      const generated=ids.length===1?await api('/api/hxai/teacher/quiz',{method:'POST',body:JSON.stringify({
+        subjectId:ids[0],materialIds:materials.map(m=>m.id),instruction:clean
+      })}):null;
+      state.busyAction=null;
+      const quiz=generated?.data?.quiz;
+      const message=quiz?'Built from '+materials.slice(0,15).map(m=>m.title).join(', ')+'. See Quiz & Outline Builder for preview and downloads.':
+        generated?.data?.error||(ids.length?'Please specify the class and subject. '+[...new Set(materials.map(m=>m.className+' '+m.subjectName))].join(', '):'No matching lesson notes. Upload course content first.');
+      state.hxaiMessages.push({role:'assistant',id:'quiz-'+Date.now(),text:message,createdAt:new Date().toLocaleTimeString()});
+      if(quiz){state.hxaiTeacherMode='quiz_builder';state.hxaiQuizResult=quiz;state.hxaiQuizSubjectId=ids[0];state.hxaiQuizInstruction=clean;}
+      render();
+      if(quiz)document.querySelector('[data-quiz-print], [data-hxai-quiz-export]')?.scrollIntoView({block:'center'});
+      return;
+    }
     const res = await api('/api/hxai/chat', {
       method: 'POST',
       body: JSON.stringify({
@@ -7524,6 +7492,17 @@ function bindEvents() {
     };
   }
 
+  document.querySelectorAll<HTMLElement>('[data-check-work]').forEach(button=>button.onclick=()=>{
+    state.hxaiSelectedMaterialId=button.dataset.checkWork!;
+    state.hxaiSelectedStudentId=button.dataset.student!;
+    state.hxaiCustomText='';
+    state.hxaiTeacherResult=null;
+    state.hxaiTeacherMode='assignment_check';
+    state.assignmentModalMaterial=null;
+    state.teacherTab='hxai';
+    render();
+    document.querySelector<HTMLFormElement>('#hxai-teacher-analyze-form')?.requestSubmit();
+  });
   document.getElementById('hxai-teacher-analyze-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'hxai-analyze') return;
@@ -7988,20 +7967,14 @@ function bindEvents() {
       showToast('Please enter exam paper heading, class, subject, and questions.');
       return;
     }
-    const sections = questionsText
-      .split(/\n{2,}/)
-      .map((blk, i) => ({
-        heading: `Section ${String.fromCharCode(65 + i)}`,
-        marks: Math.max(5, Math.round(maxMarks / Math.max(1, questionsText.split(/\n{2,}/).length))),
-        questionText: blk.trim(),
-      }))
-      .filter((s) => s.questionText);
+    const sections=[{heading:'Questions',marks:maxMarks,questionText:questionsText}];
 
     state.busyAction = 'exam-paper';
     render();
     const res = await api('/api/exams/papers', {
       method: 'POST',
       body: JSON.stringify({
+        id:(e.target as HTMLFormElement).dataset.editId,instructions:String(fd.get('instructions')||''),
         examId,
         examTitle: cycleMatch?.title || 'Term Assessment',
         className,
@@ -8014,6 +7987,7 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok) {
+      document.getElementById('teacher-exam-paper-form')?.setAttribute('data-discard','true');
       await reloadWorkspace();
       showToast('Exam Paper saved!');
     } else {

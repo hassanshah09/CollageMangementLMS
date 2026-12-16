@@ -716,6 +716,8 @@ export interface CourseMaterial {
   substituteForTeacherId?: string;
   substituteForTeacherName?: string;
   isAssignment?: boolean;
+  similarityLimit?:number;
+  aiLimit?:number;
   assignmentDeadline?: string;
   allowLateSubmissions?: boolean;
   latePenaltyPercent?: number;
@@ -1303,6 +1305,7 @@ export interface HxAITeacherAnalysisFinding {
 }
 
 export interface HxAITeacherAnalysisResult {
+  unavailable?:boolean;
   mode: 'assignment_check' | 'plagiarism_check' | 'ai_detection';
   assignmentTitle: string;
   studentName?: string;

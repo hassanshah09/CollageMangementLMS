@@ -2993,7 +2993,7 @@ export class MarkItStore {
         (!m.targetStudentIds ||
           m.targetStudentIds.length === 0 ||
           m.targetStudentIds.some((id) => id.toLowerCase() === studentIdLower))
-    );
+    ).map(m=>({...m,submissions:m.submissions?.filter(sub=>sub.studentId.toLowerCase()===studentIdLower)}));
     const classTimetable = allTimetable.filter(
       (slot) => slot.className.trim().toLowerCase() === studentClassLower
     );
@@ -4029,6 +4029,8 @@ export class MarkItStore {
   }
 
   public uploadCourseMaterial(params: {
+    editId?:string;
+    removeAttachment?:boolean;
     subjectClassId: string;
     actorId: string;
     isAdmin: boolean;
@@ -4049,6 +4051,8 @@ export class MarkItStore {
     targetStudentIds?: string[];
     uploadDateKey?: string;
     isAssignment?: boolean;
+    similarityLimit?:number;
+    aiLimit?:number;
     assignmentDeadline?: string;
     allowLateSubmissions?: boolean;
     latePenaltyPercent?: number;
@@ -4079,21 +4083,7 @@ export class MarkItStore {
         ? params.materialType
         : 'voice_log';
 
-    // Strictly disallow PDF & Quiz uploads for teachers & assignments
-    const incomingMime = (params.attachmentMimeType || '').toLowerCase();
-    const incomingName = (params.pdfFileName || '').toLowerCase();
     const incomingDataUrl = (params.pdfDataUrl || '').trim();
-    const isPdfAttachment =
-      (params.materialType as string) === 'pdf' ||
-      incomingMime.includes('pdf') ||
-      incomingName.endsWith('.pdf') ||
-      /^data:application\/pdf/i.test(incomingDataUrl);
-    if (isPdfAttachment) {
-      return {
-        error:
-          'PDF upload is disabled. Please use Voice Teaching Diary (Bullets), Lesson Notes, or attach a Photo (up to 2 MB).',
-      };
-    }
 
     let cleanUrl: string | undefined;
     let cleanAttachmentDataUrl: string | undefined;
@@ -4133,7 +4123,7 @@ export class MarkItStore {
       if (!m) {
         return { error: 'Please attach a valid Photo (JPG, PNG, or WebP) up to 2 MB.' };
       }
-      if (rawData.length > 480_000) {
+      if(rawData.length>2796400||Buffer.byteLength(rawData.slice(m[0].length),'base64')>2097152){
         return {
           error: 'Photo exceeds maximum allowed 2 MB size. Please select a smaller image.',
         };
@@ -4141,6 +4131,7 @@ export class MarkItStore {
       const detectedMime = m[1].toLowerCase();
       const fileExt = (rawName || '').toLowerCase();
       const allowedMimes = new Set([
+        'application/pdf','application/gzip','text/plain',
         'image/jpeg',
         'image/jpg',
         'image/png',
@@ -4151,15 +4142,14 @@ export class MarkItStore {
         'application/vnd.ms-powerpoint',
         'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       ]);
-      const validExt = /\.(jpe?g|png|webp|gif|docx?|pptx?)$/.test(fileExt);
-      if (!allowedMimes.has(detectedMime) && !validExt) {
+      if(!allowedMimes.has(detectedMime)){
         return { error: 'Only Photos (JPG, PNG, WebP) are supported here.' };
       }
       const defaultExt = detectedMime.includes('png') ? 'png' : detectedMime.includes('webp') ? 'webp' : 'jpg';
       const safeName = (rawName || `${cleanTitle}.${defaultExt}`)
         .replace(/[^a-zA-Z0-9._\-\s]/g, '_')
         .slice(0, 120);
-      const mime = fallbackMime || detectedMime || 'image/jpeg';
+      const mime=detectedMime;
       const size =
         typeof rawSize === 'number' && rawSize > 0
           ? rawSize
@@ -4238,7 +4228,11 @@ export class MarkItStore {
         : undefined;
 
     const nowTime = formatNowTime();
-    const materialId = `CRS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const previous=this.state.courseMaterials?.find(m=>m.id===params.editId);
+    if(params.editId&&(!previous||previous.teacherId!==params.actorId||previous.subjectClassId!==sc.id||!previous.isAssignment||materialType!=='assignment'))
+      return {error:'Only the uploading teacher can edit this assignment in its original class.'};
+    if(previous?.submissions?.length&&previous.maxMarks!==params.maxMarks)return {error:'Total marks cannot change after submissions.'};
+    const materialId=previous?.id||'CRS-'+crypto.randomUUID();
 
     const offloadToKeyStore = Boolean(cleanAttachmentDataUrl && this.persistence?.saveKey);
     if (offloadToKeyStore && cleanAttachmentDataUrl) {
@@ -4276,6 +4270,8 @@ export class MarkItStore {
       substituteForTeacherId: activeSub?.permanentTeacherId,
       substituteForTeacherName: activeSub?.permanentTeacherName,
       isAssignment: Boolean(params.isAssignment || materialType === 'assignment'),
+      similarityLimit:Math.min(100,Math.max(0,Math.round(params.similarityLimit??20))),
+      aiLimit:Math.min(100,Math.max(0,Math.round(params.aiLimit??30))),
       assignmentDeadline: params.assignmentDeadline,
       allowLateSubmissions: params.allowLateSubmissions !== false,
       latePenaltyPercent: typeof params.latePenaltyPercent === 'number' ? params.latePenaltyPercent : 20,
@@ -4286,7 +4282,15 @@ export class MarkItStore {
     if (!Array.isArray(this.state.courseMaterials)) {
       this.state.courseMaterials = [];
     }
-    this.state.courseMaterials.unshift(stored);
+    if(previous){
+      stored.submissions=previous.submissions;
+      stored.targetStudentIds=previous.targetStudentIds;
+      if(!cleanAttachmentDataUrl&&!params.removeAttachment){
+        for(const key of ['pdfDataUrl','hasPdf','pdfFileName','pdfSizeBytes','photoOriginalMeta','attachmentMimeType','textContent','voiceBullets'] as const)
+          Object.assign(stored,{[key]:previous[key]});
+      }else if(!cleanAttachmentDataUrl)this.persistence?.deleteKey?.('crs_'+materialId);
+      Object.assign(previous,stored);
+    }else this.state.courseMaterials.unshift(stored);
     this.state.courseMaterials.sort((a, b) => {
       const dateCmp = String(b.uploadDateKey || '').localeCompare(String(a.uploadDateKey || ''));
       if (dateCmp !== 0) return dateCmp;
@@ -4421,6 +4425,7 @@ export class MarkItStore {
     if (!m || !rawDataUrl) {
       return { error: 'Course attachment not found.', status: 404 };
     }
+    if(user.role==='coordinator')return {error:'Course access denied.',status:403};
     if (user.role === 'student') {
       const uidLower = user.id.toLowerCase();
       const inClass = m.className === user.className;
@@ -4476,13 +4481,8 @@ export class MarkItStore {
     if (!m) return { error: 'Assignment not found.' };
     if (params.fileUrl) {
       const fTrim = params.fileUrl.trim();
-      const fNameLower = (params.fileName || '').toLowerCase();
-      if (/^data:application\/pdf/i.test(fTrim) || fNameLower.endsWith('.pdf')) {
-        return { error: 'PDF upload is disabled. Please attach your homework photo (up to 2 MB).' };
-      }
-      if (fTrim.startsWith('data:') && fTrim.length > 480_000) {
-        return { error: 'Photo exceeds maximum allowed 2 MB size. Please select a smaller image.' };
-      }
+      if(!/^https?:\/\//i.test(fTrim)&&(!/^data:(?:image\/(?:jpeg|png|webp)|application\/(?:pdf|gzip|vnd\.openxmlformats-officedocument.wordprocessingml.document)|text\/plain);base64,/i.test(fTrim)||
+        fTrim.length>2796400||Buffer.byteLength(fTrim.split(',')[1]||'','base64')>2097152))return {error:'Use a supported file up to 2 MB after compression.'};
     }
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
@@ -8200,9 +8200,17 @@ export class MarkItStore {
     return Array.isArray(this.state.examPapers) ? this.state.examPapers : [];
   }
 
+  public removePaper(id:string,actor:StoredUserRecord){
+    const list=this.state.examPapers||[];
+    const index=list.findIndex(p=>p.id===id&&p.teacherId===actor.id&&actor.role==='teacher');
+    if(index<0)return false;
+    list.splice(index,1);this.save();return true;
+  }
+
   public upsertExamPaper(paper: Omit<ExamPaperRecord, 'id' | 'createdAt'> & { id?: string }): ExamPaperRecord {
     if (!Array.isArray(this.state.examPapers)) this.state.examPapers = [];
     const existing = paper.id ? this.state.examPapers.find((p) => p.id === paper.id) : undefined;
+    if(paper.id&&existing?.teacherId!==paper.teacherId)throw Error('Paper ownership mismatch');
     if (existing) {
       Object.assign(existing, paper);
       this.save();

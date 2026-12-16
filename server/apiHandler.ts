@@ -2917,6 +2917,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       materialType?: CourseMaterialType;
       externalUrl?: string;
       pdfDataUrl?: string;
+      editId?:string;
+      removeAttachment?:boolean;
       pdfFileName?: string;
       pdfSizeBytes?: number;
       attachmentMimeType?: string;
@@ -2925,6 +2927,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       targetStudentIds?: string[];
       uploadDateKey?: string;
       isAssignment?: boolean;
+      similarityLimit?:number;
+      aiLimit?:number;
       assignmentDeadline?: string;
       allowLateSubmissions?: boolean;
       latePenaltyPercent?: number;
@@ -2942,6 +2946,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         : 'voice_log';
 
     const result = auth.store.uploadCourseMaterial({
+      editId:body.editId,removeAttachment:body.removeAttachment===true,
       subjectClassId: body.subjectClassId,
       actorId: auth.userRecord.id,
       isAdmin: auth.userRecord.role === 'admin',
@@ -2962,6 +2967,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       targetStudentIds: body.targetStudentIds,
       uploadDateKey: body.uploadDateKey,
       isAssignment: body.isAssignment || materialType === 'assignment',
+      similarityLimit:body.similarityLimit,
+      aiLimit:body.aiLimit,
       assignmentDeadline: body.assignmentDeadline,
       allowLateSubmissions: body.allowLateSubmissions,
       latePenaltyPercent: body.latePenaltyPercent,
@@ -3067,6 +3074,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    if(auth.userRecord.role!=='student')return jsonResponse({error:'Student account required.'},403,cors);
+    const assignment=auth.store.getWorkspaceForUser(auth.userRecord,undefined,undefined,{includeYearAnalytics:false}).courseMaterials?.find(m=>m.id===decodeURIComponent(courseSubMatch[1])&&m.isAssignment);
+    if(!assignment)return jsonResponse({error:'Assignment not available.'},403,cors);
     const body = await readJsonBody<{
       submissionText?: string;
       fileUrl?: string;
@@ -4676,6 +4686,15 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ ok: true, examCycles: auth.store.getExamCycles() }, 200, cors);
   }
 
+  if(method==='DELETE'&&path.startsWith('/api/exams/papers/')){
+    const auth=authenticateRequest(req,manager,cors);
+    if(auth instanceof Response)return auth;
+    if(auth.kind!=='school'||!auth.store.removePaper(decodeURIComponent(path.split('/').pop()||''),auth.userRecord))
+      return jsonResponse({error:'You can only delete your own papers.'},403,cors);
+    broadcastForSchool(auth.tenant.id,auth.store);
+    return jsonResponse({ok:true},200,cors);
+  }
+
   if (method === 'POST' && path === '/api/exams/papers') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -4704,6 +4723,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'Paper title, class, and subject are required.' }, 400, cors);
     }
 
+    if(body.id&&!auth.store.getExamPapers().some(p=>p.id===body.id&&p.teacherId===auth.userRecord.id))
+      return jsonResponse({error:'You can only edit your own papers.'},403,cors);
     const paper = auth.store.upsertExamPaper({
       id: typeof body.id === 'string' ? body.id : undefined,
       examId: String(body.examId || 'custom'),
@@ -4714,12 +4735,13 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       teacherName: auth.userRecord.name,
       title,
       durationMinutes: Math.max(15, Number(body.durationMinutes) || 120),
-      maxMarks: Math.max(10, Number(body.maxMarks) || 100),
+      maxMarks: Math.max(1, Number(body.maxMarks) || 100),
       instructions: String(body.instructions || 'Attempt all questions neatly.').trim(),
       sections: Array.isArray(body.sections) ? body.sections.slice(0, 20) : [],
       driveUrl: typeof body.driveUrl === 'string' ? body.driveUrl.trim() : undefined,
     });
-    return jsonResponse({ ok: true, paper, examPapers: auth.store.getExamPapers() }, 200, cors);
+    broadcastForSchool(auth.tenant.id,auth.store);
+    return jsonResponse({ok:true,paper},200,cors);
   }
 
   if (method === 'POST' && path === '/api/exams/ocr-marks') {
