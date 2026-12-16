@@ -1,3 +1,4 @@
+import {modules, type Grant, type Desk, type AcademicRecord, type Ticket} from '../src/types/coordination';
 import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
@@ -85,6 +86,10 @@ export interface PushSubscriptionRecord {
 }
 
 export interface StoredUserRecord {
+  grants?: Grant[];
+  academic?: AcademicRecord;
+  cv?: string;
+  tickets?: Ticket[];
   id: string;
   role: UserRole;
   name: string;
@@ -1453,6 +1458,7 @@ export class MarkItStore {
       }
     }
 
+    if (user?.role==='coordinator' && user.isActive===false) return null;
     if (!user) return null;
     if (!verifyPassword(passwordInput, user.passwordHash)) return null;
 
@@ -2533,6 +2539,146 @@ export class MarkItStore {
     return this.state.schoolLogo;
   }
 
+  private staffLabel(id:string){
+    return (this.getUserById(id)?.role==='coordinator'?'Coordinator':'Admin')+' ('+id+')';
+  }
+
+  public can(user: StoredUserRecord, grant: Grant) {
+    return user.role === 'admin' || (user.role === 'coordinator' && user.isActive !== false && !!user.grants?.includes(grant));
+  }
+
+  public recipients(grant: Grant, privileged = false) {
+    const ids = privileged ? [] : this.state.users.filter(u => u.role === 'coordinator' && this.can(u, grant)).map(u => u.id);
+    return ids.length ? { targetUserIds: ids } : { targetRole: 'admin' as const };
+  }
+
+  private routeNotice(grant: Grant, notice: UserNotification, privileged = false) {
+    const ids = this.recipients(grant, privileged).targetUserIds || ['admin'];
+    for (const targetUserId of ids) this.state.notifications.unshift({...notice, targetUserId, id: notice.id + '-' + targetUserId});
+    this.state.notifications = this.state.notifications.slice(0,500);
+  }
+
+  public checkEscalations(now = Date.now()) {
+    const pending = [
+      ...this.state.users.flatMap(u => u.tickets || []).filter(t => !t.reply),
+      ...this.state.passwordResetRequests.filter(r => r.status === 'Pending'),
+      ...(this.state.feeChallans || []).filter(c => c.status === 'PendingVerification'),
+      ...(this.state.examResultSubmissions || []).filter(s => s.status === 'pending_approval'),
+    ];
+    let next = Infinity, count = 0;
+    for (const item of pending) {
+      if (!item.opened || item.escalated) continue;
+      const due = item.opened + 86400000;
+      if (now < due) { next = Math.min(next, due); continue; }
+      item.escalated = true;
+      count++;
+      this.state.notifications.unshift({id:'ESC-'+item.id+'-'+item.opened, targetUserId:'admin', type:'system',
+        title:'Coordinator request overdue', message:'Open Coordinator to review '+item.id+' (unresolved for 24 hours).',
+        createdAt:new Date(now).toISOString(), read:false});
+    }
+    if (count) this.save();
+    return {next,count};
+  }
+
+  private desk(user: StoredUserRecord): Desk {
+    const admin = user.role === 'admin';
+    const people = this.state.users.filter(u => u.role === 'student' || u.role === 'teacher');
+    const self = people.filter(u => u === user);
+    return {
+      grants: user.grants,
+      accounts: admin ? this.state.users.filter(u=>u.role==='coordinator').map(u=>({
+        id:u.id,name:u.name,active:u.isActive!==false,grants:u.grants || []
+      })) : undefined,
+      records: (this.can(user,'records') ? people : self).map(u=>({id:u.id,record:u.academic})),
+      tickets: (this.can(user,'requests') ? people : self).flatMap(u=>(u.tickets||[]).map(t=>({...t,userId:u.id}))),
+    };
+  }
+
+  public coordinate(actor: StoredUserRecord, body: Record<string,unknown>) {
+    const value = (key:string, max=150) => typeof body[key]==='string' ? body[key].trim().slice(0,max) : '';
+    const id = value('id');
+    const target = this.state.users.find(u=>u.id===id);
+    const audit = (title:string, subject:string, changeSummary:string) => this.addAudit({
+      category:'roster',badgeLabel:'Coordination',title,target:subject,actor:actor.name+' ('+actor.id+')',
+      changeSummary,reason:'School coordination'
+    });
+    let alert: {title:string;body:string;targetUserIds?:string[];targetRole?:'admin'} | undefined;
+    switch (body.action) {
+      case 'account': {
+        if (actor.role!=='admin') throw Error('Administrator required.');
+        const uid = id || deriveSchoolPrefix(this.state.schoolName,this.state.schoolCode)+'-C-'+crypto.randomBytes(3).toString('hex');
+        if (!/^[\w.-]{3,48}$/.test(uid) || /^(admin|principal|superadmin|hassan|all)$/i.test(uid)) throw Error('Choose a valid, unique login ID.');
+        if (body.edit ? target?.role!=='coordinator' : this.isUserIdTaken(uid)) throw Error('Account missing or ID already used.');
+        const password=value('password',256), name=value('name');
+        if (!name || ((!target || password) && password.length<8)) throw Error('Name and an initial password of at least 8 characters required.');
+        if (!Array.isArray(body.grants) || body.grants.some(g=>typeof g!=='string'||!Object.hasOwn(modules,g))) throw Error('Invalid permissions.');
+        const u:StoredUserRecord=target || {id:uid,name,role:'coordinator',className:'Finance & Coordination',sectionCode:'',passwordHash:null};
+        if(password) { u.passwordHash=hashPassword(password); u.visiblePassword=null; }
+        u.name=name;
+        u.grants=[...new Set<Grant>(body.grants)];
+        u.isActive=body.active===true;
+        if(!target) this.state.users.push(u);
+        audit(target?'Coordinator updated':'Coordinator created',uid,(u.isActive?'Enabled':'Disabled')+' · '+u.grants.join(', '));
+        break;
+      }
+      case 'record':
+      case 'download': {
+        if(!target || !['student','teacher'].includes(target.role) || (target!==actor&&!this.can(actor,'records'))) throw Error('Record unavailable.');
+        if(body.action==='download') return {cv:target.cv};
+        const name=value('name'), dob=value('dob'), qualification=value('qualification',1200);
+        if(!name || !qualification || (target.role==='student'&&!dob) || (dob && (!/^\d{4}-\d{2}-\d{2}$/.test(dob)||dob>getTodayDateKey()||!Number.isFinite(Date.parse(dob))))) throw Error('Complete the required profile fields.');
+        const cv=value('cv',1400001), filename=value('filename');
+        if(cv) {
+          const bytes = Buffer.from(cv,'base64');
+          if(target.role!=='teacher'||bytes.length>1048576||!bytes.length||bytes.toString('base64')!==cv ||
+            !((/\.pdf$/i.test(filename)&&bytes.subarray(0,5).toString()==='%PDF-')||
+            (/\.docx$/i.test(filename)&&bytes.readUInt16LE(0)===0x4b50)||(/\.txt$/i.test(filename)&&!bytes.includes(0)))) throw Error('Use a valid PDF, DOCX or TXT up to 1 MB.');
+          target.cv=cv;
+        }
+        if(target.role==='teacher'&&!target.cv) throw Error('Teacher CV required.');
+        target.name=name;
+        target.academic={dob,qualification,city:value('city'),address:value('address',500),history:value('history',2000),
+          cvName:cv?filename:target.academic?.cvName,updatedAt:new Date().toISOString()};
+        audit('Academic profile saved',id,cv?'CV and profile updated':'Record updated');
+        break;
+      }
+      case 'ask': {
+        const question=value('question',1500);
+        if(!['teacher','student'].includes(actor.role)||!question) throw Error('Enter your question.');
+        const ticket={id:'Q-'+crypto.randomUUID(),question,opened:Date.now()};
+        (actor.tickets ||= []).unshift(ticket);
+        alert={title:'New school query',body:actor.name+' needs assistance.',...this.recipients('requests')};
+        this.routeNotice('requests',{id:ticket.id,targetUserId:'admin',type:'system',title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
+        break;
+      }
+      case 'reply': {
+        const ticket=target?.tickets?.find(t=>t.id===value('ticket'));
+        if(!this.can(actor,'requests')||!ticket||ticket.reply||!value('reply')) throw Error('Open request and reply required.');
+        ticket.reply=value('reply',1500); ticket.by=actor.name;
+        audit('Query resolved',id,ticket.id);
+        alert={title:'School query answered',body:'View the reply in My Profile.',targetUserIds:[id]};
+        this.state.notifications.unshift({id:ticket.id+'-reply',targetUserId:id,type:'system',title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
+        break;
+      }
+      case 'paid': {
+        if(actor.role!=='admin'||!Array.isArray(body.items)||!body.items.length) throw Error('Admin and unpaid invoices required.');
+        const invoices=new Map(this.syncOverdueStatusesOnChallans(this.state.feeChallans||[]).map(c=>[c.id,c]));
+        const selected=body.items.map(item=>{
+          const c=invoices.get(item?.id);
+          if(!c||c.status==='Paid'||c.status!==item.status||c.netAmount!==item.netAmount||c.paymentReference!==item.paymentReference) throw Error('Invoices changed. Refresh before confirming.');
+          invoices.delete(c.id);
+          return c;
+        });
+        for(const c of selected) this.updateFeeChallan(c.id,{status:'Paid'},actor.id,true);
+        audit('Bulk payment',selected.length+' invoices','Rs. '+selected.reduce((n,c)=>n+c.netAmount,0));
+        break;
+      }
+      default: throw Error('Unknown action.');
+    }
+    this.save();
+    return {ok:true,alert};
+  }
+
   public getWorkspaceForUser(
     user: StoredUserRecord,
     dateKeyInput?: string,
@@ -2623,8 +2769,34 @@ export class MarkItStore {
       };
     };
 
+    if (user.role === 'coordinator') {
+      const allowed = (key:Grant) => this.can(user,key);
+      const fees = allowed('fees'), timetable = allowed('timetable'), attendance = allowed('attendance');
+      return {
+        desk: this.desk(user), selectedDate, availableDates, notifications:baseNotifications,
+        directory:this.state.users.filter(u=> (u.role==='teacher'||u.role==='student') &&
+          (allowed('records')||attendance||(timetable&&u.role==='teacher')||(fees&&u.role==='student')))
+          .map(u=>({id:u.id,name:u.name,role:u.role,className:u.className,sectionCode:u.sectionCode,
+            isActive:u.isActive!==false,subject:u.subject,feePortalLocked:fees&&u.feePortalLocked,
+            guardianName:fees||allowed('records')?u.guardianName:undefined,
+            guardianContact:fees||allowed('records')?u.guardianContact:undefined})),
+        classes: attendance ? dayClasses : [],
+        teacherAttendance: attendance ? teacherAttendanceToday : [],
+        enabledSections: timetable||fees ? allSections : [],
+        timetableSlots: timetable ? allTimetable.map(annotateSlotWithSub) : [],
+        subjectClasses: timetable ? this.computeEnrichedSubjectClasses(undefined,indexMaps).map(annotateSubjectWithSub) : [],
+        bankAccounts: fees ? this.getBankAccounts(false) : [],
+        feeChallans: fees ? allChallans : [],
+        announcements: allowed('announcements') ? this.getAnnouncementsForRole('admin') : [],
+        passwordResetRequests: allowed('requests') ? this.state.passwordResetRequests.filter(r=>r.status==='Pending'&&
+          ['student','teacher'].includes(r.userRole)).map(r=>({...r,issuedPassword:undefined})) : [],
+        examResultSubmissions: allowed('results') ? this.getExamResultSubmissions() : [],
+      };
+    }
+
     if (user.role === 'admin') {
       return {
+        desk: this.desk(user),
         selectedDate,
         availableDates,
         dailyTrend,
@@ -2662,7 +2834,7 @@ export class MarkItStore {
         notifications: baseNotifications,
         announcements: visibleAnnouncements,
         directory: this.state.users
-          .filter((u) => u.role !== 'admin')
+          .filter((u) => u.role === 'student' || u.role === 'teacher')
           .map((u) => this.toPublicUser(u, true)),
         customProfileFields: this.getCustomProfileFields(),
         hxaiTeacherUsageLogs: this.getHxAITeacherUsageLogs(),
@@ -2739,6 +2911,7 @@ export class MarkItStore {
       const teacherYear = parseInt(selectedDate.slice(0, 4), 10) || new Date().getFullYear();
 
       return {
+        desk: this.desk(user),
         selectedDate,
         availableDates,
         dailyTrend: [],
@@ -2843,6 +3016,7 @@ export class MarkItStore {
     const { studentRecentDays, studentSubjects, studentYearSummary, studentLeaveQuota } =
       this.computeStudentHistory(user);
     return {
+        desk: this.desk(user),
       selectedDate,
       availableDates,
       dailyTrend: [],
@@ -6472,7 +6646,7 @@ export class MarkItStore {
           : params.targetAudience === 'teachers'
           ? 'Teachers Only'
           : 'Students Only',
-      actor: `Admin (${params.actorId})`,
+      actor: this.staffLabel(params.actorId),
       changeSummary: `${ann.showAsPopup ? 'Center Alert Card' : 'Notice'} · ${ann.imageUrl ? 'With Image' : 'Text Card'}`,
       reason: 'Published by Principal / Admin',
     });
@@ -6524,6 +6698,7 @@ export class MarkItStore {
     }
 
     const reqItem: PasswordResetRequest = {
+      opened: Date.now(),
       id: `PWR-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
       userId: user.id,
       userName: user.name,
@@ -6556,7 +6731,7 @@ export class MarkItStore {
       createdAt: `${nowTime} · Today`,
       read: false,
     };
-    this.state.notifications = [adminNotif, ...this.state.notifications].slice(0, 500);
+    this.routeNotice('requests',adminNotif,!['student','teacher'].includes(user.role));
     this.save();
     return { request: reqItem };
   }
@@ -6576,7 +6751,11 @@ export class MarkItStore {
     customPassword?: string
   ): { request: PasswordResetRequest; issuedPassword?: string } | null {
     const reqItem = this.state.passwordResetRequests.find((r) => r.id === requestId);
-    if (!reqItem) return null;
+    if (!reqItem || reqItem.status!=='Pending') return null;
+    const resolver = this.getUserById(actorId);
+    const subject = this.getUserById(reqItem.userId);
+    if (!subject || !resolver || !this.can(resolver,'requests') ||
+        (resolver.role==='coordinator' && !['teacher','student'].includes(subject.role))) return null;
 
     const nowTime = formatNowTime();
     reqItem.resolvedAt = `${nowTime} · Today`;
@@ -6589,7 +6768,7 @@ export class MarkItStore {
         badgeLabel: 'Reset Rejected',
         title: `Password Reset Rejected (${reqItem.userId})`,
         target: `${reqItem.userName} (${reqItem.userId})`,
-        actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
         changeSummary: `Request ${reqItem.source === 'login_side' ? 'From Login Screen' : 'From Inside App'} rejected`,
         reason: 'Rejected by Admin',
       });
@@ -6629,7 +6808,7 @@ export class MarkItStore {
       secondaryBadge: sourceLabel,
       title: `Password Reset Approved (${reqItem.userId})`,
       target: `${reqItem.userName} (${reqItem.userId})`,
-      actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
       changeSummary: `Request ${sourceLabel} approved · New password set`,
       reason: 'Approved by Admin',
     });
@@ -6745,7 +6924,7 @@ export class MarkItStore {
       badgeLabel: 'Timetable Updated',
       title: `${grade.name} · ${slot.subjectName}`,
       target: `${slot.startTime} – ${slot.endTime} (${slot.durationMinutes}m)`,
-      actor: `Admin (${params.actorId})`,
+      actor: this.staffLabel(params.actorId),
       changeSummary: `Updated timetable slot (${slot.isBreak ? 'Break' : `Period ${slot.periodNumber}`})`,
       reason: 'Timetable updated by Admin',
     });
@@ -6764,7 +6943,7 @@ export class MarkItStore {
       badgeLabel: 'Timetable Slot Deleted',
       title: `Removed ${removed.subjectName}`,
       target: `${removed.className} (${removed.startTime} – ${removed.endTime})`,
-      actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
       changeSummary: 'Period slot removed from class timetable',
       reason: 'Timetable updated by Admin',
     });
@@ -6911,7 +7090,7 @@ export class MarkItStore {
       badgeLabel: 'Exam Scheduled',
       title: `${exam.className} · ${exam.subjectName}`,
       target: `${exam.examTitle} (${exam.examDate} · ${exam.startTime})`,
-      actor: `Admin (${params.actorId})`,
+      actor: this.staffLabel(params.actorId),
       changeSummary: `Scheduled in ${exam.room} (${exam.totalMarks} marks)${exam.invigilatorTeacherName ? ` · Invigilator: ${exam.invigilatorTeacherName}` : ''}`,
       reason: 'Exam date sheet updated by Admin',
     });
@@ -6930,7 +7109,7 @@ export class MarkItStore {
       badgeLabel: 'Exam Removed',
       title: `Removed ${removed.subjectName} Exam`,
       target: `${removed.className} (${removed.examDate})`,
-      actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
       changeSummary: `Deleted from ${removed.examTitle}`,
       reason: 'Exam schedule removed by Admin',
     });
@@ -6982,7 +7161,7 @@ export class MarkItStore {
       badgeLabel: 'Exam Alert Sent',
       title: `${exam.subjectName} (${exam.className})`,
       target: `${uniqueRecipients.length} recipients notified`,
-      actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
       changeSummary: `Exam date sheet alert sent for ${exam.examDate}`,
       reason: 'Exam reminder dispatched by Admin',
     });
@@ -7036,7 +7215,7 @@ export class MarkItStore {
       badgeLabel: 'Fee Bank Updated',
       title: `${rec.bankName} · ${rec.accountTitle}`,
       target: rec.accountNumber,
-      actor: `Admin (${params.actorId})`,
+      actor: this.staffLabel(params.actorId),
       changeSummary: `${rec.isActive ? 'Active on Student Fee Portal' : 'Hidden'}`,
       reason: 'School bank details managed by Admin',
     });
@@ -7054,7 +7233,7 @@ export class MarkItStore {
       badgeLabel: 'Fee Bank Removed',
       title: `Removed ${removed.bankName}`,
       target: removed.accountNumber,
-      actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
       changeSummary: 'Removed payment account from school fee portal',
       reason: 'Bank account removed by Admin',
     });
@@ -7204,7 +7383,7 @@ export class MarkItStore {
           : params.scope === 'section'
           ? params.sectionCode || 'Section'
           : targets[0].id,
-      actor: `Admin (${params.actorId})`,
+      actor: this.staffLabel(params.actorId),
       changeSummary: `${created.length} challans issued · Rs. ${baseAmount.toLocaleString()} each · Due ${cleanDue} · Rs. ${dailyFineRate}/day late fine`,
       reason: 'Fee launch initiated by Admin',
     });
@@ -7230,7 +7409,7 @@ export class MarkItStore {
       status?: FeeChallanStatus;
       autoLockOnOverdue?: boolean;
     },
-    actorId: string
+    actorId: string, deferSave = false
   ) {
     if (!this.state.feeChallans) return null;
     const ch = this.state.feeChallans.find((c) => c.id === challanId);
@@ -7296,7 +7475,7 @@ export class MarkItStore {
       badgeLabel: isScholarship ? `Scholarship ${ch.scholarshipPercent}%` : ch.status === 'Paid' ? 'Fee Paid' : 'Fee Updated',
       title: `${ch.challanNo} · ${ch.studentName}`,
       target: `${ch.studentId} (${ch.className})`,
-      actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
       changeSummary: `Net Rs. ${ch.netAmount.toLocaleString()} (Base ${ch.baseAmount.toLocaleString()} - ${ch.scholarshipPercent}% Scholarship) · ${ch.status}`,
       reason: ch.scholarshipReason || 'Fee invoice updated by Admin',
     });
@@ -7319,7 +7498,7 @@ export class MarkItStore {
       read: false,
     });
     this.state.notifications = this.state.notifications.slice(0, 500);
-    this.save();
+    if (!deferSave) this.save();
     return ch;
   }
 
@@ -7338,7 +7517,7 @@ export class MarkItStore {
       badgeLabel: locked ? 'Fee Portal Locked' : 'Fee Portal Unlocked',
       title: `${stu.id} Portal ${locked ? 'Locked' : 'Unlocked'}`,
       target: `${stu.name || stu.id} (${stu.className})`,
-      actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
       changeSummary: stu.feeLockReason || 'Fee access restored',
       reason: 'Fee lock policy enforced by Admin',
     });
@@ -7392,7 +7571,7 @@ export class MarkItStore {
       badgeLabel: locked ? 'Class Fee Locked' : 'Class Fee Unlocked',
       title: `${className} (${affectedStudentIds.length} Students) ${locked ? 'Locked' : 'Unlocked'}`,
       target: className,
-      actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
       changeSummary: locked
         ? `Locked fee portals for all ${affectedStudentIds.length} students in ${className}`
         : `Restored fee portal access for all ${affectedStudentIds.length} students in ${className}`,
@@ -7421,6 +7600,8 @@ export class MarkItStore {
     if (ref.length < 3) return { error: 'Please enter a valid Transaction / Receipt ID (TRX).' };
 
     const bank = this.getBankAccounts(true).find((b) => b.provider === bankProvider || b.id === bankProvider);
+    if (ch.status==='Paid') return {error:'Challan already paid.'};
+    if(ch.status!=='PendingVerification') { ch.opened=Date.now(); ch.escalated=false; }
     ch.status = 'PendingVerification';
     ch.paymentBankProvider = bank?.provider || bankProvider;
     ch.paymentBankName = bank?.bankName || bankProvider.toUpperCase();
@@ -7439,7 +7620,7 @@ export class MarkItStore {
       reason: 'Student submitted bank payment reference',
     });
 
-    this.state.notifications.unshift({
+    this.routeNotice('fees',{
       id: `NTF-${Date.now()}-FPR`,
       targetUserId: 'admin',
       type: 'fee',
@@ -7490,7 +7671,7 @@ export class MarkItStore {
         badgeLabel: 'TRX Verified & Paid',
         title: `${ch.challanNo} · Rs. ${ch.netAmount.toLocaleString()}`,
         target: `${ch.studentName} (${ch.studentId}) · TRX #${ch.paymentReference || 'N/A'}`,
-        actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
         changeSummary: `Verified ${ch.paymentBankName || 'Bank'} transaction #${ch.paymentReference || ''}. Status set to PAID.`,
         reason: 'Payment verified and confirmed by Principal/Admin',
       });
@@ -7517,7 +7698,7 @@ export class MarkItStore {
         badgeLabel: 'TRX Rejected',
         title: `${ch.challanNo} · TRX Proof Rejected`,
         target: `${ch.studentName} (${ch.studentId}) · Ref: ${ch.paymentReference || ''}`,
-        actor: `Admin (${actorId})`,
+      actor: this.staffLabel(actorId),
         changeSummary: `Rejected payment reference #${ch.paymentReference || ''}. Reason: ${ch.rejectionReason}`,
         reason: ch.rejectionReason,
       });
@@ -8065,9 +8246,11 @@ export class MarkItStore {
       rows: params.rows.slice(0, 300),
       ocrSourceImageUrl: params.ocrSourceImageUrl,
       status: 'pending_approval',
+      opened:Date.now(),
       submittedAt: new Date().toISOString(),
     };
     this.state.examResultSubmissions.unshift(sub);
+    this.routeNotice('results',{id:'RESULT-'+sub.id,targetUserId:'admin',type:'exam',title:'Results awaiting approval',message:sub.examTitle+' · '+sub.className,createdAt:sub.submittedAt,read:false});
     this.addAudit({
       category: 'roster',
       badgeLabel: 'Result List Submitted',

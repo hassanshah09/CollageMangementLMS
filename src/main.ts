@@ -1,3 +1,6 @@
+import {bindDesk} from './portal/coordination';
+import {dueNow} from './types/coordination';
+import './portal/coordination.css';
 import './index.css';
 import {
   AnnouncementAudience,
@@ -835,9 +838,13 @@ function splitSpokenTextToBulletsLocal(raw: string): string[] {
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   if (state.isDemoMode) return;
   try {
+    if(payload.user.role==='coordinator'){
+      localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+      return;
+    }
     localStorage.setItem(
       `${STORAGE_CACHED_WS_PREFIX}${payload.user.id.toLowerCase()}`,
-      JSON.stringify(payload)
+      JSON.stringify({...payload,workspace:{...payload.workspace,desk:undefined}})
     );
     if (payload.user.role !== 'superadmin') {
       localStorage.setItem(STORAGE_ACTIVE_USER_KEY, payload.user.id);
@@ -935,6 +942,7 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   if (payload.user.role === 'superadmin' && !state.superAdminOverview && state.isOnline) {
     void reloadSuperAdminOverview();
   }
+  state.desk=w.desk;
   if (w.selectedDate) state.selectedDate = w.selectedDate;
   if (w.availableDates) state.availableDates = w.availableDates;
   if (w.dailyTrend) state.dailyTrend = w.dailyTrend;
@@ -1238,47 +1246,6 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
 const STORAGE_NOTIF_PROMPTED_KEY = 'markit_notif_prompted';
 let notifPromptAttached = false;
 
-async function promptNotificationPermissionNow() {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission === 'granted') {
-    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
-    if (authToken && state.isOnline) {
-      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-    }
-    return;
-  }
-  if (Notification.permission === 'denied') {
-    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
-    return;
-  }
-  const perm = await requestPushPermission();
-  if (perm !== 'default') {
-    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
-    if (perm === 'granted' && authToken && state.isOnline) {
-      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-    }
-  }
-}
-
-function setupFirstOpenNotificationPermissionPrompt() {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'default' || localStorage.getItem(STORAGE_NOTIF_PROMPTED_KEY)) {
-    return;
-  }
-  // Try immediately when website opens; if browser requires a tap/click gesture, ask on first interaction
-  void promptNotificationPermissionNow().then(() => {
-    if (Notification.permission === 'default' && !notifPromptAttached) {
-      notifPromptAttached = true;
-      const onFirstGesture = () => {
-        localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
-        void promptNotificationPermissionNow();
-      };
-      window.addEventListener('pointerdown', onFirstGesture, { once: true });
-      window.addEventListener('keydown', onFirstGesture, { once: true });
-    }
-  });
-}
-
 async function pollDeviceNotifications() {
   if (state.isDemoMode || !state.isOnline) return;
   if (state.isAuthenticated && state.currentUser.role === 'superadmin') return;
@@ -1551,6 +1518,7 @@ async function handleSignOut() {
   state.notifications = [];
   state.announcements = [];
   state.classes = [];
+  state.desk=undefined;
   state.directory = [];
   state.subjectClasses = [];
   state.timetableSlots = [];
@@ -1637,7 +1605,16 @@ async function handleSignOut() {
   render();
 }
 
+function updateFeeEdges(){
+  const rows=state.isAuthenticated && state.currentUser.role==='student'?state.feeChallans:state.feeLockNotice?.challans;
+  document.body.classList.toggle('fee-due',dueNow(rows||[],getTodayDateKey()));
+}
+setInterval(updateFeeEdges,30000);
+document.addEventListener('visibilitychange',updateFeeEdges);
+
 function bindEvents() {
+  updateFeeEdges();
+  bindDesk(api,reloadWorkspace,showToast);
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'login') return;
@@ -2193,7 +2170,7 @@ function bindEvents() {
       const tab = el.dataset.navTab!;
       if (state.currentUser.role === 'superadmin') {
         state.superAdminTab = tab as SuperAdminTab;
-      } else if (state.currentUser.role === 'admin') {
+      } else if (state.currentUser.role === 'admin'||state.currentUser.role==='coordinator') {
         state.adminTab = tab as AdminTab;
       } else if (state.currentUser.role === 'teacher') {
         state.teacherTab = tab as TeacherTab;
@@ -8198,7 +8175,6 @@ async function bootstrap() {
   });
 
   void registerNotificationServiceWorker();
-  setupFirstOpenNotificationPermissionPrompt();
   void testFirestoreConnection();
   render();
 

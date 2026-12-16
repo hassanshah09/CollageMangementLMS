@@ -82,7 +82,7 @@ export interface ApiContext {
   storageMode?: string;
 }
 
-async function deliverWebPushForAlert(
+export async function deliverWebPushForAlert(
   manager: MarkItMultiTenantManager,
   store: MarkItStore,
   pushAlert: PushAlertPayload
@@ -171,6 +171,7 @@ export function toUserProfile(
     bio: u.bio,
     subjectDetails: u.subjectDetails,
     title:
+      u.role === 'coordinator' ? 'Finance & Coordination' :
       u.role === 'admin'
         ? `Principal · ${schoolName}`
         : u.role === 'teacher'
@@ -388,7 +389,7 @@ function authenticateRequest(
   }
 
   const userRecord = store.getUserById(session.userId);
-  if (!userRecord) {
+  if (!userRecord || (userRecord.role==='coordinator' && userRecord.isActive===false)) {
     return jsonResponse({ error: 'Account no longer exists' }, 401, corsHeaders);
   }
 
@@ -901,6 +902,27 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     // Keep device notification binding and push subscription active after logout until a different user signs in
     manager.deleteSession(auth.session.token);
     return jsonResponse({ ok: true, notificationsPreserved: true }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/coordination') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({error:'School account required.'},403,cors);
+    const body=await readJsonBody<Record<string,unknown>>(req);
+    if (body.action==='account'||body.action==='paid') {
+      const denied=requireRole(auth.userRecord,['admin'],cors);
+      if(denied) return denied;
+    }
+    try {
+      const result=auth.store.coordinate(auth.userRecord,body);
+      if(body.action==='download') return jsonResponse(result,200,{'Cache-Control':'no-store',...cors});
+      if(body.action==='account' && body.edit && typeof body.id==='string' && (body.password||!body.active))
+        manager.evictSingleSchoolUserSessions(auth.tenant.id,body.id);
+      broadcastForSchool(auth.tenant.id,auth.store,{kind:'coordination:'+body.action,message:'School records updated'},result.alert);
+      return jsonResponse({ok:true},200,cors);
+    } catch(e) {
+      return jsonResponse({error:e instanceof Error ? e.message : 'Unable to save.'},400,cors);
+    }
   }
 
   if (method === 'GET' && path === '/api/workspace') {
@@ -1653,7 +1675,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       {
         title: `Password Reset Request · ${result.request.userId}`,
         body: `${result.request.userName} requested a password reset (${sourceText}).`,
-        targetRole: 'admin',
+        ...target.store.recipients('requests',!['teacher','student'].includes(result.request.userRole)),
       }
     );
     return jsonResponse({ request: result.request }, 200, cors);
@@ -1740,7 +1762,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'requests') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const requestId = decodeURIComponent(resolveResetMatch[1]);
     const { action, newPassword } = await readJsonBody<{
@@ -1895,6 +1917,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (password && password.trim().length > 0 && password.trim().length < 4) {
       return jsonResponse({ error: 'Password must be at least 4 characters.' }, 400, cors);
     }
+    if(id && ['coordinator','admin'].includes(auth.store.getUserById(auth.store.formatNumericOrCustomId(role,id))?.role || ''))
+      return jsonResponse({error:'ID already reserved.'},400,cors);
     const result = auth.store.provisionOrUpdateUser({
       id,
       role,
@@ -2353,7 +2377,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'timetable') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const body = await readJsonBody<{
       id?: string;
@@ -2402,7 +2426,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'timetable') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const ok = auth.store.deleteTimetableSlot(
       decodeURIComponent(deleteTimetableMatch[1]),
@@ -2540,7 +2564,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'fees') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const body = await readJsonBody<{
       id?: string;
@@ -2585,7 +2609,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'fees') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const ok = auth.store.deleteBankAccount(decodeURIComponent(deleteBankMatch[1]), auth.userRecord.id);
     if (!ok) return jsonResponse({ error: 'Bank account not found.' }, 404, cors);
@@ -2600,7 +2624,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'fees') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const body = await readJsonBody<{
       scope?: 'all' | 'class' | 'section' | 'student';
@@ -2664,7 +2688,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'fees') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const challanId = decodeURIComponent(updateFeeMatch[1]);
     const body = await readJsonBody<{
@@ -2718,7 +2742,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'fees') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const { className, locked, reason } = await readJsonBody<{
       className?: string;
@@ -2746,7 +2770,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'fees') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const challanId = decodeURIComponent(verifyProofMatch[1]);
     const { action, rejectionReason } = await readJsonBody<{
@@ -2785,7 +2809,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'fees') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const studentId = decodeURIComponent(feeLockStudentMatch[1]);
     const { locked, reason } = await readJsonBody<{ locked?: boolean; reason?: string }>(req);
@@ -2814,7 +2838,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'timetable') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const { id, className, subjectName, teacherId, schedule, room, targetStudentIds } = await readJsonBody<{
       id?: string;
@@ -2862,7 +2886,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'timetable') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const ok = auth.store.deleteSubjectClass(decodeURIComponent(deleteSubjectMatch[1]), auth.userRecord.id);
     if (!ok) {
@@ -3877,7 +3901,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         {
           title: `Fee Receipt Submitted · ${resProof.challan.studentId}`,
           body: `${resProof.challan.studentName} submitted payment Ref #${resProof.challan.paymentReference} via ${resProof.challan.paymentBankName}.`,
-          targetRole: 'admin',
+          ...auth.store.recipients('fees'),
         }
       );
       return jsonResponse(resProof, 200, cors);
@@ -3920,7 +3944,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         {
           title: `Fee Receipt Submitted · ${resProof.challan.studentId}`,
           body: `${resProof.challan.studentName} submitted payment Ref #${resProof.challan.paymentReference} via ${resProof.challan.paymentBankName}.`,
-          targetRole: 'admin',
+          ...store.recipients('fees'),
         }
       );
       return jsonResponse(resProof, 200, cors);
@@ -4051,7 +4075,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'announcements') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
     const { title, message, imageUrl, targetAudience, showAsPopup } = await readJsonBody<{
       title?: string;
@@ -4795,8 +4819,8 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     });
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'exams:result_submitted',
-      message: `${auth.userRecord.name} submitted ${className} ${subjectName} marks for Admin approval.`,
-    });
+      message: 'Results submitted for review.',
+    },{title:'Exam results',body:'A marks list needs review.',...auth.store.recipients('results')});
     return jsonResponse({ ok: true, submission }, 200, cors);
   }
 
@@ -4805,7 +4829,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = auth.store.can(auth.userRecord,'results') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
 
     const submissionId = decodeURIComponent(approveResultMatch[1]);

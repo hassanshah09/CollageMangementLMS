@@ -1,0 +1,6 @@
+@media screen {
+ body.fee-due::after {
+   content:""; position:fixed; inset:0; z-index:99999; pointer-events:none;
+   background:linear-gradient(90deg,#930016e6, #ed002338 2%,transparent 6%,transparent 94%,#ed002338 98%,#930016e6);
+ }
+}

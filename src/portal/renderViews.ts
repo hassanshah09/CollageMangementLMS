@@ -1,3 +1,4 @@
+import {desk,myRecord} from './coordination';
 import {
   addDaysToDateKey,
   AnnouncementAudience,
@@ -83,6 +84,7 @@ import {
 } from '../types/markit';
 
 export type AdminTab =
+  | 'coordination'
   | 'overview'
   | 'registry'
   | 'analytics'
@@ -111,6 +113,7 @@ export interface OfflineQueuedAction {
 }
 
 export interface PortalState {
+  desk?:import('../types/coordination').Desk;
   showSplash: boolean;
   theme: ThemeMode;
   routePath: string;
@@ -842,6 +845,7 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
     UserRole,
     Array<{ badge: string; title: string; subtitle: string; items: Array<{ icon: IconName; title: string; desc: string }> }>
   > = {
+    coordinator:[{badge:'Finance & Coordination',title:'Coordinator portal',subtitle:'Access your assigned modules here.',items:[{icon:'directory',title:'Requests',desc:'Review and resolve requests within 24 hours.'}]}],
     admin: [
       {
         badge: 'Complete School Suite · Attendance, Fees & Courses',
@@ -4222,6 +4226,7 @@ function getNavItems(
   if (role === 'admin') {
     const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
       { id: 'overview', label: 'Dashboard', shortLabel: 'Home', iconName: 'overview' },
+      {id:'coordination',label:'Finance & Coordination',shortLabel:'Coordinator',iconName:'directory'},
       { id: 'registry', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
       { id: 'exams', label: 'Exams & Results', shortLabel: 'Exams', iconName: 'schedule' },
       { id: 'courses', label: 'Courses & Subjects', shortLabel: 'Courses', iconName: 'subjects' },
@@ -4461,11 +4466,19 @@ function renderLockedModulesGrid(role?: UserRole, state?: PortalState): string {
 
 export function renderAppShell(state: PortalState): string {
   const role = state.currentUser.role;
-  const navItems = getNavItems(role, Boolean(state.hxaiAccess?.enabled));
+  const coordinator=role==='coordinator';
+  const navItems = coordinator ? getNavItems('admin').filter(i=>i.id==='coordination') : getNavItems(role, Boolean(state.hxaiAccess?.enabled));
+  if(coordinator) {
+    const allowed=state.desk?.grants||[];
+    if(allowed.includes('fees'))navItems.push({id:'fees',label:'Fees & Challans',shortLabel:'Fees',iconName:'receipt'});
+    if(allowed.includes('timetable'))navItems.push({id:'subjects',label:'Timetable & Subjects',shortLabel:'Timetable',iconName:'schedule'});
+    if(allowed.includes('announcements'))navItems.push({id:'announcements',label:'Announcements',shortLabel:'News',iconName:'alerts'});
+    if(!navItems.some(i=>i.id===state.adminTab)) state.adminTab='coordination';
+  }
   const activeTab =
     role === 'superadmin'
       ? state.superAdminTab
-      : role === 'admin'
+      : role === 'admin'||coordinator
       ? state.adminTab
       : role === 'teacher'
       ? state.teacherTab
@@ -4498,6 +4511,7 @@ export function renderAppShell(state: PortalState): string {
   const roleHeaderTitle =
     role === 'superadmin'
       ? 'Super Admin Control'
+      : coordinator ? 'Finance & Coordination'
       : role === 'admin'
       ? schoolName
       : role === 'teacher'
@@ -4519,7 +4533,7 @@ export function renderAppShell(state: PortalState): string {
             </div>
             <div class="min-w-0">
               <span class="font-display font-bold text-sm text-white block leading-tight truncate">${esc(role === 'superadmin' ? 'MarkIt Owner' : schoolName)}</span>
-              <span class="text-[11px] font-medium text-amber-300/90 block truncate">${esc(role === 'superadmin' ? roleSubtitle : `${state.currentUser.campusCode} · ${role === 'admin' ? 'Admin' : role === 'teacher' ? 'Teacher' : 'Student'}`)}</span>
+              <span class="text-xs text-amber-300">${esc(role==='superadmin'?roleSubtitle:state.currentUser.campusCode+' · '+(coordinator?'Coordinator':role==='admin'?'Admin':role==='teacher'?'Teacher':'Student'))}</span>
             </div>
           </div>
           <button
@@ -4675,12 +4689,17 @@ export function renderAppShell(state: PortalState): string {
   let bodyHtml = '';
   if (role === 'superadmin') {
     bodyHtml = renderSuperAdminContent(state);
-  } else if (role === 'admin') {
+  } else if (role === 'admin'||coordinator) {
     bodyHtml = renderAdminContent(state);
   } else if (role === 'teacher') {
-    bodyHtml = renderTeacherContent(state);
+    bodyHtml = myRecord(state,state.teacherTab==='profile')+renderTeacherContent(state);
   } else {
-    bodyHtml = renderStudentContent(state);
+    bodyHtml = myRecord(state,state.studentTab==='profile')+renderStudentContent(state);
+  }
+  if(state.desk && !state.isDemoMode && !state.currentUser.mustSetupProfile &&
+    (role==='student'||role==='teacher') && !state.desk.records?.[0]?.record &&
+    !['profile','fees','leave','leaves','alerts'].includes(activeTab)){
+    bodyHtml=myRecord(state,true);
   }
 
   return `
@@ -4779,15 +4798,6 @@ export function renderAppShell(state: PortalState): string {
             >
               ${icon('grid', 'w-3.5 h-3.5')}
               <span class="hidden md:inline">Features</span>
-            </button>
-            <button
-              type="button"
-              data-action="enable-push-notifications"
-              title="Enable Background Device Notifications"
-              class="h-9 sm:h-10 px-3 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30 hover:bg-amber-100 text-amber-900 dark:text-amber-300 text-xs font-semibold hidden sm:inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              ${icon('bell-ring', 'w-3.5 h-3.5')}
-              <span class="hidden lg:inline">Push Alerts</span>
             </button>
             <button
               type="button"
@@ -5137,6 +5147,7 @@ function renderAdminContent(state: PortalState): string {
   const leave = markedStudents.filter((s) => s.status === 'L').length;
   const rate = markedStudents.length > 0 ? ((present / markedStudents.length) * 100).toFixed(1) : '—';
 
+  if(state.adminTab==='coordination')return desk(state,renderDatePickerBar(state),renderPasswordResetRequestsCard(state));
   if (state.adminTab === 'overview') {
     const yearStats = state.yearAnalytics;
     const pendingLeavesCount = state.leaveRequests.filter((l) => l.status === 'Pending').length;
@@ -6037,12 +6048,14 @@ function renderAdminContent(state: PortalState): string {
     const anns = state.announcements || [];
     const schoolLogo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
     return `
+      ${state.currentUser.role==="admin"?`
       <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
         <button type="button" data-nav-tab="reports" class="h-9 px-3.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Leaves &amp; Backup</button>
         <button type="button" data-nav-tab="announcements" class="h-9 px-3.5 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Announcements</button>
         <button type="button" data-nav-tab="profile" class="h-9 px-3.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Profile &amp; Logo</button>
         <button type="button" data-nav-tab="modules" class="h-9 px-3.5 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">More Features</button>
       </div>
+      `:""}
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -6536,6 +6549,7 @@ function renderAdminContent(state: PortalState): string {
       return tabOk && stOk && clOk && searchOk;
     });
 
+    const openItems=filteredChallans.filter(c=>c.status!=='Paid').map(({id,status,netAmount,paymentReference})=>({id,status,netAmount,paymentReference}));
     const activeStudents = state.directory.filter((u) => u.role === 'student' && u.isActive !== false);
     const enabledSecs = (state.enabledSections || []).filter((s) => s.active);
     const todayKey = getTodayDateKey();
@@ -6708,6 +6722,7 @@ function renderAdminContent(state: PortalState): string {
         <div class="lg:col-span-7 card-surface p-5 space-y-4 h-fit">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Student Fee Challans (${filteredChallans.length})</h3>
+            ${state.currentUser.role==="admin"&&openItems.length?`<button class="px-3 py-2 text-xs rounded-lg bg-emerald-700 text-white cursor-pointer" data-pay-list="${esc(JSON.stringify(openItems))}">Mark all filtered paid (${openItems.length})</button>`:""}
             <span class="text-[11px] text-slate-500">Use ⋮ menu on any challan for Scholarship %, Edit, Paid, or Fee Lock</span>
           </div>
 
@@ -7009,20 +7024,24 @@ function renderAdminContent(state: PortalState): string {
       .sort((a, b) => a.startTime.localeCompare(b.startTime));
 
     return `
+      ${state.currentUser.role==="admin"?`
       <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
         <button type="button" data-nav-tab="incharges" class="h-9 px-4 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Class Teachers &amp; Free Pool</button>
         <button type="button" data-nav-tab="subjects" class="h-9 px-4 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Timetable &amp; Subjects</button>
       </div>
+      `:""}
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Pakistani School Timetable &amp; Subjects</h2>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Standard 08:00 AM morning schedule (10:40–11:20 Break · Class 8 Period 6 = 1 Hour). Edit any period or click Auto-Assign Shifting.</p>
         </div>
+        ${state.currentUser.role==="admin"?`
         <button type="button" data-action="auto-assign-faculty" ${state.busyAction === 'auto-assign-faculty' ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-2 shrink-0 cursor-pointer">
           ${icon('roster', 'w-4 h-4')}
           <span>${busyBtnContent(state, 'auto-assign-faculty', 'Auto-Assign Shifting (Periods - 1)')}</span>
         </button>
+        `:""}
       </div>
 
       <div class="card-surface p-5 space-y-4">

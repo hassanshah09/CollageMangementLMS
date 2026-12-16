@@ -1,4 +1,4 @@
-export type UserRole = 'student' | 'teacher' | 'admin' | 'superadmin';
+export type UserRole = 'student' | 'teacher' | 'admin' | 'superadmin' | 'coordinator';
 
 export type SchoolPlanType = 'monthly' | 'yearly' | 'custom' | 'lifetime';
 
@@ -166,6 +166,8 @@ export interface SchoolBankAccount {
 export type FeeChallanStatus = 'Unpaid' | 'PendingVerification' | 'Paid' | 'Overdue';
 
 export interface FeeChallan {
+  opened?: number;
+  escalated?: boolean;
   id: string;
   challanNo: string;
   studentId: string;
@@ -926,6 +928,8 @@ export function formatSchoolUserId(prefix: string, role: 'student' | 'teacher', 
 export type PasswordResetSource = 'login_side' | 'inner_side';
 
 export interface PasswordResetRequest {
+  opened?: number;
+  escalated?: boolean;
   id: string;
   userId: string;
   userName: string;
@@ -1485,6 +1489,8 @@ export interface ExamMarkRow {
 export type ExamResultApprovalStatus = 'pending_approval' | 'approved' | 'rejected';
 
 export interface ExamResultSubmission {
+  opened?: number;
+  escalated?: boolean;
   id: string;
   examId: string;
   examTitle: string;

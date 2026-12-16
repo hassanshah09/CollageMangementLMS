@@ -1,3 +1,4 @@
+import {escalate} from './server/escalations';
 import {
   buildCorsHeaders,
   doesPushMatchUser,
@@ -32,6 +33,8 @@ interface CfSqlStorage {
 }
 
 interface CfDurableObjectStorage {
+  setAlarm(time:number):Promise<void>;
+  getAlarm():Promise<number|null>;
   sql: CfSqlStorage;
   transactionSync<T>(fn: () => T): T;
 }
@@ -89,6 +92,8 @@ export class MarkItDurableObject {
       this.ctx.storage.sql.exec(
         'CREATE TABLE IF NOT EXISTS store_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)'
       );
+      // School snapshots can exceed one SQLite row once CVs are attached.
+      this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS school_parts (k TEXT, idx INTEGER, v TEXT NOT NULL, PRIMARY KEY(k,idx))');
 
       const persistence: StorePersistence = {
         loadRaw: () => {
@@ -129,16 +134,29 @@ export class MarkItDurableObject {
           const rows = this.ctx.storage.sql
             .exec<{ v: string }>('SELECT v FROM store_kv WHERE k = ?', key)
             .toArray();
-          return rows.length ? rows[0].v : null;
+          if (rows.length) return rows[0].v;
+          const parts=this.ctx.storage.sql.exec<{v:string}>('SELECT v FROM school_parts WHERE k=? ORDER BY idx',key).toArray();
+          return parts.length ? parts.map(p=>p.v).join('') : null;
         },
         saveKey: (key: string, json: string) => {
-          this.ctx.storage.sql.exec(
-            'INSERT OR REPLACE INTO store_kv (k, v) VALUES (?, ?)',
-            key,
-            json
-          );
+          const sql=this.ctx.storage.sql;
+          this.ctx.storage.transactionSync(()=>{
+            sql.exec('DELETE FROM school_parts WHERE k=?',key);
+            if(json.length<=CHUNK_SIZE){
+              sql.exec('INSERT OR REPLACE INTO store_kv (k,v) VALUES (?,?)',key,json);
+              return;
+            }
+            sql.exec('DELETE FROM store_kv WHERE k=?',key);
+            for(let start=0,idx=0;start<json.length;idx++){
+              let end=Math.min(start+CHUNK_SIZE,json.length);
+              if(/[\uD800-\uDBFF]/.test(json[end-1])) end--;
+              sql.exec('INSERT INTO school_parts (k,idx,v) VALUES (?,?,?)',key,idx,json.slice(start,end));
+              start=end;
+            }
+          });
         },
         deleteKey: (key: string) => {
+          this.ctx.storage.sql.exec('DELETE FROM school_parts WHERE k=?',key);
           this.ctx.storage.sql.exec('DELETE FROM store_kv WHERE k = ?', key);
         },
       };
@@ -150,11 +168,23 @@ export class MarkItDurableObject {
     });
   }
 
+  async alarm() {
+    const next=await escalate(this.manager,this.broadcastWorkspaceSync);
+    if(Number.isFinite(next)) await this.scheduleReview(next);
+  }
+
+  private async scheduleReview(time=Date.now()+86400000) {
+    const current=await this.ctx.storage.getAlarm();
+    if(!current || current>time) await this.ctx.storage.setAlarm(time);
+  }
+
   private broadcastWorkspaceSync = (
     schoolId: string,
     eventSummary?: { kind: string; message: string },
     pushAlert?: PushAlertPayload
   ) => {
+    if(['coordination:ask','password_reset:requested','fees:proof','exams:result_submitted'].includes(eventSummary?.kind||''))
+      this.ctx.waitUntil?.(this.scheduleReview());
     const tenant = this.manager.getSchoolById(schoolId);
     const store = this.manager.getSchoolStore(schoolId);
     if (!tenant || !store) return;
@@ -165,7 +195,7 @@ export class MarkItDurableObject {
       const session = this.manager.getSession(att.token);
       if (!session || session.schoolId !== schoolId) continue;
       const userRecord = store.getUserById(session.userId);
-      if (!userRecord) continue;
+      if (!userRecord || (userRecord.role==='coordinator' && userRecord.isActive===false)) continue;
       const matchedPush = doesPushMatchUser(pushAlert, userRecord)
         ? { title: pushAlert!.title, body: pushAlert!.body }
         : null;
@@ -318,7 +348,7 @@ export class MarkItDurableObject {
         } satisfies WsAttachment);
 
         const userRecord = store.getUserById(session.userId);
-        if (userRecord) {
+        if (userRecord && !(userRecord.role==='coordinator' && userRecord.isActive===false)) {
           server.send(
             JSON.stringify({
               type: 'workspace:sync',
@@ -398,7 +428,7 @@ export class MarkItDurableObject {
           dateKey: msg.dateKey,
         } satisfies WsAttachment);
         const u = store.getUserById(session.userId);
-        if (u) {
+        if (u && !(u.role==='coordinator' && u.isActive===false)) {
           ws.send(
             JSON.stringify({
               type: 'workspace:sync',

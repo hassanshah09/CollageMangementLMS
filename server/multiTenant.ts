@@ -514,6 +514,7 @@ export class MarkItMultiTenantManager {
         : cfg.globalEnabled;
 
     const roleAllowed =
+      role === 'coordinator' ? false :
       role === 'admin'
         ? override?.roles?.admin ?? cfg.roleAccess.admin
         : role === 'teacher'
@@ -1299,6 +1300,7 @@ export class MarkItMultiTenantManager {
       bio: user.bio,
       subjectDetails: user.subjectDetails,
       title:
+        user.role === 'coordinator' ? 'Finance & Coordination' :
         user.role === 'admin'
           ? `Principal · ${tenant.name}`
           : user.role === 'teacher'
