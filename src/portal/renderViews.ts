@@ -2442,8 +2442,8 @@ export function isMobileOrAndroidClient(): boolean {
   return false;
 }
 
-function renderFloatingInstallApkWidget(): string {
-  if (isMobileOrAndroidClient()) return '';
+function renderFloatingInstallApkWidget(state: PortalState): string {
+  if (state.isAuthenticated || isMobileOrAndroidClient() || (state.routePath && state.routePath !== '/')) return '';
   return `
     <button
       type="button"
@@ -2661,191 +2661,167 @@ function renderInstallApkModal(state: PortalState): string {
   const desktopBusy = dl.activeTarget === 'desktop';
   const anyBusy = Boolean(dl.activeTarget);
   const apkBytes = state.apkReleaseInfo.sizeBytes || 2574186;
-  const desktopBytes = dl.desktopSizeBytes || 843292;
+  const desktopBytes = dl.desktopSizeBytes || 793944;
   const apkSize = formatCourseBytes(apkBytes);
   const desktopSize = formatCourseBytes(desktopBytes);
   const popClass = dl.animateOpenOnce ? 'animate-modal-pop' : '';
 
-  const comingSoonPlatforms = [
-    { name: 'macOS', pkg: 'MarkIt-Universal.dmg', spec: 'Apple Silicon & Intel' },
-    { name: 'Linux', pkg: 'MarkIt-x86_64.AppImage', spec: 'Ubuntu / Debian / Fedora' },
-    { name: 'iOS', pkg: 'MarkIt-Mobile.ipa', spec: 'iPhone & iPad' },
-  ];
-
   return `
-    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 dark:bg-[#050816]/80 backdrop-blur-md no-print">
-      <div class="${popClass} relative overflow-hidden w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-3xl bg-gradient-to-br from-[#f8f7ff] via-[#eef2ff] to-[#ecfeff] dark:from-[#0d122d] dark:via-[#11173b] dark:to-[#09112b] text-slate-900 dark:text-white border border-violet-300/85 dark:border-violet-400/50 shadow-[0_24px_64px_rgba(79,70,229,0.28),0_0_80px_rgba(6,182,212,0.16)] dark:shadow-[0_0_60px_rgba(124,58,237,0.38),0_0_95px_rgba(6,182,212,0.18)] p-5 sm:p-6 space-y-5">
-        <div class="pointer-events-none absolute -top-24 -left-16 w-60 h-60 rounded-full bg-violet-400/25 dark:bg-violet-600/25 blur-3xl"></div>
-        <div class="pointer-events-none absolute -bottom-24 -right-16 w-60 h-60 rounded-full bg-cyan-400/25 dark:bg-cyan-500/20 blur-3xl"></div>
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 dark:bg-[#050816]/90 backdrop-blur-md no-print select-none">
+      <div class="${popClass} relative overflow-hidden w-full max-w-3xl rounded-3xl bg-gradient-to-br from-[#0f1435] via-[#151c4a] to-[#0a102b] text-white border-2 border-cyan-400/60 shadow-[0_24px_80px_rgba(79,70,229,0.4),0_0_100px_rgba(6,182,212,0.25)] p-5 sm:p-7 space-y-5">
+        <div class="pointer-events-none absolute -top-28 -left-20 w-64 h-64 rounded-full bg-violet-600/30 blur-3xl"></div>
+        <div class="pointer-events-none absolute -bottom-28 -right-20 w-64 h-64 rounded-full bg-cyan-500/25 blur-3xl"></div>
 
-        <div class="relative z-10 flex items-center justify-between gap-3">
+        <!-- Top Wizard Header -->
+        <div class="relative z-10 flex items-center justify-between gap-3 pb-3 border-b border-white/10">
           <div class="flex items-center gap-3 min-w-0">
-            <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-violet-500/25 to-cyan-400/25 dark:from-violet-500/35 dark:to-cyan-400/35 p-1 border border-violet-400/70 dark:border-violet-300/60 shadow-[0_0_20px_rgba(139,92,246,0.35)] overflow-hidden shrink-0">
-              <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
+            <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-400 to-violet-600 p-0.5 shadow-[0_0_15px_rgba(56,189,248,0.6)] shrink-0">
+              <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-[10px]" />
             </div>
             <div class="min-w-0">
-              <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white tracking-tight">Install MarkIt</h3>
-              <p class="text-xs text-indigo-700/90 dark:text-indigo-200/90">1-click download for Android &amp; Windows · Synced to live backend</p>
+              <h3 class="font-display text-base sm:text-lg font-extrabold text-white tracking-tight">MarkIt Campus — Installation Wizard</h3>
+              <p class="text-[11px] text-cyan-300 font-mono">Synced to Live Campus Backend (collagemangementlms.65912.workers.dev)</p>
             </div>
           </div>
-          <button type="button" data-action="close-install-apk-modal" aria-label="Close Install Modal" class="w-9 h-9 rounded-xl bg-white hover:bg-indigo-50 dark:bg-[#1a224d] dark:hover:bg-[#242e66] border border-indigo-200 dark:border-indigo-400/30 flex items-center justify-center text-indigo-900 dark:text-indigo-100 shrink-0 cursor-pointer transition-colors">
+          <button type="button" data-action="close-install-apk-modal" aria-label="Close Wizard" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 flex items-center justify-center text-white shrink-0 cursor-pointer transition-colors">
             ${icon('close', 'w-4 h-4')}
           </button>
         </div>
 
-        <div class="relative z-10 grid grid-cols-1 md:grid-cols-2 gap-4">
-          <!-- Card 1: Mobile App (1-Click Direct APK Download) -->
-          <div class="group rounded-2xl bg-gradient-to-b from-white via-[#f9f7ff] to-[#f1efff] dark:from-[#171d48] dark:via-[#14193f] dark:to-[#0f1434] border border-violet-300/90 dark:border-violet-400/45 hover:border-fuchsia-400/85 shadow-[0_10px_30px_rgba(139,92,246,0.14)] dark:shadow-[0_0_28px_rgba(139,92,246,0.22)] p-5 flex flex-col justify-between gap-4 transition-all duration-300">
-            <div class="space-y-3">
-              <div class="flex items-center justify-between gap-2">
-                <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Android APK</span>
-                <span class="text-[11px] font-mono font-semibold text-indigo-700 dark:text-indigo-200">${esc(apkSize)}</span>
-              </div>
-
-              <div class="py-2 flex items-center justify-center">
-                <div class="animate-float-bob relative w-20 h-32 rounded-[20px] bg-gradient-to-b from-[#1e1b4b] to-[#090d24] p-1.5 border-2 border-violet-400/80 shadow-[0_0_26px_rgba(168,85,247,0.45)] flex flex-col items-center justify-between">
-                  <div class="w-7 h-1 rounded-full bg-violet-300/60 mt-0.5"></div>
-                  <div class="w-full flex-1 my-1 rounded-[12px] bg-gradient-to-br from-[#3b1578] via-[#1d1b5c] to-[#0d2759] border border-white/15 flex flex-col items-center justify-center p-1.5 gap-1">
-                    <div class="w-10 h-10 rounded-xl bg-white/15 p-0.5 border border-fuchsia-300/70 shadow-[0_0_12px_rgba(217,70,239,0.5)] overflow-hidden">
-                      <img src="${ASSETS.logo}" alt="MarkIt Mobile" class="w-full h-full object-cover rounded-lg" />
-                    </div>
-                    <span class="text-[8px] font-display font-extrabold tracking-wide text-indigo-100">MarkIt</span>
-                  </div>
-                  <div class="w-6 h-0.5 rounded-full bg-cyan-300/60 mb-0.5"></div>
-                </div>
-              </div>
-
-              <div class="text-center space-y-0.5">
-                <h4 class="font-display text-base font-extrabold text-slate-900 dark:text-white">MarkIt Mobile</h4>
-                <p class="text-[11px] text-fuchsia-700 dark:text-fuchsia-300 font-mono">MarkIt.apk · v1.1 · Android 8.0+</p>
-              </div>
-
-              <div class="p-2.5 rounded-xl bg-indigo-50 dark:bg-[#0c112b] border border-indigo-200/80 dark:border-violet-400/25 text-[11px] text-slate-700 dark:text-indigo-100 space-y-1 leading-relaxed">
-                <p>1-click direct install package (<span class="font-mono font-semibold text-indigo-700 dark:text-cyan-300">${esc(apkSize)}</span>).</p>
-                <p>Active internet required (live cloud &amp; WebSocket sync).</p>
-              </div>
-            </div>
-
-            ${
-              apkBusy
-                ? `<div class="space-y-2 pt-1">
-                    <div class="flex items-center justify-between text-[11px] font-bold text-indigo-700 dark:text-cyan-200">
-                      <span data-install-apk-status>${esc(dl.statusText || 'Preparing MarkIt.apk...')}</span>
-                      <span data-install-apk-pct class="tabular-nums font-mono">${dl.progress}%</span>
-                    </div>
-                    <div class="w-full h-2.5 rounded-full bg-indigo-100 dark:bg-[#0c112b] overflow-hidden">
-                      <div data-install-apk-bar class="h-full rounded-full bg-gradient-to-r from-violet-500 via-fuchsia-500 to-cyan-400 transition-[width] duration-200 shadow-[0_0_12px_rgba(168,85,247,0.8)]" style="width: ${dl.progress}%"></div>
-                    </div>
-                    <div data-install-apk-meta class="text-[10px] font-mono text-indigo-700/90 dark:text-indigo-200 flex items-center justify-between">
-                      <span>0.00 MB / ${esc(apkSize)}</span>
-                      <span>SHA-256 Checking...</span>
-                    </div>
-                  </div>`
-                : `<button
-                    type="button"
-                    data-action="start-install-apk"
-                    ${anyBusy ? 'disabled' : ''}
-                    class="install-aura-btn w-full h-11 px-4 rounded-xl bg-gradient-to-r from-[#6d28d9] via-[#a21caf] to-[#4f46e5] hover:brightness-110 disabled:opacity-50 text-white border border-fuchsia-300/50 font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-transform hover:scale-[1.02]"
-                  >
-                    ${icon('download', 'w-4 h-4 text-cyan-200')}
-                    <span>Download MarkIt.apk</span>
-                  </button>`
-            }
-          </div>
-
-          <!-- Card 2: Windows Desktop Setup (Sealed NSIS GUI Setup EXE) -->
-          <div class="group rounded-2xl bg-gradient-to-b from-white via-[#f5fbff] to-[#ecfeff] dark:from-[#161f4d] dark:via-[#121a42] dark:to-[#0d1536] border border-cyan-300/90 dark:border-cyan-400/45 hover:border-cyan-400/90 shadow-[0_10px_30px_rgba(56,189,248,0.16)] dark:shadow-[0_0_28px_rgba(56,189,248,0.22)] p-5 flex flex-col justify-between gap-4 transition-all duration-300">
-            <div class="space-y-3">
-              <div class="flex items-center justify-between gap-2">
-                <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-indigo-600 to-cyan-500 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Windows Desktop</span>
-                <span class="text-[11px] font-mono font-semibold text-cyan-700 dark:text-cyan-200">${esc(desktopSize)}</span>
-              </div>
-
-              <div class="py-2 flex flex-col items-center justify-center">
-                <div class="animate-float-bob flex flex-col items-center">
-                  <div class="w-36 h-24 rounded-xl bg-gradient-to-b from-[#172554] to-[#08102a] p-1.5 border-2 border-cyan-400/80 shadow-[0_0_26px_rgba(56,189,248,0.45)] flex flex-col">
-                    <div class="flex items-center gap-1 px-1 pb-1">
-                      <span class="w-1.5 h-1.5 rounded-full bg-fuchsia-400/80"></span>
-                      <span class="w-1.5 h-1.5 rounded-full bg-violet-400/80"></span>
-                      <span class="w-1.5 h-1.5 rounded-full bg-cyan-400/80"></span>
-                    </div>
-                    <div class="flex-1 rounded-lg bg-gradient-to-br from-[#0e235c] via-[#1c1a5c] to-[#0a1333] border border-white/15 flex items-center justify-center gap-2 px-2">
-                      <div class="w-9 h-9 rounded-lg bg-white/15 p-0.5 border border-cyan-300/75 shadow-[0_0_12px_rgba(56,189,248,0.55)] overflow-hidden shrink-0">
-                        <img src="${ASSETS.logo}" alt="MarkIt Desktop" class="w-full h-full object-cover rounded-md" />
-                      </div>
-                      <div class="text-left leading-tight">
-                        <div class="text-[9px] font-display font-extrabold text-white">MarkIt</div>
-                        <div class="text-[7px] text-cyan-200/90 font-mono">Windows x64</div>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="w-5 h-3 bg-gradient-to-b from-cyan-400/70 to-indigo-500/70"></div>
-                  <div class="w-16 h-1.5 rounded-full bg-gradient-to-r from-violet-400/80 via-cyan-300/90 to-indigo-400/80 shadow-[0_0_10px_rgba(56,189,248,0.6)]"></div>
-                </div>
-              </div>
-
-              <div class="text-center space-y-0.5">
-                <h4 class="font-display text-base font-extrabold text-slate-900 dark:text-white">MarkIt Desktop Setup</h4>
-                <p class="text-[11px] text-cyan-700 dark:text-cyan-300 font-mono">${esc(dl.desktopFilename || 'MarkIt-Setup-x64.exe')} · v1.0.0 · Windows x64</p>
-              </div>
-
-              <div class="p-2.5 rounded-xl bg-cyan-50 dark:bg-[#0c112b] border border-cyan-200/80 dark:border-cyan-400/25 text-[11px] text-slate-700 dark:text-indigo-100 space-y-1 leading-relaxed">
-                <p>Double-click <strong class="text-indigo-700 dark:text-cyan-300">MarkIt-Setup-x64.exe</strong> to open the Windows Setup Wizard (MarkIt logo, install folder &amp; desktop shortcut).</p>
-                <p>Sealed binary (zero scripts or VS Code popups) · Active internet required.</p>
-              </div>
-            </div>
-
-            ${
-              desktopBusy
-                ? `<div class="space-y-2 pt-1">
-                    <div class="flex items-center justify-between text-[11px] font-bold text-indigo-700 dark:text-cyan-200">
-                      <span data-install-desk-status>${esc(dl.statusText || 'Preparing MarkIt-Setup-x64.exe...')}</span>
-                      <span data-install-desk-pct class="tabular-nums font-mono">${dl.progress}%</span>
-                    </div>
-                    <div class="w-full h-2.5 rounded-full bg-indigo-100 dark:bg-[#0c112b] overflow-hidden">
-                      <div data-install-desk-bar class="h-full rounded-full bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-400 transition-[width] duration-200 shadow-[0_0_12px_rgba(56,189,248,0.8)]" style="width: ${dl.progress}%"></div>
-                    </div>
-                    <div data-install-desk-meta class="text-[10px] font-mono text-indigo-700/90 dark:text-cyan-100 flex items-center justify-between">
-                      <span>${desktopBytes >= 1048576 ? '0.00 MB' : '0 KB'} / ${esc(desktopSize)}</span>
-                      <span>SHA-256 Checking...</span>
-                    </div>
-                  </div>`
-                : `<button
-                    type="button"
-                    data-action="start-install-desktop"
-                    ${anyBusy ? 'disabled' : ''}
-                    class="install-aura-btn w-full h-11 px-4 rounded-xl bg-gradient-to-r from-[#2563eb] via-[#4f46e5] to-[#0891b2] hover:brightness-110 disabled:opacity-50 text-white border border-cyan-300/50 font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-transform hover:scale-[1.02]"
-                  >
-                    ${icon('download', 'w-4 h-4 text-cyan-100')}
-                    <span>Download Windows Setup (.exe)</span>
-                  </button>`
-            }
-          </div>
+        <!-- Platform Tabs -->
+        <div class="relative z-10 flex flex-wrap items-center gap-2 pb-1">
+          <button type="button" class="h-9 px-4 rounded-xl bg-gradient-to-r from-violet-600 to-cyan-500 text-white font-display font-extrabold text-xs shadow-[0_0_15px_rgba(56,189,248,0.4)] cursor-default">
+            Windows PC
+          </button>
+          <button type="button" data-action="start-install-apk" class="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-display font-bold text-xs border border-white/15 cursor-pointer transition-colors">
+            Android APK (${esc(apkSize)})
+          </button>
+          <span class="h-8 px-3 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1.5">
+            <span>macOS</span> <span class="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-bold">SOON</span>
+          </span>
+          <span class="h-8 px-3 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1.5">
+            <span>Linux</span> <span class="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-bold">SOON</span>
+          </span>
+          <span class="h-8 px-3 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-400 inline-flex items-center gap-1.5">
+            <span>iOS</span> <span class="px-1.5 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[9px] font-bold">SOON</span>
+          </span>
         </div>
 
-        <!-- Coming Soon Platforms (Non-Downloadable) -->
-        <div class="relative z-10 pt-2 border-t border-indigo-200/70 dark:border-white/10 space-y-2.5">
-          <div class="flex items-center justify-between text-[11px] text-slate-600 dark:text-indigo-200/85">
-            <span class="font-display font-bold uppercase tracking-wider text-[10px] text-indigo-700 dark:text-cyan-200">Other Platforms</span>
-            <span class="text-[10px] text-slate-500 dark:text-indigo-300/80">Coming Soon · Downloads currently active for Android &amp; Windows only</span>
+        <!-- Wizard Main Grid (Sidebar Steps + Content) -->
+        <div class="relative z-10 grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
+          <!-- Left Sidebar Steps -->
+          <div class="md:col-span-4 rounded-2xl bg-slate-900/80 border border-white/10 p-3.5 space-y-2 flex flex-col justify-between">
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-gradient-to-r from-violet-600/40 to-cyan-500/30 border border-cyan-400/40 text-white text-xs font-bold shadow">
+                <span class="w-6 h-6 rounded-lg bg-cyan-400 text-slate-950 font-mono font-extrabold flex items-center justify-center text-xs">1</span>
+                <span>Welcome</span>
+              </div>
+              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 text-slate-300 text-xs font-medium">
+                <span class="w-6 h-6 rounded-lg bg-white/10 text-slate-400 font-mono flex items-center justify-center text-xs">2</span>
+                <span>Install Location</span>
+              </div>
+              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 text-slate-300 text-xs font-medium">
+                <span class="w-6 h-6 rounded-lg bg-white/10 text-slate-400 font-mono flex items-center justify-center text-xs">3</span>
+                <span>Ready Checks</span>
+              </div>
+              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 text-slate-300 text-xs font-medium">
+                <span class="w-6 h-6 rounded-lg bg-white/10 text-slate-400 font-mono flex items-center justify-center text-xs">4</span>
+                <span>Downloading EXE</span>
+              </div>
+              <div class="flex items-center gap-3 p-2.5 rounded-xl bg-white/5 text-slate-300 text-xs font-medium">
+                <span class="w-6 h-6 rounded-lg bg-white/10 text-slate-400 font-mono flex items-center justify-center text-xs">5</span>
+                <span>Finish &amp; Launch</span>
+              </div>
+            </div>
+
+            <div class="p-3 rounded-xl bg-indigo-950/40 border border-indigo-400/30 text-[11px] text-indigo-200 font-mono space-y-0.5">
+              <p>Size: <strong class="text-cyan-300">${esc(desktopSize)}</strong></p>
+              <p>Disk Req: <strong class="text-cyan-300">118.4 MB</strong></p>
+            </div>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            ${comingSoonPlatforms
-              .map(
-                (p) => `
-              <div class="rounded-xl bg-white dark:bg-[#141a42] border border-indigo-200/70 dark:border-white/12 p-3 flex flex-col justify-between gap-2">
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-display font-bold text-xs text-slate-900 dark:text-white">${p.name}</span>
-                  <span class="px-2 py-0.5 rounded bg-violet-100 dark:bg-violet-500/25 border border-violet-300/70 dark:border-violet-300/35 text-[9px] font-display font-extrabold uppercase tracking-wider text-violet-700 dark:text-cyan-200">Coming Soon</span>
+
+          <!-- Right Content Panel -->
+          <div class="md:col-span-8 rounded-2xl bg-slate-900/90 border border-white/15 p-5 space-y-4 flex flex-col justify-between">
+            <div class="space-y-3">
+              <div class="flex items-center gap-4">
+                <div class="w-24 h-16 rounded-xl bg-gradient-to-br from-[#1e1b4b] to-[#090d24] border-2 border-cyan-400/60 shadow-[0_0_20px_rgba(56,189,248,0.35)] flex items-center justify-center p-1.5 shrink-0">
+                  <img src="${ASSETS.logo}" alt="MarkIt" class="w-10 h-10 object-cover rounded-lg shadow" />
                 </div>
-                <div class="text-[10px] font-mono text-slate-500 dark:text-indigo-300 truncate">${p.pkg}</div>
-                <button type="button" disabled aria-disabled="true" class="w-full py-1.5 rounded-lg bg-slate-100 dark:bg-[#0d122e] border border-slate-200 dark:border-white/10 text-[10px] font-bold text-slate-500 dark:text-indigo-300/80 cursor-not-allowed">
-                  ${p.spec} · Coming Soon
+                <div>
+                  <h4 class="font-display text-base font-extrabold text-white">Welcome to the MarkIt Campus Installation Wizard</h4>
+                  <p class="text-xs text-indigo-200/90 leading-relaxed mt-0.5">Sealed computer-style GUI installer setup &amp; package downloader for Windows x64.</p>
+                </div>
+              </div>
+
+              <p class="text-xs text-slate-300 leading-relaxed">
+                This Setup Wizard guides you through choosing your install destination, reviewing disk space and download size, and downloading <strong class="text-cyan-300 font-mono">MarkIt-Setup-x64.exe</strong> cleanly synced to the live MarkIt backend.
+              </p>
+
+              <!-- Package & Size Summary Box -->
+              <div class="rounded-xl bg-black/40 border border-white/10 p-3.5 space-y-2 text-xs font-mono">
+                <div class="flex justify-between text-slate-400">
+                  <span>Application</span>
+                  <strong class="text-white">MarkIt Campus Desktop (x64)</strong>
+                </div>
+                <div class="flex justify-between text-slate-400">
+                  <span>Version</span>
+                  <strong class="text-cyan-300">v1.0.0 (GUI Wizard)</strong>
+                </div>
+                <div class="flex justify-between text-slate-400">
+                  <span>Download Size</span>
+                  <strong class="text-cyan-300">${esc(desktopSize)}</strong>
+                </div>
+                <div class="flex justify-between text-slate-400">
+                  <span>Space Required</span>
+                  <strong class="text-white">118.4 MB</strong>
+                </div>
+                <div class="flex justify-between text-slate-400">
+                  <span>Cloud Backend</span>
+                  <strong class="text-emerald-400 truncate max-w-[200px]">collagemangementlms.65912.workers.dev</strong>
+                </div>
+              </div>
+
+              <!-- Internet Notice -->
+              <div class="p-3 rounded-xl bg-cyan-950/40 border border-cyan-400/30 text-[11px] text-cyan-200 leading-relaxed flex items-start gap-2">
+                <span class="text-cyan-400 font-bold">ℹ</span>
+                <span><strong>Internet Notice:</strong> Active internet connection is required for real-time attendance, WebSocket sync, fees, and portal updates (does not work offline).</span>
+              </div>
+
+              ${
+                desktopBusy
+                  ? `<div class="space-y-2 pt-1">
+                      <div class="flex items-center justify-between text-[11px] font-bold text-cyan-200">
+                        <span data-install-desk-status>${esc(dl.statusText || 'Preparing MarkIt-Setup-x64.exe...')}</span>
+                        <span data-install-desk-pct class="tabular-nums font-mono">${dl.progress}%</span>
+                      </div>
+                      <div class="w-full h-2.5 rounded-full bg-slate-800 overflow-hidden">
+                        <div data-install-desk-bar class="h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-500 transition-[width] duration-200 shadow-[0_0_12px_rgba(56,189,248,0.8)]" style="width: ${dl.progress}%"></div>
+                      </div>
+                    </div>`
+                  : ''
+              }
+            </div>
+
+            <!-- Bottom Wizard Action Buttons -->
+            <div class="flex items-center justify-between gap-3 pt-3 border-t border-white/10">
+              <button type="button" data-action="close-install-apk-modal" class="h-10 px-4 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-bold border border-white/15 cursor-pointer transition-colors">
+                Cancel
+              </button>
+              <div class="flex items-center gap-2">
+                <button type="button" disabled class="h-10 px-4 rounded-xl bg-white/5 text-slate-500 text-xs font-bold border border-white/10 cursor-not-allowed">
+                  &lt; Back
+                </button>
+                <button
+                  type="button"
+                  data-action="start-install-desktop"
+                  ${anyBusy ? 'disabled' : ''}
+                  class="install-aura-btn h-10 px-6 rounded-xl bg-gradient-to-r from-cyan-500 via-indigo-600 to-violet-600 hover:brightness-110 disabled:opacity-50 text-white font-display font-extrabold text-xs inline-flex items-center gap-2 shadow-[0_0_20px_rgba(6,182,212,0.4)] cursor-pointer transition-transform hover:scale-[1.02]"
+                >
+                  ${icon('download', 'w-4 h-4 text-cyan-100')}
+                  <span>Next &gt; Download Setup (.exe)</span>
                 </button>
               </div>
-            `,
-              )
-              .join('')}
+            </div>
           </div>
         </div>
       </div>
@@ -2961,7 +2937,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
           </div>
         </main>
         ${renderInstallApkModal(state)}
-        ${renderFloatingInstallApkWidget()}
+        ${renderFloatingInstallApkWidget(state)}
       </div>
     `;
   }
@@ -3447,7 +3423,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
         </form>
       </main>
       ${renderInstallApkModal(state)}
-      ${renderFloatingInstallApkWidget()}
+      ${renderFloatingInstallApkWidget(state)}
     </div>
   `;
 }
@@ -3509,7 +3485,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
 
       ${renderSchoolMarkazDemoModal(state)}
       ${renderInstallApkModal(state)}
-      ${renderFloatingInstallApkWidget()}
+      ${renderFloatingInstallApkWidget(state)}
 
       <!-- Hero Section -->
       <main class="relative z-10 max-w-7xl mx-auto px-3.5 sm:px-8 pt-8 sm:pt-12 pb-16 sm:pb-20 space-y-16 sm:space-y-24">
@@ -4219,7 +4195,7 @@ export function renderLoginScreen(state: PortalState): string {
       }
       ${renderFamilyInvoiceModal(state)}
       ${renderInstallApkModal(state)}
-      ${renderFloatingInstallApkWidget()}
+      ${renderFloatingInstallApkWidget(state)}
     </div>
   `;
 }
@@ -4823,7 +4799,7 @@ export function renderAppShell(state: PortalState): string {
       </div>
 
       ${mobileBottomNav}
-      ${renderFloatingInstallApkWidget()}
+      ${renderFloatingInstallApkWidget(state)}
     </div>
   `;
 }
