@@ -48,10 +48,9 @@ If integrating Firebase SDK (FCM / Firestore snapshot mirror), reuse ONLY these 
 ======================================================================
 - App Name: `MarkIt` (Brand Showcase Name: `School Markaz`, Subtitle: `Smart Campus Management`)
 - Application ID: `com.markit.campus`
-- Logo Design Specification (App Launcher Icon + In-App Crest Drawable):
-  - Rounded navy gradient badge (`#071947` -> `#0A2463` -> `#1E3A8A`) with subtle gold border (`#FBBF24` -> `#F59E0B` at 35% opacity).
-  - Center crest: Gold graduation cap above an open white academic book / crest emblem (`#FFFFFF` at 92% opacity) with a bottom-right circular Emerald verification badge (`#10B981`) containing a crisp white checkmark.
-  - Also support displaying a school's custom `schoolLogo` (base64 data URI or URL from API) inside topbars, profile headers, lock screens, and fee invoices, falling back to the MarkIt crest logo when unset.
+- Logo Design Specification (EXACT SAME App Launcher Icon + In-App Logo — DO NOT invent a different logo):
+  - Reuse the exact official MarkIt logo asset (`markit-logo.jpg` downloadable directly from `https://attandance.65912.workers.dev/assets/markit-logo.jpg` or bundled in `res/drawable/markit_logo.jpg` / `mipmap`): white background (`#FFFFFF`) with navy graduation cap & gold tassel, three student figures rising over an open navy/blue/gold book, sweeping gold bottom arc, and a navy attendance clipboard with 3 emerald green checkmarks + gold clock badge.
+  - Display this exact `markit_logo` inside a rounded square container (`border: 1.5.dp #FBBF24/50%` on `#091D4A` dark navy padding where used in headers/cards), and allow a school's custom `schoolLogo` (base64 data URI or URL from API) inside topbars, profile headers, lock screens, and fee invoices, falling back to `markit_logo` when unset.
 
 ### Typography
 - Headings / Display / Titles: `Plus Jakarta Sans` (Bold / ExtraBold, tight letter-spacing)
