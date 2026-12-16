@@ -278,6 +278,26 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     res.send(await webRes.text());
   });
 
+  // Explicit /downloads binary route (never fall back to SPA HTML for .exe/.apk)
+  const downloadsDir = fs.existsSync(path.resolve(process.cwd(), 'public/downloads'))
+    ? path.resolve(process.cwd(), 'public/downloads')
+    : path.resolve(process.cwd(), 'dist/downloads');
+  app.use(
+    '/downloads',
+    express.static(downloadsDir, {
+      setHeaders: (res, filePath) => {
+        res.setHeader('Cache-Control', 'no-store');
+        if (filePath.endsWith('.exe')) {
+          res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+          res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+        } else if (filePath.endsWith('.apk')) {
+          res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+          res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
+        }
+      },
+    })
+  );
+
   // Frontend Hosting
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

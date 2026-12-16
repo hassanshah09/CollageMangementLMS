@@ -2504,7 +2504,7 @@ function renderInstallApkModal(state: PortalState): string {
   const desktopBusy = dl.activeTarget === 'desktop';
   const anyBusy = Boolean(dl.activeTarget);
   const apkBytes = state.apkReleaseInfo.sizeBytes || 2574186;
-  const desktopBytes = dl.desktopSizeBytes || 84436067;
+  const desktopBytes = dl.desktopSizeBytes || 843292;
   const apkSize = formatCourseBytes(apkBytes);
   const desktopSize = formatCourseBytes(desktopBytes);
   const popClass = dl.animateOpenOnce ? 'animate-modal-pop' : '';
@@ -2516,8 +2516,8 @@ function renderInstallApkModal(state: PortalState): string {
   ];
 
   return `
-    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 dark:bg-[#050816]/80 backdrop-blur-md no-print">
-      <div class="${popClass} relative overflow-hidden w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-3xl bg-gradient-to-br from-[#f8f7ff] via-[#eef2ff] to-[#ecfeff] dark:from-[#0e1330] dark:via-[#12193d] dark:to-[#0a1433] text-slate-900 dark:text-white border border-violet-300/80 dark:border-violet-400/50 shadow-[0_24px_64px_rgba(79,70,229,0.28),0_0_80px_rgba(6,182,212,0.16)] dark:shadow-[0_0_60px_rgba(124,58,237,0.38),0_0_95px_rgba(6,182,212,0.18)] p-5 sm:p-6 space-y-5">
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/65 dark:bg-[#050816]/80 backdrop-blur-md no-print">
+      <div class="${popClass} relative overflow-hidden w-full max-w-2xl max-h-[92vh] overflow-y-auto rounded-3xl bg-gradient-to-br from-[#f8f7ff] via-[#eef2ff] to-[#ecfeff] dark:from-[#0d122d] dark:via-[#11173b] dark:to-[#09112b] text-slate-900 dark:text-white border border-violet-300/85 dark:border-violet-400/50 shadow-[0_24px_64px_rgba(79,70,229,0.28),0_0_80px_rgba(6,182,212,0.16)] dark:shadow-[0_0_60px_rgba(124,58,237,0.38),0_0_95px_rgba(6,182,212,0.18)] p-5 sm:p-6 space-y-5">
         <div class="pointer-events-none absolute -top-24 -left-16 w-60 h-60 rounded-full bg-violet-400/25 dark:bg-violet-600/25 blur-3xl"></div>
         <div class="pointer-events-none absolute -bottom-24 -right-16 w-60 h-60 rounded-full bg-cyan-400/25 dark:bg-cyan-500/20 blur-3xl"></div>
 
@@ -2528,21 +2528,21 @@ function renderInstallApkModal(state: PortalState): string {
             </div>
             <div class="min-w-0">
               <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white tracking-tight">Install MarkIt</h3>
-              <p class="text-xs text-indigo-700/85 dark:text-indigo-200/90">1-click download for Android &amp; Windows · Synced to live backend</p>
+              <p class="text-xs text-indigo-700/90 dark:text-indigo-200/90">1-click download for Android &amp; Windows · Synced to live backend</p>
             </div>
           </div>
-          <button type="button" data-action="close-install-apk-modal" aria-label="Close Install Modal" class="w-9 h-9 rounded-xl bg-white/80 hover:bg-white dark:bg-white/10 dark:hover:bg-white/20 border border-indigo-200 dark:border-white/15 flex items-center justify-center text-indigo-900 dark:text-indigo-100 shrink-0 cursor-pointer transition-colors">
+          <button type="button" data-action="close-install-apk-modal" aria-label="Close Install Modal" class="w-9 h-9 rounded-xl bg-white hover:bg-indigo-50 dark:bg-[#1a224d] dark:hover:bg-[#242e66] border border-indigo-200 dark:border-indigo-400/30 flex items-center justify-center text-indigo-900 dark:text-indigo-100 shrink-0 cursor-pointer transition-colors">
             ${icon('close', 'w-4 h-4')}
           </button>
         </div>
 
         <div class="relative z-10 grid grid-cols-1 md:grid-cols-2 gap-4">
           <!-- Card 1: Mobile App (1-Click Direct APK Download) -->
-          <div class="group rounded-2xl bg-white/85 dark:bg-gradient-to-b dark:from-white/[0.08] dark:to-white/[0.03] border border-violet-300/80 dark:border-violet-400/45 hover:border-fuchsia-400/85 shadow-[0_10px_30px_rgba(139,92,246,0.14)] dark:shadow-[0_0_28px_rgba(139,92,246,0.18)] p-5 flex flex-col justify-between gap-4 transition-all duration-300">
+          <div class="group rounded-2xl bg-gradient-to-b from-white via-[#f9f7ff] to-[#f1efff] dark:from-[#171d48] dark:via-[#14193f] dark:to-[#0f1434] border border-violet-300/90 dark:border-violet-400/45 hover:border-fuchsia-400/85 shadow-[0_10px_30px_rgba(139,92,246,0.14)] dark:shadow-[0_0_28px_rgba(139,92,246,0.22)] p-5 flex flex-col justify-between gap-4 transition-all duration-300">
             <div class="space-y-3">
               <div class="flex items-center justify-between gap-2">
                 <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Android APK</span>
-                <span class="text-[11px] font-mono text-indigo-700 dark:text-indigo-200">${esc(apkSize)}</span>
+                <span class="text-[11px] font-mono font-semibold text-indigo-700 dark:text-indigo-200">${esc(apkSize)}</span>
               </div>
 
               <div class="py-2 flex items-center justify-center">
@@ -2560,11 +2560,11 @@ function renderInstallApkModal(state: PortalState): string {
 
               <div class="text-center space-y-0.5">
                 <h4 class="font-display text-base font-extrabold text-slate-900 dark:text-white">MarkIt Mobile</h4>
-                <p class="text-[11px] text-fuchsia-700 dark:text-fuchsia-200/90 font-mono">MarkIt.apk · v1.1 · Android 8.0+</p>
+                <p class="text-[11px] text-fuchsia-700 dark:text-fuchsia-300 font-mono">MarkIt.apk · v1.1 · Android 8.0+</p>
               </div>
 
-              <div class="p-2.5 rounded-xl bg-indigo-50/90 dark:bg-white/[0.05] border border-indigo-200/70 dark:border-white/12 text-[11px] text-slate-700 dark:text-indigo-100/90 space-y-1 leading-relaxed">
-                <p>1-click direct install package (<span class="font-mono font-semibold text-indigo-700 dark:text-cyan-200">${esc(apkSize)}</span>).</p>
+              <div class="p-2.5 rounded-xl bg-indigo-50 dark:bg-[#0c112b] border border-indigo-200/80 dark:border-violet-400/25 text-[11px] text-slate-700 dark:text-indigo-100 space-y-1 leading-relaxed">
+                <p>1-click direct install package (<span class="font-mono font-semibold text-indigo-700 dark:text-cyan-300">${esc(apkSize)}</span>).</p>
                 <p>Active internet required (live cloud &amp; WebSocket sync).</p>
               </div>
             </div>
@@ -2576,10 +2576,10 @@ function renderInstallApkModal(state: PortalState): string {
                       <span data-install-apk-status>${esc(dl.statusText || 'Preparing MarkIt.apk...')}</span>
                       <span data-install-apk-pct class="tabular-nums font-mono">${dl.progress}%</span>
                     </div>
-                    <div class="w-full h-2.5 rounded-full bg-indigo-100 dark:bg-white/10 overflow-hidden">
+                    <div class="w-full h-2.5 rounded-full bg-indigo-100 dark:bg-[#0c112b] overflow-hidden">
                       <div data-install-apk-bar class="h-full rounded-full bg-gradient-to-r from-violet-500 via-fuchsia-500 to-cyan-400 transition-[width] duration-200 shadow-[0_0_12px_rgba(168,85,247,0.8)]" style="width: ${dl.progress}%"></div>
                     </div>
-                    <div data-install-apk-meta class="text-[10px] font-mono text-indigo-700/90 dark:text-indigo-200/90 flex items-center justify-between">
+                    <div data-install-apk-meta class="text-[10px] font-mono text-indigo-700/90 dark:text-indigo-200 flex items-center justify-between">
                       <span>0.00 MB / ${esc(apkSize)}</span>
                       <span>SHA-256 Checking...</span>
                     </div>
@@ -2597,11 +2597,11 @@ function renderInstallApkModal(state: PortalState): string {
           </div>
 
           <!-- Card 2: Windows Desktop Setup (Sealed NSIS GUI Setup EXE) -->
-          <div class="group rounded-2xl bg-white/85 dark:bg-gradient-to-b dark:from-white/[0.08] dark:to-white/[0.03] border border-cyan-300/85 dark:border-cyan-400/45 hover:border-cyan-400/90 shadow-[0_10px_30px_rgba(56,189,248,0.16)] dark:shadow-[0_0_28px_rgba(56,189,248,0.18)] p-5 flex flex-col justify-between gap-4 transition-all duration-300">
+          <div class="group rounded-2xl bg-gradient-to-b from-white via-[#f5fbff] to-[#ecfeff] dark:from-[#161f4d] dark:via-[#121a42] dark:to-[#0d1536] border border-cyan-300/90 dark:border-cyan-400/45 hover:border-cyan-400/90 shadow-[0_10px_30px_rgba(56,189,248,0.16)] dark:shadow-[0_0_28px_rgba(56,189,248,0.22)] p-5 flex flex-col justify-between gap-4 transition-all duration-300">
             <div class="space-y-3">
               <div class="flex items-center justify-between gap-2">
                 <span class="px-2.5 py-0.5 rounded-md bg-gradient-to-r from-indigo-600 to-cyan-500 text-white font-display font-extrabold text-[10px] uppercase tracking-wider shadow">Windows Desktop</span>
-                <span class="text-[11px] font-mono text-cyan-700 dark:text-cyan-200">${esc(desktopSize)}</span>
+                <span class="text-[11px] font-mono font-semibold text-cyan-700 dark:text-cyan-200">${esc(desktopSize)}</span>
               </div>
 
               <div class="py-2 flex flex-col items-center justify-center">
@@ -2629,11 +2629,11 @@ function renderInstallApkModal(state: PortalState): string {
 
               <div class="text-center space-y-0.5">
                 <h4 class="font-display text-base font-extrabold text-slate-900 dark:text-white">MarkIt Desktop Setup</h4>
-                <p class="text-[11px] text-cyan-700 dark:text-cyan-200/90 font-mono">${esc(dl.desktopFilename || 'MarkIt-Setup-x64.exe')} · v1.0.0 · Windows x64</p>
+                <p class="text-[11px] text-cyan-700 dark:text-cyan-300 font-mono">${esc(dl.desktopFilename || 'MarkIt-Setup-x64.exe')} · v1.0.0 · Windows x64</p>
               </div>
 
-              <div class="p-2.5 rounded-xl bg-cyan-50/90 dark:bg-white/[0.05] border border-cyan-200/70 dark:border-white/12 text-[11px] text-slate-700 dark:text-indigo-100/90 space-y-1 leading-relaxed">
-                <p>Double-click <strong class="text-indigo-700 dark:text-cyan-200">MarkIt-Setup-x64.exe</strong> to open the Windows Setup Wizard (MarkIt logo, install folder &amp; desktop shortcut).</p>
+              <div class="p-2.5 rounded-xl bg-cyan-50 dark:bg-[#0c112b] border border-cyan-200/80 dark:border-cyan-400/25 text-[11px] text-slate-700 dark:text-indigo-100 space-y-1 leading-relaxed">
+                <p>Double-click <strong class="text-indigo-700 dark:text-cyan-300">MarkIt-Setup-x64.exe</strong> to open the Windows Setup Wizard (MarkIt logo, install folder &amp; desktop shortcut).</p>
                 <p>Sealed binary (zero scripts or VS Code popups) · Active internet required.</p>
               </div>
             </div>
@@ -2645,11 +2645,11 @@ function renderInstallApkModal(state: PortalState): string {
                       <span data-install-desk-status>${esc(dl.statusText || 'Preparing MarkIt-Setup-x64.exe...')}</span>
                       <span data-install-desk-pct class="tabular-nums font-mono">${dl.progress}%</span>
                     </div>
-                    <div class="w-full h-2.5 rounded-full bg-indigo-100 dark:bg-white/10 overflow-hidden">
+                    <div class="w-full h-2.5 rounded-full bg-indigo-100 dark:bg-[#0c112b] overflow-hidden">
                       <div data-install-desk-bar class="h-full rounded-full bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-400 transition-[width] duration-200 shadow-[0_0_12px_rgba(56,189,248,0.8)]" style="width: ${dl.progress}%"></div>
                     </div>
-                    <div data-install-desk-meta class="text-[10px] font-mono text-indigo-700/90 dark:text-cyan-100/90 flex items-center justify-between">
-                      <span>0.00 MB / ${esc(desktopSize)}</span>
+                    <div data-install-desk-meta class="text-[10px] font-mono text-indigo-700/90 dark:text-cyan-100 flex items-center justify-between">
+                      <span>${desktopBytes >= 1048576 ? '0.00 MB' : '0 KB'} / ${esc(desktopSize)}</span>
                       <span>SHA-256 Checking...</span>
                     </div>
                   </div>`
@@ -2667,7 +2667,7 @@ function renderInstallApkModal(state: PortalState): string {
         </div>
 
         <!-- Coming Soon Platforms (Non-Downloadable) -->
-        <div class="relative z-10 pt-1 border-t border-indigo-200/70 dark:border-white/10 space-y-2.5">
+        <div class="relative z-10 pt-2 border-t border-indigo-200/70 dark:border-white/10 space-y-2.5">
           <div class="flex items-center justify-between text-[11px] text-slate-600 dark:text-indigo-200/85">
             <span class="font-display font-bold uppercase tracking-wider text-[10px] text-indigo-700 dark:text-cyan-200">Other Platforms</span>
             <span class="text-[10px] text-slate-500 dark:text-indigo-300/80">Coming Soon · Downloads currently active for Android &amp; Windows only</span>
@@ -2676,13 +2676,13 @@ function renderInstallApkModal(state: PortalState): string {
             ${comingSoonPlatforms
               .map(
                 (p) => `
-              <div class="rounded-xl bg-white/75 dark:bg-white/[0.04] border border-indigo-200/60 dark:border-white/10 p-3 flex flex-col justify-between gap-2 opacity-85">
+              <div class="rounded-xl bg-white dark:bg-[#141a42] border border-indigo-200/70 dark:border-white/12 p-3 flex flex-col justify-between gap-2">
                 <div class="flex items-center justify-between gap-2">
                   <span class="font-display font-bold text-xs text-slate-900 dark:text-white">${p.name}</span>
                   <span class="px-2 py-0.5 rounded bg-violet-100 dark:bg-violet-500/25 border border-violet-300/70 dark:border-violet-300/35 text-[9px] font-display font-extrabold uppercase tracking-wider text-violet-700 dark:text-cyan-200">Coming Soon</span>
                 </div>
                 <div class="text-[10px] font-mono text-slate-500 dark:text-indigo-300 truncate">${p.pkg}</div>
-                <button type="button" disabled aria-disabled="true" class="w-full py-1.5 rounded-lg bg-slate-100 dark:bg-white/[0.05] border border-slate-200 dark:border-white/10 text-[10px] font-bold text-slate-500 dark:text-indigo-300/70 cursor-not-allowed">
+                <button type="button" disabled aria-disabled="true" class="w-full py-1.5 rounded-lg bg-slate-100 dark:bg-[#0d122e] border border-slate-200 dark:border-white/10 text-[10px] font-bold text-slate-500 dark:text-indigo-300/80 cursor-not-allowed">
                   ${p.spec} · Coming Soon
                 </button>
               </div>

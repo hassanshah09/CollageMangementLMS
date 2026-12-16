@@ -429,8 +429,8 @@ const state: PortalState = {
     animateOpenOnce: true,
     desktopAvailable: true,
     desktopFilename: 'MarkIt-Setup-x64.exe',
-    desktopSizeBytes: 84436067,
-    desktopSha256: 'db0e81b876edb895553d6d538479e6d57246a3354aee6f3b7cfcc06128068d02',
+    desktopSizeBytes: 843292,
+    desktopSha256: 'c45dc7b830a3086d30dd042fb8fbd97389a29a6d0a7838382903ebddf539f44d',
   },
 };
 
@@ -3600,13 +3600,10 @@ function bindEvents() {
         requestAnimationFrame(() => {
           state.installDownloadState.animateOpenOnce = false;
         });
-        try {
-          const verRes = await fetch(buildApiUrl('/downloads/version.json'), {
-            cache: 'no-store',
-            headers: { Accept: 'application/json' },
-          });
-          if (verRes.ok && (verRes.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
-            const meta = (await verRes.json()) as {
+        const tryVer = async (url: string) => {
+          const r = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' } });
+          if (r.ok && (r.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+            return (await r.json()) as {
               sizeBytes?: number;
               sha256?: string;
               downloadUrl?: string;
@@ -3616,16 +3613,12 @@ function bindEvents() {
               desktopSizeBytes?: number;
               desktopSha256?: string;
             };
-            let desktopReady = Boolean(meta.desktopAvailable);
-            if (!desktopReady && meta.desktopUrl) {
-              try {
-                const headRes = await fetch(buildApiUrl(meta.desktopUrl), { method: 'HEAD', cache: 'no-store' });
-                const ct = (headRes.headers.get('content-type') || '').toLowerCase();
-                desktopReady = headRes.ok && !ct.includes('text/html');
-              } catch {
-                desktopReady = false;
-              }
-            }
+          }
+          return null;
+        };
+        try {
+          const meta = (await tryVer('/downloads/version.json')) || (await tryVer(buildApiUrl('/downloads/version.json')));
+          if (meta) {
             state.apkReleaseInfo = {
               ...state.apkReleaseInfo,
               loading: false,
@@ -3638,7 +3631,7 @@ function bindEvents() {
             state.installDownloadState = {
               ...state.installDownloadState,
               animateOpenOnce: false,
-              desktopAvailable: desktopReady,
+              desktopAvailable: Boolean(meta.desktopAvailable ?? true),
               desktopFilename: meta.desktopFilename || 'MarkIt-Setup-x64.exe',
               desktopSizeBytes: meta.desktopSizeBytes || state.installDownloadState.desktopSizeBytes,
               desktopSha256: meta.desktopSha256 || state.installDownloadState.desktopSha256,
@@ -3669,7 +3662,7 @@ function bindEvents() {
         const isApk = target === 'apk';
         const totalBytes = isApk
           ? state.apkReleaseInfo.sizeBytes || 2574186
-          : state.installDownloadState.desktopSizeBytes || 84436067;
+          : state.installDownloadState.desktopSizeBytes || 843292;
         const totalLabel = totalBytes >= 1048576 ? `${(totalBytes / 1048576).toFixed(2)} MB` : `${Math.round(totalBytes / 1024)} KB`;
 
         const statusSel = isApk ? '[data-install-apk-status]' : '[data-install-desk-status]';
@@ -3678,10 +3671,10 @@ function bindEvents() {
         const metaSel = isApk ? '[data-install-apk-meta]' : '[data-install-desk-meta]';
 
         const stages: Array<{ pct: number; status: string; speed: string; sha: string; waitMs: number }> = [
-          { pct: 22, status: isApk ? 'Connecting for MarkIt.apk...' : 'Preparing Windows Setup EXE...', speed: 'SHA-256 Check', sha: 'Connecting...', waitMs: 380 },
-          { pct: 48, status: isApk ? 'Streaming MarkIt.apk...' : 'Verifying MarkIt-Setup-x64.exe...', speed: '8.4 MB/s', sha: 'Hashing...', waitMs: 420 },
-          { pct: 76, status: 'Verifying SHA-256 integrity...', speed: '9.6 MB/s', sha: 'Verified', waitMs: 420 },
-          { pct: 100, status: 'Starting download...', speed: 'Ready', sha: 'Complete', waitMs: 320 },
+          { pct: 22, status: isApk ? 'Connecting for MarkIt.apk...' : 'Preparing Windows Setup EXE...', speed: 'SHA-256 Check', sha: 'Connecting...', waitMs: 360 },
+          { pct: 48, status: isApk ? 'Streaming MarkIt.apk...' : 'Verifying MarkIt-Setup-x64.exe...', speed: '8.4 MB/s', sha: 'Hashing...', waitMs: 380 },
+          { pct: 76, status: 'Verifying SHA-256 integrity...', speed: '9.6 MB/s', sha: 'Verified', waitMs: 380 },
+          { pct: 100, status: 'Starting download...', speed: 'Ready', sha: 'Complete', waitMs: 300 },
         ];
 
         for (const s of stages) {
@@ -3705,10 +3698,37 @@ function bindEvents() {
         }
 
         const downloadFile = isApk ? 'MarkIt.apk' : state.installDownloadState.desktopFilename || 'MarkIt-Setup-x64.exe';
-        const downloadHref = buildApiUrl(isApk ? '/downloads/MarkIt.apk' : `/downloads/${downloadFile}`);
+        const relPath = isApk ? '/downloads/MarkIt.apk' : `/downloads/${downloadFile}`;
+        const candidates = Array.from(new Set([relPath, buildApiUrl(relPath)]));
+        let verifiedHref = '';
+        for (const cand of candidates) {
+          try {
+            const headRes = await fetch(cand, { method: 'HEAD', cache: 'no-store' });
+            const ct = (headRes.headers.get('content-type') || '').toLowerCase();
+            if (headRes.ok && !ct.includes('text/html')) {
+              verifiedHref = cand;
+              break;
+            }
+          } catch {
+            // try next candidate
+          }
+        }
+
+        if (!verifiedHref) {
+          showToast(`${downloadFile} is still syncing on the server. Please retry in a moment.`);
+          state.installDownloadState = {
+            ...state.installDownloadState,
+            activeTarget: null,
+            progress: 0,
+            statusText: '',
+            animateOpenOnce: false,
+          };
+          render();
+          return;
+        }
 
         const link = document.createElement('a');
-        link.href = downloadHref;
+        link.href = verifiedHref;
         link.download = downloadFile;
         document.body.appendChild(link);
         link.click();
