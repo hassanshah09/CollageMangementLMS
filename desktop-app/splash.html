@@ -11,7 +11,7 @@
         height: 100%;
         width: 100%;
         font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-        background: linear-gradient(155deg, #122f70 0%, #071947 52%, #040e27 100%);
+        background: radial-gradient(circle at 20% 20%, #3b187a 0%, #101948 52%, #070b22 100%);
         color: #ffffff;
         display: flex;
         align-items: center;
@@ -32,8 +32,8 @@
         border-radius: 26px;
         background: #ffffff;
         padding: 4px;
-        border: 2px solid rgba(251, 191, 36, 0.72);
-        box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45);
+        border: 2px solid rgba(56, 189, 248, 0.8);
+        box-shadow: 0 0 36px rgba(139, 92, 246, 0.55), 0 18px 40px rgba(0, 0, 0, 0.45);
         animation: popIn 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
       }
       .logo-box img {
@@ -53,28 +53,28 @@
         font-size: 11px;
         font-weight: 700;
         letter-spacing: 0.22em;
-        color: #fbbf24;
+        color: #67e8f9;
         text-transform: uppercase;
       }
       .track {
         margin-top: 28px;
         width: 210px;
-        height: 4px;
+        height: 5px;
         border-radius: 999px;
-        background: rgba(255, 255, 255, 0.22);
+        background: rgba(255, 255, 255, 0.18);
         overflow: hidden;
       }
       .fill {
         height: 100%;
-        width: 38%;
+        width: 42%;
         border-radius: 999px;
-        background: linear-gradient(90deg, #eab308, #fbbf24);
-        animation: slideLoad 1.3s ease-in-out infinite;
+        background: linear-gradient(90deg, #8b5cf6, #d946ef, #22d3ee);
+        animation: slideLoad 1.25s ease-in-out infinite;
       }
       .hint {
         margin-top: 14px;
         font-size: 12px;
-        color: #c5d5f4;
+        color: #c7d2fe;
       }
       @keyframes popIn {
         from { opacity: 0; transform: scale(0.84); }
@@ -95,7 +95,7 @@
       <div class="sub">School Markaz</div>
       <div class="track"><div class="fill"></div></div>
       <div class="hint">Opening live cloud portal...</div>
-      <div class="hint" style="margin-top: 6px; font-size: 11px; color: #fbbf24; opacity: 0.92;">
+      <div class="hint" style="margin-top: 6px; font-size: 11px; color: #a5f3fc; opacity: 0.92;">
         Active Internet Required &middot; Does Not Work Offline
       </div>
     </div>

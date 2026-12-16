@@ -9,10 +9,10 @@
   "sha256": "e63ef8fc045142b3b4f5b03cfc94d3b73fcc66a541f866439b0d3b3bcb75086d",
   "minimumAndroid": "8.0",
   "backendUrl": "https://collagemangementlms.65912.workers.dev/",
-  "desktopFilename": "MarkIt-Desktop-Setup.zip",
-  "desktopUrl": "/downloads/MarkIt-Desktop-Setup.zip",
+  "desktopFilename": "MarkIt-Setup-x64.exe",
+  "desktopUrl": "/downloads/MarkIt-Setup-x64.exe",
   "desktopAvailable": true,
   "desktopExeUrl": "/downloads/MarkIt-Setup-x64.exe",
-  "desktopSizeBytes": 476486,
-  "desktopSha256": "09bc1721fac7972097162765dd4efe69a8b2735e3a894ac99cccfcf196e3319d"
+  "desktopSizeBytes": 84436067,
+  "desktopSha256": "db0e81b876edb895553d6d538479e6d57246a3354aee6f3b7cfcc06128068d02"
 }

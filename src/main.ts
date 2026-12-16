@@ -428,9 +428,9 @@ const state: PortalState = {
     statusText: '',
     animateOpenOnce: true,
     desktopAvailable: true,
-    desktopFilename: 'MarkIt-Desktop-Setup.zip',
-    desktopSizeBytes: 476486,
-    desktopSha256: '09bc1721fac7972097162765dd4efe69a8b2735e3a894ac99cccfcf196e3319d',
+    desktopFilename: 'MarkIt-Setup-x64.exe',
+    desktopSizeBytes: 84436067,
+    desktopSha256: 'db0e81b876edb895553d6d538479e6d57246a3354aee6f3b7cfcc06128068d02',
   },
 };
 
@@ -3639,7 +3639,7 @@ function bindEvents() {
               ...state.installDownloadState,
               animateOpenOnce: false,
               desktopAvailable: desktopReady,
-              desktopFilename: meta.desktopFilename || 'MarkIt-Desktop-Setup.zip',
+              desktopFilename: meta.desktopFilename || 'MarkIt-Setup-x64.exe',
               desktopSizeBytes: meta.desktopSizeBytes || state.installDownloadState.desktopSizeBytes,
               desktopSha256: meta.desktopSha256 || state.installDownloadState.desktopSha256,
             };
@@ -3659,7 +3659,7 @@ function bindEvents() {
           ...state.installDownloadState,
           activeTarget: target,
           progress: 6,
-          statusText: target === 'apk' ? 'Preparing MarkIt.apk...' : 'Preparing Desktop Setup...',
+          statusText: target === 'apk' ? 'Preparing MarkIt.apk...' : 'Preparing MarkIt-Setup-x64.exe...',
           animateOpenOnce: false,
           desktopNotice: undefined,
         };
@@ -3669,8 +3669,8 @@ function bindEvents() {
         const isApk = target === 'apk';
         const totalBytes = isApk
           ? state.apkReleaseInfo.sizeBytes || 2574186
-          : state.installDownloadState.desktopSizeBytes || 475981;
-        const totalLabel = isApk ? '2.45 MB' : `${Math.round(totalBytes / 1024)} KB`;
+          : state.installDownloadState.desktopSizeBytes || 84436067;
+        const totalLabel = totalBytes >= 1048576 ? `${(totalBytes / 1048576).toFixed(2)} MB` : `${Math.round(totalBytes / 1024)} KB`;
 
         const statusSel = isApk ? '[data-install-apk-status]' : '[data-install-desk-status]';
         const pctSel = isApk ? '[data-install-apk-pct]' : '[data-install-desk-pct]';
@@ -3678,10 +3678,10 @@ function bindEvents() {
         const metaSel = isApk ? '[data-install-apk-meta]' : '[data-install-desk-meta]';
 
         const stages: Array<{ pct: number; status: string; speed: string; sha: string; waitMs: number }> = [
-          { pct: 22, status: isApk ? 'Connecting for MarkIt.apk...' : 'Preparing GUI Setup kit...', speed: 'SHA-256 Check', sha: 'Connecting...', waitMs: 420 },
-          { pct: 48, status: isApk ? 'Streaming MarkIt.apk...' : 'Bundling Light/Dark Wizard...', speed: '3.6 MB/s', sha: 'Hashing...', waitMs: 450 },
-          { pct: 76, status: 'Verifying SHA-256 integrity...', speed: '4.4 MB/s', sha: 'Verified', waitMs: 450 },
-          { pct: 100, status: 'Starting download...', speed: 'Ready', sha: 'Complete', waitMs: 360 },
+          { pct: 22, status: isApk ? 'Connecting for MarkIt.apk...' : 'Preparing Windows Setup EXE...', speed: 'SHA-256 Check', sha: 'Connecting...', waitMs: 380 },
+          { pct: 48, status: isApk ? 'Streaming MarkIt.apk...' : 'Verifying MarkIt-Setup-x64.exe...', speed: '8.4 MB/s', sha: 'Hashing...', waitMs: 420 },
+          { pct: 76, status: 'Verifying SHA-256 integrity...', speed: '9.6 MB/s', sha: 'Verified', waitMs: 420 },
+          { pct: 100, status: 'Starting download...', speed: 'Ready', sha: 'Complete', waitMs: 320 },
         ];
 
         for (const s of stages) {
@@ -3704,24 +3704,8 @@ function bindEvents() {
           }
         }
 
-        let downloadHref = buildApiUrl('/downloads/MarkIt.apk');
-        let downloadFile = 'MarkIt.apk';
-        if (!isApk) {
-          const exeUrl = buildApiUrl('/downloads/MarkIt-Setup-x64.exe');
-          const zipUrl = buildApiUrl(`/downloads/${state.installDownloadState.desktopFilename || 'MarkIt-Desktop-Setup.zip'}`);
-          downloadHref = zipUrl;
-          downloadFile = state.installDownloadState.desktopFilename || 'MarkIt-Desktop-Setup.zip';
-          try {
-            const exeHead = await fetch(exeUrl, { method: 'HEAD', cache: 'no-store' });
-            const exeCt = (exeHead.headers.get('content-type') || '').toLowerCase();
-            if (exeHead.ok && !exeCt.includes('text/html')) {
-              downloadHref = exeUrl;
-              downloadFile = 'MarkIt-Setup-x64.exe';
-            }
-          } catch {
-            // fallback to MarkIt-Desktop-Setup.zip
-          }
-        }
+        const downloadFile = isApk ? 'MarkIt.apk' : state.installDownloadState.desktopFilename || 'MarkIt-Setup-x64.exe';
+        const downloadHref = buildApiUrl(isApk ? '/downloads/MarkIt.apk' : `/downloads/${downloadFile}`);
 
         const link = document.createElement('a');
         link.href = downloadHref;
@@ -3740,16 +3724,6 @@ function bindEvents() {
           desktopAvailable: true,
         };
         render();
-      };
-    } else if (act === 'copy-desktop-build-cmd') {
-      el.onclick = async () => {
-        const cmd = 'cd desktop-app && .\\build-setup.ps1';
-        try {
-          await navigator.clipboard.writeText(cmd);
-          showToast('Copied: cd desktop-app && .\\build-setup.ps1');
-        } catch {
-          showToast(cmd);
-        }
       };
     } else if (act === 'close-install-apk-modal') {
       el.onclick = () => {
