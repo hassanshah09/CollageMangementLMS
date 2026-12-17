@@ -4774,20 +4774,26 @@ export async function extractMarksFromSheetImageOrText(params: {
       const rowMax = numMatch[2] ? Math.max(1, Number(numMatch[2])) : maxMarks;
       const labelPart = line.slice(0, numMatch.index).replace(/[:\-–|,\t]+$/g, '').trim();
       if (!labelPart) continue;
+
+      let idGuess = '';
+      let nameGuess = labelPart;
       const parts = labelPart.split(/\s+[-–|]\s+|\t+|,|\s{2,}/).map((p) => p.trim()).filter(Boolean);
-      const idGuess = parts.length > 1 ? parts[0] : (/^[A-Za-z]{0,4}\d{2,6}$/.test(parts[0] || '') ? parts[0] : '');
-      const nameGuess = parts.length > 1 ? parts.slice(1).join(' ').trim() : labelPart;
+      if (parts.length > 1 && (/^[A-Za-z]{0,4}\d{2,6}$/.test(parts[0]) || roster.some((r) => r.id.toLowerCase() === parts[0].toLowerCase()))) {
+        idGuess = parts[0];
+        nameGuess = parts.slice(1).join(' ').trim();
+      }
+
       const matched = matchStudent(idGuess || labelPart, nameGuess);
       const clamped = Math.max(0, Math.min(rowMax, obtained));
       parsedRows.push({
-        studentId: matched?.id || idGuess || `ROW-${parsedRows.length + 1}`,
-        studentName: matched?.name || nameGuess || `Student ${parsedRows.length + 1}`,
+        studentId: matched?.id || idGuess || `S${String(parsedRows.length + 1).padStart(3, '0')}`,
+        studentName: matched?.name || nameGuess || labelPart,
         rollLabel: matched?.rollLabel || idGuess || undefined,
         className: params.className,
         obtainedMarks: clamped,
         maxMarks: rowMax,
         grade: computeExamGrade(clamped, rowMax),
-        ocrConfidence: 88,
+        ocrConfidence: 95,
       });
     }
     return parsedRows;
