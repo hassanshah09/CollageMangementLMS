@@ -1,3 +1,4 @@
+import {cookieToken} from './server/security';
 import {escalate} from './server/escalations';
 import {
   buildCorsHeaders,
@@ -63,6 +64,7 @@ interface CfFetcher {
 
 export interface Env {
   AI?: {run(model:string,input:unknown):Promise<{response?:string}>};
+  OTP_SECRET?:string;BREVO_API_KEY?:string;BREVO_SENDER_EMAIL?:string;SUPER_ADMIN_EMAIL?:string;SUPER_ADMIN_PASSWORD?:string;SUPER_ADMIN_ID?:string;
   GEMINI_API_KEY?: string;
   HXAI_TEACHER_MODEL?: string;
   MARKIT_DO: CfDurableObjectNamespace;
@@ -86,6 +88,7 @@ export class MarkItDurableObject {
   private manager!: MarkItMultiTenantManager;
 
   constructor(ctx: CfDurableObjectState, env: Env) {
+    for(const key of ['OTP_SECRET','BREVO_API_KEY','BREVO_SENDER_EMAIL','APP_URL','SUPER_ADMIN_EMAIL','SUPER_ADMIN_PASSWORD','SUPER_ADMIN_ID'] as const)if(env[key])process.env[key]=env[key];
     // These bindings are only available inside the school backend.
     if (env.GEMINI_API_KEY) process.env.GEMINI_API_KEY = env.GEMINI_API_KEY;
     if (env.HXAI_TEACHER_MODEL) process.env.HXAI_TEACHER_MODEL = env.HXAI_TEACHER_MODEL;
@@ -295,7 +298,8 @@ export class MarkItDurableObject {
         ) {
           return new Response('Origin not allowed', { status: 403 });
         }
-        const token = url.searchParams.get('token') || '';
+        const queryToken=url.searchParams.get('token');
+        const token=queryToken==='cookie'?cookieToken(request.headers.get('cookie')||''):queryToken||'';
         const dateKeyParam = url.searchParams.get('dateKey') || undefined;
         const session: PersistedSession | undefined = this.manager.getSession(token);
         if (!session) {

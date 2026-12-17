@@ -1,3 +1,4 @@
+import { Security,strongHash,type Account } from './security';
 import crypto from 'node:crypto';
 import {
   calculateSaasSubscriptionQuote,
@@ -179,10 +180,42 @@ export class MarkItMultiTenantManager {
 
   constructor(options: MultiTenantManagerOptions) {
     this.persistence = options.persistence;
+
     this.adminPasscode = (options.adminPasscode || '').trim();
     this.init();
+    this.security=new Security(this.readKv('privileged:v1'),raw=>this.writeKv('privileged:v1',raw));
+    for(const s of this.registry.schools)delete s.adminPasswordVisible;
+    this.registry.adminOtps={};
+    this.registry.emailLogs=this.registry.emailLogs?.map(log=>log.credentials?.otpCode||log.credentials?.temporaryPassword?{...log,bodySnippet:'Prior security message',credentials:{loginIdOrEmail:log.toEmail}}:log);
+    this.saveRegistry();
   }
 
+  public security:Security;
+  public identify(input:string){
+    const key=input.trim().toLowerCase();
+    if(!key)return;
+    if([this.registry.superAdmin.id.toLowerCase(),process.env.SUPER_ADMIN_EMAIL?.toLowerCase()].includes(key))return this.privileged(SUPERADMIN_SCHOOL_ID);
+    const s=this.registry.schools.find(s=>s.adminEmail?.toLowerCase()===key||s.adminId.toLowerCase()===key);
+    if(s)return this.privileged(s.id)
+  }
+  public privileged(id:string):Account|undefined{
+    if(id===SUPERADMIN_SCHOOL_ID)return {school:id,email:(process.env.SUPER_ADMIN_EMAIL||'').trim().toLowerCase(),user:this.registry.superAdmin.id,name:this.registry.superAdmin.name};
+    const tenant=this.registry.schools.find(s=>s.id===id);
+    if(!tenant)return;
+    const user=this.getSchoolStore(id)?.getUsers().find(u=>u.role==='admin');
+    if(user)return {school:id,user:user.id,email:tenant.adminEmail?.toLowerCase()||'',name:tenant.name}
+  }
+  public passwordFor(a:Account,password:string){
+    if(a.school===SUPERADMIN_SCHOOL_ID){this.registry.superAdmin.passwordHash=strongHash(password);this.registry.superAdminCustomized=true;this.saveRegistry()}
+    else this.getSchoolStore(a.school)!.setPrincipalPassword(password)
+  }
+  public signOutAll(a:Account){
+    for(const s of Object.values(this.sessionsState.sessions))if(s.schoolId===a.school&&['admin','superadmin'].includes(s.role))delete this.sessionsState.sessions[s.token];
+    this.saveGlobalSessions()
+  }
+  public devices(id:string){
+    return Object.values(this.sessionsState.sessions).filter(s=>s.schoolId===id&&['admin','superadmin'].includes(s.role)&&this.getSession(s.token)).map(s=>({created:s.createdAt,device:s.deviceId?.slice(-8)||'Browser'}))
+  }
   private readKv(key: string): string | null {
     if (this.persistence.loadKey) return this.persistence.loadKey(key);
     return this.fallbackKv.get(key) ?? null;
@@ -322,10 +355,10 @@ export class MarkItMultiTenantManager {
           };
 
           const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
-          const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'HassanShah@9';
+          const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || crypto.randomBytes(32).toString('hex');
           let registryChanged = false;
           if (
-            !this.registry.superAdminCustomized &&
+            process.env.SUPER_ADMIN_PASSWORD && !this.registry.superAdminCustomized &&
             (this.registry.superAdmin.id.toLowerCase() === 'hassan' ||
               this.registry.superAdmin.id !== envAdminId)
           ) {
@@ -362,7 +395,7 @@ export class MarkItMultiTenantManager {
 
     // Clean multi-tenant boot: Only Super Admin exists initially.
     const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
-    const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'HassanShah@9';
+    const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || crypto.randomBytes(32).toString('hex');
     const superAdminHash = hashPassword(envAdminPassword);
     const oneItTenant: SchoolTenant = {
       id: 'school-oneit-5862',
@@ -410,7 +443,7 @@ export class MarkItMultiTenantManager {
         initialAdmin: {
           adminId: 'admin',
           principalName: 'Campus Principal',
-          passwordHash: hashPassword('admin'),
+          passwordHash: hashPassword(crypto.randomBytes(32).toString('hex')),
         },
       });
       this.schoolStores.set('school-oneit-5862', store);
@@ -1327,7 +1360,7 @@ export class MarkItMultiTenantManager {
       changed = true;
     }
     if (cleanNewPwd) {
-      this.registry.superAdmin.passwordHash = hashPassword(cleanNewPwd);
+      this.registry.superAdmin.passwordHash = strongHash(cleanNewPwd);
       changed = true;
     }
     if (!changed) {
@@ -1364,7 +1397,6 @@ export class MarkItMultiTenantManager {
       tenant.principalName = params.principalName.trim();
     }
     if (params.newPlainPassword && params.newPlainPassword.trim().length >= 4) {
-      tenant.adminPasswordVisible = params.newPlainPassword.trim();
       tenant.mustChangePassword = false;
     }
     if (
@@ -1942,79 +1974,6 @@ export class MarkItMultiTenantManager {
     };
   }
 
-  private maskEmail(email: string): string {
-    const [local, domain] = email.split('@');
-    if (!local || !domain) return email;
-    const head = local.slice(0, 2);
-    return `${head}${'*'.repeat(Math.max(2, local.length - 2))}@${domain}`;
-  }
-
-  private generateOtpCode(): string {
-    return String(crypto.randomInt(100000, 999999));
-  }
-
-  public async issueAndSendAdminOtp(
-    tenant: SchoolTenant,
-    gmailOpts?: { gmailAccessToken?: string; gmailFromEmail?: string }
-  ): Promise<{
-    otpCode: string;
-    maskedEmail: string;
-    emailLog: DispatchEmailLog;
-  }> {
-    const email = (tenant.adminEmail || `${tenant.adminId}@school.local`).trim().toLowerCase();
-    const otpCode = this.generateOtpCode();
-    if (!this.registry.adminOtps) this.registry.adminOtps = {};
-    this.registry.adminOtps[tenant.id] = {
-      otpHash: hashPassword(otpCode),
-      expiresAtMs: Date.now() + 15 * 60 * 1000,
-      email,
-    };
-    this.saveRegistry();
-
-    const tpl = buildAdminOtpEmailHtml({
-      schoolName: tenant.name,
-      principalName: tenant.principalName,
-      adminEmail: email,
-      otpCode,
-    });
-    const sendRes = await sendEmailViaProvider({
-      toEmail: email,
-      subject: tpl.subject,
-      htmlBody: tpl.htmlBody,
-      textBody: tpl.textBody,
-      gmailAccessToken: gmailOpts?.gmailAccessToken,
-      gmailFromEmail: gmailOpts?.gmailFromEmail,
-    });
-    const emailLog = this.dispatchAccessEmail({
-      toEmail: email,
-      recipientName: tenant.principalName,
-      recipientRole: 'admin',
-      schoolName: tenant.name,
-      schoolCode: tenant.code,
-      subject: tpl.subject,
-      bodySnippet: `2-Step OTP Code: ${otpCode} — Verify first-time email login and set custom password for ${tenant.name}.`,
-      loginUrl: `/?school=${tenant.id}`,
-      credentials: {
-        loginIdOrEmail: email,
-        schoolCode: tenant.code,
-        otpCode,
-      },
-      provider: sendRes.provider,
-      deliveredLive: sendRes.deliveredLive,
-      deliveryNote:
-        sendRes.error ||
-        (sendRes.deliveredLive
-          ? `Delivered live via ${sendRes.provider}`
-          : 'Logged in Super Admin Outbox (connect Gmail or configure RESEND_API_KEY for live inbox delivery)'),
-    });
-
-    return {
-      otpCode,
-      maskedEmail: this.maskEmail(email),
-      emailLog,
-    };
-  }
-
   public async authenticateLoginAsync(params: {
     userId: string;
     password: string;
@@ -2022,14 +1981,6 @@ export class MarkItMultiTenantManager {
   }): Promise<
     | { kind: 'superadmin' }
     | { kind: 'school_user'; tenant: SchoolTenant; store: MarkItStore; user: StoredUserRecord }
-    | {
-        kind: 'otp_required';
-        tenant: SchoolTenant;
-        email: string;
-        maskedEmail: string;
-        deliveredLive: boolean;
-        provider?: string;
-      }
     | { kind: 'blocked'; tenant: SchoolTenant; userRole: UserRole; expired: boolean; error: string }
     | { kind: 'fee_blocked'; tenant: SchoolTenant; feeNotice: StudentFeeLockNotice }
     | {
@@ -2042,9 +1993,8 @@ export class MarkItMultiTenantManager {
     const cleanPwd = params.password;
     if (!cleanId || !cleanPwd) return { kind: 'invalid' };
 
-    // 1. Check Super Admin first (Hassan / Hassan@9)
     if (
-      cleanId.toLowerCase() === this.registry.superAdmin.id.toLowerCase() &&
+      [this.registry.superAdmin.id.toLowerCase(),process.env.SUPER_ADMIN_EMAIL?.trim().toLowerCase()].includes(cleanId.toLowerCase()) &&
       verifyPassword(cleanPwd, this.registry.superAdmin.passwordHash)
     ) {
       return { kind: 'superadmin' };
@@ -2097,11 +2047,6 @@ export class MarkItMultiTenantManager {
       if (feeNotice) {
         return { kind: 'fee_blocked', tenant, feeNotice };
       }
-      store.authenticateUser(user.id, cleanPwd, { deferSave: false });
-      if (user.role === 'admin' && tenant.adminPasswordVisible !== cleanPwd) {
-        tenant.adminPasswordVisible = cleanPwd;
-        this.saveRegistry();
-      }
       return { kind: 'school_user', tenant, store, user };
     }
 
@@ -2153,101 +2098,11 @@ export class MarkItMultiTenantManager {
     if (feeNotice) {
       return { kind: 'fee_blocked', tenant: single.tenant, feeNotice };
     }
-    single.store.authenticateUser(single.user.id, cleanPwd, { deferSave: false });
-    if (single.user.role === 'admin' && single.tenant.adminPasswordVisible !== cleanPwd) {
-      single.tenant.adminPasswordVisible = cleanPwd;
-      this.saveRegistry();
-    }
     return {
       kind: 'school_user',
       tenant: single.tenant,
       store: single.store,
       user: single.user,
-    };
-  }
-
-  public verifyAdminOtpAndSetPassword(params: {
-    email: string;
-    schoolId?: string;
-    otp: string;
-    newPassword: string;
-  }):
-    | { kind: 'ok'; tenant: SchoolTenant; store: MarkItStore; user: StoredUserRecord }
-    | { error: string } {
-    const cleanEmail = params.email.trim().toLowerCase();
-    const cleanOtp = params.otp.trim();
-    const cleanPwd = params.newPassword.trim();
-    if (!cleanEmail || !cleanOtp) {
-      return { error: 'Email and 6-digit OTP verification code are required.' };
-    }
-    if (cleanPwd.length < 6) {
-      return { error: 'New password must be at least 6 characters.' };
-    }
-
-    const tenant = params.schoolId
-      ? this.getSchoolById(params.schoolId)
-      : this.registry.schools.find(
-          (s) => s.adminEmail && s.adminEmail.toLowerCase() === cleanEmail
-        );
-    if (!tenant) {
-      return { error: 'Admin email / school account not found.' };
-    }
-    const block = getTenantBlockStatus(tenant);
-    if (block.blocked) {
-      return { error: block.reason || 'School portal is locked by Super Admin.' };
-    }
-    const pending = this.registry.adminOtps?.[tenant.id];
-    if (!pending) {
-      return { error: 'No active verification OTP found. Please sign in again or click Resend OTP.' };
-    }
-    if (Date.now() > pending.expiresAtMs) {
-      return { error: 'Verification OTP has expired. Please click Resend OTP to get a fresh code.' };
-    }
-    if (!verifyPassword(cleanOtp, pending.otpHash)) {
-      return { error: 'Incorrect 6-digit OTP code. Please check your email.' };
-    }
-
-    const store = this.getSchoolStore(tenant.id);
-    if (!store) return { error: 'School database unavailable.' };
-    const updatedAdmin = store.updateAdminCredentials({
-      password: cleanPwd,
-    });
-    if (!updatedAdmin) return { error: 'Admin record missing.' };
-
-    tenant.adminEmailVerified = true;
-    tenant.mustChangePassword = false;
-    tenant.adminPasswordVisible = cleanPwd;
-    if (this.registry.adminOtps) {
-      delete this.registry.adminOtps[tenant.id];
-    }
-    this.saveRegistry();
-    return { kind: 'ok', tenant, store, user: updatedAdmin };
-  }
-
-  public async resendAdminOtp(params: {
-    email: string;
-    schoolId?: string;
-    gmailAccessToken?: string;
-    gmailFromEmail?: string;
-  }): Promise<{ ok: true; maskedEmail: string; deliveredLive: boolean; provider?: string; error?: string } | { error: string }> {
-    const cleanEmail = params.email.trim().toLowerCase();
-    const tenant = params.schoolId
-      ? this.getSchoolById(params.schoolId)
-      : this.registry.schools.find(
-          (s) => s.adminEmail && s.adminEmail.toLowerCase() === cleanEmail
-        );
-    if (!tenant || !tenant.adminEmail) {
-      return { error: 'Admin email not found for this school.' };
-    }
-    const otpInfo = await this.issueAndSendAdminOtp(tenant, {
-      gmailAccessToken: params.gmailAccessToken,
-      gmailFromEmail: params.gmailFromEmail,
-    });
-    return {
-      ok: true,
-      maskedEmail: otpInfo.maskedEmail,
-      deliveredLive: Boolean(otpInfo.emailLog.deliveredLive),
-      provider: otpInfo.emailLog.provider,
     };
   }
 
@@ -2362,7 +2217,14 @@ export class MarkItMultiTenantManager {
   }
 
   public getSession(token: string): PersistedSession | undefined {
-    return this.sessionsState.sessions[token];
+    const s=this.sessionsState.sessions[token];
+    if(!s||!Object.hasOwn(this.sessionsState.sessions,token))return;
+    if(['admin','superadmin'].includes(s.role)){
+      if(!s.schoolId||Date.now()-s.createdAt>=28800000||!this.security.allowed(s.schoolId,s.createdAt))return;
+      const a=this.privileged(s.schoolId);
+      if(!a||a.user!==s.userId||this.security.account(a).status!=='active'||!this.security.account(a).verified)return;
+    }
+    return s;
   }
 
   public updateSessionDate(token: string, dateKey: string) {
@@ -2558,8 +2420,8 @@ export class MarkItMultiTenantManager {
     const cleanPhone = (params.adminPhone || '').trim() || undefined;
     const cleanPrincipal =
       (params.principalName || '').trim() || (cleanEmail ? cleanEmail.split('@')[0] : 'Principal');
-    const cleanPassword =
-      (params.adminPassword || '').trim() || `MK@${crypto.randomInt(1000, 9999)}`;
+    if(!cleanEmail || cleanEmail===process.env.SUPER_ADMIN_EMAIL?.toLowerCase())return {error:'A unique school administrator email is required.'};
+    const cleanPassword=crypto.randomBytes(32).toString('hex');
     const cleanLogo = params.logoUrl?.trim() || undefined;
 
     if (cleanName.length < 2) return { error: 'School name is required (at least 2 characters).' };
@@ -2604,10 +2466,9 @@ export class MarkItMultiTenantManager {
       name: cleanName,
       principalName: cleanPrincipal,
       adminId: cleanAdminId,
-      adminPasswordVisible: cleanPassword,
       adminEmail: cleanEmail,
       adminPhone: cleanPhone,
-      adminEmailVerified: true,
+      adminEmailVerified: false,
       mustChangePassword: false,
       logoUrl: cleanLogo,
       planType: params.planType,
@@ -2869,9 +2730,6 @@ export class MarkItMultiTenantManager {
       if (updatedAdmin) {
         tenant.adminId = updatedAdmin.id;
         tenant.principalName = updatedAdmin.name;
-        if (updates.adminPassword && updates.adminPassword.trim().length >= 4) {
-          tenant.adminPasswordVisible = updates.adminPassword.trim();
-        }
         if (prevAdminId.toLowerCase() !== updatedAdmin.id.toLowerCase()) {
           this.redirectSchoolSessionUserIds(
             schoolId,

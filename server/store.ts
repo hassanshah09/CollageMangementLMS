@@ -1,4 +1,5 @@
 import {gunzipSync} from 'node:zlib';
+import {strongHash,strongVerify} from './security';
 import {modules, type Grant, type Desk, type AcademicRecord, type Ticket} from '../src/types/coordination';
 import crypto from 'node:crypto';
 import {
@@ -409,6 +410,7 @@ export function hashPassword(password: string): string {
 
 export function verifyPassword(password: string, storedHash: string | null): boolean {
   if (!storedHash || !password) return false;
+  if(storedHash.startsWith('argon2id:'))return strongVerify(password,storedHash);
   if (storedHash.startsWith('v3:') || storedHash.startsWith('v2:')) {
     const parts = storedHash.split(':');
     if (parts.length !== 3) return false;
@@ -1328,7 +1330,7 @@ export class MarkItStore {
     if (!verifyPassword(passwordInput, user.passwordHash)) return null;
 
     let changed = lazyCreated;
-    if (user.passwordHash && !user.passwordHash.startsWith('v3:')) {
+    if (user.role!=='admin' && user.passwordHash && !user.passwordHash.startsWith('argon2id:') && !user.passwordHash.startsWith('v3:')) {
       user.passwordHash = hashPassword(passwordInput);
       changed = true;
     }
@@ -1463,6 +1465,11 @@ export class MarkItStore {
     );
   }
 
+  public setPrincipalPassword(password:string){
+    const admin=this.state.users.find(u=>u.role==='admin');
+    if(!admin)throw Error('Account unavailable');
+    admin.passwordHash=strongHash(password); admin.visiblePassword=null;this.save();
+  }
   public getUsers(): StoredUserRecord[] {
     return this.state.users;
   }
@@ -6310,7 +6317,7 @@ export class MarkItStore {
 
     const cleanPwd = updates.newPassword?.trim();
     if (cleanPwd && cleanPwd.length >= 6) {
-      user.passwordHash = hashPassword(cleanPwd);
+      user.passwordHash = user.role==='admin'?strongHash(cleanPwd):hashPassword(cleanPwd);
       user.visiblePassword = user.role === 'admin' ? null : cleanPwd;
       changes.push('Password updated (old password disabled)');
     }

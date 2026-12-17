@@ -1,3 +1,4 @@
+import {cookieToken} from './server/security';
 import {escalate} from './server/escalations';
 import 'dotenv/config';
 import fs from 'node:fs';
@@ -39,7 +40,7 @@ const wsClients = new Map<WebSocket, ActiveSession>();
 function extractToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
-  return header.slice(7).trim() || null;
+  return header==='Bearer cookie'?cookieToken(req.headers.cookie):header.slice(7).trim() || null;
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -339,7 +340,8 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
       return;
     }
     const reqUrl = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
-    const token = reqUrl.searchParams.get('token') || '';
+    const queryToken=reqUrl.searchParams.get('token');
+    const token=queryToken==='cookie'?cookieToken(req.headers.cookie):queryToken||'';
     const dateKeyParam = reqUrl.searchParams.get('dateKey') || undefined;
     const session = manager.getSession(token);
     if (!session) {

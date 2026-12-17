@@ -1,3 +1,4 @@
+import {cookieToken,type Account} from './security';
 import crypto from 'node:crypto';
 import {
   type AnnouncementAudience,
@@ -284,6 +285,8 @@ function jsonResponse(
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       ...corsHeaders,
+      'Cache-Control':'no-store',
+      'X-Content-Type-Options':'nosniff',
     },
   });
 }
@@ -302,7 +305,7 @@ async function readJsonBody<T = Record<string, unknown>>(req: Request): Promise<
 function extractBearerToken(req: Request): string | null {
   const header = req.headers.get('authorization');
   if (!header || !header.startsWith('Bearer ')) return null;
-  return header.slice(7).trim() || null;
+  return header==='Bearer cookie'?cookieToken(req.headers.get('cookie')||''):header.slice(7).trim()||null;
 }
 
 function extractGmailSenderHeaders(req: Request): {
@@ -465,6 +468,9 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
   }
 
   const path = url.pathname;
+  if(url.protocol!=='https:'&&!['localhost','127.0.0.1','[::1]'].includes(url.hostname))return jsonResponse({error:'HTTPS required'},403);
+  if((req.headers.get('authorization')==='Bearer cookie'||path.startsWith('/api/auth/')||path.startsWith('/api/security'))&&origin&&origin!==(ctx.requestOrigin||url.origin)&&origin!==appUrlEnv)return jsonResponse({error:'Invalid request origin'},403);
+  cors['Cache-Control']='no-store';
   const method = req.method.toUpperCase();
 
   if (method === 'GET' && path === '/api/health') {
@@ -656,6 +662,57 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
   }
 
 
+  const guard=manager.security;
+  const adminLogin=(a:Account,device:unknown,date:unknown)=>{
+    const tenant=manager.getSchoolById(a.school);
+    const root=a.school===SUPERADMIN_SCHOOL_ID;
+    const store=root?null:manager.getSchoolStore(a.school);
+    const user=store?.getUserById(a.user);
+    if(!root&&(!tenant||!store||user?.role!=='admin'||getTenantBlockStatus(tenant).blocked))return jsonResponse({error:'Access unavailable.'},403,cors);
+    const token=crypto.randomBytes(32).toString('hex');
+    const dateKey=typeof date==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(date)?date:getTodayDateKey();
+    manager.saveSession({token,userId:a.user,role:root?'superadmin':'admin',schoolId:a.school,dateKey,deviceId:typeof device==='string'?device.slice(0,128):undefined,createdAt:Date.now()});
+    guard.record(a.school,'Signed in');
+    const response=jsonResponse({token:'cookie',user:root?manager.toSuperAdminProfile():manager.toSchoolUserProfile(user!,tenant!),workspace:root?manager.getSuperAdminWorkspace():{...store!.getWorkspaceForUser(user!,dateKey,undefined,{includeYearAnalytics:false}),hxaiAccess:manager.resolveHxAIAccess(a.school,'admin'),schoolFirebaseConfig:tenant!.customFirebaseConfig||null}},200,cors);
+    response.headers.set('Set-Cookie','__Host-markit='+token+'; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=28800');return response
+  };
+  if(method==='POST'&&path==='/api/security'){
+    const auth=authenticateRequest(req,manager,cors);
+    if(auth instanceof Response)return auth;
+    const root=auth.kind==='superadmin';
+    const body=await readJsonBody<{action?:string,school?:string}>(req);
+    if(!root&&(auth.userRecord.role!=='admin'||(body.school&&body.school!==auth.tenant.id)))return jsonResponse({error:'Not permitted'},403,cors);
+    const id=root?body.school||SUPERADMIN_SCHOOL_ID:auth.tenant.id;
+    const a=manager.privileged(id);if(!a)return jsonResponse({error:'Unknown account'},404,cors);
+    const action=body.action||'view';
+    if(action==='logout'){guard.revoke(a);manager.signOutAll(a)}
+    else if(action!=='view'){
+      if(!root||id===SUPERADMIN_SCHOOL_ID)return jsonResponse({error:'Not permitted'},403,cors);
+      if(action==='invite'||action==='reset'){
+        if(!await guard.link(a,action))return jsonResponse({error:'Delivery unavailable. Check status, cooldown, sender and Brevo secrets.'},400,cors);
+      }else if(action==='suspend'||action==='activate'||action==='revoke'){
+        guard.revoke(a,action==='suspend'?'suspended':action==='activate'?'active':'revoked');manager.signOutAll(a);
+        await guard.mail(a,'Account status changed','Administrator access is now '+guard.account(a).status+'.')
+      }else return jsonResponse({error:'Invalid action'},400,cors)
+    }
+    const e=guard.account(a);
+    return jsonResponse({status:e.status,verified:!!e.verified,email:a.email,devices:manager.devices(id),history:guard.history(id),schools:root?manager.getSchools().map(s=>({id:s.id,name:s.name})):[]},200,cors)
+  }
+  if(method==='POST'&&path==='/api/auth/recover'){
+    const {email}=await readJsonBody<{email?:string}>(req);
+    if(typeof email==='string'&&email.length<=254&&email.includes('@')&&guard.limit('recover'+email.trim().toLowerCase(),3)){
+      const a=manager.identify(email);if(a&&a.email===email.trim().toLowerCase())await guard.link(a,!guard.account(a).verified?'invite':'reset')
+    }
+    return jsonResponse({ok:true},200,cors)
+  }
+  if(method==='POST'&&path==='/api/auth/activate'){
+    const {token,password}=await readJsonBody<{token:string,password:string}>(req);
+    const id=guard.lookup(String(token),'link'),a=id&&manager.privileged(id);
+    if(typeof password!=='string'||password.trim().length<12||password.length>128||!a||!guard.consumeLink(a,token))return jsonResponse({error:'Link invalid or expired. Use a fresh link and a password of 12–128 characters.'},400,cors);
+    manager.passwordFor(a,password.trim());manager.signOutAll(a);
+    await guard.mail(a,'Password set','Your password has changed. Sign in and verify your email to complete activation.');
+    return jsonResponse({ok:true},200,cors)
+  }
   if (method === 'POST' && path === '/api/auth/login') {
     const body = await readJsonBody<{
       userId?: string;
@@ -669,13 +726,19 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: 'Email or User ID and password are required.' }, 400, cors);
     }
 
+    const target=manager.identify(userId);
+    if(password.length>256||userId.length>256)return jsonResponse({error:'Invalid credentials'},401,cors);
+    if(target&&!guard.limit('login'+target.school,12)){
+      if(guard.limit('alert'+target.school,1)){guard.record(target.school,'Suspicious login activity');await guard.mail(target,'Login temporarily locked','Multiple unsuccessful attempts were detected. Retry in 15 minutes.')}
+      return jsonResponse({error:'Too many attempts. Retry in 15 minutes.'},429,cors)
+    }
     const result = await manager.authenticateLoginAsync({
       userId,
       password,
       schoolId: typeof schoolId === 'string' && schoolId.trim() ? schoolId.trim() : undefined,
     });
-
     if (result.kind === 'invalid') {
+      if(target)guard.record(target.school,'Failed login');
       return jsonResponse(
         { error: 'Incorrect Email/User ID or password. Check with Admin or tap Forgot Password.' },
         401,
@@ -683,21 +746,14 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       );
     }
 
-    if (result.kind === 'otp_required') {
-      return jsonResponse(
-        {
-          requiresOtp: true,
-          schoolId: result.tenant.id,
-          schoolName: result.tenant.name,
-          email: result.email,
-          maskedEmail: result.maskedEmail,
-          deliveredLive: result.deliveredLive,
-          provider: result.provider,
-          message: `Verification OTP sent to ${result.maskedEmail}. Enter the 6-digit code and set your custom password.`,
-        },
-        202,
-        cors
-      );
+    if(result.kind==='superadmin'||(result.kind==='school_user'&&result.user.role==='admin')){
+      const a=manager.privileged(result.kind==='superadmin'?SUPERADMIN_SCHOOL_ID:result.tenant.id);
+      if(!a||guard.account(a).status!=='active'||!a.email)return jsonResponse({error:'Administrator access unavailable. Check the activation email or contact the platform owner.'},403,cors);
+      if(!guard.account(a).verified){
+        const challenge=await guard.issue(a);
+        return challenge?jsonResponse(challenge,202,cors):jsonResponse({error:'Code unavailable. Wait 60 seconds or check Brevo configuration.'},429,cors)
+      }
+      return adminLogin(a,deviceId,dateKey)
     }
 
     if (result.kind === 'disambiguate') {
@@ -762,35 +818,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const resolvedDate =
       dateKey && /^\d{4}-\d{2}-\d{2}$/.test(dateKey) ? dateKey : getTodayDateKey();
 
-    if (result.kind === 'superadmin') {
-      const cleanDev = typeof deviceId === 'string' ? deviceId.trim() : '';
-      if (cleanDev) {
-        manager.clearDeviceBinding(cleanDev);
-        for (const s of manager.getSchools()) {
-          manager.getSchoolStore(s.id)?.removePushSubscription({ deviceId: cleanDev });
-        }
-      }
-      manager.saveSession({
-        token,
-        userId: manager.getSuperAdminUserRecord().id,
-        role: 'superadmin',
-        schoolId: SUPERADMIN_SCHOOL_ID,
-        dateKey: resolvedDate,
-        deviceId: cleanDev || undefined,
-        createdAt: Date.now(),
-      });
-      return jsonResponse(
-        {
-          token,
-          user: manager.toSuperAdminProfile(),
-          workspace: manager.getSuperAdminWorkspace(),
-        },
-        200,
-        cors
-      );
-    }
-
-    const cleanLoginDev = typeof deviceId === 'string' ? deviceId.trim() : '';
+    const cleanLoginDev=typeof deviceId==='string'?deviceId.trim():'';
     if (cleanLoginDev) {
       for (const s of manager.getSchools()) {
         const scStore = manager.getSchoolStore(s.id);
@@ -830,94 +858,25 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     );
   }
 
-  if (method === 'POST' && path === '/api/auth/verify-admin-otp') {
-    const body = await readJsonBody<{
-      email?: string;
-      schoolId?: string;
-      otp?: string;
-      newPassword?: string;
-      confirmPassword?: string;
-      dateKey?: string;
-      deviceId?: string;
-    }>(req);
-    if (!body.email || !body.otp || !body.newPassword) {
-      return jsonResponse({ error: 'Email, OTP code, and new password are required.' }, 400, cors);
+  if(method==='POST'&&['/api/auth/verify-admin-otp','/api/auth/resend-admin-otp'].includes(path)){
+    const body=await readJsonBody<{challenge:string,otp:string,deviceId?:string,dateKey?:string}>(req);
+    if(typeof body.challenge!=='string'||body.challenge.length!==64)return jsonResponse({error:'Invalid verification request.'},400,cors);
+    const id=guard.lookup(body.challenge,'otp'),a=id&&manager.privileged(id);
+    if(a&&path.endsWith('/resend-admin-otp')){
+      const challenge=await guard.issue(a);
+      if(challenge)return jsonResponse(challenge,200,cors)
+    }else if(a&&guard.verify(a,body.challenge,String(body.otp).slice(0,32))){
+      await guard.mail(a,'Account activated','Your email has been verified. You can now sign in using your password.');
+      if(guard.account(a).verified&&guard.account(a).status==='active')return adminLogin(a,body.deviceId,body.dateKey)
     }
-    if (body.confirmPassword !== undefined && body.newPassword !== body.confirmPassword) {
-      return jsonResponse({ error: 'New password and confirm password do not match.' }, 400, cors);
-    }
-    const verified = manager.verifyAdminOtpAndSetPassword({
-      email: body.email,
-      schoolId: body.schoolId,
-      otp: body.otp,
-      newPassword: body.newPassword,
-    });
-    if ('error' in verified) {
-      return jsonResponse({ error: verified.error }, 400, cors);
-    }
-    const token = crypto.randomBytes(32).toString('hex');
-    const resolvedDate =
-      body.dateKey && /^\d{4}-\d{2}-\d{2}$/.test(body.dateKey) ? body.dateKey : getTodayDateKey();
-    const cleanOtpDev = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
-    if (cleanOtpDev) {
-      for (const s of manager.getSchools()) {
-        const scStore = manager.getSchoolStore(s.id);
-        if (!scStore) continue;
-        if (s.id !== verified.tenant.id) {
-          scStore.removePushSubscription({ deviceId: cleanOtpDev });
-        } else {
-          scStore.reassignDevicePushUser(cleanOtpDev, verified.user.id);
-        }
-      }
-    }
-    manager.saveSession({
-      token,
-      userId: verified.user.id,
-      role: verified.user.role,
-      schoolId: verified.tenant.id,
-      dateKey: resolvedDate,
-      deviceId: cleanOtpDev || undefined,
-      createdAt: Date.now(),
-    });
-    return jsonResponse(
-      {
-        token,
-        user: manager.toSchoolUserProfile(verified.user, verified.tenant),
-        workspace: {
-          ...verified.store.getWorkspaceForUser(verified.user, resolvedDate, undefined, {
-            includeYearAnalytics: false,
-          }),
-          hxaiAccess: manager.resolveHxAIAccess(verified.tenant.id, verified.user.role),
-          ...(verified.user.role === 'admin'
-            ? { schoolFirebaseConfig: verified.tenant.customFirebaseConfig || null }
-            : {}),
-        },
-      },
-      200,
-      cors
-    );
-  }
-
-  if (method === 'POST' && path === '/api/auth/resend-admin-otp') {
-    const body = await readJsonBody<{ email?: string; schoolId?: string }>(req);
-    if (!body.email) {
-      return jsonResponse({ error: 'Admin email is required.' }, 400, cors);
-    }
-    const gmail = extractGmailSenderHeaders(req);
-    const res = await manager.resendAdminOtp({
-      email: body.email,
-      schoolId: body.schoolId,
-      gmailAccessToken: gmail.gmailAccessToken,
-      gmailFromEmail: gmail.gmailFromEmail,
-    });
-    if ('error' in res) {
-      return jsonResponse({ error: res.error }, 400, cors);
-    }
-    return jsonResponse(res, 200, cors);
+    return jsonResponse({error:'Invalid or expired code, or resend too soon. Sign in again if expired.'},400,cors)
   }
 
   if (method === 'POST' && path === '/api/school/export-backup') {
+    const verified=authenticateRequest(req,manager,cors,{allowFeeLocked:true});
+    if(verified instanceof Response||verified.kind!=='school'||verified.userRecord.role!=='admin')return jsonResponse({error:'Verified administrator session required.'},403,cors);
     const body = await readJsonBody<{ userId?: string; password?: string; schoolId?: string }>(req);
+    body.schoolId=verified.tenant.id;
     const res = manager.exportLockedSchoolBackup({
       userId: String(body.userId || ''),
       password: String(body.password || ''),
@@ -934,7 +893,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (auth instanceof Response) return auth;
     // Keep device notification binding and push subscription active after logout until a different user signs in
     manager.deleteSession(auth.session.token);
-    return jsonResponse({ ok: true, notificationsPreserved: true }, 200, cors);
+    if(['admin','superadmin'].includes(auth.session.role))cors['Set-Cookie']='__Host-markit=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0';
+    return jsonResponse({ok:true,notificationsPreserved:true},200,cors);
   }
 
   if (method === 'POST' && path === '/api/coordination') {
@@ -1279,9 +1239,10 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if ('error' in created) {
       return jsonResponse({ error: created.error }, 400, cors);
     }
+    const invitationSent=await guard.link(manager.privileged(created.school.id)!,'invite');
     return jsonResponse(
       {
-        school: created.school,
+        school:created.school,invitationSent,
         emailLog: created.emailLog,
         overview: manager.getSuperAdminOverview(),
       },
@@ -1336,10 +1297,13 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         });
       }
 
+      if(body.adminPassword)return jsonResponse({error:'Use a secure password reset invitation.'},400,cors);
+      const prior=manager.getSchoolById(schoolId)?.adminEmail;
       const updated = manager.updateSchool(schoolId, body);
       if ('error' in updated) {
         return jsonResponse({ error: updated.error }, 400, cors);
       }
+      if(prior!==updated.school.adminEmail){const a=manager.privileged(schoolId)!;manager.signOutAll(a);await guard.link(a,'invite')}
       if (body.hxaiOverride && typeof body.hxaiOverride === 'object') {
         manager.updateHxAIConfig({
           schoolOverride: {
