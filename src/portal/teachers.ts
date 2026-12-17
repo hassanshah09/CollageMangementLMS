@@ -138,18 +138,7 @@ export function bindTeachers(
       if (image) URL.revokeObjectURL(image);
     }
   });
-  bind('quiz-print', () => {
-    const q = s.hxaiQuizResult!;
-    return preview(s, {
-      ...q,
-      teacherName: s.currentUser.name,
-      maxMarks: q.totalMarks,
-      questions: q.questions.map((item) => ({
-        text: item.question + '  [' + item.marks + ']',
-        options: item.options || [],
-      })),
-    });
-  });
+  bind('quiz-print',async()=>{await (await import('./assessment')).openQuiz(s)});
   bind('save-quiz', async () => {
     const q = s.hxaiQuizResult!;
     const res = await api('/api/exams/papers', {
@@ -160,7 +149,7 @@ export function bindTeachers(
         subjectName: q.subjectName,
         className: q.className,
         maxMarks: q.totalMarks,
-        durationMinutes: 30,
+        durationMinutes: q.durationMinutes || 30,
         sections: [
           {
             heading: 'Quiz',

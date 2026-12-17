@@ -1,3 +1,4 @@
+import {bindAssessments,manualQuiz,openQuiz,readReference} from './portal/assessment';
 import {lessonPoints,translateLesson} from './portal/lesson';
 import {startAndroidVoice,cancelAndroidVoice} from './portal/android';
 import {splitLesson as splitSpokenTextToBulletsLocal,computeExamGrade} from './types/lesson';
@@ -434,7 +435,6 @@ const state: PortalState = {
   selectedExamCycleId: '',
   selectedExamSlotId: '',
   ocrMarksRows: [],
-  ocrSourceImageUrl: '',
   ocrResultNote: '',
   ocrClassName: '',ocrSubjectName:'',
   ocrExamId: 'Mid-Term Exam',
@@ -464,6 +464,7 @@ const state: PortalState = {
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
+let quizRequest='',quizFollowups=0;
 let courseDocumentText='',studentDocumentText='';
 let micLang='ur-PK';
 let formattedDiary='';
@@ -726,56 +727,31 @@ async function compressPhotoSilently(
   if (!file.type.startsWith('image/')) {
     throw new Error('Please choose a valid photo (JPG, PNG, or WebP).');
   }
-  if(file.size>Math.max(maxRawBytes,32*1024*1024))throw Error('Maximum input size is 32 MB.');
-
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read selected photo.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid photo format.'));
-      img.onload = () => {
-        const origW = img.naturalWidth || img.width || 1200;
-        const origH = img.naturalHeight || img.height || 900;
-        const photoOriginalMeta: PhotoOriginalMeta = {
-          fileName: file.name || `photo-${Date.now()}.jpg`,
-          mimeType: file.type === 'image/png' ? 'image/png' : 'image/jpeg',
-          width: origW,
-          height: origH,
-          sizeBytes: file.size,
-        };
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve({ dataUrl: String(reader.result || ''), photoOriginalMeta });
-          return;
-        }
-        let maxSide = targetChars>200000?2400:1280;
-        let out = '';
-        for (let pass = 0; pass < 3; pass += 1) {
-          const scale = Math.min(1, maxSide / Math.max(origW, origH));
-          const w = Math.max(1, Math.round(origW * scale));
-          const h = Math.max(1, Math.round(origH * scale));
-          canvas.width = w;
-          canvas.height = h;
-          ctx.clearRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          const qualities = [0.84, 0.72, 0.6, 0.5];
-          for (const q of qualities) {
-            out = canvas.toDataURL('image/jpeg', q);
-            if (out.length <= targetChars) {
-              resolve({ dataUrl: out, photoOriginalMeta });
-              return;
-            }
-          }
-          maxSide = Math.round(maxSide * 0.72);
-        }
-        resolve({ dataUrl: out || String(reader.result || ''), photoOriginalMeta });
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
+  if(file.size>100*1024*1024)throw Error('Choose a photo up to 100 MB.');
+  const url=URL.createObjectURL(file);
+  const img=new Image();
+  try{
+    img.src=url;
+    await img.decode();
+    const width=img.naturalWidth,height=img.naturalHeight;
+    const photoOriginalMeta:PhotoOriginalMeta={fileName:file.name||'photo.jpg',width,height,sizeBytes:file.size,mimeType:file.type==='image/png'?'image/png':'image/jpeg'};
+    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{alpha:false});
+    if(!ctx)throw Error('Image compression unavailable on this device.');
+    let maxSide=targetChars>200000?2600:1440;
+    for(let pass=0;pass<6;pass++){
+      const scale=Math.min(1,maxSide/Math.max(width,height));
+      canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+      ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(img,0,0,canvas.width,canvas.height);
+      for(const quality of [.94,.86,.76,.66]){
+        const dataUrl=canvas.toDataURL('image/jpeg',quality);
+        if(dataUrl.startsWith('data:image/jpeg;')&&dataUrl.length<=targetChars)return {dataUrl,photoOriginalMeta};
+      }
+      maxSide=Math.round(maxSide*.8)
+    }
+    throw Error('Unable to fit the image. Try cropping the page.');
+  }finally{URL.revokeObjectURL(url);img.removeAttribute('src')}
 }
 
 async function downloadRestoredPhoto(
@@ -1544,7 +1520,6 @@ async function handleSignOut() {
   try{oldMic?.stop()}catch{}
   state.voiceLogTranscript=formattedDiary=courseDocumentText=studentDocumentText='';
   state.ocrMarksRows=[];
-  state.ocrSourceImageUrl='';
   state.ocrResultNote='';
   courseDraftMimeType = '';
   if (!wasDemo) {
@@ -1623,6 +1598,7 @@ async function handleSignOut() {
   state.hxaiTeacherResult = null;
   state.hxaiQuizResult = null;
   state.hxaiQuizSubjectId = '';
+  quizRequest='';quizFollowups=0;
   state.hxaiQuizInstruction = '';
   state.hxaiUsageTeacherFilter = 'all';
   state.hxaiTeacherUsageLogs = [];
@@ -1669,6 +1645,7 @@ function bindEvents() {
     showToast(res.ok?'Storage allocation saved.':res.data?.error||'Could not update storage.');
   });
   updateFeeEdges();
+  bindAssessments();
   bindTeachers(state,api,reloadWorkspace,showToast,async id=>{
     const response=await fetch(buildApiUrl('/api/courses/'+encodeURIComponent(id)+'/file'),{headers:{Authorization:'Bearer '+authToken}});
     if(!response.ok)throw Error('Unable to read attachment');
@@ -2991,53 +2968,6 @@ function bindEvents() {
         a.click();
         URL.revokeObjectURL(url);
         showToast('Complete school backup (.json) downloaded');
-      };
-    } else if (act === 'enable-push-notifications') {
-      el.onclick = async () => {
-        const perm = await requestPushPermission();
-        if (perm === 'granted' && authToken && state.isOnline) {
-          await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-          await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
-          const testRes = await api('/api/push/test', { method: 'POST' });
-          if (!testRes.ok || !(testRes.data?.sent > 0)) {
-            void triggerDeviceNotification(
-              'MarkIt Push Active',
-              `Background push alerts enabled for ${state.currentUser.name} (${state.currentUser.id}).`,
-              `markit-push-active-${state.currentUser.id}`
-            );
-          }
-          showToast('Background Push Alerts enabled! Alerts stay active even after Sign Out until another user signs in.');
-        } else if (perm === 'denied') {
-          showToast('Notifications blocked in browser settings. Please allow notifications for this site.');
-        } else {
-          showToast('Notification permission status: ' + perm);
-        }
-      };
-    } else if (act === 'test-push-notifications') {
-      el.onclick = async () => {
-        const perm = await requestPushPermission();
-        if (perm !== 'granted') {
-          showToast(
-            perm === 'denied'
-              ? 'Notifications are blocked in browser settings.'
-              : 'Please allow notification permission first.'
-          );
-          return;
-        }
-        if (authToken && state.isOnline) {
-          await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-          const res = await api('/api/push/test', { method: 'POST' });
-          if (res.ok && res.data?.sent > 0) {
-            showToast(`Test push delivered to ${res.data.sent} subscribed device(s).`);
-            return;
-          }
-        }
-        await triggerDeviceNotification(
-          'MarkIt Test Alert',
-          `Live notification check for ${state.currentUser.name} (${state.currentUser.id}).`,
-          `markit-test-${Date.now()}`
-        );
-        showToast('Local test alert triggered!');
       };
     } else if (act === 'announcement-audience-change') {
       el.onchange = () => {
@@ -6430,7 +6360,8 @@ function bindEvents() {
     state.busyAction = 'voice-bullets';
     render();
     const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
-    const res = !state.isOnline ? {ok:false,data:null} : await api('/api/teacher/voice-bullets', {
+    const offlinePoints=lessonPoints(localBullets,language==='en-US');
+    const res = !state.isOnline||offlinePoints?.every(p=>p.startsWith('Today we learned about ')||p.startsWith('طلبہ نے ')) ? {ok:false,data:null} : await api('/api/teacher/voice-bullets', {
       method: 'POST',
       body: JSON.stringify({
         transcript:localBullets.join('\n'),
@@ -7375,20 +7306,38 @@ function bindEvents() {
     state.hxaiMessages = [...state.hxaiMessages, userMsg];
     state.busyAction = 'hxai-chat';
     render();
-    if(state.currentUser.role==='teacher'&&/(?:\b(?:quiz|quizzes|mcqs?|outline|question paper)\b|کوئز|کویز|پرچہ|آؤٹ لائن)/i.test(clean)){
-      const materials=selectLessons(state,clean);
+    const isQuiz=/(?:\b(?:quiz|quizzes|mcqs?|outline|question paper)\b|کوئز|کویز|پرچہ|آؤٹ لائن)/i.test(clean);
+    if(state.currentUser.role==='teacher'&&(isQuiz||quizRequest)){
+      if(/^(cancel|stop|exit)$/i.test(clean)){quizRequest='';quizFollowups=0;state.busyAction=null;render();return}
+      if(isQuiz&&!quizRequest)quizFollowups=0;
+      const request=[quizRequest,clean].filter(Boolean).join('\n');
+      const materials=selectLessons(state,request);
       const ids=[...new Map(materials.map(m=>[m.className+' / '+m.subjectName,m.subjectClassId])).values()];
-      const generated=ids.length===1?await api('/api/hxai/teacher/quiz',{method:'POST',body:JSON.stringify({
-        subjectId:ids[0],materialIds:materials.map(m=>m.id),instruction:clean
-      })}):null;
+      const choices=state.subjectClasses.filter(sub=>request.toLowerCase().includes(sub.className.toLowerCase())&&request.toLowerCase().includes(sub.subjectName.toLowerCase()));
+      const id=choices.length===1?choices[0].id:ids.length===1?ids[0]:state.subjectClasses.length===1?state.subjectClasses[0].id:'';
+      let message='';
+      try{
+        if(!id)throw Error('Which class and subject? Include the chapter or link if needed. Example: Class 9 Maths, fractions, 5 easy MCQs, 15 minutes.');
+        const link=request.match(/https:\/\/[^\s<>]+/i)?.[0]||materials.find(m=>m.externalUrl&&!m.textContent)?.externalUrl;
+        const referenceText=link?await readReference(link):undefined;
+        if(link&&!referenceText)throw Error('No readable text in that reference. Paste the section using Topic: or attach the book in Quiz Builder.');
+        const generated=await api('/api/hxai/teacher/quiz',{method:'POST',body:JSON.stringify({
+          subjectId:id,materialIds:materials.map(m=>m.id),instruction:request.replace(/https:\/\/[^\s<>]+/ig,'reference'),referenceText
+        })});
+        const quiz=generated.data?.quiz;
+        if(!generated.ok||!quiz)throw Error(generated.data?.error||'Could not build the quiz.');
+        quiz.durationMinutes=Math.max(1,Math.min(360,Number(request.match(/(\d+)\s*(?:min|منٹ)/i)?.[1]||30)));
+        state.hxaiTeacherMode='quiz_builder';state.hxaiQuizResult=quiz;state.hxaiQuizSubjectId=id;state.hxaiQuizInstruction=request;
+        message=quiz.questions.length?quiz.title+' · '+quiz.questions.length+' questions · '+quiz.durationMinutes+' min. Review before saving.':'Outline ready in Quiz & Outline Builder.';
+        quizRequest='';quizFollowups=0;
+      }catch(err){
+        if(quizFollowups<2){quizRequest=request.slice(-2000);quizFollowups++;message=(err as Error).message+' Type cancel to exit.'}
+        else {quizRequest='';quizFollowups=0;message='Open Quiz Builder to select your subject and source.'}
+      }
       state.busyAction=null;
-      const quiz=generated?.data?.quiz;
-      const message=quiz?'Built from '+materials.slice(0,15).map(m=>m.title).join(', ')+'. See Quiz & Outline Builder for preview and downloads.':
-        generated?.data?.error||(ids.length?'Please specify the class and subject. '+[...new Set(materials.map(m=>m.className+' '+m.subjectName))].join(', '):'No matching lesson notes. Upload course content first.');
       state.hxaiMessages.push({role:'assistant',id:'quiz-'+Date.now(),text:message,createdAt:new Date().toLocaleTimeString()});
-      if(quiz){state.hxaiTeacherMode='quiz_builder';state.hxaiQuizResult=quiz;state.hxaiQuizSubjectId=ids[0];state.hxaiQuizInstruction=clean;}
       render();
-      if(quiz)document.querySelector('[data-quiz-print], [data-hxai-quiz-export]')?.scrollIntoView({block:'center'});
+      if(message.endsWith('Review before saving.'))await openQuiz(state);
       return;
     }
     const res = await api('/api/hxai/chat', {
@@ -7628,34 +7577,31 @@ function bindEvents() {
       .getAll('materialIds')
       .map((v) => String(v))
       .filter(Boolean);
-    const instruction = String(fd.get('instruction') || state.hxaiQuizInstruction || '').trim();
-    state.hxaiQuizSubjectId = subjectId;
-    state.hxaiQuizInstruction = instruction;
-
-    if (!instruction) {
-      showToast('Enter quiz instructions (topics, question count, or marks) to build quiz.');
-      return;
-    }
-
-    state.busyAction = 'hxai-quiz';
-    render();
-    const res = await api('/api/hxai/teacher/quiz', {
-      method: 'POST',
-      body: JSON.stringify({
-        subjectId: subjectId || undefined,
-        materialIds,
-        instruction,
-      }),
-    });
-    state.busyAction = null;
-    if (res.ok && res.data?.quiz) {
-      state.hxaiQuizResult = res.data.quiz;
-      render();
-      showToast('HxAI Quiz & Course Coverage generated!');
-    } else {
-      render();
-      showToast(res.data?.error || 'Could not build quiz.');
-    }
+    const instruction=String(fd.get('instruction')||'').trim()||'Build a quiz with 6 MCQs';
+    state.hxaiQuizSubjectId=subjectId;state.hxaiQuizInstruction=instruction;
+    const minutes=Number(fd.get('minutes'))||30;
+    try{
+      if((e as SubmitEvent).submitter?.getAttribute('name')==='manual'){
+        state.hxaiQuizResult=manualQuiz(state,subjectId,String(fd.get('manualQuestions')||''));
+      }else{
+        const f=fd.get('referenceFile') as File;
+        const url=String(fd.get('referenceUrl')||'').trim();
+        const text=String(fd.get('chapterText')||'').trim();
+        if([f?.size,url,text].filter(Boolean).length>1)throw Error('Choose only one book, URL or pasted passage.');
+        const source=f?.size?f:url||state.courseMaterials.find(m=>materialIds.includes(m.id)&&m.externalUrl&&!m.textContent&&!text)?.externalUrl;
+        const referenceText=source?await readReference(source,Number(fd.get('firstPage')),Number(fd.get('lastPage'))):text;
+        if(source&&!referenceText)throw Error('No readable text. Choose text pages or a photo.');
+        if(referenceText.length>30000)throw Error('Select a shorter section of up to 30,000 characters.');
+        if(!referenceText&&!materialIds.length&&!/topic\s*:|outline\s*:/i.test(instruction))throw Error('Select lessons or provide a reference.');
+        state.busyAction='hxai-quiz';
+        const res=await api('/api/hxai/teacher/quiz',{method:'POST',body:JSON.stringify({subjectId,materialIds,instruction:instruction+'\nDifficulty: '+fd.get('level'),referenceText})});
+        state.busyAction=null;
+        if(!res.ok||!res.data?.quiz)throw Error(res.data?.error||'Quiz could not be built.');
+        state.hxaiQuizResult=res.data.quiz;
+      }
+      if(state.hxaiQuizResult)state.hxaiQuizResult.durationMinutes=minutes;
+      render();await openQuiz(state);
+    }catch(err){state.busyAction=null;showToast((err as Error).message)}
   });
 
   document.querySelectorAll<HTMLElement>('[data-hxai-quiz-export]').forEach((el) => {
@@ -8314,18 +8260,41 @@ function bindEvents() {
     inp.onchange = async () => {
       const file = inp.files?.[0];
       if (!file) return;
-      try {
-        const out = await compressPhotoSilently(file, 32 * 1024 * 1024, 750_000);
-        state.ocrSourceImageUrl = out.dataUrl;
-        render();
-        showToast('Marks sheet photo loaded — click Detect & Computerize Marks List!');
-      } catch (err) {
-        inp.value = '';
-        showToast(err instanceof Error ? err.message : 'Could not load marks photo.');
-      }
+      inp.value='';
+      const area=inp.form?.querySelector<HTMLTextAreaElement>('[name=rawText]');
+      if(!area)return;
+      inp.disabled=true;
+      showToast('Scanning locally. Only detected marks will be sent.');
+      try{
+        const photo=await compressPhotoSilently(file,100*1024*1024,900000);
+        const detected=await (await import('./portal/ocr')).readPhoto(photo.dataUrl);
+        if(!area.isConnected)return;
+        area.value=detected;
+        area.form?.requestSubmit();
+      }catch(err){showToast(err instanceof Error?err.message:'Retake the photo or enter the marks.')}
+      finally{inp.disabled=false}
     };
   });
   const marksForm = document.querySelector<HTMLFormElement>('#teacher-ocr-scan-form');
+  const sendOne=document.querySelector<HTMLButtonElement>('#quick-send');
+  if(sendOne&&marksForm)sendOne.onclick=async()=>{
+    const who=document.querySelector<HTMLInputElement>('#quick-student')!;
+    const score=document.querySelector<HTMLInputElement>('#quick-mark')!;
+    const name=who.value.trim(),marks=score.valueAsNumber;
+    if(!name||!Number.isFinite(marks)||!score.reportValidity()||!syncMarks()||marks>state.ocrMaxMarks){showToast('Check student ID or nickname and marks.');return}
+    sendOne.disabled=true;
+    try{
+      const context={className:state.ocrClassName,subjectName:state.ocrSubjectName,maxMarks:state.ocrMaxMarks};
+      const found=await api('/api/exams/ocr-marks',{method:'POST',body:JSON.stringify({...context,rawText:name+' - '+marks})});
+      const rows=found.data?.rows;
+      if(!found.ok||rows?.length!==1||!rows[0].studentId||rows[0].studentId.startsWith('ROW-')){showToast(found.data?.error||'No unique student. Enter the full ID for this class.');return}
+      const row=rows[0];
+      if(row.obtainedMarks!==marks||!confirm('Send '+row.studentName+' ('+row.studentId+') · '+marks+'/'+context.maxMarks+' · '+context.subjectName+' to Admin for approval?'))return;
+      const examId=state.ocrExamId||'custom';
+      const result=await api('/api/exams/results/submit',{method:'POST',body:JSON.stringify({...context,examId,examTitle:state.examCycles.find(c=>c.id===examId)?.title||examId,rows})});
+      if(result.ok){who.value='';score.value='';await reloadWorkspace();showToast('Result sent for Admin approval.')}else showToast(result.data?.error||'Result not sent.');
+    }finally{sendOne.disabled=false}
+  };
   function syncMarks(){
     if(!marksForm || !marksForm.reportValidity())return false;
     const fd=new FormData(marksForm);
@@ -8336,7 +8305,7 @@ function bindEvents() {
     state.ocrMarksRows=state.ocrMarksRows.map(row=>({...row,className:state.ocrClassName,maxMarks:state.ocrMaxMarks,grade:computeExamGrade(row.obtainedMarks,state.ocrMaxMarks)}));
     return Boolean(state.ocrClassName && state.ocrSubjectName && state.ocrMaxMarks>=1);
   }
-  marksForm?.addEventListener('change',()=>{if(syncMarks() && state.ocrMarksRows.length && !marksForm.querySelector<HTMLTextAreaElement>('[name=rawText]')?.value)render()});
+  marksForm?.addEventListener('change',e=>{if((e.target as HTMLElement).matches('[name=className],[name=maxMarks],[name=subjectName],[name=examId]'))syncMarks()});
 
   document.getElementById('teacher-ocr-scan-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -8353,20 +8322,14 @@ function bindEvents() {
     state.ocrSubjectName = subjectName;
     state.ocrMaxMarks = maxMarks;
 
-    if (!state.ocrSourceImageUrl && !rawText) {
+    if (!rawText) {
       showToast('Upload a handwritten/printed marks sheet photo or paste marks lines first.');
       return;
     }
 
     state.busyAction = 'ocr-scan';
     render();
-    let detected=rawText;
-    if(!detected&&state.ocrSourceImageUrl){
-      showToast('Reading the image on this device…');
-      try{detected=await (await import('./portal/ocr')).readPhoto(state.ocrSourceImageUrl)}catch(err){
-        state.busyAction=null;render();showToast(err instanceof Error?err.message:'Retake the photo or enter marks manually.');return;
-      }
-    }
+    const detected=rawText;
     const res = await api('/api/exams/ocr-marks', {
       method: 'POST',
       body: JSON.stringify({
@@ -8463,13 +8426,11 @@ function bindEvents() {
           subjectName: state.ocrSubjectName || 'Mathematics',
           maxMarks: state.ocrMaxMarks || 100,
           rows: state.ocrMarksRows,
-          ocrSourceImageUrl: state.ocrSourceImageUrl || undefined,
         }),
       });
       state.busyAction = null;
       if (res.ok) {
         state.ocrMarksRows = [];
-        state.ocrSourceImageUrl = '';
         state.ocrResultNote = '';
         await reloadWorkspace();
         showToast('Computerized marks list sent to Admin for final approval!');
@@ -8481,6 +8442,14 @@ function bindEvents() {
   });
 }
 
+// Request only during an authenticated user gesture, once per browser profile.
+document.addEventListener('click',async e=>{
+  if(!e.isTrusted||!state.isAuthenticated||state.isDemoMode||!authToken||!state.isOnline||getNotificationPermissionState()!=='default')return;
+  if((window as any).markitDesktop||typeof (window as any).voiceResult==='function'||localStorage.getItem('markit-notification-prompt'))return;
+  localStorage.setItem('markit-notification-prompt','1');
+  const userId=state.currentUser.id;
+  if(await requestPushPermission()==='granted'&&userId===state.currentUser.id&&state.isAuthenticated)await bindActiveDeviceUser(userId,state.currentUser.role)
+},{capture:true});
 async function bootstrap() {
 
   window.addEventListener('keydown', (e) => {

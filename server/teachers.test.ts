@@ -226,9 +226,9 @@ test('bilingual diary keeps the order and does not invent unknown topics', () =>
     'Aaj humne padha hai ki multiplication kaise karte hain subtraction kaise karte hain aur addition vagaira kaise karte hain theek hai',
   ];
   assert.deepEqual(lessonPoints(speech, true), [
-    'Students learned about multiplication.',
-    'Students learned about subtraction.',
-    'Students learned about addition.',
+    'Today we learned about multiplication.',
+    'Today we learned about subtraction.',
+    'Today we learned about addition.',
   ]);
   assert.equal(lessonPoints(speech, false)?.length, 3);
   assert.equal(lessonPoints(['aaj multiplication exercise 4.5 karna'], true), null);

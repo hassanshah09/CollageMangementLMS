@@ -1,4 +1,5 @@
-import {attendanceOverview,storageControl} from './overview';
+import {examCheckView,quizFields} from './assessment';
+import {attendanceOverview,storageControl,roleInsights} from './overview';
 import {desk,myRecord} from './coordination';
 import {
   addDaysToDateKey,
@@ -370,7 +371,6 @@ export interface PortalState {
   selectedExamCycleId: string;
   selectedExamSlotId: string;
   ocrMarksRows: ExamMarkRow[];
-  ocrSourceImageUrl: string;
   ocrResultNote?: string;
   ocrClassName: string;
   ocrSubjectName: string;
@@ -4319,7 +4319,8 @@ function getNavBadge(
 function renderNotificationDrawer(state: PortalState): string {
   if (!state.notifPanelOpen) return '';
   const unread = state.notifications.filter((n) => !n.read);
-  const activeTab = state.notifFilterTab || 'all';
+  const canFilter=state.currentUser.role==='admin';
+  const activeTab=canFilter?state.notifFilterTab||'all':'all';
   const querySearch = (state.notifSearchId || '').trim().toLowerCase();
 
   const matchesCategory = (n: (typeof state.notifications)[number], tab: string) => {
@@ -4372,27 +4373,17 @@ function renderNotificationDrawer(state: PortalState): string {
           <!-- Category Tabs -->
           <div class="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
             <button type="button" data-notif-tab="all" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'all' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">All <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('all')}</span></button>
+            ${canFilter?`
             <button type="button" data-notif-tab="teacher" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'teacher' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Teacher <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('teacher')}</span></button>
             <button type="button" data-notif-tab="student" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Student <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>
             <button type="button" data-notif-tab="queries" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'queries' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Queries <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('queries')}</span></button>
+            `:''}
           </div>
 
           <!-- Search by ID Bar -->
           <div class="relative">
             <span class="absolute inset-y-0 left-3 flex items-center pointer-events-none text-slate-400">${icon('search', 'w-3.5 h-3.5')}</span>
             <input name="notifSearchId" data-notif-search-id type="text" value="${esc(state.notifSearchId || '')}" placeholder="Search by ID (e.g. S001, T002)..." class="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white" />
-          </div>
-
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-            <div class="flex items-center gap-2">
-              <button type="button" data-action="enable-push-notifications" class="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer">
-                ${icon('bell', 'w-3.5 h-3.5')}
-                <span>Enable Push Alerts</span>
-              </button>
-            </div>
-            <p class="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
-              Push alerts active.
-            </p>
           </div>
         </div>
         <div class="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -4901,6 +4892,7 @@ export function renderAppShell(state: PortalState): string {
               <div class="day-links"><button data-nav-tab="courses">${icon('subjects','w-4 h-4')} Courses</button>
                 <button data-nav-tab="exams">${icon('schedule','w-4 h-4')} Exams</button></div>
             </section>`:''}
+          ${activeTab==='today'&&!state.activeClassId&&!state.currentUser.mustSetupProfile&&(!state.desk||state.desk.records?.[0]?.record)?roleInsights(state):''}
           ${bodyHtml}
         </main>
       </div>
@@ -5358,14 +5350,14 @@ function renderAdminContent(state: PortalState): string {
         </div>`;
       })()}
 
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         <div class="lg:col-span-7 card-surface p-5 space-y-4">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="text-amber-600 dark:text-amber-400">${icon('schedule', 'w-4 h-4')}</span>
               <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Classes Waiting for Roll Call (${pending.length})</h3>
             </div>
-            <span class="text-xs text-slate-500">Tap Remind to alert Class Teacher</span>
+            <span class="text-xs text-slate-500">Pending roll call</span>
           </div>
           ${
             pending.length === 0
@@ -5373,7 +5365,7 @@ function renderAdminContent(state: PortalState): string {
                   ${icon('check-circle', 'w-4 h-4 shrink-0')}
                   <span>All classes finished attendance for ${esc(state.selectedDate)}.</span>
                 </div>`
-              : `<div class="divide-y divide-slate-100 dark:divide-slate-800">
+                : `<div class="roll-queue divide-y divide-slate-100 dark:divide-slate-800">
                   ${pending
                     .map((c) => {
                       const teachers = state.directory.filter((u) => u.role === 'teacher' && u.isActive !== false);
@@ -5398,7 +5390,7 @@ function renderAdminContent(state: PortalState): string {
                             : ''
                         }
                       </div>
-                      <div class="flex items-center gap-2">
+                    <details ${unassigned?'open':''}><summary class="text-xs font-semibold cursor-pointer text-indigo-600 dark:text-blue-300">${unassigned?'Assign teacher':'Change teacher'}</summary><div class="mt-2 flex items-center gap-2">
                         <select id="inline-incharge-${esc(c.code)}" class="flex-1 h-9 px-2.5 rounded-xl border ${unassigned ? 'border-amber-400 bg-amber-50/40 dark:bg-amber-950/20' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'} text-xs text-slate-900 dark:text-white">
                           <option value="">-- Choose Class Teacher --</option>
                           ${teachers
@@ -5411,7 +5403,7 @@ function renderAdminContent(state: PortalState): string {
                         <button type="button" data-inline-assign-incharge="${esc(c.code)}" class="h-9 px-3.5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold shrink-0 cursor-pointer">
                           ${unassigned ? 'Assign' : 'Update'}
                         </button>
-                      </div>
+                    </div></details>
                     </div>
                   `;
                     })
@@ -10236,10 +10228,11 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                           </div>`
                     }
                   </div>
+                  ${quizFields}
 
                   <div>
                     <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Quiz / Course Outline Instructions</label>
-                    <textarea name="instruction" rows="3" required placeholder="e.g. Analyze all covered topics above and prepare a 20-mark Quiz with 5 MCQs, 3 Short Questions, and 1 Long Question along with Answer Key." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.hxaiQuizInstruction || '')}</textarea>
+                    <textarea name="instruction" rows="3" placeholder="e.g. Analyze all covered topics above and prepare a 20-mark Quiz with 5 MCQs, 3 Short Questions, and 1 Long Question along with Answer Key." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.hxaiQuizInstruction || '')}</textarea>
                   </div>
 
                   <button type="submit" ${state.busyAction === 'hxai-quiz' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
@@ -12165,7 +12158,7 @@ function renderSuperAdminContent(state: PortalState): string {
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div>
         <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Multi-School Platform Control</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Grant Admin access via Email + OTP, monitor verification status, and lock or manage schools anytime.</p>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Manage schools, campus access and storage allocations.</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <button type="button" data-action="download-handover-guide-pdf" class="h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
@@ -12192,6 +12185,7 @@ function renderSuperAdminContent(state: PortalState): string {
       </div>
     </div>
 
+    ${roleInsights(state)}
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
       <div class="card-surface p-4 flex items-start justify-between gap-2">
         <div>
@@ -13964,10 +13958,11 @@ function renderTeacherExamsView(state: PortalState): string {
   return `
     <div class="space-y-5">
       ${subBar}
+      ${examCheckView}
       <div class="card-surface p-5 space-y-4 border-l-4 border-l-violet-600">
         <div>
           <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Handwritten / Printed Marks List OCR Scanner</h3>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Upload a photo of your handwritten marks sheet (or paste a marks list) — AI reads every student's marks, computerizes them into a table, and lets you send the final list to Admin for approval.</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Upload a photo of your handwritten marks sheet (or paste a marks list) — review the detected marks and confirm student IDs before sending. Printed text works best.</p>
         </div>
 
         <form id="teacher-ocr-scan-form" class="space-y-3.5">
@@ -13998,7 +13993,7 @@ function renderTeacherExamsView(state: PortalState): string {
             <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-violet-300 dark:border-violet-700 space-y-2">
               <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Option A: Upload Handwritten / Printed Marks Sheet Photo</label>
               <input type="file" accept="image/*" data-action="ocr-marks-image-input" class="block w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-violet-600 file:text-white file:text-xs file:font-bold cursor-pointer" />
-              ${state.ocrSourceImageUrl ? `<img src="${esc(state.ocrSourceImageUrl)}" alt="Marks Sheet" class="h-24 rounded-lg border border-slate-200 object-contain" />` : ''}
+              <p class="text-xs mt-2">Automatic local scan · The image is discarded after reading.</p>
             </div>
             <div class="space-y-1.5">
               <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Option B: Or Paste Typed Marks Lines</label>
@@ -14006,6 +14001,12 @@ function renderTeacherExamsView(state: PortalState): string {
             </div>
           </div>
 
+          <div class="quick-result assessment-panel">
+            <strong>One student</strong><div class="assessment-grid"><label>Student ID, name or nickname<input id="quick-student" autocomplete="off" placeholder="S003 or Hamza"></label>
+            <label>Marks<input id="quick-mark" type="number" min="0" step="0.5"></label></div>
+            <button type="button" id="quick-send">Send to Admin for approval</button>
+            <p>Uses the exam, class and subject above. Only approved results appear in the student portal.</p>
+          </div>
           <div class="flex flex-wrap items-center gap-2">
             <button type="submit" ${state.busyAction === 'ocr-scan' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer">
               ${busyBtnContent(state, 'ocr-scan', 'Detect &amp; Computerize Marks List')}

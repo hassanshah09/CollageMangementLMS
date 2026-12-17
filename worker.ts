@@ -62,6 +62,7 @@ interface CfFetcher {
 }
 
 export interface Env {
+  AI?: {run(model:string,input:unknown):Promise<{response?:string}>};
   GEMINI_API_KEY?: string;
   HXAI_TEACHER_MODEL?: string;
   MARKIT_DO: CfDurableObjectNamespace;
@@ -380,6 +381,17 @@ export class MarkItDurableObject {
 
       const apiResponse = await handleMarkItApi(request, {
         manager: this.manager,
+        diaryModel:this.env.AI?async input=>{
+          // Bound the shared daily translation allowance and never persist the transcript here.
+          const day=new Date().toISOString().slice(0,10);
+          const sql=this.ctx.storage.sql;
+          const key='diary-usage';
+          const row=sql.exec<{v:string}>('SELECT v FROM store_kv WHERE k=?',key).toArray()[0];
+          const count=row?.v.startsWith(day)?Number(row.v.slice(11)):0;
+          if(count>=100)throw Error('Daily translation allowance reached.');
+          sql.exec('INSERT OR REPLACE INTO store_kv(k,v) VALUES (?,?)',key,day+' '+(count+1));
+          return this.env.AI!.run('@cf/qwen/qwen3-30b-a3b-fp8',input)
+        }:undefined,
         broadcastWorkspaceSync: this.broadcastWorkspaceSync,
         onSchoolLocked: this.handleSchoolLocked,
         onUserLocked: this.handleUserLocked,

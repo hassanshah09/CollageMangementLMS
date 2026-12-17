@@ -1468,6 +1468,7 @@ export interface HxAIQuizQuestion {
 }
 
 export interface HxAITeacherQuizResult {
+  durationMinutes?: number;
   title: string;
   className: string;
   subjectName: string;

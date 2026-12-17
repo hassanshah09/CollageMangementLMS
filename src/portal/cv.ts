@@ -1,4 +1,4 @@
-export async function extract(file: File) {
+export async function extract(file: File, first=1,last=8) {
   if (/\.txt$/i.test(file.name)) return file.text();
   const data = new Uint8Array(await file.arrayBuffer());
   if (/\.docx$/i.test(file.name)) {
@@ -17,7 +17,8 @@ export async function extract(file: File) {
   try {
     const doc = await task.promise;
     let text = '';
-    for (let i = 1; i <= Math.min(8, doc.numPages); i++) {
+    if(!Number.isInteger(first)||!Number.isInteger(last)||first<1||last<first||first>doc.numPages||last-first>=20)throw Error('Choose a valid range of up to 20 pages.');
+    for (let i = first; i <= Math.min(last, doc.numPages); i++) {
       const page = await doc.getPage(i);
       for (const item of (await page.getTextContent()).items)
         if ('str' in item) text += item.str + (item.hasEOL ? '\n' : ' ');

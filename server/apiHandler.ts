@@ -61,7 +61,9 @@ export interface PushAlertPayload {
   targetUserIds?: string[];
 }
 
+import {type DiaryModel,translateDiary} from './translation';
 export interface ApiContext {
+  diaryModel?: DiaryModel;
   manager: MarkItMultiTenantManager;
   broadcastWorkspaceSync: (
     schoolId: string,
@@ -3221,6 +3223,12 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       className: typeof body.className === 'string' ? body.className : undefined,
       lang: typeof body.lang === 'string' ? body.lang : undefined,
     });
+    if(!result.usedAi&&access.enabled&&access.engineMode==='auto'&&ctx.diaryModel){
+      try{
+        const bullets=await translateDiary(ctx.diaryModel,transcript,body.lang==='ur-PK'||body.lang==='ur');
+        if(bullets)return jsonResponse({ok:true,bullets,usedAi:true},200,cors)
+      }catch{/* Local translation or editable original remains available. */}
+    }
     return jsonResponse({ ok: true, ...result }, 200, cors);
   }
 
@@ -4690,6 +4698,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const body = await readJsonBody<{
       subjectId?: string;
       materialIds?: string[];
+      referenceText?: string;
       instruction?: string;
     }>(req);
 
@@ -4697,6 +4706,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       const quiz = await runTeacherQuizBuilder({
         store: auth.store,
         teacher: auth.userRecord,
+        referenceText:typeof body.referenceText==='string'?body.referenceText.slice(0,30000):undefined,
         subjectId: typeof body.subjectId === 'string' ? body.subjectId.trim() : undefined,
         materialIds: Array.isArray(body.materialIds)
           ? body.materialIds.filter((x): x is string => typeof x === 'string')
@@ -5003,7 +5013,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const rosterStudents = auth.store
       .getUsers()
       .filter((u) => u.role === 'student' && u.isActive !== false && u.className.toLowerCase() === className.toLowerCase())
-      .map((u) => ({ id: u.id, name: u.name, rollLabel: u.id }));
+      .map((u) => ({ id: u.id, name: u.name, nickname:u.nickname, rollLabel: u.id }));
 
     try {
       const result = await extractMarksFromSheetImageOrText({
@@ -5096,7 +5106,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       teacherName: auth.userRecord.name,
       maxMarks,
       rows: normalizedRows,
-      ocrSourceImageUrl: typeof body.ocrSourceImageUrl === 'string' && body.ocrSourceImageUrl.length <= 240_000 ? body.ocrSourceImageUrl : undefined,
+
     });
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'exams:result_submitted',

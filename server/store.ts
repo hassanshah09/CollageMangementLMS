@@ -8136,14 +8136,10 @@ export class MarkItStore {
       (u) => u.role === 'student' && u.isActive !== false && u.className.toLowerCase() === params.className.trim().toLowerCase()
     );
     const resolvedRows = params.rows.slice(0, 300).map((r) => {
-      if (!r.studentId || /^ROW-/i.test(r.studentId.trim())) {
-        const nm = (r.studentName || '').trim().toLowerCase();
-        const found = classStudents.find(
-          (u) => u.name.trim().toLowerCase() === nm || (nm.length >= 3 && u.name.toLowerCase().includes(nm))
-        );
-        if (found) {
-          return { ...r, studentId: found.id, studentName: found.name };
-        }
+      if(!r.studentId||/^ROW-/i.test(r.studentId)){
+        const nm=r.studentName.trim().toLowerCase();
+        const matches=classStudents.filter(u=>u.name.trim().toLowerCase()===nm||u.nickname?.trim().toLowerCase()===nm);
+        if(matches.length===1)return {...r,studentId:matches[0].id,studentName:matches[0].name}
       }
       return r;
     });
@@ -8157,7 +8153,7 @@ export class MarkItStore {
       teacherName: params.teacherName,
       maxMarks: Math.max(1, Number(params.maxMarks) || 100),
       rows: resolvedRows,
-      ocrSourceImageUrl: params.ocrSourceImageUrl,
+
       status: 'pending_approval',
       opened:Date.now(),
       submittedAt: new Date().toISOString(),
@@ -8219,14 +8215,12 @@ export class MarkItStore {
 
   public getApprovedResultsForStudent(user: StoredUserRecord): ExamResultSubmission[] {
     const uidLower = user.id.toLowerCase();
-    const nameLower = (user.name || '').trim().toLowerCase();
     return this.getExamResultSubmissions()
       .filter((s) => s.status === 'approved')
       .map((s) => {
         const myRows = s.rows.filter(
           (r) =>
-            r.studentId.toLowerCase() === uidLower ||
-            (nameLower && r.studentName.trim().toLowerCase() === nameLower)
+            r.studentId.toLowerCase() === uidLower
         );
         return { ...s, rows: myRows, ocrSourceImageUrl: undefined };
       })

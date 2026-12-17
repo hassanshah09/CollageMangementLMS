@@ -23,19 +23,19 @@ export function lessonPoints(lines: string[], english: boolean) {
     if (
       matches.length &&
       extra.every((w) =>
-        /^(aaj|aj|hum|ham|ne|humne|hamne|padha|parha|hai|hain|ki|ka|ke|aur|or|kaise|kesay|karte|karty|karna|vagaira|waghera|seekha|theek|today|students|we|studied|learned|and|about|طلبہ|کے|بارے|میں|آج|ہم|نے|پڑھا|ہے|ہیں|کہ|کا|کی|اور|کیسے|کرتے|وغیرہ|ٹھیک|کرنا|سیکھا)$/i.test(
+        /^(aaj|aj|hum|ham|ne|humne|hamne|padha|parha|padhaya|parhaya|padhaya|padaya|hai|hain|ki|ka|ke|aur|or|kaise|kesay|karte|karty|karna|vagaira|waghera|seekha|theek|today|students|we|studied|learned|and|about|طلبہ|کے|بارے|میں|آج|ہم|نے|پڑھایا|پڑھا|ہے|ہیں|کہ|کا|کی|اور|کیسے|کرتے|وغیرہ|ٹھیک|کرنا|سیکھا)$/i.test(
           w,
         ),
       )
     ) {
       for (const m of matches)
         out.push(
-          english ? 'Students learned about ' + m.en + '.' : 'طلبہ نے ' + m.ur + ' کے بارے میں سیکھا۔',
+          english ? 'Today we learned about ' + m.en + '.' : 'طلبہ نے ' + m.ur + ' کے بارے میں سیکھا۔',
         );
     } else if (
       english &&
       /^[a-z]/i.test(line) &&
-      !/[^\x00-\x7f]|\b(aaj|hum|humne|kal|mein|hai|hain|karna|kaise|kiya|parha|aur|ne|ki|ko|ka|ke|karo|karen|bachon)\b/i.test(
+      !/[^\x00-\x7f]|\b(aaj|padhaya|parhaya|hum|humne|kal|mein|hai|hain|karna|kaise|kiya|parha|aur|ne|ki|ko|ka|ke|karo|karen|bachon)\b/i.test(
         line,
       )
     )

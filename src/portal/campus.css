@@ -625,3 +625,44 @@
 main .card-surface,main button{transition:box-shadow .18s,transform .18s,border-color .18s}
 main .card-surface:hover{box-shadow:0 9px 28px #405ad416;border-color:#667fe666}
 main button:active{transform:scale(.98)}}
+/* Quiet light surfaces keep chart colour reserved for the data. */
+html:not(.dark) .campus-pulse article,html:not(.dark) .launch-ribbon{
+ color:#182c51;background:linear-gradient(115deg,#fff,#f5faff);
+ border:1px solid #dce5f0;box-shadow:0 6px 20px #304b7810,inset 0 1px white}
+html:not(.dark) .launch-ribbon{background:linear-gradient(115deg,#fff,#ecf3ff 60%,#e7f8f7);padding-block:15px;gap:10px}
+html:not(.dark) .launch-ribbon .text-amber-300{color:#163673}
+html:not(.dark) .launch-ribbon .text-slate-200,html:not(.dark) .campus-pulse :is(small,.pulse-bars span){color:#526587}
+html:not(.dark) .launch-ribbon :is(button,.bg-amber-400){background:#e2edff;color:#174aa4}
+html:not(.dark) .launch-ribbon button{background:#2456bc;color:white;font-size:13px}
+html:not(.dark) .launch-ribbon .tabular-nums{display:none}
+html:not(.dark) .campus-pulse .pulse-ring{box-shadow:0 3px 0 #c6d8f0,0 6px 18px #197db71c;--empty:#e2ebf7}
+html:not(.dark) .pulse-ring strong{background:white;color:#274e90;box-shadow:inset 0 3px 9px #25447912}
+html:not(.dark) .pulse-bars{background:repeating-linear-gradient(transparent 0 30px,#dae4f080 30px 31px)}
+html:not(.dark) .pulse-bars i{background:linear-gradient(170deg,#66bafb,#3867d3);box-shadow:inset -4px 0 #162c7112,0 3px 6px #2079de27}
+html:not(.dark) .pulse-bars div:nth-child(3n+1) i{background:linear-gradient(160deg,#53d5c3,#138c94)}
+html:not(.dark) .action-strip>*{background:#fff;box-shadow:0 4px 14px #2746790c}
+.roll-queue{max-height:360px;overflow:auto;scrollbar-width:thin;padding-right:6px}
+.roll-queue summary{width:fit-content}
+.assessment-panel{padding:18px;font-size:13px;border:1px solid #91acd557;border-radius:18px;background:linear-gradient(120deg,#5b7ee30c,#0ab89f0d);display:grid;gap:12px;min-width:0}
+.assessment-panel :is(label,details,p,output){display:block;margin-block:8px}
+.assessment-panel :is(summary,strong){font-weight:700;cursor:pointer}
+.assessment-panel :is(input,textarea,select){display:block;width:100%;margin-top:5px;padding:9px;background:white;color:#132d4e;border:1px solid #d7e2f1;border-radius:9px;min-width:0}
+.dark .assessment-panel :is(input,textarea,select){background:#111e35;color:white;border-color:#384560}
+.assessment-panel button{color:white;background:#234cb0;padding:10px 14px;border-radius:10px;font-weight:600;cursor:pointer;width:fit-content}
+.assessment-panel button:disabled{opacity:.55}
+.assessment-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.assessment-panel summary{list-style:revert}
+@media(max-width:600px){.assessment-grid{grid-template-columns:1fr;gap:0}.assessment-panel{padding:12px}.roll-queue{max-height:310px}.launch-ribbon button{font-size:11px}}
+.role-insights{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.role-insights article{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid color-mix(in srgb,var(--tone) 18%,#e1ebf5);border-radius:20px;padding:19px;background:linear-gradient(125deg,#fff 30%,color-mix(in srgb,var(--tone) 9%,white));box-shadow:0 7px 20px #15315e0a;color:#142b50}
+.role-insights article div{display:grid;gap:3px}
+.role-insights small{font-size:13px;font-weight:700}.role-insights span{font-size:12px;opacity:.75}
+.role-insights strong{font:700 26px/1.3 var(--font-display,system-ui)}
+.role-insights i{width:62px;aspect-ratio:1;border-radius:50%;background:conic-gradient(var(--tone) var(--progress),#aac3d83b 0);mask:radial-gradient(closest-side,transparent 69%,#000 71%);flex-shrink:0}
+.dark .role-insights article{background:linear-gradient(115deg,#141f38,color-mix(in srgb,var(--tone) 17%,#111b32));border-color:#293850;color:#eff5ff}
+html:not(.dark) .portal-content .day-hero{background:linear-gradient(115deg,#fff,#eaf5ff 68%,#dff6ef);border:1px solid #d6e4f5;box-shadow:0 5px 16px #264a7a0a;color:#132849}
+html:not(.dark) .portal-content .day-hero :is(small,h2,p){color:#1e4270}
+html:not(.dark) .portal-content .day-hero button{background:#fff;color:#1b4686;border:1px solid #cfdef0}
+.portal-content>.card-surface{min-width:0}
+@media(max-width:860px){.role-insights{gap:7px}.role-insights article{padding:12px;position:relative;align-items:start}.role-insights i{width:26px;position:absolute;top:36px;right:8px}.role-insights small{font-size:11px;min-height:20px}.role-insights span{font-size:10px}.role-insights strong{font-size:18px;line-height:1.7}}
+@media(max-width:490px){.role-insights i{position:static;width:22px;order:-1}.role-insights article{flex-direction:column;justify-content:start;padding:10px;border-radius:14px}.role-insights small{line-height:1.1;display:block;min-height:24px}}
