@@ -2950,9 +2950,9 @@ function runBuiltInTeacherQuizBuilder(params: {
   instruction: string;
 }): HxAITeacherQuizResult {
   const { teacher, className, subjectName, materials, instruction } = params;
-  const countMatch = instruction.match(/\b(\d{1,2})\s*(questions?|qs?|mcqs?|items?|sawalat)?\b/i);
-  const requestedCount = countMatch ? Math.max(3, Math.min(20, Number(countMatch[1]))) : 6;
-  const onlyMcq = /\b(only mcq|mcqs? only|sirf mcq)\b/i.test(instruction);
+  const countMatch=instruction.match(/\b(\d{1,2})\s*(?:questions?|qs?|mcqs?|items?|sawalat)\b/i);
+  const requestedCount=countMatch?Math.max(1,Math.min(30,Number(countMatch[1]))):6;
+  const onlyMcq=/\bmcqs?\b/i.test(instruction)&&!/\b(?:short|long|written)\b/i.test(instruction);
   const onlyShort = /\b(short only|only short|sirf short)\b/i.test(instruction);
 
   const topicsList: string[] = [];
@@ -2965,7 +2965,7 @@ function runBuiltInTeacherQuizBuilder(params: {
     const parts = combined
       .split(/[\n.!?]+/)
       .map(s=>s.trim()).filter(s=>s.length>=3&&s.length<=1500);
-    for (const p of parts.slice(0, 6)) {
+    for(const p of parts.slice(0,30)){
       extractedFacts.push({ topic: topicLabel, fact: p });
     }
   }
@@ -3366,7 +3366,7 @@ export async function runTeacherQuizBuilder(params: {
   if(targetSubject) relevantMats = relevantMats.filter(m => m.subjectClassId===targetSubject.id ||
     (m.className===targetSubject.className && m.subjectName===targetSubject.subjectName));
 
-  if(!relevantMats.length)throw Error('Select uploaded material for this subject.');
+  if(!targetSubject||params.subjectId&&params.subjectId!==targetSubject.id)throw Error('Select your assigned class and subject.');
   const scans=new Map<string,string>();
   if(shouldUseGemini(params.engineMode)){
     for(const m of relevantMats.filter(m=>m.hasPdf).slice(0,6)){
@@ -3386,6 +3386,10 @@ export async function runTeacherQuizBuilder(params: {
     attachmentName: m.pdfFileName || '',
     uploadDate: m.uploadDateKey,
   }));
+  const outline=/^\d\d:\d\d/.test(targetSubject.schedule)?'':targetSubject.schedule;
+  const supplied=cleanInst.match(/(?:topic|syllabus|covered|outline)\s*:\s*([^\n]+)/i)?.[1];
+  if(outline||supplied)materialContext.push({id:targetSubject.id,className:targetSubject.className,subjectName:targetSubject.subjectName,type:'notes',title:targetSubject.subjectName,chapterOrTopic:supplied||targetSubject.subjectName,description:'',textContent:[supplied,outline].filter(Boolean).join('\n').replace(/\s+\d+[.)]\s+/g,'\n'),attachmentName:'',uploadDate:''});
+  if(!materialContext.length)throw Error('Which topics have you covered? Add “Topic: …” or enter the course outline.');
   if(!materialContext.some(m=>m.textContent||m.description))throw Error('No readable course text. Add lesson notes or enable Gemini OCR.');
   if(/\boutline\b/i.test(cleanInst)&&!/(?:quiz|questions?|mcq)/i.test(cleanInst)){
     const sections=materialContext.map((m,i)=>({heading:(i+1)+'. '+(m.chapterOrTopic||m.title),bullets:(m.textContent||m.description).split(/\n|(?<=[.۔!?])\s+/).filter(Boolean).slice(0,8)}));
@@ -4412,27 +4416,16 @@ export async function extractMarksFromSheetImageOrText(params: {
   const maxMarks = Math.max(1, Number(params.maxMarks) || 100);
   const roster = params.rosterStudents || [];
 
-  const matchStudent = (idOrRoll: string, nameGuess: string) => {
-    const idNorm = idOrRoll.trim().toLowerCase();
-    const nameNorm = nameGuess.trim().toLowerCase();
-    if (idNorm) {
-      const byId = roster.find(
-        (r) =>
-          r.id.toLowerCase() === idNorm ||
-          (r.rollLabel && r.rollLabel.toLowerCase() === idNorm) ||
-          r.id.toLowerCase().endsWith(idNorm)
-      );
-      if (byId) return byId;
+  const matchStudent = (idOrRoll:string,nameGuess:string)=>{
+    const id=idOrRoll.trim().toLowerCase(),name=nameGuess.trim().toLowerCase();
+    if(id){
+      const exact=roster.filter(r=>r.id.toLowerCase()===id||r.rollLabel?.toLowerCase()===id);
+      if(exact.length===1)return exact[0];
+      if(/^\d+$/.test(id)){const candidates=roster.filter(r=>r.id.endsWith(id));if(candidates.length===1)return candidates[0]}
     }
-    if (nameNorm) {
-      const exact = roster.find((r) => r.name.toLowerCase() === nameNorm);
-      if (exact) return exact;
-      const partial = roster.find(
-        (r) => r.name.toLowerCase().includes(nameNorm) || nameNorm.includes(r.name.toLowerCase())
-      );
-      if (partial) return partial;
-    }
-    return null;
+    if(!name)return;
+    const names=roster.filter(r=>r.name.toLowerCase()===name||r.name.toLowerCase().split(/\s+/).includes(name));
+    return names.length===1?names[0]:undefined;
   };
 
   if (params.imageBase64 && params.imageBase64.trim()) {
@@ -4517,7 +4510,7 @@ Return every student row detected with obtainedMarks as a number.`,
       const rowMax = Math.max(1, Number(item.maxMarks) || maxMarks);
       const obtained = Math.max(0, Math.min(rowMax, Number(item.obtainedMarks) || 0));
       return {
-        studentId: matched?.id || String(item.studentIdOrRoll || `ROW-${idx + 1}`).trim(),
+        studentId: matched?.id || `ROW-${idx + 1}`,
         studentName: matched?.name || String(item.studentName || `Student ${idx + 1}`).trim(),
         rollLabel: matched?.rollLabel || String(item.studentIdOrRoll || '').trim() || undefined,
         className: params.className,
@@ -4553,14 +4546,14 @@ Return every student row detected with obtainedMarks as a number.`,
     if (!numMatch) continue;
     const obtained = Number(numMatch[1]);
     const rowMax = numMatch[2] ? Math.max(1, Number(numMatch[2])) : maxMarks;
-    const labelPart = line.slice(0, numMatch.index).replace(/[:\-–|,]+$/g, '').trim();
-    const parts = labelPart.split(/\s+[-–|]\s+|\t+|,/);
-    const idGuess = parts.length > 1 ? parts[0].trim() : '';
-    const nameGuess = parts.length > 1 ? parts.slice(1).join(' ').trim() : labelPart;
-    const matched = matchStudent(idGuess || labelPart, nameGuess);
-    const clamped = Math.max(0, Math.min(rowMax, obtained));
+    const labelPart = line.slice(0,numMatch.index).trim().replace(/[:\-–|,]+$/g,'').trim();
+    const parts=labelPart.split(/[\s,|:–]+/).filter(s=>s!=='-');
+    const idGuess=parts.find(p=>roster.some(r=>r.id.toLowerCase()===p.toLowerCase()))||parts.find(p=>/\d/.test(p))||'';
+    const nameGuess=parts.filter(p=>p!==idGuess).join(' ');
+    const matched=matchStudent(idGuess,nameGuess);
+    const clamped=obtained;
     parsedRows.push({
-      studentId: matched?.id || idGuess || `ROW-${i + 1}`,
+      studentId: matched?.id || 'ROW-'+(i+1),
       studentName: matched?.name || nameGuess || `Student ${i + 1}`,
       rollLabel: matched?.rollLabel || idGuess || undefined,
       className: params.className,

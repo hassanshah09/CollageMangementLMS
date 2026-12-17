@@ -7484,7 +7484,7 @@ function renderAdminContent(state: PortalState): string {
   `;
 
   if (state.adminTab === 'exams') {
-    return renderAdminExamsView(state);
+    return sharedPapers(state)+renderAdminExamsView(state);
   }
 
   if (state.adminTab === 'hxai') {
@@ -8284,7 +8284,9 @@ function renderTeacherContent(state: PortalState): string {
                   <span class="text-xs font-mono text-slate-500">${sc.enrolledCount} students</span>
                 </div>
                 <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(sc.subjectName)}</h3>
-                <p class="text-xs text-slate-500 dark:text-slate-400">${esc(sc.schedule)} · ${esc(sc.room)}</p>
+                <p class="text-xs opacity-70">${esc(sc.room)}</p>
+                <ol class="pl-5 list-decimal text-sm leading-6 max-h-64 overflow-auto">${sc.schedule.split(/\r?\n|[•]|(?:^|\s)\d+[.)]\s+/).map(s=>s.trim()).filter(Boolean).map(s=>'<li>'+esc(s)+'</li>').join('')}</ol>
+                ${state.currentUser.id===sc.teacherId?`<details class="text-xs"><summary class="cursor-pointer font-bold">Edit outline</summary><textarea rows="7" class="w-full p-3 bg-transparent border rounded-xl">${esc(sc.schedule)}</textarea><button class="px-3 py-2 rounded-xl bg-indigo-600 text-white" data-outline="${esc(sc.id)}">Save & notify admin</button></details>`:''}
                 ${
                   sc.isSubstitution && sc.substituteForTeacherName
                     ? `<span class="inline-block px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-900 dark:text-amber-200 text-[10px] font-bold">Today's Substitution · For ${esc(sc.substituteForTeacherName)} (Until ${esc(sc.substitutionEndDate || '')})</span>`
@@ -8487,7 +8489,7 @@ function renderTeacherContent(state: PortalState): string {
                           isLive
                             ? 'bg-emerald-400 text-[#071947] font-extrabold'
                             : 'bg-white/10 text-slate-200'
-                        }">${esc(p.startTime)} ${esc(p.className)} (${esc(p.subjectName)})${p.isSubstitution ? ' [Sub]' : ''}</span>`;
+                        }">${esc(p.startTime)}–${esc(p.endTime)} · ${esc(p.className)} (${esc(p.subjectName)}) · ${esc(p.room)}${p.isSubstitution ? ' [Sub]' : ''}</span>`;
                       })
                       .join('')}
                   </div>`
@@ -9183,7 +9185,7 @@ function renderStudentContent(state: PortalState): string {
   }
 
   if (state.studentTab === 'exams') {
-    return renderStudentExamsView(state);
+    return sharedPapers(state)+renderStudentExamsView(state);
   }
 
   if (state.studentTab === 'hxai') {
@@ -13391,6 +13393,9 @@ function renderTeacherExamsView(state: PortalState): string {
           </div>
           <label class="block text-xs">Instructions<input name="instructions" class="block w-full border p-2 rounded-lg mt-1" value="Attempt all questions neatly."></label>
           <label class="block text-xs">Import questions from PDF, TXT or DOCX <input type="file" id="import-paper" accept=".txt,.docx,.pdf"></label>
+          <details class="border border-rose-400 rounded-xl p-3 text-xs"><summary class="text-rose-500 font-bold cursor-pointer">Visibility · Private unless shared</summary>
+          <p class="my-2">Only selected recipients can view this paper after saving.</p>
+          <div class="flex flex-wrap gap-4">${[['admin','Administrator'],['students','Students in this class'],...state.directory.filter(u=>u.role==='teacher'&&u.id!==state.currentUser.id).map(u=>['teacher:'+u.id,u.name+' · '+u.id])].map(([v,l])=>`<label><input type="checkbox" name="visibility" value="${esc(v)}"> ${esc(l)}</label>`).join('')}</div></details>
           <button type="button" data-preview-draft class="px-4 py-2 rounded-xl border cursor-pointer text-sm font-bold">Preview & export</button>
           <button type="button" data-cancel-edit class="text-xs cursor-pointer underline">Clear</button>
           <button type="submit" ${state.busyAction === 'exam-paper' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#0a2463] text-white text-xs font-bold cursor-pointer">
@@ -13407,8 +13412,8 @@ function renderTeacherExamsView(state: PortalState): string {
                   <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 text-[10px] font-bold">${p.maxMarks} Marks</span>
                 </div>
                 <p class="text-[11px] text-slate-500">${esc(p.className)} · ${esc(p.subjectName)} · ${p.durationMinutes} mins</p>
-                <div class="flex flex-wrap gap-4 text-xs font-bold"><button class="cursor-pointer" data-paper="${esc(p.id)}">Preview & export</button>${p.teacherId===state.currentUser.id?`<button class="cursor-pointer" data-edit-paper="${esc(p.id)}">Edit</button><button class="cursor-pointer text-red-600" data-remove-paper="${esc(p.id)}">Delete</button>`:""}</div>
-                <div class="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl">${p.sections.map((sec) => `${sec.heading}: ${sec.questionText}`).join('\n')}</div>
+                <p class="text-xs font-bold text-rose-500">${p.teacherId!==state.currentUser.id?'Shared by '+esc(p.teacherName):p.visibility?.length?'Shared with '+esc(p.visibility.join(', ')):'Private · Only you'}</p><div class="flex flex-wrap gap-4 text-xs font-bold"><button class="cursor-pointer" data-paper="${esc(p.id)}">Preview & export</button>${p.teacherId===state.currentUser.id?`<button class="cursor-pointer" data-edit-paper="${esc(p.id)}">Edit</button><button class="cursor-pointer text-red-600" data-remove-paper="${esc(p.id)}">Delete</button>`:""}</div>
+                <div class="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl">${esc(p.sections.map((sec) => `${sec.heading}: ${sec.questionText}`).join('\n'))}</div>
               </div>`
             )
             .join('')}
@@ -13477,7 +13482,7 @@ function renderTeacherExamsView(state: PortalState): string {
             ? `<div class="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs font-bold text-slate-900 dark:text-white">Computerized Marks Preview (${ocrRows.length} Student(s))</span>
-                  <button type="button" data-action="submit-ocr-results" ${state.busyAction === 'submit-ocr-results' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                  <button type="button" id="marks-word" class="text-xs font-bold text-indigo-500">Word draft</button><button type="button" data-action="submit-ocr-results" ${state.busyAction === 'submit-ocr-results' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
                     ${busyBtnContent(state, 'submit-ocr-results', 'Send Marks List to Admin for Approval')}
                   </button>
                 </div>
@@ -13497,7 +13502,7 @@ function renderTeacherExamsView(state: PortalState): string {
                         .map(
                           (row, idx) => `
                         <tr>
-                          <td class="px-3 py-1.5"><input data-ocr-field="studentId" data-ocr-idx="${idx}" value="${esc(row.studentId)}" class="w-28 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" /></td>
+                          <td class="px-3 py-1.5"> ${!row.studentId||row.studentId.startsWith('ROW-')?`<select aria-label="Resolve student" data-select-student="${idx}" class="block text-xs text-red-600 max-w-52"><option value="">Confirm student · unclear match</option>${state.directory.filter(u=>u.role==='student'&&u.className===row.className).map(u=>'<option value="'+esc(u.id)+'">'+esc(u.name+' · '+u.id)+'</option>').join('')}</select>`:''}<input data-ocr-field="studentId" data-ocr-idx="${idx}" value="${esc(row.studentId)}" class="w-28 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" /></td>
                           <td class="px-3 py-1.5"><input data-ocr-field="studentName" data-ocr-idx="${idx}" value="${esc(row.studentName)}" class="w-full min-w-36 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" /></td>
                           <td class="px-3 py-1.5"><input data-ocr-field="obtainedMarks" data-ocr-idx="${idx}" type="number" min="0" max="${row.maxMarks}" value="${row.obtainedMarks}" class="w-20 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold" /></td>
                           <td class="px-3 py-1.5 font-mono">${row.maxMarks}</td>
@@ -13537,6 +13542,9 @@ function renderTeacherExamsView(state: PortalState): string {
   `;
 }
 
+function sharedPapers(s:PortalState){
+ return s.examPapers.length?'<section class="card-surface p-4 mb-4"><h3>Shared papers</h3>'+s.examPapers.map(p=>'<button class="border rounded-xl p-3 m-1 text-sm" data-paper="'+esc(p.id)+'">'+esc(p.title+' · '+p.subjectName+' · '+p.teacherName)+'</button>').join('')+'</section>':''
+}
 function renderStudentExamsView(state: PortalState): string {
   const sub = state.studentExamSubTab || 'datesheet';
   const seats = state.studentExamSeats || [];

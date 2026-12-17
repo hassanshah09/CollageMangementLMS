@@ -7537,7 +7537,13 @@ function bindEvents() {
     const fd = new FormData(e.target as HTMLFormElement);
     const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
     const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
-    const customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
+    let customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
+    const answer=state.courseMaterials.find(m=>m.id===materialId)?.submissions?.find(s=>s.studentId===studentId);
+    if(!customText&&!answer?.submissionText&&answer?.fileUrl?.startsWith('data:image/')){
+      state.busyAction='hxai-analyze';render();showToast('Reading submission on this device…');
+      try{customText=await (await import('./portal/ocr')).readPhoto(answer.fileUrl)}catch{}
+      state.busyAction=null;
+    }
     state.hxaiSelectedMaterialId = materialId;
     state.hxaiSelectedStudentId = studentId;
     state.hxaiCustomText = customText;
@@ -8002,7 +8008,7 @@ function bindEvents() {
     const res = await api('/api/exams/papers', {
       method: 'POST',
       body: JSON.stringify({
-        id:(e.target as HTMLFormElement).dataset.editId,instructions:String(fd.get('instructions')||''),
+        visibility:fd.getAll('visibility'),id:(e.target as HTMLFormElement).dataset.editId,instructions:String(fd.get('instructions')||''),
         examId,
         examTitle: cycleMatch?.title || 'Term Assessment',
         className,
@@ -8074,12 +8080,17 @@ function bindEvents() {
 
     state.busyAction = 'ocr-scan';
     render();
+    let detected=rawText;
+    if(!detected&&state.ocrSourceImageUrl){
+      showToast('Reading the image on this device…');
+      try{detected=await (await import('./portal/ocr')).readPhoto(state.ocrSourceImageUrl)}catch{}
+    }
     const res = await api('/api/exams/ocr-marks', {
       method: 'POST',
       body: JSON.stringify({
-        imageBase64: state.ocrSourceImageUrl || undefined,
+        imageBase64: detected?undefined:state.ocrSourceImageUrl || undefined,
         mimeType: 'image/jpeg',
-        rawText: rawText || undefined,
+        rawText: detected || undefined,
         className,
         subjectName,
         maxMarks,
@@ -8095,7 +8106,14 @@ function bindEvents() {
     render();
   });
 
-  document.querySelectorAll<HTMLInputElement>('[data-ocr-field]').forEach((inp) => {
+  document.getElementById('marks-word')?.addEventListener('click',async()=>{
+    if(syncMarks())(await import('./portal/ocr')).downloadMarks(state.ocrMarksRows,state.currentUser.schoolName||'MarkIt',state.ocrSubjectName);
+  });
+  document.querySelectorAll<HTMLSelectElement>('[data-select-student]').forEach(select=>select.onchange=()=>{
+    const row=state.ocrMarksRows[Number(select.dataset.selectStudent)],student=state.directory.find(u=>u.id===select.value);
+    if(row&&student){row.studentId=student.id;row.studentName=student.name;render()}
+  });
+  document.querySelectorAll<HTMLInputElement>('[data-ocr-field').forEach((inp) => {
     inp.oninput = () => {
       const idx = Number(inp.dataset.ocrIdx);
       const field = inp.dataset.ocrField as keyof ExamMarkRow | undefined;

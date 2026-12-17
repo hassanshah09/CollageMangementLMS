@@ -1461,6 +1461,7 @@ export interface ExamPaperSection {
 }
 
 export interface ExamPaperRecord {
+  visibility?:string[];
   id: string;
   examId: string;
   examTitle?: string;

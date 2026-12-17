@@ -648,119 +648,12 @@ function makeInitialAllocations(users?: StoredUserRecord[]): TeacherAllocation[]
   }));
 }
 
-const PAKISTANI_CURRICULUM_SUBJECTS: Record<string, Array<[string, string]>> = {
-  NUR: [
-    ['English Phonics', 'teacher001'],
-    ['Early Numeracy', 'teacher014'],
-    ['Urdu Qaida', 'teacher003'],
-    ['Nazra & Manners', 'teacher005'],
-    ['General Knowledge', 'teacher002'],
-    ['Art & Activity', 'teacher008'],
-  ],
-  C1: [
-    ['English Reading & Writing', 'teacher001'],
-    ['Mathematics', 'teacher014'],
-    ['Urdu', 'teacher003'],
-    ['Islamiat (Nazra)', 'teacher005'],
-    ['General Knowledge', 'teacher002'],
-    ['Computer Basics', 'teacher031'],
-  ],
-  C2: [
-    ['English Language', 'teacher001'],
-    ['Mathematics', 'teacher006'],
-    ['Urdu', 'teacher003'],
-    ['General Science', 'teacher002'],
-    ['Islamiat', 'teacher005'],
-    ['Social Studies', 'teacher004'],
-  ],
-  C3: [
-    ['English Grammar', 'teacher001'],
-    ['Mathematics', 'teacher014'],
-    ['Urdu Adab', 'teacher003'],
-    ['General Science', 'teacher002'],
-    ['Islamiat', 'teacher005'],
-    ['Social Studies', 'teacher004'],
-  ],
-  C4: [
-    ['English Composition', 'teacher008'],
-    ['Mathematics', 'teacher006'],
-    ['Urdu Literature', 'teacher003'],
-    ['General Science', 'teacher002'],
-    ['Social Studies (Pak Studies)', 'teacher004'],
-    ['Islamiat', 'teacher005'],
-  ],
-  C5: [
-    ['English Language', 'teacher008'],
-    ['Mathematics', 'teacher006'],
-    ['Urdu', 'teacher007'],
-    ['General Science', 'teacher002'],
-    ['Islamiat & Seerah', 'teacher005'],
-    ['Pakistan Studies', 'teacher004'],
-  ],
-  C6: [
-    ['Mathematics', 'teacher006'],
-    ['English Language', 'teacher008'],
-    ['Urdu', 'teacher007'],
-    ['General Science', 'teacher009'],
-    ['History & Geography', 'teacher004'],
-    ['Computer Science & Islamiat', 'teacher031'],
-  ],
-  C7: [
-    ['Mathematics', 'teacher006'],
-    ['English Language', 'teacher008'],
-    ['Urdu & Islamiat', 'teacher007'],
-    ['General Science', 'teacher009'],
-    ['Pakistan Studies', 'teacher004'],
-    ['Computer Science', 'teacher031'],
-  ],
-  C8: [
-    ['English & Composition', 'teacher008'],
-    ['Mathematics', 'teacher006'],
-    ['Urdu', 'teacher007'],
-    ['General Science', 'teacher009'],
-    ['Islamiat & Ethics', 'teacher005'],
-    ['Computer Science & Lab (1 Hr)', 'teacher031'],
-  ],
-  C9: [
-    ['Physics', 'teacher009'],
-    ['Chemistry / Biology', 'teacher010'],
-    ['Mathematics', 'teacher022'],
-    ['English (Matric)', 'teacher008'],
-    ['Urdu & Islamiat', 'teacher007'],
-    ['Computer Science', 'teacher031'],
-  ],
-  C10: [
-    ['Biology / Science', 'teacher010'],
-    ['Physics & Chemistry', 'teacher009'],
-    ['Mathematics (Matric)', 'teacher022'],
-    ['English', 'teacher008'],
-    ['Pakistan Studies & Urdu', 'teacher004'],
-    ['Computer Science', 'teacher031'],
-  ],
-  C11: [
-    ['Physics', 'teacher022'],
-    ['Chemistry', 'teacher009'],
-    ['Mathematics / Biology', 'teacher010'],
-    ['English (HSSC-I)', 'teacher008'],
-    ['Urdu (HSSC-I)', 'teacher007'],
-    ['Computer Science / Islamiat', 'teacher031'],
-  ],
-  C12: [
-    ['Computer Science', 'teacher031'],
-    ['Physics & Applied Maths', 'teacher022'],
-    ['Chemistry / Biology', 'teacher010'],
-    ['English (HSSC-II)', 'teacher008'],
-    ['Urdu (HSSC-II)', 'teacher007'],
-    ['Pakistan Studies', 'teacher004'],
-  ],
-};
-
 function makeInitialTimetableSlots(teacherIdMap?: Map<string, string>): TimetableSlot[] {
   const slots: TimetableSlot[] = [];
   const mapTid = (tid: string) => teacherIdMap?.get(tid) || tid;
 
   for (const g of GRADE_CATALOG) {
-    const subjects = PAKISTANI_CURRICULUM_SUBJECTS[g.code] || PAKISTANI_CURRICULUM_SUBJECTS.C1;
+    const subjects=['English','Maths','Urdu','Islamiat'].map((name,i)=>[name,'teacher'+String((g.index+i)%32+1).padStart(3,'0')]);
     const room = `Room ${101 + g.index}`;
     const isClass8 = g.code === 'C8';
 
@@ -803,37 +696,6 @@ function makeInitialTimetableSlots(teacherIdMap?: Map<string, string>): Timetabl
       endTime: '11:20',
       durationMinutes: 40,
       room: 'Courtyard / Canteen',
-    });
-
-    // Period 5 (40m) & Period 6 (40m standard, 60m / 1 Hour for Class 8!)
-    const [sub5, tid5] = subjects[4];
-    slots.push({
-      id: `TT-${g.code}-P5`,
-      className: g.name,
-      sectionCode: `${g.code}-A`,
-      periodNumber: 5,
-      isBreak: false,
-      subjectName: sub5,
-      teacherId: mapTid(tid5),
-      startTime: '11:20',
-      endTime: '12:00',
-      durationMinutes: 40,
-      room,
-    });
-
-    const [sub6, tid6] = subjects[5];
-    slots.push({
-      id: `TT-${g.code}-P6`,
-      className: g.name,
-      sectionCode: `${g.code}-A`,
-      periodNumber: 6,
-      isBreak: false,
-      subjectName: sub6,
-      teacherId: mapTid(tid6),
-      startTime: '12:00',
-      endTime: isClass8 ? '13:00' : '12:40',
-      durationMinutes: isClass8 ? 60 : 40,
-      room,
     });
   }
   return slots;
@@ -2816,7 +2678,7 @@ export class MarkItStore {
         ),
         examRooms: this.getExamRooms(),
         examCycles: this.getExamCycles(),
-        examPapers: this.getExamPapers(),
+        examPapers: this.getExamPapers().filter(p=>p.teacherId===user.id||p.visibility?.includes('admin')),
         examResultSubmissions: this.getExamResultSubmissions(),
         bankAccounts: this.getBankAccounts(false),
         feeChallans: allChallans,
@@ -2889,12 +2751,7 @@ export class MarkItStore {
           mySubjectIds.has(m.subjectClassId)
       );
       const myTimetable = allTimetable
-        .filter(
-          (slot) =>
-            slot.isBreak ||
-            slot.teacherId.toLowerCase() === uidLower ||
-            coveringPermIds.has(slot.teacherId.toLowerCase())
-        )
+        .filter(slot=>!slot.isBreak&&mySubjectClasses.some(sc=>sc.className===slot.className&&sc.teacherId.toLowerCase()===slot.teacherId.toLowerCase()&&sc.subjectName===slot.subjectName))
         .map(annotateSlotWithSub);
 
       const alloc = this.state.teacherAllocations.find(
@@ -2936,7 +2793,7 @@ export class MarkItStore {
         examPapers: this.getExamPapers().filter(
           (p) =>
             p.teacherId.toLowerCase() === uidLower ||
-            mySubjectClasses.some((s) => s.className.toLowerCase() === p.className.toLowerCase())
+            !!p.visibility?.includes('teacher:'+user.id)
         ),
         examResultSubmissions: this.getExamResultSubmissions().filter(
           (r) => r.teacherId.toLowerCase() === uidLower
@@ -3031,6 +2888,7 @@ export class MarkItStore {
       classIncharges: [],
       enabledSections: allSections.filter((s) => s.gradeName === user.className && s.active),
       timetableSlots: myTimetable,
+      examPapers:this.getExamPapers().filter(p=>p.className===user.className&&p.visibility?.includes('students')).map(p=>({...p,visibility:[]})),
       teacherAttendance: [],
       teacherSubstitutions: activeSubsForDate.filter(
         (s) => (s.gradeLabel || '').trim().toLowerCase() === studentClassLower
@@ -3405,7 +3263,7 @@ export class MarkItStore {
         if (currentLectures >= maxLectures) break;
         const isOrphan = !s.teacherId || !activeTeacherIds.has(s.teacherId.toLowerCase());
         if (!isOrphan) continue;
-        if (busyTimes.has(s.startTime)) continue;
+        if (busyTimes.has(s.startTime)||nonBreakSlots.some(x=>x.teacherId===teacher.id&&(x.className===s.className||x.startTime<s.endTime&&s.startTime<x.endTime))) continue;
         s.teacherId = teacher.id;
         s.teacherName = teacher.name;
         busyTimes.add(s.startTime);
@@ -3416,6 +3274,13 @@ export class MarkItStore {
     void actorId;
   }
 
+  public changeOutline(id:string,outline:string,actor:string){
+    const sc=this.state.subjectClasses.find(s=>s.id===id&&s.teacherId===actor);
+    if(!sc||!outline.trim()||outline.length>12000)return false;
+    sc.schedule=outline.trim();
+    this.state.notifications.unshift({id:crypto.randomUUID(),targetUserId:this.state.users.find(u=>u.role==='admin')?.id||'admin',type:'system',title:'Course outline changed',message:actor+' updated '+sc.className+' · '+sc.subjectName,createdAt:new Date().toISOString(),read:false});
+    this.save();return true
+  }
   private rebuildSubjectClassesPreservingTargets() {
     const existingTargetsById = new Map<string, string[] | undefined>();
     const existingTargetsByKey = new Map<string, string[] | undefined>();
@@ -3433,11 +3298,12 @@ export class MarkItStore {
       derived.map((d) => `${d.className.toLowerCase()}::${d.subjectName.toLowerCase()}`)
     );
     const customExtras = this.state.subjectClasses.filter(
-      (sc) => !derivedKeys.has(`${sc.className.toLowerCase()}::${sc.subjectName.toLowerCase()}`)
+      (sc) => !sc.id.startsWith('TT-')&&!derived.some(d=>d.id===sc.id)&&!derivedKeys.has(sc.className.toLowerCase()+'::'+sc.subjectName.toLowerCase())
     );
     this.state.subjectClasses = [
       ...derived.map((d) => ({
         ...d,
+        schedule:this.state.subjectClasses.find(sc=>sc.id===d.id&&sc.subjectName===d.subjectName&&!/^\d\d:\d\d/.test(sc.schedule))?.schedule||d.schedule,
         targetStudentIds:
           existingTargetsById.get(d.id) ||
           existingTargetsByKey.get(`${d.className.toLowerCase()}::${d.subjectName.toLowerCase()}`),
@@ -3614,6 +3480,7 @@ export class MarkItStore {
     let assignedPeriodSlotsCount = 0;
     const nTeachers = activeTeachers.length;
 
+    const assigned=new Map<string,TimetableSlot[]>();
     for (const slot of sortedSlots) {
       const pIdx = periodIndexByStart.get(slot.startTime) ?? 0;
       const cIdx = gradeOrderMap.get(slot.className.toLowerCase()) ?? 0;
@@ -3625,7 +3492,7 @@ export class MarkItStore {
           const key = candidate.id.toLowerCase();
           const busy = teacherPeriodBusy.get(key)!;
           const count = teacherLectureCount.get(key) || 0;
-          return !busy.has(slot.startTime) && count < maxLecturesPerTeacher;
+          return !busy.has(slot.startTime) && count < maxLecturesPerTeacher && !assigned.get(key)?.some(x=>x.className===slot.className||x.startTime<slot.endTime&&slot.startTime<x.endTime);
         })
         .sort((a, b) => {
           const ca = teacherLectureCount.get(a.id.toLowerCase()) || 0;
@@ -3637,6 +3504,7 @@ export class MarkItStore {
 
       if (chosen) {
         const key = chosen.id.toLowerCase();
+        assigned.set(key,[...(assigned.get(key)||[]),slot]);
         slot.teacherId = chosen.id;
         slot.teacherName = chosen.name;
         teacherPeriodBusy.get(key)!.add(slot.startTime);
@@ -6885,6 +6753,8 @@ export class MarkItStore {
     }
 
     const sectionCode = params.sectionCode?.trim() || `${grade.code}-A`;
+    if(startMin===null||endMin===null||startMin>=endMin||endMin>1440||[params.startTime,params.endTime].some(t=>!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)))return {error:'Choose valid start and end times.'};
+    if(!params.isBreak&&teacher&&this.state.timetableSlots.some(s=>!s.isBreak&&s.id!==params.id&&s.teacherId===teacher.id&&s.startTime<params.endTime&&params.startTime<s.endTime))return {error:'Teacher already has an overlapping period.'};
     let slot = params.id ? this.state.timetableSlots.find((s) => s.id === params.id) : undefined;
     if (slot) {
       slot.className = grade.name;
@@ -6917,7 +6787,7 @@ export class MarkItStore {
     }
 
     this.state.timetableSlots.sort((a, b) => a.startTime.localeCompare(b.startTime));
-    this.state.subjectClasses = deriveSubjectClassesFromTimetable(this.state.timetableSlots);
+    this.rebuildSubjectClassesPreservingTargets();
 
     this.addAudit({
       category: 'roster',
@@ -6937,7 +6807,8 @@ export class MarkItStore {
     const idx = this.state.timetableSlots.findIndex((s) => s.id === slotId);
     if (idx === -1) return false;
     const [removed] = this.state.timetableSlots.splice(idx, 1);
-    this.state.subjectClasses = deriveSubjectClassesFromTimetable(this.state.timetableSlots);
+    this.state.subjectClasses=this.state.subjectClasses.filter(s=>s.id!==slotId);
+    this.rebuildSubjectClassesPreservingTargets();
     this.addAudit({
       category: 'roster',
       badgeLabel: 'Timetable Slot Deleted',

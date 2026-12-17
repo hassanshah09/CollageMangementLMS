@@ -4690,6 +4690,14 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ ok: true, examCycles: auth.store.getExamCycles() }, 200, cors);
   }
 
+  if(method==='POST'&&path==='/api/teacher/outline'){
+    const auth=authenticateRequest(req,manager,cors);
+    if(auth instanceof Response)return auth;
+    if(auth.kind!=='school'||auth.userRecord.role!=='teacher')return jsonResponse({error:'Teacher required'},403,cors);
+    const {id,outline}=await readJsonBody<{id:string,outline:string}>(req);
+    if(!auth.store.changeOutline(id,String(outline||''),auth.userRecord.id))return jsonResponse({error:'Check assignment and outline length.'},400,cors);
+    broadcastForSchool(auth.tenant.id,auth.store);return jsonResponse({ok:true},200,cors)
+  }
   if(method==='DELETE'&&path.startsWith('/api/exams/papers/')){
     const auth=authenticateRequest(req,manager,cors);
     if(auth instanceof Response)return auth;
@@ -4729,7 +4737,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
 
     if(body.id&&!auth.store.getExamPapers().some(p=>p.id===body.id&&p.teacherId===auth.userRecord.id))
       return jsonResponse({error:'You can only edit your own papers.'},403,cors);
+    const requested=(body as {visibility?:unknown}).visibility;
+    const permitted=new Set(['admin','students',...auth.store.getUsers().filter(u=>u.role==='teacher').map(u=>'teacher:'+u.id)]);
+    const visibility=Array.isArray(requested)?requested.filter(v=>typeof v==='string'&&permitted.has(v)):[];
+    if(visibility.includes('students')&&auth.userRecord.role==='teacher'&&!auth.store.getSubjectClasses().some(sc=>sc.teacherId===auth.userRecord.id&&sc.className===className&&sc.subjectName.toLowerCase()===subjectName.toLowerCase()))return jsonResponse({error:'You can publish only to your assigned class and subject.'},403,cors);
     const paper = auth.store.upsertExamPaper({
+      visibility,
       id: typeof body.id === 'string' ? body.id : undefined,
       examId: String(body.examId || 'custom'),
       examTitle: body.examTitle,
@@ -4770,6 +4783,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'Select Class and Subject before scanning marks.' }, 400, cors);
     }
 
+    if(auth.userRecord.role==='teacher'&&!auth.store.getSubjectClasses().some(s=>s.teacherId===auth.userRecord.id&&s.className===className))return jsonResponse({error:'Choose one of your assigned classes.'},403,cors);
     const rosterStudents = auth.store
       .getUsers()
       .filter((u) => u.role === 'student' && u.isActive !== false && u.className.toLowerCase() === className.toLowerCase())
@@ -4822,6 +4836,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         new Set(body.rows.map(row=>String(row.studentId).trim().toLowerCase())).size !== body.rows.length)
       return jsonResponse({error:'Check student names, unique IDs and marks. Submit up to 300 rows.'},400,cors);
     const maxMarks = Math.max(1, Number(body.maxMarks) || 100);
+    if(auth.userRecord.role==='teacher'&&!auth.store.getSubjectClasses().some(s=>s.teacherId===auth.userRecord.id&&s.className===className))return jsonResponse({error:'Choose an assigned class.'},403,cors);
+    for(const row of body.rows){
+      const u=auth.store.getUserById(row.studentId.trim());
+      if(!u||u.role!=='student'||u.className!==className||u.isActive===false||u.name.trim().toLowerCase()!==row.studentName.trim().toLowerCase())return jsonResponse({error:'Confirm every student against the selected class roster.'},400,cors)
+    }
     const normalizedRows: ExamMarkRow[] = body.rows.map((r) => {
       const rowMax = maxMarks;
       const obtained = Math.max(0, Math.min(rowMax, Number(r.obtainedMarks) || 0));

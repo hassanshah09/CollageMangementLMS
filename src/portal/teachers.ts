@@ -48,7 +48,7 @@ export function bindTeachers(
   const fill = (form: HTMLFormElement, obj: object) => {
     for (const [key, val] of Object.entries(obj)) {
       const input = form.elements.namedItem(key) as HTMLInputElement;
-      if (!input || input.type === 'file') continue;
+      if (key==='visibility'||!input || input.type === 'file') continue;
       if (input.type === 'checkbox') input.checked = !!val;
       else input.value = val ?? '';
     }
@@ -68,9 +68,14 @@ export function bindTeachers(
     });
     assignment!.querySelector<HTMLElement>('[data-replace]')!.hidden = false;
   });
+  document.querySelectorAll<HTMLButtonElement>('[data-outline]').forEach(b=>b.onclick=async()=>{
+    const res=await api('/api/teacher/outline',{method:'POST',body:JSON.stringify({id:b.dataset.outline,outline:b.parentElement!.querySelector('textarea')!.value})});
+    if(res.ok)await reload();else toast(res.data?.error||'Could not save')
+  });
   bind('edit-paper', (id) => {
     const p = s.examPapers.find((p) => p.id === id)!;
-    fill(paper!, { ...p, questionsText: p.sections.map((x) => x.questionText).join('\n\n') });
+    paper!.querySelectorAll<HTMLInputElement>('[name=visibility]').forEach(input=>input.checked=!!p.visibility?.includes(input.value));
+    fill(paper!, { ...p, visibility:undefined, questionsText: p.sections.map((x) => x.questionText).join('\n\n') });
   });
   bind('cancel-edit', () => {
     (paper || assignment)?.setAttribute('data-discard', 'true');

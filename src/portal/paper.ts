@@ -18,6 +18,8 @@ export function parseQuestions(raw: string) {
   let current: Question | undefined;
   const lines = raw
     .replace(/\r/g, '')
+    .replace(/^[\s=_*─—-]{4,}$/gm,'')
+    .replace(/^\s*[\[(]?(?:each question carries|each question has)\s+[\d.]+\s*marks?[\])]?\s*$/gim,'')
     .replace(/[ \t]+(?=(?:Q(?:uestion)?\.?\s*\d+[:.)]|[A-Fa-f][.)]|\([A-Fa-f1-6]\)|[1-6]\)\s))/g, '\n')
     .replace(/([?؟])\s+(?=1[.)]\s)/g, '$1\n')
     .split('\n')
@@ -29,6 +31,8 @@ export function parseQuestions(raw: string) {
     if (!line || /^(?:answer(?: key)?|correct option|solution)\s*[:\-]/i.test(line)) continue;
     const option = line.match(/^\(?([A-Fa-f1-6])[.):]\s*(.+)$/);
     if (current && option) {
+      const isList=/\b(meanings?|opposites?|synonyms?|antonyms?|translate|define the following)\b/i.test(current.text)&&!/[?؟]/.test(current.text);
+      if(isList&&(!/^\d/.test(line)||!/^\d+[.)]\s*(write|find|list|define|describe|explain)/i.test(line))){current.text+='\n'+line;continue;}
       const n = Number(option[1]);
       const expected = current.options.length + 1;
       if (
@@ -72,7 +76,7 @@ async function load(src?: string) {
 
 export async function preview(s: PortalState, p: Paper) {
   const school = s.currentUser.schoolName || s.currentUser.campusName || 'School';
-  const logo = await load(s.schoolLogo || s.currentUser.schoolLogo);
+  const logo = await load(s.schoolLogo || s.currentUser.schoolLogo) || await load('/assets/markit-logo.jpg');
   const photo = await load(p.image);
   const pages: HTMLCanvasElement[] = [];
   const navy = '#102c47',
@@ -101,11 +105,13 @@ export async function preview(s: PortalState, p: Paper) {
     c.fillStyle = 'white';
     c.fillRect(0, 0, 794, 1123);
     rule(36);
-    font(21, true);
-    if (logo) c.drawImage(logo, 50, 45, 58, 58);
-    write(school, 397, 68, 555, 'center');
-    font(17, true);
-    write(p.title, 397, 94, 555, 'center');
+    c.fillStyle='#102c47';c.fillRect(48,38,698,65);c.fillStyle='#ffffff';
+    c.fillRect(55,43,55,55);
+    if(logo)c.drawImage(logo,57,45,51,51);
+    font(18,true);write(school,123,76,200);
+    font(19,true);write(p.title,442,77,220,'center');
+    font(11,true);write('EXAMINATION',732,75,120,'right');
+    c.fillStyle=navy;
     font(14, true);
     write(p.className + '   /   ' + p.subjectName, 48, 129, 335);
     write('Teacher   ' + p.teacherName, 746, 129, 330, 'right');
@@ -164,47 +170,27 @@ export async function preview(s: PortalState, p: Paper) {
     part = 0;
   p.questions.forEach((q, i) => {
     const label = q.options.length ? 'Multiple choice' : 'Written response';
-    font(16, true);
-    const body = lines(q.text, 648);
-    font(15);
-    const cols = q.options.some((o) => c.measureText(o).width > 290) ? 1 : 2;
-    const options = q.options.map((v, j) =>
-      lines(String.fromCharCode(65 + j) + '.  ' + v.replace(/^[A-F][.)]\s*/i, ''), cols === 1 ? 620 : 290),
-    );
-    ensure(Math.min(800, body.length * 22 + options.reduce((a, b) => a + b.length * 21, 0) + 65));
-    if (label !== last) {
-      c.fillStyle = '#e5f2f0';
-      c.fillRect(48, y - 14, 698, 32);
-      c.fillStyle = teal;
-      font(15, true);
-      write(
-        'PART ' + String.fromCharCode(65 + part++) + '    /    ' + label.toUpperCase(),
-        397,
-        y + 7,
-        660,
-        'center',
-      );
-      c.fillStyle = navy;
-      y += 45;
-      last = label;
+    font(12,true);
+    const body=lines(q.text,656);
+    font(11);
+    const longest=Math.max(0,...q.options.map(t=>c.measureText(t).width));
+    const cols=longest<129?4:longest<290?2:1;
+    const width=656/cols;
+    const options=q.options.map((t,j)=>lines(String.fromCharCode(65+j)+'. '+t,width-8));
+    const rows:string[][]=[];
+    for(let j=0;j<options.length;j+=cols){
+      const row=options.slice(j,j+cols);
+      for(let k=0;k<Math.max(...row.map(o=>o.length));k++)rows.push(row.map(o=>o[k]||''))
     }
-    body.forEach((line, j) => {
-      ensure(22);
-      font(16, true);
-      if (!j) write(i + 1 + '.', 49, y);
-      write(line, 85, y, 650);
-      y += 22;
-    });
-    for (let j = 0; j < options.length; j += cols) {
-      const row = options.slice(j, j + cols);
-      for (let k = 0; k < Math.max(...row.map((o) => o.length)); k++) {
-        ensure(21);
-        font(15);
-        row.forEach((o, z) => write(o[k] || '', 101 + z * 320, y, cols === 1 ? 620 : 290));
-        y += 21;
-      }
+    ensure(Math.min(800,body.length*13+rows.length*11+2+(last!==label?26:0)));
+    if(last!==label){
+      c.fillStyle='#d9edf1';c.fillRect(48,y-12,698,19);c.fillStyle=teal;font(11,true);
+      write('PART '+String.fromCharCode(65+part++)+'    /    '+label.toUpperCase(),397,y+1,660,'center');y+=24;last=label;
     }
-    y += 14;
+    c.fillStyle=navy;
+    body.forEach((line,j)=>{ensure(13);font(12,true);if(!j)write((i+1)+'.',50,y);write(line,80,y,656);y+=13});
+    for(const row of rows){ensure(11);font(11);row.forEach((v,z)=>write(v,84+z*width,y,width-8));y+=11}
+    y+=2;
   });
   if (photo) {
     const scale = Math.min(680 / photo.width, 780 / photo.height);
