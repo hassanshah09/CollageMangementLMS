@@ -4042,27 +4042,14 @@ export function renderLoginScreen(state: PortalState): string {
               <form id="verify-admin-otp-form" class="space-y-4">
                 <div class="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs space-y-1">
                   <p class="font-bold text-[#0a2463] dark:text-amber-300">${esc(otp.schoolName)}</p>
-                  <p class="text-slate-600 dark:text-slate-300">OTP dispatched to <strong>${esc(otp.maskedEmail)}</strong>${otp.deliveredLive ? ' (Live Email)' : ' (Ask Super Admin Outbox if email server not configured)'}.</p>
+                  <p>Enter the code sent to <strong>${esc(otp.maskedEmail)}</strong>. It expires in five minutes.</p>
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">6-Digit Email OTP Code *</label>
-                  <input name="otpCode" required inputmode="numeric" maxlength="8" placeholder="Enter 6-digit OTP" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono tracking-widest" />
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">New Custom Password (min 6 characters) *</label>
-                  <div class="relative">
-                    <input name="newPassword" type="${state.showLoginPassword ? 'text' : 'password'}" required minlength="6" autocomplete="new-password" placeholder="Create your private password" class="w-full h-11 pl-3.5 pr-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm" />
-                    <button type="button" data-action="toggle-login-password" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 cursor-pointer">
-                      ${icon(state.showLoginPassword ? 'eye-off' : 'eye', 'w-4 h-4')}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Confirm New Password *</label>
-                  <input name="confirmPassword" type="${state.showLoginPassword ? 'text' : 'password'}" required minlength="6" autocomplete="new-password" placeholder="Re-enter your password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm" />
+                  <input name="otpCode" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="000000" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm font-mono tracking-widest" />
                 </div>
                 <button type="submit" ${state.busyAction === 'verify-otp' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
-                  ${busyBtnContent(state, 'verify-otp', 'Verify Email &amp; Activate Portal')}
+                  ${busyBtnContent(state,'verify-otp','Verify and sign in')}
                 </button>
                 <div class="flex items-center justify-between pt-1 text-xs">
                   <button type="button" data-action="resend-admin-otp" class="font-semibold text-[#0a2463] dark:text-amber-400 hover:underline cursor-pointer">Resend OTP Code</button>
@@ -4072,6 +4059,7 @@ export function renderLoginScreen(state: PortalState): string {
             `
                 : `
               <form id="login-form" class="space-y-4">
+                <button type="button" id="recover-admin" class="text-xs text-indigo-600 dark:text-indigo-300">Administrator activation or password recovery</button>
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">User ID</label>
                   <input name="userId" data-action="login-user-id" value="${esc(state.loginUserId)}" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="User ID" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
@@ -12015,7 +12003,7 @@ function renderSuperAdminContent(state: PortalState): string {
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin ID or Email (for login) *</label>
-              <input name="adminIdOrEmail" required minlength="2" value="${esc(pf?.email || '')}" placeholder="e.g. alnoor_admin or admin@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <input name="adminIdOrEmail" type="email" required minlength="2" value="${esc(pf?.email || '')}" placeholder="admin@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
           </div>
 
@@ -12035,10 +12023,7 @@ function renderSuperAdminContent(state: PortalState): string {
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Code (optional)</label>
               <input name="code" placeholder="Auto-generated if blank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Password (optional — auto-generated if blank)</label>
-              <input name="adminPassword" type="text" minlength="4" placeholder="Auto-generated if blank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-            </div>
+            <p class="text-xs">The administrator receives a private link to set their own password. Valid for 24 hours.</p>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -12266,12 +12251,7 @@ function renderSuperAdminContent(state: PortalState): string {
                   <div class="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-1.5">
                     <span>Principal: <strong>${esc(school.principalName)}</strong></span>
                     <span>· Admin ID: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span></span>
-                    ${
-                      school.adminPasswordVisible
-                        ? `<span>· Password: <span class="font-mono font-bold bg-amber-50 dark:bg-slate-800 border border-amber-200 dark:border-amber-700/60 px-2 py-0.5 rounded text-[#0a2463] dark:text-amber-300 select-all">${esc(school.adminPasswordVisible)}</span></span>
-                           <button type="button" data-copy-cred="${esc(`${school.adminId} / ${school.adminPasswordVisible}`)}" class="px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Copy Admin ID &amp; Password">Copy ID/Pass</button>`
-                        : `<span>· Password: <button type="button" data-edit-school="${esc(school.id)}" class="font-semibold text-amber-700 dark:text-amber-300 underline decoration-dotted cursor-pointer" title="Auto-captures on next Admin login, or click to set password now">Set / Sync Password</button></span>`
-                    }
+                    <span>Private credentials · Manage in Security</span>
                     ${school.adminEmail ? `<span>· Email: <span class="font-mono text-slate-500">${esc(school.adminEmail)}</span></span>` : ''}
                     ${school.adminPhone ? `<span>· WhatsApp: <strong class="text-emerald-700 dark:text-emerald-400 font-mono">${esc(school.adminPhone)}</strong></span>` : ''}
                   </div>
@@ -12427,11 +12407,7 @@ function renderEditSchoolModal(state: PortalState): string {
             </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Password (Visible to Super Admin)</label>
-              <input name="adminPassword" type="text" minlength="4" value="${esc(s.adminPasswordVisible || '')}" placeholder="${s.adminPasswordVisible ? 'Admin password' : 'Auto-syncs on Admin login or type new password'}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-              ${!s.adminPasswordVisible ? `<p class="text-[10px] text-amber-700 dark:text-amber-300 mt-1">Legacy school: enter a password to reveal it immediately, or it auto-captures on next Admin sign-in.</p>` : ''}
-            </div>
+            <p class="text-xs">Use Security to send an invitation or reset link.</p>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Email (optional)</label>
               <input name="adminEmail" type="email" value="${esc(s.adminEmail || '')}" placeholder="principal@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />

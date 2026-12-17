@@ -1,6 +1,7 @@
 import {compressPhotoSilently} from './portal/photos';
 import {bindAssessments,manualQuiz,openQuiz,readReference} from './portal/assessment';
 import {lessonPoints,translateLesson} from './portal/lesson';
+import {bindSecurity} from './portal/security';
 import {startAndroidVoice,cancelAndroidVoice} from './portal/android';
 import {splitLesson as splitSpokenTextToBulletsLocal,computeExamGrade} from './types/lesson';
 import './portal/portal.css';
@@ -748,7 +749,8 @@ async function downloadRestoredPhoto(
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   if (state.isDemoMode) return;
   try {
-    if(payload.user.role==='coordinator'){
+    if(['coordinator','admin','superadmin'].includes(payload.user.role)){
+      localStorage.removeItem(STORAGE_CACHED_WS_PREFIX+payload.user.id.toLowerCase());
       localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
       return;
     }
@@ -1404,6 +1406,7 @@ function render() {
   }
 
   bindEvents();
+  bindSecurity(state,api,showToast);
 
   if (authChanged) {
     window.scrollTo(0, 0);
@@ -1638,9 +1641,10 @@ function bindEvents() {
       connectWs();
       void pollDeviceNotifications();
     } else if (res.status === 202 || res.data?.requiresOtp) {
+      state.loginPassword = "";
       state.adminOtpChallenge = {
         email: String(res.data.email || userId),
-        schoolId: String(res.data.schoolId || ''),
+        schoolId: String(res.data.challenge),
         schoolName: String(res.data.schoolName || 'School Portal'),
         maskedEmail: String(res.data.maskedEmail || userId),
         deliveredLive: Boolean(res.data.deliveredLive),
@@ -1682,13 +1686,7 @@ function bindEvents() {
     if (!state.adminOtpChallenge || state.busyAction === 'verify-otp') return;
     const fd = new FormData(e.target as HTMLFormElement);
     const otp = String(fd.get('otpCode') || '').trim();
-    const newPassword = String(fd.get('newPassword') || '').trim();
-    const confirmPassword = String(fd.get('confirmPassword') || '').trim();
-    if (newPassword !== confirmPassword) {
-      state.loginError = 'New password and confirm password do not match.';
-      render();
-      return;
-    }
+    if(!/^\d{6}$/.test(otp))return;
     state.loginError = null;
     state.busyAction = 'verify-otp';
     render();
@@ -1696,10 +1694,8 @@ function bindEvents() {
       method: 'POST',
       body: JSON.stringify({
         email: state.adminOtpChallenge.email,
-        schoolId: state.adminOtpChallenge.schoolId,
+        challenge: state.adminOtpChallenge.schoolId,
         otp,
-        newPassword,
-        confirmPassword,
         dateKey: state.selectedDate,
         deviceId: state.deviceId,
       }),
@@ -1727,7 +1723,7 @@ function bindEvents() {
       }
       connectWs();
       void pollDeviceNotifications();
-      showToast('Email verified & custom password saved! Welcome to your portal.');
+      showToast('Email verified. Welcome to your portal.');
     } else {
       state.loginError = res.data?.error || 'Invalid or expired OTP code';
       render();
@@ -2800,9 +2796,10 @@ function bindEvents() {
           method: 'POST',
           body: JSON.stringify({
             email: state.adminOtpChallenge.email,
-            schoolId: state.adminOtpChallenge.schoolId,
+            challenge:state.adminOtpChallenge.schoolId,
           }),
         });
+        if(res.ok&&state.adminOtpChallenge){state.adminOtpChallenge.schoolId=res.data.challenge;render()}
         showToast(res.ok ? `Fresh OTP dispatched to ${res.data.maskedEmail}` : res.data?.error || 'Could not resend OTP');
       };
     } else if (act === 'cancel-admin-otp') {
@@ -5486,7 +5483,7 @@ function bindEvents() {
       state.superAdminOverview = res.data.overview;
       state.superAdminTab = 'schools';
       await reloadSuperAdminOverview();
-      showToast(`School "${res.data.school.name}" created successfully! Admin ID: ${res.data.school.adminId}`);
+      showToast(res.data.invitationSent?'School created. Invitation accepted by Brevo.':'School saved. Invitation failed. Check Brevo and resend from Security.');
     } else {
       showToast(res.data?.error || 'Failed to create school');
       render();
