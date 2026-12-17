@@ -1552,7 +1552,7 @@ function renderFirstLoginSetupModal(state: PortalState): string {
   const isTeacher = role === 'teacher';
   return `
     <div class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print">
-      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface shadow-2xl animate-enter">
+      <div role="dialog" aria-modal="true" aria-labelledby="setup-title" class="account-setup w-full max-w-md max-h-[92vh] overflow-y-auto card-surface shadow-2xl animate-enter">
         <div class="h-1.5 bg-gradient-to-r from-[#0a2463] via-amber-400 to-[#13368a]"></div>
         <div class="p-6 space-y-4">
           <div class="flex items-center gap-3">
@@ -1561,24 +1561,24 @@ function renderFirstLoginSetupModal(state: PortalState): string {
             </div>
             <div>
               <span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wider">First-Time ${isTeacher ? 'Teacher' : 'Student'} Setup</span>
-              <h3 class="font-display text-lg font-bold text-slate-900 dark:text-white mt-0.5">Set Your Name &amp; Private Password</h3>
+              <h3 id="setup-title" class="font-display text-lg font-bold text-slate-900 dark:text-white mt-0.5">Set up your account</h3>
             </div>
           </div>
           <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Welcome <strong>${esc(state.currentUser.id)}</strong>! Confirm your display name and choose a personal password to activate your account. Changing your default password verifies this ID with your School Admin.
+            Confirm your name and set a private password for <strong>${esc(state.currentUser.id)}</strong>.
           </p>
           <form id="first-login-setup-form" class="space-y-3">
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">${isTeacher ? 'Full Name / Title *' : 'Full Name / Nickname *'}</label>
-              <input name="nickname" required minlength="2" value="${esc(state.currentUser.nickname || state.currentUser.name || '')}" placeholder="${isTeacher ? 'e.g. Sir Bilal Mahmood' : 'e.g. Ali Raza'}" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+              <label for="setup-nickname" class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">${isTeacher ? 'Full Name / Title *' : 'Full Name / Nickname *'}</label>
+              <input id="setup-nickname" name="nickname" required minlength="2" value="${esc(state.currentUser.nickname || state.currentUser.name || '')}" placeholder="${isTeacher ? 'e.g. Sir Bilal Mahmood' : 'e.g. Ali Raza'}" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">New Password (min 6 characters) *</label>
-              <input name="newPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Create strong password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+              <label for="setup-newPassword" class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">New password (at least 6 characters) *</label>
+              <input id="setup-newPassword" name="newPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Create strong password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Confirm New Password *</label>
-              <input name="confirmPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Re-enter password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+              <label for="setup-confirmPassword" class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Confirm password *</label>
+              <input id="setup-confirmPassword" name="confirmPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Re-enter password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
             </div>
             <button type="submit" ${state.busyAction === 'student-first-login' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-sm cursor-pointer">
               ${busyBtnContent(state, 'student-first-login', 'Save &amp; Verify Account')}
@@ -4887,6 +4887,7 @@ export function renderAppShell(state: PortalState): string {
         ${renderOfflineBanner(state)}
 
         <main class="portal-content flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5">
+          ${role==='teacher' && activeTab==='today' && !state.activeClassId && !state.currentUser.mustSetupProfile ? renderTeacherPeriod(state) : ''}
           ${(role==='teacher'||role==='student')&&activeTab==='today'&&!state.activeClassId&&!state.currentUser.mustSetupProfile&&(!state.desk||state.desk.records?.[0]?.record)?`
             <section class="day-heading">
               <div><small>${esc(role==='teacher'?'Faculty':'Student')} · ${esc(state.currentUser.id)}</small>
@@ -7897,6 +7898,98 @@ function renderAdminContent(state: PortalState): string {
   `;
 }
 
+function renderTeacherPeriod(state: PortalState): string {
+  const myClasses = state.classes;
+  // Determine current active or next upcoming timetable slot based on current time
+  const { totalMins: nowMins, labelHHMM } = getCurrentMinutesOfDay();
+  const orderedPeriods = (state.timetableSlots || [])
+    .filter((s) => !s.isBreak)
+    .slice()
+    .sort((a, b) => parseHHMMToMinutes(a.startTime) - parseHHMMToMinutes(b.startTime));
+  const runningSlot = orderedPeriods.find((sl) => {
+    const st = parseHHMMToMinutes(sl.startTime);
+    const en = parseHHMMToMinutes(sl.endTime);
+    return st >= 0 && en > st && nowMins >= st && nowMins < en;
+  });
+  const upcomingSlot =
+    runningSlot ||
+    orderedPeriods.find((sl) => parseHHMMToMinutes(sl.startTime) > nowMins) ||
+    orderedPeriods[0];
+  const featuredSlot = runningSlot || upcomingSlot;
+  const featuredSubjectMatch = featuredSlot
+    ? (state.subjectClasses || []).find(
+        (sc) =>
+          sc.className === featuredSlot.className &&
+          sc.subjectName.toLowerCase() === featuredSlot.subjectName.toLowerCase()
+      )
+    : undefined;
+  const featuredRollCallClass = featuredSlot
+    ? myClasses.find((c) => c.gradeLabel === featuredSlot.className)
+    : undefined;
+
+  return `
+    ${
+      featuredSlot
+        ? `<div data-teacher-period class="card-surface p-5 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white border border-amber-400/50 shadow-lg space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="px-2.5 py-0.5 rounded-full ${runningSlot ? 'bg-emerald-400 text-[#071947]' : 'bg-amber-400 text-[#071947]'} text-[10px] font-extrabold uppercase tracking-wider">
+                    ${runningSlot ? `Live Period Now · ${esc(labelHHMM)}` : `Next Scheduled Period · ${esc(labelHHMM)}`}
+                  </span>
+                  <span class="font-mono text-xs font-bold text-amber-300">${esc(featuredSlot.startTime)}–${esc(featuredSlot.endTime)} · Period ${featuredSlot.periodNumber}</span>
+                  ${
+                    featuredSlot.isSubstitution && featuredSlot.substituteForTeacherName
+                      ? `<span class="px-2 py-0.5 rounded bg-white/20 text-amber-200 text-[10px] font-bold">Today's Substitution · For ${esc(featuredSlot.substituteForTeacherName)}</span>`
+                      : ''
+                  }
+                </div>
+                <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white">${esc(featuredSlot.className)} — ${esc(featuredSlot.subjectName)}</h2>
+                <p class="text-xs text-slate-200">${esc(featuredSlot.room)} · ${featuredSlot.isSubstitution && featuredSlot.substituteTeacherName ? `Taught by ${esc(featuredSlot.substituteTeacherName)} (Sub for ${esc(featuredSlot.substituteForTeacherName)})` : `Teacher: ${esc(featuredSlot.teacherName || state.currentUser.name)}`}</p>
+              </div>
+              <div class="flex flex-wrap items-center gap-2 shrink-0">
+                ${
+                  featuredSubjectMatch
+                    ? `<button type="button" data-jump-upload-subject="${esc(featuredSubjectMatch.id)}" class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
+                        ${icon('upload', 'w-4 h-4')}
+                        <span>Upload Course Now</span>
+                      </button>`
+                    : `<button type="button" data-nav-tab="courses" class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
+                        ${icon('upload', 'w-4 h-4')}
+                        <span>Open Courses</span>
+                      </button>`
+                }
+                ${
+                  featuredRollCallClass
+                    ? `<button type="button" data-open-class="${esc(featuredRollCallClass.id)}" class="h-10 px-4 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                        ${icon('classes', 'w-4 h-4 text-amber-300')}
+                        <span>Roll Call</span>
+                      </button>`
+                    : ''
+                }
+              </div>
+            </div>
+            ${
+              orderedPeriods.length > 1
+                ? `<div class="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-white/15">
+                    ${orderedPeriods
+                      .map((p) => {
+                        const isLive = runningSlot?.id === p.id;
+                        return `<span class="px-2.5 py-1 rounded-lg text-[10px] font-semibold shrink-0 ${
+                          isLive
+                            ? 'bg-emerald-400 text-[#071947] font-extrabold'
+                            : 'bg-white/10 text-slate-200'
+                        }">${esc(p.startTime)}–${esc(p.endTime)} · ${esc(p.className)} (${esc(p.subjectName)}) · ${esc(p.room)}${p.isSubstitution ? ' [Sub]' : ''}</span>`;
+                      })
+                      .join('')}
+                  </div>`
+                : ''
+            }
+          </div>`
+        : ''
+    }`;
+}
+
 function renderTeacherContent(state: PortalState): string {
   const activeClass = state.classes.find((c) => c.id === state.activeClassId);
   if (activeClass) {
@@ -8595,96 +8688,8 @@ function renderTeacherContent(state: PortalState): string {
     (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() !== myIdLower
   );
 
-  // Determine current active or next upcoming timetable slot based on current time
-  const { totalMins: nowMins, labelHHMM } = getCurrentMinutesOfDay();
-  const orderedPeriods = (state.timetableSlots || [])
-    .filter((s) => !s.isBreak)
-    .slice()
-    .sort((a, b) => parseHHMMToMinutes(a.startTime) - parseHHMMToMinutes(b.startTime));
-  const runningSlot = orderedPeriods.find((sl) => {
-    const st = parseHHMMToMinutes(sl.startTime);
-    const en = parseHHMMToMinutes(sl.endTime);
-    return st >= 0 && en > st && nowMins >= st && nowMins < en;
-  });
-  const upcomingSlot =
-    runningSlot ||
-    orderedPeriods.find((sl) => parseHHMMToMinutes(sl.startTime) > nowMins) ||
-    orderedPeriods[0];
-  const featuredSlot = runningSlot || upcomingSlot;
-  const featuredSubjectMatch = featuredSlot
-    ? (state.subjectClasses || []).find(
-        (sc) =>
-          sc.className === featuredSlot.className &&
-          sc.subjectName.toLowerCase() === featuredSlot.subjectName.toLowerCase()
-      )
-    : undefined;
-  const featuredRollCallClass = featuredSlot
-    ? myClasses.find((c) => c.gradeLabel === featuredSlot.className)
-    : undefined;
-
   return `
     ${pendingLeaves?renderLeaveReviewCard(state.leaveRequests.filter(l=>l.applicantRole!=='teacher'&&l.status==='Pending'),'Student leave requests'):''}
-    ${
-      featuredSlot
-        ? `<div class="card-surface p-5 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white border border-amber-400/50 shadow-lg space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div class="space-y-1">
-                <div class="flex flex-wrap items-center gap-2">
-                  <span class="px-2.5 py-0.5 rounded-full ${runningSlot ? 'bg-emerald-400 text-[#071947]' : 'bg-amber-400 text-[#071947]'} text-[10px] font-extrabold uppercase tracking-wider">
-                    ${runningSlot ? `Live Period Now · ${esc(labelHHMM)}` : `Next Scheduled Period · ${esc(labelHHMM)}`}
-                  </span>
-                  <span class="font-mono text-xs font-bold text-amber-300">${esc(featuredSlot.startTime)}–${esc(featuredSlot.endTime)} · Period ${featuredSlot.periodNumber}</span>
-                  ${
-                    featuredSlot.isSubstitution && featuredSlot.substituteForTeacherName
-                      ? `<span class="px-2 py-0.5 rounded bg-white/20 text-amber-200 text-[10px] font-bold">Today's Substitution · For ${esc(featuredSlot.substituteForTeacherName)}</span>`
-                      : ''
-                  }
-                </div>
-                <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white">${esc(featuredSlot.className)} — ${esc(featuredSlot.subjectName)}</h2>
-                <p class="text-xs text-slate-200">${esc(featuredSlot.room)} · ${featuredSlot.isSubstitution && featuredSlot.substituteTeacherName ? `Taught by ${esc(featuredSlot.substituteTeacherName)} (Sub for ${esc(featuredSlot.substituteForTeacherName)})` : `Teacher: ${esc(featuredSlot.teacherName || state.currentUser.name)}`}</p>
-              </div>
-              <div class="flex flex-wrap items-center gap-2 shrink-0">
-                ${
-                  featuredSubjectMatch
-                    ? `<button type="button" data-jump-upload-subject="${esc(featuredSubjectMatch.id)}" class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
-                        ${icon('upload', 'w-4 h-4')}
-                        <span>Upload Course Now</span>
-                      </button>`
-                    : `<button type="button" data-nav-tab="courses" class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
-                        ${icon('upload', 'w-4 h-4')}
-                        <span>Open Courses</span>
-                      </button>`
-                }
-                ${
-                  featuredRollCallClass
-                    ? `<button type="button" data-open-class="${esc(featuredRollCallClass.id)}" class="h-10 px-4 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
-                        ${icon('classes', 'w-4 h-4 text-amber-300')}
-                        <span>Roll Call</span>
-                      </button>`
-                    : ''
-                }
-              </div>
-            </div>
-            ${
-              orderedPeriods.length > 1
-                ? `<div class="flex items-center gap-1.5 overflow-x-auto pt-1 border-t border-white/15">
-                    ${orderedPeriods
-                      .map((p) => {
-                        const isLive = runningSlot?.id === p.id;
-                        return `<span class="px-2.5 py-1 rounded-lg text-[10px] font-semibold shrink-0 ${
-                          isLive
-                            ? 'bg-emerald-400 text-[#071947] font-extrabold'
-                            : 'bg-white/10 text-slate-200'
-                        }">${esc(p.startTime)}–${esc(p.endTime)} · ${esc(p.className)} (${esc(p.subjectName)}) · ${esc(p.room)}${p.isSubstitution ? ' [Sub]' : ''}</span>`;
-                      })
-                      .join('')}
-                  </div>`
-                : ''
-            }
-          </div>`
-        : ''
-    }
-
     ${(() => {
       const selfPastLocked = state.selectedDate < getTodayDateKey();
       const selfLeaveLocked = Boolean(

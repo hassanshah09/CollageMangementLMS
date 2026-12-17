@@ -694,3 +694,44 @@ html:not(.dark) .course-mast button[aria-selected=true],html:not(.dark) .course-
 [data-portal=teacher] .launch-ribbon .font-display,[data-portal=student] .launch-ribbon .font-display{font-size:13px}
 [data-portal=teacher] .launch-ribbon .text-slate-200,[data-portal=student] .launch-ribbon .text-slate-200{display:none}
 @media (max-width:590px){.day-heading{padding-left:10px}.day-heading h2{font-size:20px}.day-tools button{font-size:12px;padding:8px 10px}.school-day-foot{font-size:12px}.role-insights .no-stat small{min-height:0}}
+
+/* Respect the requested widths on small account dialogs in every portal. */
+.fixed.inset-0 > .card-surface.max-w-sm {max-width:min(100%,24rem)}
+.fixed.inset-0 > .card-surface.max-w-md {max-width:min(100%,30rem)}
+.fixed.inset-0 > .card-surface.max-w-lg {max-width:min(100%,32rem)}
+.fixed.inset-0 > .card-surface.account-setup {
+  width:100%;max-width:min(100%,480px);max-height:calc(100dvh - 32px);
+  margin:auto;padding:0;border-radius:22px;overscroll-behavior:contain;
+}
+.account-setup > .p-6 {padding:clamp(16px,4vw,26px)}
+.account-setup #setup-title {font-size:clamp(18px,4vw,22px);line-height:1.25;margin-top:5px}
+.account-setup form input {min-height:44px}
+.account-setup form button[type=submit] {
+  background:linear-gradient(115deg,#2158c7,#4338ca);
+  color:white;box-shadow:0 5px 14px #1d4ed829;
+}
+.account-setup form button:hover {filter:brightness(1.09)}
+@media(max-width:600px){.account-setup form input[name]{font-size:16px!important}}
+
+/* Keep native browser filenames, accessibility and camera selection. */
+input[type=file]:not(.hidden):not([hidden]):not(.sr-only) {
+  box-sizing:border-box;max-width:100%;width:100%;min-width:0;
+  height:auto!important;min-height:48px;padding:5px!important;margin-block:6px;
+  border:1px dashed #7099e6!important;border-radius:13px;
+  background:#f1f6ff!important;color:#394e71!important;
+  cursor:pointer;font-size:13px;overflow:hidden;text-overflow:ellipsis;
+}
+.dark input[type=file]:not(.hidden):not([hidden]):not(.sr-only) {
+  background:#122544!important;border-color:#6394dd!important;color:#d8e6ff!important;
+}
+input[type=file]::file-selector-button,
+label:has(> input[type=file].hidden):is(.inline-flex,.flex) {
+  cursor:pointer;border:0!important;border-radius:9px!important;
+  background:linear-gradient(115deg,#1655c6,#4338ca)!important;
+  color:#fff!important;font:inherit;font-size:13px;font-weight:700;
+  box-shadow:0 2px 6px #194ec02b;
+}
+input[type=file]::file-selector-button {padding:10px 15px!important;margin-inline-end:12px!important}
+input[type=file]:hover::file-selector-button {filter:brightness(1.13)}
+input[type=file]:focus-visible,.account-setup :focus-visible {outline:3px solid #569fff;outline-offset:3px}
+input[type=file]:disabled {opacity:.6;cursor:not-allowed}
