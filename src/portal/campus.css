@@ -690,17 +690,7 @@ html:not(.dark) .course-mast button[aria-selected=true],html:not(.dark) .course-
 .dark .day-tools button:first-child,.dark .school-day-foot button{background:#121f39;color:#dbeaff;border-color:#34476b}
 .role-insights .no-stat{min-height:78px;border-left:3px solid var(--tone)}
 .role-insights .no-stat span{margin-top:4px}
-html:not(.dark) [data-portal]:not([data-portal=admin]) .sidebar-navy-gold{background:linear-gradient(175deg,#fff,#f4f8ff 74%,#edf4ff);border-right:1px solid #d9e4f5;color:#20375d;box-shadow:4px 0 20px #40559706}
-html:not(.dark) [data-portal]:not([data-portal=admin]) .sidebar-navy-gold :is(.text-white,.text-slate-300,.text-slate-400,.text-amber-300,.text-amber-400){color:#32486b}
-html:not(.dark) [data-portal]:not([data-portal=admin]) .sidebar-navy-gold :is(.border-white\/10){border-color:#dbe4f1}
-html:not(.dark) [data-portal]:not([data-portal=admin]) .campus-menu small{color:#687e9f}
-html:not(.dark) [data-portal]:not([data-portal=admin]) .campus-menu button:hover{background:#edf4ff}
-html:not(.dark) [data-portal]:not([data-portal=admin]) .campus-menu [aria-current=page]{background:linear-gradient(95deg,#dfedff,#ebf5ff);box-shadow:inset 3px 0 #356de2}
-html:not(.dark) [data-portal]:not([data-portal=admin]) .campus-menu [aria-current=page] span:not(.tabular-nums){color:#154caa}
 [data-portal=teacher] .launch-ribbon,[data-portal=student] .launch-ribbon{padding:9px 15px}
 [data-portal=teacher] .launch-ribbon .font-display,[data-portal=student] .launch-ribbon .font-display{font-size:13px}
 [data-portal=teacher] .launch-ribbon .text-slate-200,[data-portal=student] .launch-ribbon .text-slate-200{display:none}
 @media (max-width:590px){.day-heading{padding-left:10px}.day-heading h2{font-size:20px}.day-tools button{font-size:12px;padding:8px 10px}.school-day-foot{font-size:12px}.role-insights .no-stat small{min-height:0}}
-
-html:not(.dark) [data-portal]:not([data-portal=admin]) .sidebar-navy-gold [data-action=logout]{color:#a9233b;background:#fff7f8;border-color:#f1cdd6}
-html:not(.dark) [data-portal]:not([data-portal=admin]) .sidebar-navy-gold [data-action=logout]:hover{background:#ffe8eb}
