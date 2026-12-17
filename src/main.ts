@@ -5,6 +5,7 @@ import {bindTeachers,selectLessons} from './portal/teachers';
 import './portal/webUpdates';
 import {prepare,unpack,pack} from './portal/uploads';
 import {bindDesk} from './portal/coordination';
+import {extractLocalTextFromImageDataUrl} from './portal/ocrLocal';
 import {dueNow} from './types/coordination';
 import './portal/coordination.css';
 import './index.css';
@@ -434,6 +435,7 @@ const state: PortalState = {
   selectedExamSlotId: '',
   ocrMarksRows: [],
   ocrSourceImageUrl: '',
+  ocrResultNote: '',
   ocrClassName: 'Class 1',
   ocrSubjectName: 'Mathematics',
   ocrExamId: 'Mid-Term Exam',
@@ -1552,6 +1554,7 @@ async function handleSignOut() {
   state.voiceLogTranscript=formattedDiary=courseDocumentText=studentDocumentText='';
   state.ocrMarksRows=[];
   state.ocrSourceImageUrl='';
+  state.ocrResultNote='';
   courseDraftMimeType = '';
   if (!wasDemo) {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
@@ -7801,6 +7804,14 @@ function bindEvents() {
 
     state.busyAction = 'hxai-analyze';
     render();
+    let localOcrText = '';
+    if (materialId && studentId && !customText) {
+      const mat = state.courseMaterials.find((m) => m.id === materialId);
+      const sub = mat?.submissions?.find((s) => s.studentId.toLowerCase() === studentId.toLowerCase());
+      if (sub?.fileUrl?.startsWith('data:image/')) {
+        localOcrText = await extractLocalTextFromImageDataUrl(sub.fileUrl);
+      }
+    }
     const res = await api('/api/hxai/teacher/analyze', {
       method: 'POST',
       body: JSON.stringify({
@@ -7808,6 +7819,7 @@ function bindEvents() {
         materialId: materialId || undefined,
         studentId: studentId || undefined,
         customText: customText || undefined,
+        ocrText: localOcrText || undefined,
       }),
     });
     state.busyAction = null;
@@ -8361,13 +8373,17 @@ function bindEvents() {
 
     state.busyAction = 'ocr-scan';
     render();
+    const detectedLocalText = !rawText && state.ocrSourceImageUrl
+      ? await extractLocalTextFromImageDataUrl(state.ocrSourceImageUrl)
+      : '';
+    const effectiveRawText = rawText || detectedLocalText;
     const ocrMimeMatch = /^data:(image\/[a-zA-Z0-9+.-]+);base64,/i.exec(state.ocrSourceImageUrl || '');
     const res = await api('/api/exams/ocr-marks', {
       method: 'POST',
       body: JSON.stringify({
         imageBase64: state.ocrSourceImageUrl || undefined,
         mimeType: ocrMimeMatch?.[1] || 'image/jpeg',
-        rawText: rawText || undefined,
+        rawText: effectiveRawText || undefined,
         className,
         subjectName,
         maxMarks,
@@ -8376,8 +8392,10 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok && Array.isArray(res.data?.rows)) {
       state.ocrMarksRows = res.data.rows;
-      showToast(`Detected ${res.data.rows.length} student mark entry/entries!`);
+      state.ocrResultNote = typeof res.data.note === 'string' ? res.data.note : '';
+      showToast(res.data.note || `Loaded ${res.data.rows.length} student mark entry/entries!`);
     } else {
+      state.ocrResultNote = '';
       showToast(res.data?.error || 'Could not detect marks from sheet.');
     }
     render();

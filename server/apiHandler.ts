@@ -4618,6 +4618,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       materialId?: string;
       studentId?: string;
       customText?: string;
+      ocrText?: string;
     }>(req);
     const mode =
       body.mode === 'plagiarism_check' || body.mode === 'ai_detection'
@@ -4632,6 +4633,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         materialId: typeof body.materialId === 'string' ? body.materialId.trim() : undefined,
         studentId: typeof body.studentId === 'string' ? body.studentId.trim() : undefined,
         customText: typeof body.customText === 'string' ? body.customText : undefined,
+        ocrText: typeof body.ocrText === 'string' ? body.ocrText : undefined,
         engineMode: access.engineMode || 'auto',
       });
       auth.store.addAudit({

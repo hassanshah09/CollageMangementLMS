@@ -370,6 +370,7 @@ export interface PortalState {
   selectedExamSlotId: string;
   ocrMarksRows: ExamMarkRow[];
   ocrSourceImageUrl: string;
+  ocrResultNote?: string;
   ocrClassName: string;
   ocrSubjectName: string;
   ocrExamId: string;
@@ -4239,22 +4240,104 @@ function getNavItems(
   return items;
 }
 
+function getNavBadge(
+  state: PortalState,
+  tabId: string
+): { count: number; toneClass: string } | null {
+  const role = state.currentUser.role;
+  const unreadCount = state.notifications.filter((n) => !n.read).length;
+
+  if (tabId === 'alerts' && unreadCount > 0) {
+    return { count: unreadCount, toneClass: 'bg-amber-400 text-[#071947]' };
+  }
+  if (role === 'superadmin') {
+    if (tabId === 'customers') {
+      const n = state.superAdminOverview?.unseenCustomerCount || 0;
+      if (n > 0) return { count: n, toneClass: 'bg-emerald-400 text-[#071947]' };
+    }
+    return null;
+  }
+  if (role === 'admin' || role === 'coordinator') {
+    if (tabId === 'coordination') {
+      const n =
+        (state.desk?.tickets || []).filter((t) => !t.reply).length +
+        state.passwordResetRequests.filter((r) => r.status === 'Pending').length;
+      if (n > 0) return { count: n, toneClass: 'bg-sky-400 text-[#071947]' };
+    }
+    if (tabId === 'registry') {
+      const n = state.classes.filter((c) => c.status !== 'marked').length;
+      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]' };
+    }
+    if (tabId === 'exams') {
+      const n = (state.examResultSubmissions || []).filter((s) => s.status === 'pending_approval').length;
+      if (n > 0) return { count: n, toneClass: 'bg-sky-400 text-[#071947]' };
+    }
+    if (tabId === 'fees') {
+      const proofs = state.feeChallans.filter((c) => c.status === 'PendingVerification').length;
+      const overdue = state.feeChallans.filter((c) => c.status === 'Overdue').length;
+      const n = proofs + overdue;
+      if (n > 0) return { count: n, toneClass: proofs > 0 ? 'bg-emerald-400 text-[#071947]' : 'bg-amber-400 text-[#071947]' };
+    }
+    if (tabId === 'reports') {
+      const n = state.leaveRequests.filter((l) => l.status === 'Pending').length;
+      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]' };
+    }
+    return null;
+  }
+  if (role === 'teacher') {
+    if (tabId === 'today') {
+      const n = state.classes.filter((c) => c.status !== 'marked').length;
+      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]' };
+    }
+    if (tabId === 'leaves') {
+      const n = state.leaveRequests.filter((l) => l.status === 'Pending').length;
+      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]' };
+    }
+    return null;
+  }
+  // student
+  if (tabId === 'fees') {
+    const n = state.feeChallans.filter((c) => c.status !== 'Paid').length;
+    if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]' };
+  }
+  if (tabId === 'courses') {
+    const n = state.courseMaterials.filter(
+      (m) =>
+        (m.isAssignment || m.materialType === 'assignment') &&
+        !(m.submissions || []).some((sub) => sub.studentId === state.currentUser.id)
+    ).length;
+    if (n > 0) return { count: n, toneClass: 'bg-sky-400 text-[#071947]' };
+  }
+  if (tabId === 'leave') {
+    const n = state.leaveRequests.filter((l) => l.status === 'Pending').length;
+    if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]' };
+  }
+  return null;
+}
+
 function renderNotificationDrawer(state: PortalState): string {
   if (!state.notifPanelOpen) return '';
   const unread = state.notifications.filter((n) => !n.read);
   const activeTab = state.notifFilterTab || 'all';
   const querySearch = (state.notifSearchId || '').trim().toLowerCase();
 
-  const filteredNotifs = state.notifications.filter((n) => {
+  const matchesCategory = (n: (typeof state.notifications)[number], tab: string) => {
+    if (tab === 'all') return true;
     const titleLower = (n.title || '').toLowerCase();
     const msgLower = (n.message || '').toLowerCase();
     const isTeacher = titleLower.includes('teacher') || msgLower.includes('teacher') || (n as any).senderRole === 'teacher';
     const isStudent = titleLower.includes('student') || msgLower.includes('student') || (n as any).senderRole === 'student';
     const isQuery = titleLower.includes('query') || titleLower.includes('support') || titleLower.includes('fee') || titleLower.includes('leave') || msgLower.includes('query') || msgLower.includes('question') || titleLower.includes('attendance');
+    if (tab === 'teacher') return isTeacher;
+    if (tab === 'student') return isStudent;
+    if (tab === 'queries') return isQuery;
+    return true;
+  };
 
-    if (activeTab === 'teacher' && !isTeacher) return false;
-    if (activeTab === 'student' && !isStudent) return false;
-    if (activeTab === 'queries' && !isQuery) return false;
+  const countForTab = (tab: string) => state.notifications.filter((n) => matchesCategory(n, tab)).length;
+
+  const filteredNotifs = state.notifications.filter((n) => {
+    if (!matchesCategory(n, activeTab)) return false;
 
     if (querySearch) {
       const matchText = `${n.title} ${n.message} ${(n as any).senderId || ''} ${(n as any).id || ''}`.toLowerCase();
@@ -4287,10 +4370,10 @@ function renderNotificationDrawer(state: PortalState): string {
 
           <!-- Category Tabs -->
           <div class="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-            <button type="button" data-notif-tab="all" class="h-7 px-3 rounded-lg font-bold shrink-0 cursor-pointer ${activeTab === 'all' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">All</button>
-            <button type="button" data-notif-tab="teacher" class="h-7 px-3 rounded-lg font-bold shrink-0 cursor-pointer ${activeTab === 'teacher' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Teacher</button>
-            <button type="button" data-notif-tab="student" class="h-7 px-3 rounded-lg font-bold shrink-0 cursor-pointer ${activeTab === 'student' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Student</button>
-            <button type="button" data-notif-tab="queries" class="h-7 px-3 rounded-lg font-bold shrink-0 cursor-pointer ${activeTab === 'queries' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Queries</button>
+            <button type="button" data-notif-tab="all" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'all' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">All <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('all')}</span></button>
+            <button type="button" data-notif-tab="teacher" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'teacher' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Teacher <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('teacher')}</span></button>
+            <button type="button" data-notif-tab="student" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Student <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>
+            <button type="button" data-notif-tab="queries" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'queries' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Queries <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('queries')}</span></button>
           </div>
 
           <!-- Search by ID Bar -->
@@ -4530,13 +4613,12 @@ export function renderAppShell(state: PortalState): string {
                     </span>
                       <span class="leading-tight">${esc(item.label)}</span>
                   </span>
-                  ${
-                    item.id === 'alerts' && unreadCount > 0
-                      ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-400 text-[#091d4a] tabular-nums">${unreadCount}</span>`
-                      : item.id === 'customers' && (state.superAdminOverview?.unseenCustomerCount || 0) > 0
-                      ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-400 text-[#071947] tabular-nums">${state.superAdminOverview?.unseenCustomerCount}</span>`
-                      : ''
-                  }
+                  ${(() => {
+                    const badge = getNavBadge(state, item.id);
+                    return badge
+                      ? `<span class="px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-extrabold ${badge.toneClass} tabular-nums shadow-xs">${badge.count}</span>`
+                      : '';
+                  })()}
                 </button>
               `;
             })
@@ -4581,7 +4663,7 @@ export function renderAppShell(state: PortalState): string {
                   type="button"
                   data-nav-tab="${item.id}"
                   title="${esc(item.label)}"
-                  class="w-16 py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                  class="relative w-16 py-2 px-1 rounded-xl flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
                     active
                       ? 'bg-white/12 text-white ring-1 ring-amber-400/35'
                       : 'text-slate-300 hover:bg-white/8 hover:text-white'
@@ -4591,6 +4673,12 @@ export function renderAppShell(state: PortalState): string {
                     ${icon(item.iconName, 'w-[17px] h-[17px]')}
                   </span>
                   <span class="text-[10px] font-medium truncate max-w-full">${esc(item.shortLabel)}</span>
+                  ${(() => {
+                    const badge = getNavBadge(state, item.id);
+                    return badge
+                      ? `<span class="absolute top-1 right-1.5 min-w-[16px] h-4 px-1 rounded-full text-[9px] font-extrabold leading-4 text-center ${badge.toneClass} tabular-nums">${badge.count}</span>`
+                      : '';
+                  })()}
                 </button>
               `;
             })
@@ -4634,11 +4722,12 @@ export function renderAppShell(state: PortalState): string {
             >
               <span class="relative ${active ? 'text-amber-400' : 'text-slate-400'}">
                 ${icon(item.iconName, 'w-[18px] h-[18px]')}
-                ${
-                  item.id === 'alerts' && unreadCount > 0
-                    ? `<span class="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-amber-400"></span>`
-                    : ''
-                }
+                ${(() => {
+                  const badge = getNavBadge(state, item.id);
+                  return badge
+                    ? `<span class="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-extrabold leading-[15px] text-center ${badge.toneClass} tabular-nums">${badge.count}</span>`
+                    : '';
+                })()}
               </span>
               <span class="text-[10px] font-medium truncate max-w-full px-1 ${active ? 'text-amber-300 font-semibold' : 'text-slate-300'}">${esc(item.shortLabel)}</span>
             </button>
@@ -5129,9 +5218,27 @@ function renderAdminContent(state: PortalState): string {
         <button class="roll-progress" data-nav-tab="registry"><span style="--done:${Math.round(100*marked.length/Math.max(1,state.classes.length))}%"><b>${marked.length}/${state.classes.length}</b></span><div><b>Class registers</b><p>${pending.length} pending</p></div></button>
       </section>
       <div class="action-strip">
-        <button data-nav-tab="reports">${icon('leave','w-4 h-4')} Leave requests <b>${pendingLeavesCount}</b></button>
-        <button data-nav-tab="fees">${icon('receipt','w-4 h-4')} Fee proofs <b>${state.feeChallans.filter(c=>c.status==='PendingVerification').length}</b></button>
-        <button data-nav-tab="coordination">${icon('directory','w-4 h-4')} Open queries <b>${(state.desk?.tickets||[]).filter(t=>!t.reply).length}</b></button>
+        ${(() => {
+          const feeProofs = state.feeChallans.filter((c) => c.status === 'PendingVerification').length;
+          const openQueries = (state.desk?.tickets || []).filter((t) => !t.reply).length;
+          return `
+            <button data-nav-tab="reports" style="--act:#f59e0b" data-triggered="${pendingLeavesCount > 0 ? 'true' : 'false'}">
+              <span class="act-icon">${icon('leave', 'w-4 h-4')}</span>
+              <span class="act-label">Leave requests<span>${pendingLeavesCount > 0 ? 'Needs review' : 'All caught up'}</span></span>
+              <b>${pendingLeavesCount}</b>
+            </button>
+            <button data-nav-tab="fees" style="--act:#10b981" data-triggered="${feeProofs > 0 ? 'true' : 'false'}">
+              <span class="act-icon">${icon('receipt', 'w-4 h-4')}</span>
+              <span class="act-label">Fee proofs<span>${feeProofs > 0 ? 'Verify slips' : 'Up to date'}</span></span>
+              <b>${feeProofs}</b>
+            </button>
+            <button data-nav-tab="coordination" style="--act:#38bdf8" data-triggered="${openQueries > 0 ? 'true' : 'false'}">
+              <span class="act-icon">${icon('directory', 'w-4 h-4')}</span>
+              <span class="act-label">Open queries<span>${openQueries > 0 ? 'Reply needed' : 'Inbox clear'}</span></span>
+              <b>${openQueries}</b>
+            </button>
+          `;
+        })()}
       </div>
       ${renderPasswordResetRequestsCard(state)}
       <section class="day-tools">
@@ -5206,9 +5313,14 @@ function renderAdminContent(state: PortalState): string {
           ['fees','receipt','Finance','Fees & receipts','#069486'],
           ['subjects','schedule','Timetable','Classes & periods','#347ada'],
           ['reports','leave','Administration','Leaves & settings','#d68b28']
-        ] as const).map(([tab,glyph,title,hint,color])=>`<button type="button" data-nav-tab="${tab}" style="--tile:${color}" class="card-surface p-4 flex flex-wrap gap-3 text-left items-center cursor-pointer">
-          <span class="tile-icon">${icon(glyph,'w-5 h-5')}</span><span><b class="block text-sm">${title}</b><span class="text-xs text-slate-500 dark:text-slate-400">${hint}</span></span>
-        </button>`).join('')}
+        ] as const).map(([tab,glyph,title,hint,color]) => {
+          const b = getNavBadge(state, tab);
+          return `<button type="button" data-nav-tab="${tab}" style="--tile:${color}" class="relative card-surface p-4 flex flex-wrap gap-3 text-left items-center cursor-pointer">
+            <span class="tile-icon">${icon(glyph,'w-5 h-5')}</span>
+            <span class="min-w-0 flex-1"><b class="block text-sm">${title}</b><span class="text-xs text-slate-500 dark:text-slate-400">${hint}</span></span>
+            ${b ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${b.toneClass} tabular-nums shadow-xs">${b.count}</span>` : ''}
+          </button>`;
+        }).join('')}
       </nav>
 
       ${(() => {
@@ -13819,13 +13931,23 @@ function renderTeacherExamsView(state: PortalState): string {
             <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Paper Questions / Sections *</label>
             <textarea name="questionsText" rows="5" required placeholder="Section A (20 Marks): Attempt all MCQs...&#10;Section B (40 Marks): Short Questions...&#10;Section C (40 Marks): Long Questions..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed"></textarea>
           </div>
-          <label class="block text-xs">Instructions<input name="instructions" class="block w-full border p-2 rounded-lg mt-1" value="Attempt all questions neatly."></label>
-          <label class="block text-xs">Import questions from PDF, TXT or DOCX <input type="file" id="import-paper" accept=".txt,.docx,.pdf"></label>
-          <button type="button" data-preview-draft class="px-4 py-2 rounded-xl border cursor-pointer text-sm font-bold">Preview & export</button>
-          <button type="button" data-cancel-edit class="text-xs cursor-pointer underline">Clear</button>
-          <button type="submit" ${state.busyAction === 'exam-paper' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#0a2463] text-white text-xs font-bold cursor-pointer">
-            ${busyBtnContent(state, 'exam-paper', 'Save Exam Paper')}
-          </button>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Instructions</label>
+              <input name="instructions" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" value="Attempt all questions carefully." />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Import Questions (PDF, TXT or DOCX)</label>
+              <input type="file" id="import-paper" accept=".txt,.docx,.pdf" class="block w-full text-xs text-slate-500 file:mr-2 file:py-2 file:px-3 file:rounded-xl file:border-0 file:bg-slate-200 dark:file:bg-slate-800 file:text-slate-800 dark:file:text-slate-200 file:text-xs file:font-semibold cursor-pointer" />
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 pt-1">
+            <button type="submit" ${state.busyAction === 'exam-paper' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
+              ${busyBtnContent(state, 'exam-paper', 'Save Exam Paper')}
+            </button>
+            <button type="button" data-preview-draft class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-500 text-slate-950 text-xs font-bold cursor-pointer">Preview &amp; Export A4</button>
+            <button type="button" data-cancel-edit class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Clear</button>
+          </div>
         </form>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
@@ -13905,6 +14027,7 @@ function renderTeacherExamsView(state: PortalState): string {
         ${
           ocrRows.length > 0
             ? `<div class="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                ${state.ocrResultNote ? `<p class="px-3 py-2 rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 text-[11px] font-medium text-violet-900 dark:text-violet-200">${esc(state.ocrResultNote)}</p>` : ''}
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs font-bold text-slate-900 dark:text-white">Computerized Marks Preview (${ocrRows.length} Student(s))</span>
                   <button type="button" data-action="submit-ocr-results" ${state.busyAction === 'submit-ocr-results' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
