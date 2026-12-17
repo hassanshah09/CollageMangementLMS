@@ -1,19 +1,20 @@
 {
   "applicationId": "com.markit.campus",
   "name": "MarkIt",
-  "versionName": "1.1",
-  "versionCode": 2,
+  "versionName": "1.2.0",
+  "versionCode": 3,
   "filename": "MarkIt.apk",
   "downloadUrl": "/downloads/MarkIt.apk",
-  "sizeBytes": 2574186,
-  "sha256": "e63ef8fc045142b3b4f5b03cfc94d3b73fcc66a541f866439b0d3b3bcb75086d",
+  "sizeBytes": 2578281,
+  "sha256": "e3a36759e11b34b386a65e2ee5a56ad724fe0b65f6684c069a9827310b824483",
   "minimumAndroid": "8.0",
   "backendUrl": "https://collagemangementlms.65912.workers.dev/",
   "desktopFilename": "MarkIt-Setup-x64.exe",
   "desktopUrl": "/downloads/MarkIt-Setup-x64.exe",
   "desktopAvailable": true,
-  "desktopVersion": "1.0.0",
+  "desktopVersion": "1.1.0",
   "desktopExeUrl": "/downloads/MarkIt-Setup-x64.exe",
-  "desktopSizeBytes": 793944,
-  "desktopSha256": "7feb9f43e6cdef6596c8636f94ad67327bb52a787252a2515652e328ac1c82da"
+  "desktopSizeBytes": 467080,
+  "desktopSha256": "47b7d91817000aa4ab23f4dedf6d5f5ceb6d38bfa16963a788ce53963b15faa0",
+  "desktopSignature": "C2xKfdW1jD6OdaqllDY9xnNGiL1PbqQIe22jUBpFTUW1HLyNQEkOpQE+/T0oMJYkv47HepyYD2KaqrbYquR22OAqrEVHbObZZJLdFJ8QoKvGH4xH4lROKCvosWla0MlxrRJzraaXWGEPCgpnmtuNjLGp/2Rxxq3oWWTdbdoRhsKSjy8WrluMPfm8efy/xWOZ3q3o6FHokA9mKRs/RmMvcnfEms7vTij8TlyPE8v53tCTn6oRLIX2mNvc3SJttxjyxovxCzfIbV3Kr08W0SANM7fRrEj7ZpyZWDSbpKA6RsqbY4eWZ2ShTDx2Xo+2nh/WYFKktYpt4VJ+1dgCOsRzVJQzhIQCLJXx5GoDNiiXlHXlQKIBK3JvPNlyZVv+km/e0Bifb4h+OhyQrdHIkd80HDLsygTfz7T4g6vjoW/+HQ2neCXSvtfuxyWigRQPpCYmugUJK+SFHpRxk0wjU1LtCzZ4rGAGoApstgKlBhXG8HEkBhnIA/UB+GQLOAa7yexP"
 }

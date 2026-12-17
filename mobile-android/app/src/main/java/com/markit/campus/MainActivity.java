@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
             try{startActivity(new Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE));}
             catch(ActivityNotFoundException e){note("No app available to open link");}
     }
+    protected void onResume(){super.onResume();web.postDelayed(()->{if(hasWindowFocus())AppUpdate.check(this);},6000);}
     public void onCreate(Bundle b){
         super.onCreate(b);
         web=new WebView(this);
@@ -256,5 +257,3 @@ public class MainActivity extends Activity {
     public void onBackPressed(){if(web.canGoBack())web.goBack();else moveTaskToBack(true);}
     protected void onDestroy(){if(channel!=null)channel.close();web.destroy();super.onDestroy();}
 }
-
-

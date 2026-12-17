@@ -1,6 +1,6 @@
 {
   "name": "markit-campus-desktop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MarkIt Campus Attendance Desktop Application (Admin, Teacher & Student)",
   "main": "main.js",
   "scripts": {
@@ -20,7 +20,7 @@
     },
     "files": [
       "main.js",
-      "preload.js",
+      "updates.js", "preload.js",
       "splash.html",
       "onboarding.html",
       "offline.html",
@@ -38,7 +38,7 @@
         }
       ],
       "icon": "assets/markit_logo.ico",
-      "verifyUpdateCodeSignature": false
+      "verifyUpdateCodeSignature": true
     },
     "nsis": {
       "oneClick": false,

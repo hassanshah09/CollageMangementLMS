@@ -6,8 +6,8 @@ android {
         applicationId 'com.markit.campus'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '1.1'
+        versionCode 3
+        versionName '1.2.0'
     }
     sourceSets.main.assets.srcDirs = ['../web/dist']
 }
@@ -16,4 +16,3 @@ tasks.register('buildPortal', Exec) {
     commandLine 'npm.cmd', 'run', 'build'
 }
 preBuild.dependsOn buildPortal
-

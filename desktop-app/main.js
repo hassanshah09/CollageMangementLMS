@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, session, shell } = require('electron');
+app.commandLine.appendSwitch('disable-quic');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -11,7 +12,7 @@ let splashWindow = null;
 let tray = null;
 let bgPollTimer = null;
 let portalReadyTimer = null;
-let portalRendered = false;
+let portalRendered = false, retryTimer = null;
 const alertedBgNotifIds = new Set();
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -202,8 +203,9 @@ function showOfflineScreen(reason) {
   portalRendered = false;
   if (!mainWindow || mainWindow.isDestroyed()) return;
   // Instead of hijacking the user with a configuration form, retry loading the portal
-  console.log('Portal load retry:', reason);
-  setTimeout(() => {
+  if (retryTimer) return;
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.loadURL(readServerUrl()).catch(() => {});
     }
@@ -287,7 +289,8 @@ function createWindow() {
     closeSplashAndRevealMain();
   });
 
-  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDesc) => {
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDesc, _url, isMainFrame) => {
+    if (!isMainFrame) return;
     if (errorCode !== -3) {
       showOfflineScreen(`Retrying portal (${errorDesc || errorCode})...`);
     }
@@ -550,6 +553,7 @@ app.whenReady().then(() => {
   auditAndMigrateSavedUrls();
   configurePermissions();
   setupTray();
+  require('./updates').startUpdates(app,DEFAULT_CLOUD_URL);
   createSplashWindow();
   createWindow();
 

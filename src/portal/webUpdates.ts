@@ -83,6 +83,7 @@ if (import.meta.env.PROD && location.protocol === 'https:') {
   const android = navigator.userAgent.match(/MarkItAndroid\/(\d+)/);
   const windows = navigator.userAgent.match(/MarkItWindows\/([\d.]+)/);
   async function checkNative() {
+    if (Number(android?.[1]) >= 3 || (windows && windows[1].localeCompare('1.1.0','en',{numeric:true}) >= 0)) return;
     if (document.hidden || document.querySelector('#native-update')) return;
     try {
       const r = await fetch('/downloads/version.json', { cache: 'no-store' });

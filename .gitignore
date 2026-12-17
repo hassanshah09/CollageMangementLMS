@@ -13,3 +13,8 @@ public/assets/aistudio/
 !.env.example
 
 
+mobile-android/out-*/
+mobile-android/MarkIt.apk
+*.pfx
+*.jks
+*.keystore
