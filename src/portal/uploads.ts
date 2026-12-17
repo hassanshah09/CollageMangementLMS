@@ -29,7 +29,7 @@ export async function prepare(
   ) => Promise<{ dataUrl: string; photoOriginalMeta: PhotoOriginalMeta }>,
 ) {
   if (file.type.startsWith('image/')) {
-    const result = await photo(file, 32 * 1024 * 1024, 750000);
+    const result = await photo(file, 100 * 1024 * 1024, 750000);
     if (result.dataUrl.length > 2796200) throw Error('Unable to reduce photo to 2 MB.');
     return { ...result, text: '' };
   }

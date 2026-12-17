@@ -1,3 +1,4 @@
+import {compressPhotoSilently} from './portal/photos';
 import {bindAssessments,manualQuiz,openQuiz,readReference} from './portal/assessment';
 import {lessonPoints,translateLesson} from './portal/lesson';
 import {startAndroidVoice,cancelAndroidVoice} from './portal/android';
@@ -436,7 +437,7 @@ const state: PortalState = {
   selectedExamSlotId: '',
   ocrMarksRows: [],
   ocrResultNote: '',
-  ocrClassName: '',ocrSubjectName:'',
+  ocrClassName: '',ocrSubjectName:'',ocrTranscript:'',
   ocrExamId: 'Mid-Term Exam',
   ocrMaxMarks: 100,
   previewReceiptImageUrl: null,
@@ -674,37 +675,7 @@ function markPostLoginOnboardingDone() {
 }
 
 async function resizeImageToDataUrl(file: File, maxDim = 260): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image format'));
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        const w = Math.max(1, Math.round((img.width || maxDim) * scale));
-        const h = Math.max(1, Math.round((img.height || maxDim) * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result || ''));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        const pngUrl = canvas.toDataURL('image/png');
-        if (pngUrl.length <= 110_000) {
-          resolve(pngUrl);
-        } else {
-          const q = pngUrl.length > 250_000 ? 0.72 : 0.82;
-          resolve(canvas.toDataURL('image/jpeg', q));
-        }
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
+  return (await compressPhotoSilently(file,100*1024*1024,110000,maxDim)).dataUrl;
 }
 
 function getClientLocalTime(): string {
@@ -713,45 +684,6 @@ function getClientLocalTime(): string {
     minute: '2-digit',
     hour12: true,
   });
-}
-
-async function compressPhotoSilently(
-  file: File,
-  maxRawBytes = 2 * 1024 * 1024,
-  targetChars = 140_000
-): Promise<{ dataUrl: string; photoOriginalMeta: PhotoOriginalMeta }> {
-  const lower = (file.name || '').toLowerCase();
-  if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
-    throw new Error('PDF uploads are disabled. Please attach a photo (JPG, PNG, or WebP).');
-  }
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Please choose a valid photo (JPG, PNG, or WebP).');
-  }
-  if(file.size>100*1024*1024)throw Error('Choose a photo up to 100 MB.');
-  const url=URL.createObjectURL(file);
-  const img=new Image();
-  try{
-    img.src=url;
-    await img.decode();
-    const width=img.naturalWidth,height=img.naturalHeight;
-    const photoOriginalMeta:PhotoOriginalMeta={fileName:file.name||'photo.jpg',width,height,sizeBytes:file.size,mimeType:file.type==='image/png'?'image/png':'image/jpeg'};
-    const canvas=document.createElement('canvas'),ctx=canvas.getContext('2d',{alpha:false});
-    if(!ctx)throw Error('Image compression unavailable on this device.');
-    let maxSide=targetChars>200000?2600:1440;
-    for(let pass=0;pass<6;pass++){
-      const scale=Math.min(1,maxSide/Math.max(width,height));
-      canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
-      ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
-      ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
-      ctx.drawImage(img,0,0,canvas.width,canvas.height);
-      for(const quality of [.94,.86,.76,.66]){
-        const dataUrl=canvas.toDataURL('image/jpeg',quality);
-        if(dataUrl.startsWith('data:image/jpeg;')&&dataUrl.length<=targetChars)return {dataUrl,photoOriginalMeta};
-      }
-      maxSide=Math.round(maxSide*.8)
-    }
-    throw Error('Unable to fit the image. Try cropping the page.');
-  }finally{URL.revokeObjectURL(url);img.removeAttribute('src')}
 }
 
 async function downloadRestoredPhoto(
@@ -1519,7 +1451,7 @@ async function handleSignOut() {
   voiceRecognition=null;
   try{oldMic?.stop()}catch{}
   state.voiceLogTranscript=formattedDiary=courseDocumentText=studentDocumentText='';
-  state.ocrMarksRows=[];
+  state.ocrMarksRows=[];state.ocrTranscript='';state.ocrClassName='';state.ocrSubjectName='';
   state.ocrResultNote='';
   courseDraftMimeType = '';
   if (!wasDemo) {
@@ -2271,7 +2203,7 @@ function bindEvents() {
       const file = existingReceiptFileInput.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        const out = await compressPhotoSilently(file, 100 * 1024 * 1024, 180_000);
         state.subReceiptImageUrl = out.dataUrl;
         showToast('Receipt picture ready — click Send Receipt to upload!');
       } catch (err) {
@@ -2372,7 +2304,7 @@ function bindEvents() {
       if (!file) return;
       try {
         syncSubscribeFormToState();
-        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        const out = await compressPhotoSilently(file, 100 * 1024 * 1024, 180_000);
         const { quote } = getCurrentSubQuote();
         const existingTid = (state.subPaymentReference || '').trim();
         const scannedTid = existingTid || `TID-${Math.floor(10000000 + Math.random() * 90000000)}`;
@@ -8264,18 +8196,21 @@ function bindEvents() {
       const area=inp.form?.querySelector<HTMLTextAreaElement>('[name=rawText]');
       if(!area)return;
       inp.disabled=true;
-      showToast('Scanning locally. Only detected marks will be sent.');
+      const before=area.value;
+      area.value='Reading this photo on your device…';area.readOnly=true;
       try{
         const photo=await compressPhotoSilently(file,100*1024*1024,900000);
         const detected=await (await import('./portal/ocr')).readPhoto(photo.dataUrl);
         if(!area.isConnected)return;
         area.value=detected;
         area.form?.requestSubmit();
-      }catch(err){showToast(err instanceof Error?err.message:'Retake the photo or enter the marks.')}
-      finally{inp.disabled=false}
+      }catch(err){area.value=before;showToast(err instanceof Error?err.message:'Retake the photo or enter the marks.')}
+      finally{area.readOnly=false;inp.disabled=false}
     };
   });
   const marksForm = document.querySelector<HTMLFormElement>('#teacher-ocr-scan-form');
+  const transcriptInput=marksForm?.querySelector<HTMLTextAreaElement>('[name=rawText]');
+  if(transcriptInput)transcriptInput.oninput=()=>{state.ocrTranscript=transcriptInput.value};
   const sendOne=document.querySelector<HTMLButtonElement>('#quick-send');
   if(sendOne&&marksForm)sendOne.onclick=async()=>{
     const who=document.querySelector<HTMLInputElement>('#quick-student')!;
@@ -8329,7 +8264,7 @@ function bindEvents() {
 
     state.busyAction = 'ocr-scan';
     render();
-    const detected=rawText;
+    const detected=rawText;state.ocrTranscript=rawText;
     const res = await api('/api/exams/ocr-marks', {
       method: 'POST',
       body: JSON.stringify({
@@ -8430,7 +8365,7 @@ function bindEvents() {
       });
       state.busyAction = null;
       if (res.ok) {
-        state.ocrMarksRows = [];
+        state.ocrMarksRows = [];state.ocrTranscript='';
         state.ocrResultNote = '';
         await reloadWorkspace();
         showToast('Computerized marks list sent to Admin for final approval!');

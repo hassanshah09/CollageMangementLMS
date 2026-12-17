@@ -373,6 +373,7 @@ export interface PortalState {
   ocrMarksRows: ExamMarkRow[];
   ocrResultNote?: string;
   ocrClassName: string;
+  ocrTranscript:string;
   ocrSubjectName: string;
   ocrExamId: string;
   ocrMaxMarks: number;
@@ -4746,7 +4747,7 @@ export function renderAppShell(state: PortalState): string {
   }
 
   return `
-    <div class="campus-shell w-full max-w-full min-h-screen flex overflow-x-clip text-slate-900 dark:text-slate-100">
+    <div data-portal="${role}" class="campus-shell w-full max-w-full min-h-screen flex overflow-x-clip text-slate-900 dark:text-slate-100">
       <aside class="hidden lg:block w-64 shrink-0 sidebar-navy-gold sticky top-0 h-screen">
         ${sidebarContent}
       </aside>
@@ -4881,18 +4882,19 @@ export function renderAppShell(state: PortalState): string {
           </div>
         </header>
 
-        ${renderLaunchCountdownBanner(state)}
+        ${role==='superadmin'?'':renderLaunchCountdownBanner(state)}
         ${renderOfflineBanner(state)}
 
         <main class="portal-content flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5">
           ${(role==='teacher'||role==='student')&&activeTab==='today'&&!state.activeClassId&&!state.currentUser.mustSetupProfile&&(!state.desk||state.desk.records?.[0]?.record)?`
-            <section class="day-hero">
-              <div><small>${esc(displayName)}</small><h2>${role==='teacher'?'Teaching schedule':'My school day'}</h2>
-              <p>${esc(role==='teacher'?state.currentUser.subjectDetails||'Faculty':state.currentUser.className)} · ${esc(state.selectedDate)}</p></div>
-              <div class="day-links"><button data-nav-tab="courses">${icon('subjects','w-4 h-4')} Courses</button>
+            <section class="day-heading">
+              <div><small>${esc(role==='teacher'?'Faculty':'Student')} · ${esc(state.currentUser.id)}</small>
+              <h2>${esc(displayName)}</h2>
+              <p>${[role==='teacher'?state.currentUser.subjectDetails:state.currentUser.className,state.selectedDate].filter(Boolean).map(v=>esc(v!)).join(' &nbsp;·&nbsp; ')}</p></div>
+              <div class="day-tools"><button data-nav-tab="courses">${icon('subjects','w-4 h-4')} Courses</button>
                 <button data-nav-tab="exams">${icon('schedule','w-4 h-4')} Exams</button></div>
-            </section>`:''}
-          ${activeTab==='today'&&!state.activeClassId&&!state.currentUser.mustSetupProfile&&(!state.desk||state.desk.records?.[0]?.record)?roleInsights(state):''}
+            </section>
+            ${roleInsights(state)}`:''}
           ${bodyHtml}
         </main>
       </div>
@@ -8851,8 +8853,8 @@ function renderStudentContent(state: PortalState): string {
   const present = ys ? ys.presentDays : state.studentRecentDays.filter((d) => d.status === 'Present').length;
   const absent = ys ? ys.absentDays : state.studentRecentDays.filter((d) => d.status === 'Absent').length;
   const leave = ys ? ys.leaveDays : state.studentRecentDays.filter((d) => d.status === 'Leave' || d.status === 'Late').length;
-  const rate = ys ? ys.attendanceRate.toFixed(1) : present + absent + leave > 0 ? ((present / (present + absent + leave)) * 100).toFixed(1) : '100.0';
-  const greetingName = state.currentUser.nickname || state.currentUser.name;
+
+
 
   if (state.studentTab === 'leave') {
     const mine = state.leaveRequests.filter((r) => r.studentId.toLowerCase() === state.currentUser.id.toLowerCase());
@@ -8954,11 +8956,11 @@ function renderStudentContent(state: PortalState): string {
     );
 
     return `
-      <div class="card-surface p-5 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white border border-amber-400/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div class="course-mast card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <span class="px-2.5 py-0.5 rounded-md bg-amber-400 text-[#071947] text-[10px] font-extrabold uppercase tracking-wider inline-block">${esc(myClass)} Courses</span>
-          <h2 class="font-display text-xl sm:text-2xl font-bold text-white mt-1.5">My Class Courses &amp; Study Material</h2>
-          <p class="text-xs text-slate-200 mt-0.5">Showing date-wise Voice Diary bullets, photos &amp; homework uploaded for ${esc(myClass)}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''}.</p>
+          <small>${esc(myClass)} · ${mySubjects.length} subjects</small>
+          <h2 class="font-display text-xl sm:text-2xl font-bold mt-1">My class courses</h2>
+          <p class="text-xs mt-1">Lessons, notes and assignments by date</p>
         </div>
         <div class="flex items-center gap-3 shrink-0">
           <div class="text-left sm:text-right">
@@ -9394,45 +9396,7 @@ function renderStudentContent(state: PortalState): string {
   const studentClassLabel = state.currentUser.className || 'My Class';
 
   return `
-    <div class="card-surface p-6 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg border border-amber-400/40">
-      <div class="space-y-1">
-        <span class="px-2.5 py-1 rounded-full bg-amber-400 text-[#071947] text-xs font-extrabold uppercase tracking-wider inline-block">Assigned Class Portal</span>
-        <h2 class="font-display text-3xl font-extrabold tracking-tight text-white">${esc(state.currentUser.className || 'Student Class')}${state.currentUser.sectionCode ? ` · Section ${esc(state.currentUser.sectionCode)}` : ''}</h2>
-        <p class="text-xs text-slate-200">Student ID: <span class="font-mono font-bold text-amber-300">${esc(state.currentUser.id)}</span> · School: ${esc(state.currentUser.schoolName || state.currentUser.campusName)}</p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2 shrink-0">
-        <button type="button" data-nav-tab="classes" class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
-          ${icon('schedule', 'w-3.5 h-3.5')}
-          <span>Timetable (${homeSlots.filter((s) => !s.isBreak).length})</span>
-        </button>
-        <button type="button" data-nav-tab="courses" class="h-9 px-3.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
-          ${icon('subjects', 'w-3.5 h-3.5 text-amber-300')}
-          <span>Courses (${homeMaterials.length})</span>
-        </button>
-        <div class="text-left sm:text-right pl-1">
-          <span class="text-[11px] text-slate-300 block font-medium">Attendance Rate</span>
-          <span class="font-display text-2xl font-extrabold text-amber-400 tabular-nums">${rate}%</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="card-surface p-4 flex items-center justify-between gap-4">
-      <div>
-        <h2 class="font-display text-lg font-bold text-slate-900 dark:text-white">Hello, ${esc(greetingName)}</h2>
-        <p class="text-xs text-slate-500 mt-0.5">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · ${esc(state.currentUser.className || state.currentUser.subtitle)} · Leave Quota: ${usedLeaves}/${maxLeaves} used</p>
-      </div>
-      <div class="text-right">
-        <span class="text-[11px] text-slate-500 block">Day-Wise Rate</span>
-        <span class="font-display text-2xl font-bold text-[#0a2463] dark:text-amber-400 tabular-nums">${rate}%</span>
-      </div>
-    </div>
-
-    <div class="grid grid-cols-3 gap-3 sm:gap-4">
-      <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Present Days</span><p class="font-display text-2xl font-bold text-emerald-600 tabular-nums mt-1">${present}</p></div>
-      <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Absent / Off</span><p class="font-display text-2xl font-bold text-red-600 tabular-nums mt-1">${absent}</p></div>
-      <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Leaves Left</span><p class="font-display text-2xl font-bold text-amber-600 tabular-nums mt-1">${Math.max(0, maxLeaves - usedLeaves)} / ${maxLeaves}</p></div>
-    </div>
-
+    <div class="school-day-foot"><span>${present} present &nbsp; · &nbsp; ${absent} absent &nbsp; · &nbsp; ${leave} on leave</span><button type="button" data-nav-tab="leave">Leave balance &nbsp; ${Math.max(0,maxLeaves-usedLeaves)} / ${maxLeaves}</button></div>
     <div class="card-surface p-5 space-y-3">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
@@ -13997,7 +13961,7 @@ function renderTeacherExamsView(state: PortalState): string {
             </div>
             <div class="space-y-1.5">
               <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Option B: Or Paste Typed Marks Lines</label>
-              <textarea name="rawText" rows="3" placeholder="Ali Raza - 84&#10;Fatima Noor - 92&#10;S003 Hamza - 76" class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"></textarea>
+              <textarea name="rawText" rows="3" placeholder="Ali Raza - 84&#10;Fatima Noor - 92&#10;S003 Hamza - 76" class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono">${esc(state.ocrTranscript)}</textarea>
             </div>
           </div>
 
@@ -14093,7 +14057,7 @@ function renderStudentExamsView(state: PortalState): string {
   const summary = state.studentExamResults;
 
   const subBar = `
-    <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="course-mast card-surface p-5 flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">My Exams, Seating &amp; Results</h2>
         <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">View your official exam datesheet, assigned Room &amp; Row seat, and Overall, Course-wise &amp; Progress-wise results.</p>

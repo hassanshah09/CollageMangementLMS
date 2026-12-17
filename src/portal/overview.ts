@@ -27,35 +27,112 @@ export function storageControl(s: PortalState) {
  <p class="text-xs">The bar tracks stored school data including attachments. This allocation stays in effect across renewals. Cloudflare account usage and billing are separate.</p></form>`;
 }
 
-export function roleInsights(s:PortalState){
- const role=s.currentUser.role;
- const lessons=s.courseMaterials.filter(x=>!x.isAssignment);
- const assignments=s.courseMaterials.filter(x=>x.isAssignment);
- const bar=(label:string,num:number,total:number,caption:string,tone:string)=>{
-   const pct=total?Math.round(100*num/total):0;
-   return '<article style="--tone:'+tone+'"><div><small>'+label+'</small><strong>'+(total?pct+'%':'—')+'</strong><span>'+caption+'</span></div><i style="--progress:'+Math.min(100,pct)+'%"></i></article>'
- };
- let cards='';
- if(role==='student'){
-   const y=s.studentYearSummary,r=s.studentExamResults;
-   const completed=assignments.filter(x=>x.submissions?.some(v=>v.studentId===s.currentUser.id)).length;
-   cards=bar('Attendance',y?.presentDays||0,y?.totalMarkedDays||0,(y?.totalMarkedDays||0)+' days marked','#0daca2')+
-     bar('Assignments',completed,assignments.length,completed+' of '+assignments.length+' turned in','#635ddb')+
-     bar('Exam average',r?.overallObtained||0,r?.overallMax||0,(r?.totalGradedEntries||0)+' approved results','#2580da');
- }else if(role==='teacher'){
-   const work=assignments.flatMap(m=>m.submissions||[]);
-   const graded=work.filter(x=>x.status==='Graded').length;
-   const taught=s.subjectClasses.filter(sc=>lessons.some(m=>m.subjectClassId===sc.id)).length;
-   const done=s.classes.filter(c=>c.status==='marked').length;
-   cards=bar('Roll call',done,s.classes.length,done+' of '+s.classes.length+' registers','#0daca2')+
-    bar('Classes with notes',taught,s.subjectClasses.length,lessons.length+' materials shared','#2580da')+
-    bar('Marking',graded,work.length,(work.length-graded)+' awaiting review','#635ddb');
- }else if(role==='superadmin'){
-   const q=s.superAdminOverview?.platformQuota,t=s.superAdminOverview?.totals;
-   if(!t)return '';
-   cards=bar('Active schools',t.activeSchools,t.totalSchools,t.activeSchools+' of '+t.totalSchools+' schools','#0daca2')+
-    bar('Student share',t.totalStudents,t.totalStudents+t.totalTeachers,t.totalStudents+' students · '+t.totalTeachers+' teachers','#635ddb')+
-    bar('School data',q?.totalUsedBytes||0,(q?.platformLimitMb||0)*1048576,(q?.totalUsedMb||0)+' MiB allocated to records','#2580da')
- }
- return cards?'<section class="role-insights">'+cards+'</section>':''
+export function roleInsights(s: PortalState) {
+  const role = s.currentUser.role;
+  const lessons = s.courseMaterials.filter((x) => !x.isAssignment);
+  const assignments = s.courseMaterials.filter((x) => x.isAssignment);
+  const bar = (label: string, num: number, total: number, caption: string, tone: string) => {
+    const pct = total ? Math.round((100 * num) / total) : 0;
+    if (!total)
+      return (
+        '<article class="no-stat" style="--tone:' +
+        tone +
+        '"><div><small>' +
+        label +
+        '</small><span>' +
+        caption +
+        '</span></div></article>'
+      );
+    return (
+      '<article style="--tone:' +
+      tone +
+      '"><div><small>' +
+      label +
+      '</small><strong>' +
+      (total ? pct + '%' : '—') +
+      '</strong><span>' +
+      caption +
+      '</span></div><i style="--progress:' +
+      Math.min(100, pct) +
+      '%"></i></article>'
+    );
+  };
+  let cards = '';
+  if (role === 'student') {
+    const y = s.studentYearSummary,
+      r = s.studentExamResults;
+    const completed = assignments.filter((x) =>
+      x.submissions?.some((v) => v.studentId === s.currentUser.id),
+    ).length;
+    cards =
+      bar(
+        'Attendance',
+        y?.presentDays || 0,
+        y?.totalMarkedDays || 0,
+        y?.totalMarkedDays ? y.presentDays + ' present · ' + y.absentDays + ' absent' : 'No roll call yet',
+        '#0daca2',
+      ) +
+      bar(
+        'Assignments',
+        completed,
+        assignments.length,
+        assignments.length ? completed + ' of ' + assignments.length + ' turned in' : 'No assignments yet',
+        '#635ddb',
+      ) +
+      bar(
+        'Exam average',
+        r?.overallObtained || 0,
+        r?.overallMax || 0,
+        r?.totalGradedEntries ? r.totalGradedEntries + ' approved results' : 'No published results',
+        '#2580da',
+      );
+  } else if (role === 'teacher') {
+    const work = assignments.flatMap((m) => m.submissions || []);
+    const graded = work.filter((x) => x.status === 'Graded').length;
+    const taught = s.subjectClasses.filter((sc) => lessons.some((m) => m.subjectClassId === sc.id)).length;
+    const done = s.classes.filter((c) => c.status === 'marked').length;
+    cards =
+      bar('Roll call', done, s.classes.length, done + ' of ' + s.classes.length + ' registers', '#0daca2') +
+      bar(
+        'Classes with notes',
+        taught,
+        s.subjectClasses.length,
+        lessons.length + ' materials shared',
+        '#2580da',
+      ) +
+      bar(
+        'Marking',
+        graded,
+        work.length,
+        work.length ? work.length - graded + ' awaiting review' : 'No submissions yet',
+        '#635ddb',
+      );
+  } else if (role === 'superadmin') {
+    const q = s.superAdminOverview?.platformQuota,
+      t = s.superAdminOverview?.totals;
+    if (!t) return '';
+    cards =
+      bar(
+        'Active schools',
+        t.activeSchools,
+        t.totalSchools,
+        t.activeSchools + ' of ' + t.totalSchools + ' schools',
+        '#0daca2',
+      ) +
+      bar(
+        'Student share',
+        t.totalStudents,
+        t.totalStudents + t.totalTeachers,
+        t.totalStudents + ' students · ' + t.totalTeachers + ' teachers',
+        '#635ddb',
+      ) +
+      bar(
+        'School data',
+        q?.totalUsedBytes || 0,
+        (q?.platformLimitMb || 0) * 1048576,
+        (q?.totalUsedMb || 0) + ' MiB allocated to records',
+        '#2580da',
+      );
+  }
+  return cards ? '<section class="role-insights">' + cards + '</section>' : '';
 }

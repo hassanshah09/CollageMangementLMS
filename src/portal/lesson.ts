@@ -23,7 +23,7 @@ export function lessonPoints(lines: string[], english: boolean) {
     if (
       matches.length &&
       extra.every((w) =>
-        /^(aaj|aj|hum|ham|ne|humne|hamne|padha|parha|padhaya|parhaya|padhaya|padaya|hai|hain|ki|ka|ke|aur|or|kaise|kesay|karte|karty|karna|vagaira|waghera|seekha|theek|today|students|we|studied|learned|and|about|طلبہ|کے|بارے|میں|آج|ہم|نے|پڑھایا|پڑھا|ہے|ہیں|کہ|کا|کی|اور|کیسے|کرتے|وغیرہ|ٹھیک|کرنا|سیکھا)$/i.test(
+        /^(aaj|aj|hum|ham|ne|humne|hamne|padha|parha|padhaya|parhaya|padaya|hai|hain|ki|ka|ke|aur|or|kaise|kesay|karte|karty|karna|vagaira|waghera|seekha|theek|today|students|we|studied|learned|and|about|طلبہ|کے|بارے|میں|آج|ہم|نے|پڑھایا|پڑھا|ہے|ہیں|کہ|کا|کی|اور|کیسے|کرتے|وغیرہ|ٹھیک|کرنا|سیکھا)$/i.test(
           w,
         ),
       )

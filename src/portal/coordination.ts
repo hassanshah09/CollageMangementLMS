@@ -1,3 +1,4 @@
+import {pack} from './uploads';
 import {esc as e, type PortalState} from './renderViews';
 import {modules,defaults,type Grant,type Account,type AcademicRecord} from '../types/coordination';
 const btn='rounded-xl px-4 py-2 bg-blue-900 text-white font-semibold cursor-pointer text-xs';
@@ -22,7 +23,7 @@ function record(u:{id:string;name:string;role:string;className?:string},r?:Acade
  <input type="hidden" name="id" value="${e(u.id)}">
  <b>Academic profile · ${e(u.className)}</b>
  ${r?'':'<p role="alert" class="text-red-600">Profile incomplete. Complete the required fields marked *.</p>'}
- ${teacher?`<label class="block">CV * · PDF, DOCX or TXT up to 1 MB<input type="file" name="file" class="${field}" accept=".pdf,.txt,.docx" ${r?.cvName?'':'required'}></label><p data-hint></p>
+ ${teacher?`<label class="block">CV * · PDF, DOCX or TXT · 2 MB compressed<input type="file" name="file" class="${field}" accept=".pdf,.txt,.docx" ${r?.cvName?'':'required'}></label><p data-hint></p>
  ${r?.cvName?`<button type="button" class="${btn}" data-cv="${e(u.id)}" data-name="${e(r.cvName)}">Download ${e(r.cvName)}</button>`:''}`:''}
  <div class="grid sm:grid-cols-2 gap-3">
  ${input('Full name *','name',u.name,'required')}
@@ -96,7 +97,7 @@ export function bindDesk(api:(url:string,init:RequestInit)=>Promise<any>,reload:
    if(picker)picker.onchange=async()=>{
      const file=picker.files?.[0];if(!file)return;
      const hint=f.querySelector<HTMLElement>('[data-hint]')!;
-     if(file.size>1048576){picker.value='';hint.textContent='Maximum size is 1 MB.';return}
+     if(file.size>8388608){picker.value='';hint.textContent='Choose a CV up to 8 MB.';return}
      submit.disabled=true;hint.textContent='Reading CV…';
      try{
        const values=await (await import('./cv')).readCV(file);
@@ -115,8 +116,14 @@ export function bindDesk(api:(url:string,init:RequestInit)=>Promise<any>,reload:
      submit.disabled=true;
      try{
        let cv='';
-       if(file)cv=await new Promise<string>((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(file)});
-       await send({...Object.fromEntries(data),action:f.dataset.desk,active:data.has('active'),grants:data.getAll('grants'),edit:!!f.dataset.edit,cv,filename:file?.name});
+       let packed=false;
+       if(file){
+         const blob=await pack(file);
+         if(blob.size>2097152)throw Error('CV exceeds 2 MB after compression. Choose a smaller document.');
+         packed=blob.type==='application/gzip';
+         cv=await new Promise<string>((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(blob)});
+       }
+       await send({...Object.fromEntries(data),action:f.dataset.desk,active:data.has('active'),grants:data.getAll('grants'),edit:!!f.dataset.edit,cv,packed,filename:file?.name});
        await reload();toast('Saved successfully');
      }catch(err){alert(String(err))}finally{submit.disabled=false}
    }

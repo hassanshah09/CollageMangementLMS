@@ -294,3 +294,56 @@ test('storage caps use bytes and survive reload', () => {
   );
   assert.ok(!db.has('blob:example:1'));
 });
+import { checkChoices } from '../src/portal/assessment';
+import { translateDiary } from './translation';
+test('exam key refuses unreadable choices, duplicates and gaps', () => {
+  assert.match(checkChoices('1. A\n2. C', '1. A\n2. B', 1.5), /1.5 \/ 3/);
+  assert.match(checkChoices('1. A\n2. C', '1. A', 1), /No total/);
+  assert.throws(() => checkChoices('1 A', '1 A\n1 B', 1));
+  assert.throws(() => checkChoices('1 A', '1 ? ', 1));
+});
+test('teacher response uses IDs only after approval and never saves the marks sheet', async () => {
+  const { store, teacher } = setup();
+  const student = store.getUsers().find((u) => u.role === 'student' && u.className === 'PG')!;
+  const rosterStudents = [{ id: student.id, name: student.name, nickname: 'Sunny' }];
+  const options = { className: 'PG', subjectName: 'English', maxMarks: 100, rosterStudents };
+  for (const rawText of ['Sunny - 90', student.id + ' - 90']) {
+    const { rows } = await extractMarksFromSheetImageOrText({ ...options, rawText });
+    assert.equal(rows[0].studentId, student.id);
+  }
+  const { rows } = await extractMarksFromSheetImageOrText({ ...options, rawText: 'Sunny - 90' });
+  const submission = store.submitExamResult({
+    ...options,
+    examId: 'custom',
+    examTitle: 'English test',
+    teacherId: teacher.id,
+    teacherName: teacher.name,
+    rows,
+    ocrSourceImageUrl: 'discard',
+  });
+  assert.equal(submission.ocrSourceImageUrl, undefined);
+  assert.equal(store.getApprovedResultsForStudent(student).length, 0);
+  store.approveOrRejectExamResult({ submissionId: submission.id, action: 'approve', actorId: 'admin' });
+  assert.equal(store.getApprovedResultsForStudent(student)[0].rows[0].obtainedMarks, 90);
+  assert.equal(store.getApprovedResultsForStudent({ ...student, id: 'another' }).length, 0);
+});
+test('reference-only quiz does not borrow unrelated school material', async () => {
+  const { store, teacher, base } = setup();
+  const q = await runTeacherQuizBuilder({
+    store,
+    teacher,
+    subjectId: base.subjectClassId,
+    instruction: '2 hard MCQs',
+    referenceText: 'Water freezes at zero degrees. Water boils at one hundred degrees.',
+    engineMode: 'builtin_only',
+  });
+  assert.equal(q.questions.length, 2);
+  assert.match(JSON.stringify(q.questions), /freezes/);
+});
+test('translation checks number preservation and output script', async () => {
+  const call = (response: string) =>
+    translateDiary(async () => ({ response }), 'آج ہم نے سبق 4 پڑھایا', false);
+  assert.equal((await call('["Today we studied lesson 4."]'))?.[0], 'Today we studied lesson 4.');
+  assert.equal(await call('["Aaj humne lesson 4 parhaya."]'), undefined);
+  assert.equal(await call('["Today we studied lesson 5."]'), undefined);
+});

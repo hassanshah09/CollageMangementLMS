@@ -390,7 +390,7 @@ export class MarkItDurableObject {
           const count=row?.v.startsWith(day)?Number(row.v.slice(11)):0;
           if(count>=100)throw Error('Daily translation allowance reached.');
           sql.exec('INSERT OR REPLACE INTO store_kv(k,v) VALUES (?,?)',key,day+' '+(count+1));
-          return this.env.AI!.run('@cf/qwen/qwen3-30b-a3b-fp8',input)
+          return this.env.AI!.run('@cf/meta/llama-3.1-8b-instruct-fast',input)
         }:undefined,
         broadcastWorkspaceSync: this.broadcastWorkspaceSync,
         onSchoolLocked: this.handleSchoolLocked,

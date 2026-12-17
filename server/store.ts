@@ -1,3 +1,4 @@
+import {gunzipSync} from 'node:zlib';
 import {modules, type Grant, type Desk, type AcademicRecord, type Ticket} from '../src/types/coordination';
 import crypto from 'node:crypto';
 import {
@@ -2488,16 +2489,18 @@ export class MarkItStore {
       case 'record':
       case 'download': {
         if(!target || !['student','teacher'].includes(target.role) || (target!==actor&&!this.can(actor,'records'))) throw Error('Record unavailable.');
-        if(body.action==='download') return {cv:target.cv};
+        if(body.action==='download') return {cv:target.cv?.startsWith('gz:')?gunzipSync(Buffer.from(target.cv.slice(3),'base64'),{maxOutputLength:8388608}).toString('base64'):target.cv};
         const name=value('name'), dob=value('dob'), qualification=value('qualification',1200);
         if(!name || !qualification || (target.role==='student'&&!dob) || (dob && (!/^\d{4}-\d{2}-\d{2}$/.test(dob)||dob>getTodayDateKey()||!Number.isFinite(Date.parse(dob))))) throw Error('Complete the required profile fields.');
-        const cv=value('cv',1400001), filename=value('filename');
+        const cv=value('cv',2796205), filename=value('filename');
         if(cv) {
-          const bytes = Buffer.from(cv,'base64');
-          if(target.role!=='teacher'||bytes.length>1048576||!bytes.length||bytes.toString('base64')!==cv ||
+          const payload=Buffer.from(cv,'base64');
+          if(target.role!=='teacher'||payload.length>2097152||payload.toString('base64')!==cv)throw Error('Invalid CV or compressed file above 2 MB.');
+          const bytes=body.packed===true?gunzipSync(payload,{maxOutputLength:8388608}):payload;
+          if(!bytes.length ||
             !((/\.pdf$/i.test(filename)&&bytes.subarray(0,5).toString()==='%PDF-')||
-            (/\.docx$/i.test(filename)&&bytes.readUInt16LE(0)===0x4b50)||(/\.txt$/i.test(filename)&&!bytes.includes(0)))) throw Error('Use a valid PDF, DOCX or TXT up to 1 MB.');
-          target.cv=cv;
+            (/\.docx$/i.test(filename)&&bytes.readUInt16LE(0)===0x4b50)||(/\.txt$/i.test(filename)&&!bytes.includes(0)))) throw Error('Use a valid PDF, DOCX or TXT up to 2 MB after compression.');
+          target.cv=body.packed===true?'gz:'+cv:cv;
         }
         if(target.role==='teacher'&&!target.cv) throw Error('Teacher CV required.');
         target.name=name;

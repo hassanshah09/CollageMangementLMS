@@ -1,5 +1,6 @@
 import type { PortalState } from './renderViews';
 import { parseQuestions, preview } from './paper';
+import {openQuiz} from './assessment';
 import { unpack } from './uploads';
 
 export function selectLessons(s: Pick<PortalState, 'courseMaterials'>, request: string) {
@@ -138,7 +139,7 @@ export function bindTeachers(
       if (image) URL.revokeObjectURL(image);
     }
   });
-  bind('quiz-print',async()=>{await (await import('./assessment')).openQuiz(s)});
+  bind('quiz-print',async()=>{await openQuiz(s)});
   bind('save-quiz', async () => {
     const q = s.hxaiQuizResult!;
     const res = await api('/api/exams/papers', {

@@ -1,3 +1,4 @@
+import {gzipSync} from 'node:zlib';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { MarkItStore } from './store';
@@ -26,6 +27,9 @@ test('grants, private records and account suspension',()=>{
  store.coordinate(teacher,{...form,cv,filename:'bio.txt'});
  const req={action:'download',id:teacher.id};
  assert.equal(store.coordinate(coord,req).cv,cv);
+ const large=Buffer.from('Lecturer, Science and Maths.\n'.repeat(80000));
+ store.coordinate(teacher,{...form,cv:gzipSync(large).toString('base64'),filename:'cv.txt',packed:true});
+ assert.equal(store.coordinate(coord,req).cv,large.toString('base64'));
  assert.throws(()=>store.coordinate(student,req));
  const w=store.getWorkspaceForUser(coord);
  assert.ok(!JSON.stringify(w).includes(cv));
