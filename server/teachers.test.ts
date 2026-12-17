@@ -215,3 +215,82 @@ test('Voice chooses an available Gemini text model and keeps separate translated
     if (model !== undefined) process.env.HXAI_TEACHER_MODEL = model;
   }
 });
+
+import { lessonPoints } from '../src/portal/lesson';
+import { extractMarksFromSheetImageOrText } from './hxaiService';
+import { getTodayDateKey } from '../src/types/markit';
+import { MarkItMultiTenantManager } from './multiTenant';
+
+test('bilingual diary keeps the order and does not invent unknown topics', () => {
+  const speech = [
+    'Aaj humne padha hai ki multiplication kaise karte hain subtraction kaise karte hain aur addition vagaira kaise karte hain theek hai',
+  ];
+  assert.deepEqual(lessonPoints(speech, true), [
+    'Students learned about multiplication.',
+    'Students learned about subtraction.',
+    'Students learned about addition.',
+  ]);
+  assert.equal(lessonPoints(speech, false)?.length, 3);
+  assert.equal(lessonPoints(['aaj multiplication exercise 4.5 karna'], true), null);
+});
+test('marks match exact names and leave ambiguous names for review', async () => {
+  const rosterStudents = [
+    { id: 'S001', name: 'Ali Raza' },
+    { id: 'S002', name: 'Hamza Ali' },
+    { id: 'S003', name: 'Hamza Khan' },
+  ];
+  const { rows } = await extractMarksFromSheetImageOrText({
+    className: 'PG',
+    subjectName: 'Maths',
+    maxMarks: 100,
+    rosterStudents,
+    rawText: 'Ali Raza - 84.5\nHamza - 65\nS003 Hamza Khan 87',
+  });
+  assert.deepEqual(
+    rows.map((r) => r.studentId),
+    ['S001', 'ROW-2', 'S003'],
+  );
+  assert.equal(rows[0].obtainedMarks, 84.5);
+});
+test('approval marks attendance and retry does not repeat the decision', () => {
+  const { store, teacher } = setup();
+  const student = store.getUsers().find((u) => u.role === 'student' && u.className === 'PG')!;
+  const today = getTodayDateKey();
+  const res = store.submitStudentLeave(student, {
+    type: 'Sick',
+    fromDate: today,
+    toDate: today,
+    reason: 'Medical appointment',
+  });
+  assert.ok('leaveRequest' in res);
+  const id = res.leaveRequest.id;
+  assert.equal(store.updateLeaveStatus(id, 'Approved', teacher.id)?.status, 'Approved');
+  assert.equal(store.updateLeaveStatus(id, 'Approved', teacher.id)?.status, 'Approved');
+  assert.equal(store.updateLeaveStatus(id, 'Rejected', teacher.id), null);
+  assert.equal(
+    store
+      .getClassesForDate(today)
+      .flatMap((c) => c.students)
+      .find((s) => s.id === student.id)?.status,
+    'L',
+  );
+});
+test('storage caps use bytes and survive reload', () => {
+  const db = new Map<string, string>();
+  const options = {
+    persistence: {
+      loadRaw: () => null,
+      saveRaw: () => {},
+      loadKey: (k: string) => db.get(k) ?? null,
+      saveKey: (k: string, v: string) => db.set(k, v),
+    },
+  };
+  const mgr = new MarkItMultiTenantManager(options);
+  assert.ok(mgr.setStorageLimit('total', 12));
+  assert.equal(new MarkItMultiTenantManager(options).storageOverview().capacity, 12 * 1048576);
+  assert.throws(
+    () => mgr['writeSchool']('example', 'blob:example:1', 'x'.repeat(13 * 1048576)),
+    /Storage limit/,
+  );
+  assert.ok(!db.has('blob:example:1'));
+});

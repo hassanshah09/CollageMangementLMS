@@ -267,6 +267,7 @@ function createWindow() {
     },
   });
 
+  mainWindow.webContents.setUserAgent(mainWindow.webContents.getUserAgent()+' MarkItWindows/'+app.getVersion());
   const serverUrl = readServerUrl();
   loadTarget(serverUrl);
 

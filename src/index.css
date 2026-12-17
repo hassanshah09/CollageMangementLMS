@@ -283,6 +283,29 @@
   animation: modalPopSpring 0.28s cubic-bezier(0.22, 1.12, 0.36, 1) both;
 }
 
+.animate-tab-enter {
+  animation: fadeSlideUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.card-surface-3d {
+  box-shadow: 0 10px 28px -8px rgba(10, 36, 99, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.22s ease, border-color 0.2s ease;
+}
+
+.dark .card-surface-3d {
+  box-shadow: 0 12px 32px -8px rgba(2, 6, 23, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .card-surface-3d:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 16px 36px -10px rgba(10, 36, 99, 0.2), 0 4px 12px rgba(15, 23, 42, 0.08);
+  }
+  .dark .card-surface-3d:hover {
+    box-shadow: 0 18px 40px -10px rgba(2, 6, 23, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  }
+}
+
 .animate-float-bob {
   animation: floatBob 3.2s ease-in-out infinite;
 }

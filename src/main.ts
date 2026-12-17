@@ -1,3 +1,4 @@
+import {lessonPoints,translateLesson} from './portal/lesson';
 import {startAndroidVoice,cancelAndroidVoice} from './portal/android';
 import {splitLesson as splitSpokenTextToBulletsLocal,computeExamGrade} from './types/lesson';
 import './portal/portal.css';
@@ -14,6 +15,7 @@ import {
   ASSETS,
   AttendanceStatus,
   calculateSaasSubscriptionQuote,
+  CloudDbProvider,
   CourseMaterialType,
   CoursePdfAccessMode,
   CustomerPaymentMethod,
@@ -32,6 +34,7 @@ import {
   PAKISTANI_BANKS_CATALOG,
   PhotoOriginalMeta,
   PLATFORM_LAUNCH_DATE,
+  SchoolCloudDbConfig,
   SchoolFirebaseConfig,
   SchoolPlanType,
   StudentFeeLockNotice,
@@ -262,12 +265,15 @@ const state: PortalState = {
   subCustomBankName: '',
   subScannedReceipt: null,
   subIncludeHxAI: false,
+  subVoucherCode: '',
+  subAppliedVoucher: null,
+  subVoucherError: null,
   subExistingRequest: loadLastCustomerRequest(),
   subSubmittedRequest: null,
   saasSimStudents: '5000',
   publicPricing: {
-    monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder5kPrice,
-    yearlyPrice: DEFAULT_SAAS_PRICING_FORMULA.yearlyUnder5kPrice,
+    monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder2kPrice ?? 6000,
+    yearlyPrice: DEFAULT_SAAS_PRICING_FORMULA.yearlyUnder2kPrice ?? 25000,
     rechargePhone: '+92 300 0000000',
     contactEmail: DEFAULT_SAAS_LANDING_CONFIG.contactEmail,
     saasConfig: { ...DEFAULT_SAAS_LANDING_CONFIG },
@@ -308,6 +314,7 @@ const state: PortalState = {
   teacherTab: 'today',
   studentTab: 'today',
   superAdminTab: 'schools',
+  superAdminCloudProviderFilter: 'all',
   superAdminOverview: null,
   editingSchool: null,
   createSchoolPlanType: 'yearly',
@@ -398,6 +405,9 @@ const state: PortalState = {
   customProfileFields: [],
   viewingUserProfileUser: null,
   schoolFirebaseConfig: null,
+  schoolStorage: null,
+  activeModuleLaunch: null,
+  dismissedModuleLaunchId: null,
   hxaiAccess: null,
   hxaiConfig: null,
   hxaiMessages: [],
@@ -425,8 +435,8 @@ const state: PortalState = {
   selectedExamSlotId: '',
   ocrMarksRows: [],
   ocrSourceImageUrl: '',
-  ocrClassName: 'Class 1',
-  ocrSubjectName: 'Mathematics',
+  ocrResultNote: '',
+  ocrClassName: '',ocrSubjectName:'',
   ocrExamId: 'Mid-Term Exam',
   ocrMaxMarks: 100,
   previewReceiptImageUrl: null,
@@ -638,18 +648,16 @@ function syncLaunchCountdownTicker() {
   }
 }
 
-function maybeOpenAdminLaunchPopup(role: string, launchDate?: string) {
-  if (role !== 'admin') return;
-  const parts = getLaunchCountdownParts(launchDate || state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
-  if (parts.isBeforeLaunch) {
-    state.adminLaunchPopupOpen = true;
-  }
+function maybeOpenAdminLaunchPopup(_role:string,_launchDate?:string){
+  // Keep the countdown available via its banner. Only the first login opens a tour.
+  state.adminLaunchPopupOpen=false;
 }
 
 function maybeOpenPostLoginOnboarding(userId: string) {
   if (state.isDemoMode || !userId) return;
   const key = `markit_onboard_${FEATURE_ONBOARDING_VERSION}_${userId.toLowerCase()}`;
   if (localStorage.getItem(key) !== '1') {
+    localStorage.setItem(key,'1');
     state.postLoginOnboardingOpen = true;
     state.postLoginSlide = 0;
   }
@@ -996,6 +1004,12 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   }
   if (w.schoolFirebaseConfig !== undefined) {
     state.schoolFirebaseConfig = w.schoolFirebaseConfig || null;
+  }
+  if (w.schoolStorage !== undefined) {
+    state.schoolStorage = w.schoolStorage || null;
+  }
+  if (w.activeModuleLaunch !== undefined) {
+    state.activeModuleLaunch = w.activeModuleLaunch || null;
   }
   if (w.hxaiTeacherUsageLogs !== undefined) {
     state.hxaiTeacherUsageLogs = Array.isArray(w.hxaiTeacherUsageLogs) ? w.hxaiTeacherUsageLogs : [];
@@ -1531,6 +1545,7 @@ async function handleSignOut() {
   state.voiceLogTranscript=formattedDiary=courseDocumentText=studentDocumentText='';
   state.ocrMarksRows=[];
   state.ocrSourceImageUrl='';
+  state.ocrResultNote='';
   courseDraftMimeType = '';
   if (!wasDemo) {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
@@ -1646,6 +1661,13 @@ setInterval(updateFeeEdges,30000);
 document.addEventListener('visibilitychange',updateFeeEdges);
 
 function bindEvents() {
+  document.querySelector<HTMLFormElement>('#storage-allocation')?.addEventListener('submit',async e=>{
+    e.preventDefault();
+    const mb=Number(new FormData(e.currentTarget as HTMLFormElement).get('mb'));
+    const res=await api('/api/superadmin/storage',{method:'POST',body:JSON.stringify({id:'total',mb})});
+    if(res.ok)await reloadSuperAdminOverview();
+    showToast(res.ok?'Storage allocation saved.':res.data?.error||'Could not update storage.');
+  });
   updateFeeEdges();
   bindTeachers(state,api,reloadWorkspace,showToast,async id=>{
     const response=await fetch(buildApiUrl('/api/courses/'+encodeURIComponent(id)+'/file'),{headers:{Authorization:'Bearer '+authToken}});
@@ -2334,6 +2356,7 @@ function bindEvents() {
     if (typeof val('notes') === 'string') state.subNotes = val('notes')!;
     if (typeof val('paymentReference') === 'string') state.subPaymentReference = val('paymentReference')!;
     if (typeof val('customBankName') === 'string') state.subCustomBankName = val('customBankName')!;
+    if (typeof val('voucherCode') === 'string') state.subVoucherCode = val('voucherCode')!.trim().toUpperCase();
     const payConfirmEl = form.querySelector<HTMLInputElement>('input[data-action="sub-pay-confirmed"]');
     if (payConfirmEl) state.subPaymentConfirmed = payConfirmEl.checked;
   };
@@ -2347,6 +2370,10 @@ function bindEvents() {
       ...(state.publicPricing?.pricingFormula || {}),
       ...(sa?.pricingFormula || {}),
     };
+    const discountPct =
+      state.subPlanType === 'yearly' && state.subAppliedVoucher
+        ? state.subAppliedVoucher.discountPercent
+        : 0;
     return {
       studentsNum,
       teachersNum,
@@ -2355,7 +2382,8 @@ function bindEvents() {
         studentsNum,
         formula,
         Boolean(state.subIncludeHxAI),
-        teachersNum
+        teachersNum,
+        discountPct
       ),
     };
   };
@@ -2507,6 +2535,10 @@ function bindEvents() {
           planType: state.subPlanType || 'monthly',
           selectedModules: state.subSelectedModules,
           includeHxAI: state.subIncludeHxAI,
+          voucherCode:
+            state.subPlanType === 'yearly' && state.subAppliedVoucher
+              ? state.subAppliedVoucher.code
+              : undefined,
           notes,
           paymentMethod: effectiveMethod,
           bankUsed: bankUsed || undefined,
@@ -2528,6 +2560,9 @@ function bindEvents() {
         saveLastCustomerRequest(res.data.request);
         state.subReceiptImageUrl = '';
         state.subScannedReceipt = null;
+        state.subAppliedVoucher = null;
+        state.subVoucherCode = '';
+        state.subVoucherError = null;
         showToast('Request & receipt delivered to Official Onboarding Desk!');
       } else {
         showToast(res.data?.error || 'Could not submit subscription request.');
@@ -2542,8 +2577,69 @@ function bindEvents() {
       const nextPlan = btn.getAttribute('data-sub-plan') as 'monthly' | 'yearly';
       if (nextPlan === 'monthly' || nextPlan === 'yearly') {
         state.subPlanType = nextPlan;
+        if (nextPlan === 'monthly') {
+          state.subAppliedVoucher = null;
+          state.subVoucherError = null;
+        }
         render();
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('input[data-action="sub-voucher-input"]').forEach((inp) => {
+    inp.oninput = () => {
+      state.subVoucherCode = inp.value.toUpperCase();
+      state.subVoucherError = null;
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="apply-sub-voucher"]').forEach((btn) => {
+    btn.onclick = async () => {
+      syncSubscribeFormToState();
+      const code = (state.subVoucherCode || '').trim().toUpperCase();
+      if (!code) {
+        state.subVoucherError = 'Enter a voucher code first.';
+        render();
+        return;
+      }
+      if (state.subPlanType !== 'yearly') {
+        state.subAppliedVoucher = null;
+        state.subVoucherError = 'Discount vouchers are valid ONLY for Yearly plans.';
+        render();
+        return;
+      }
+      state.busyAction = 'apply-sub-voucher';
+      state.subVoucherError = null;
+      render();
+      const res = await api('/api/public/validate-voucher', {
+        method: 'POST',
+        body: JSON.stringify({ code, planType: state.subPlanType }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.voucher) {
+        state.subAppliedVoucher = res.data.voucher;
+        state.subVoucherError = null;
+        showToast(`Voucher ${res.data.voucher.code} applied (-${res.data.voucher.discountPercent}%)!`);
+      } else {
+        state.subAppliedVoucher = null;
+        const errMsg = String(res.data?.error || 'Invalid or expired yearly voucher code.');
+        state.subVoucherError = errMsg;
+        showToast(errMsg);
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-dismiss-module-launch]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.getAttribute('data-dismiss-module-launch') || state.activeModuleLaunch?.id || '';
+      if (id) {
+        try {
+          localStorage.setItem(`markit_module_launch_seen_${id}`, '1');
+        } catch {}
+        state.dismissedModuleLaunchId = id;
+      }
+      render();
     };
   });
 
@@ -3099,6 +3195,65 @@ function bindEvents() {
         downloadExcelCsv(`MarkIt_Attendance_${state.selectedDate}.csv`, rows);
         showToast('Attendance Excel sheet downloaded');
       };
+    } else if (act === 'admin-export-formatted-xlsx') {
+      el.onclick = () => {
+        const rows: Array<Array<string | number>> = [];
+        state.classes.forEach((c) => {
+          c.students.forEach((s) => {
+            const feeMatch = state.feeChallans.find(
+              (f) => f.studentId === s.id
+            );
+            rows.push([
+              state.selectedDate,
+              c.gradeLabel,
+              c.teacherName,
+              s.id,
+              s.name,
+              s.status,
+              feeMatch ? `${feeMatch.status.toUpperCase()} (Rs. ${feeMatch.netAmount})` : 'No Challan',
+            ]);
+          });
+        });
+        triggerXlsxDownload({
+          fileName: `${(state.currentUser.campusCode || 'MarkIt')}_Campus_Report_${state.selectedDate}.xlsx`,
+          sheetName: 'Campus Records',
+          title: `${state.currentUser.campusName || state.currentUser.schoolName || 'MarkIt Campus'} — Formatted Record`,
+          subtitle: `Date: ${state.selectedDate} · Classes: ${state.classes.length} · Directory: ${state.directory.length} Users · Storage: ${state.schoolStorage?.usedMb ?? 0}/${state.schoolStorage?.limitMb ?? 50} MB`,
+          headers: ['Date', 'Class / Section', 'Class Teacher', 'Student ID', 'Student Name', 'Attendance', 'Fee Status'],
+          rows: rows.length > 0 ? rows : [[state.selectedDate, '—', '—', '—', 'No student attendance rows yet', '—', '—']],
+        });
+        showToast('Formatted Campus Excel (.xlsx) downloaded!');
+      };
+    } else if (act === 'admin-export-formatted-pdf') {
+      el.onclick = () => {
+        const rows: Array<Array<string | number>> = [];
+        state.classes.forEach((c) => {
+          c.students.forEach((s) => {
+            const feeMatch = state.feeChallans.find((f) => f.studentId === s.id);
+            rows.push([
+              c.gradeLabel,
+              s.id,
+              s.name,
+              s.status,
+              c.teacherName,
+              feeMatch ? `${feeMatch.status.toUpperCase()} (Rs. ${feeMatch.netAmount})` : '—',
+            ]);
+          });
+        });
+        const docObj = buildDocumentFromTableOrText({
+          title: `${state.currentUser.campusName || state.currentUser.schoolName || 'MarkIt Campus'} — Official Campus Report`,
+          subtitle: `Date: ${state.selectedDate} · Classes: ${state.classes.length} · Teachers: ${state.directory.filter((d) => d.role === 'teacher').length} · Students: ${state.directory.filter((d) => d.role === 'student').length}`,
+          fileName: `${(state.currentUser.campusCode || 'MarkIt')}_Campus_Report_${state.selectedDate}`,
+          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+          table: {
+            title: `Campus Attendance & Fee Summary (${state.selectedDate})`,
+            columns: ['Class', 'Student ID', 'Student Name', 'Attendance', 'Class Teacher', 'Fee Challan'],
+            rows: rows.length > 0 ? rows : [['—', '—', 'No student records for selected date', '—', '—', '—']],
+          },
+        });
+        triggerPdfExport(docObj);
+        showToast('Formatted Campus PDF (.pdf) downloaded!');
+      };
     } else if (act === 'download-db-backup') {
       el.onclick = async () => {
         if (state.busyAction === 'db-backup') return;
@@ -3382,12 +3537,17 @@ function bindEvents() {
           ...(state.publicPricing?.pricingFormula || {}),
           ...(sa?.pricingFormula || {}),
         };
+        const discountPct =
+          state.subPlanType === 'yearly' && state.subAppliedVoucher
+            ? state.subAppliedVoucher.discountPercent
+            : 0;
         const quote = calculateSaasSubscriptionQuote(
           state.subPlanType || 'monthly',
           studentsNum,
           formula,
           Boolean(state.subIncludeHxAI),
-          teachersNum
+          teachersNum,
+          discountPct
         );
         const priceEl = document.querySelector('[data-sub-live-price]');
         const studEl = document.querySelector('[data-sub-live-students]');
@@ -3609,6 +3769,11 @@ function bindEvents() {
     } else if (act === 'close-admin-launch-popup') {
       el.onclick = () => {
         state.adminLaunchPopupOpen = false;
+        if (state.currentUser?.id && !state.isDemoMode) {
+          try {
+            localStorage.setItem(`markit_launch_popup_seen_${state.currentUser.id.toLowerCase()}`, '1');
+          } catch {}
+        }
         syncLaunchCountdownTicker();
         render();
       };
@@ -5484,8 +5649,10 @@ function bindEvents() {
     const lockReason = String(fd.get('lockReason') || '').trim();
     const rawMaxStudents = String(fd.get('maxStudents') ?? '').trim();
     const rawMaxTeachers = String(fd.get('maxTeachers') ?? '').trim();
+    const rawStorageLimit = String(fd.get('storageLimitMb') ?? '').trim();
     const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : undefined;
     const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : undefined;
+    const storageLimitMb = rawStorageLimit !== '' ? Number(rawStorageLimit) : undefined;
 
     const hxModeRaw = String(fd.get('hxaiMode') || 'inherit');
     const hxaiMode: 'inherit' | 'enabled' | 'disabled' =
@@ -5549,6 +5716,7 @@ function bindEvents() {
         ...(saRechargePhone ? { rechargePhone: saRechargePhone } : {}),
         ...(maxStudents !== undefined && !Number.isNaN(maxStudents) ? { maxStudents } : {}),
         ...(maxTeachers !== undefined && !Number.isNaN(maxTeachers) ? { maxTeachers } : {}),
+        ...(storageLimitMb !== undefined && !Number.isNaN(storageLimitMb) ? { storageLimitMb } : {}),
         customFirebaseConfig,
         hxaiOverride,
       }),
@@ -5776,14 +5944,16 @@ function bindEvents() {
 
     const pricingFormula = {
       pricingMode: String(fd.get('pricingMode') || 'formula') === 'fixed' ? 'fixed' : 'formula',
-      monthlyUnder5kPrice: Number(fd.get('monthlyUnder5kPrice') ?? 6000),
-      monthlyAround5kPrice: Number(fd.get('monthlyAround5kPrice') ?? 8500),
+      monthlyUnder2kPrice: Number(fd.get('monthlyUnder2kPrice') ?? 6000),
+      monthlyUnder5kPrice: Number(fd.get('monthlyUnder5kPrice') ?? 7500),
+      monthlyAround5kPrice: Number(fd.get('monthlyAround5kPrice') ?? 9000),
       monthlyAbove5kPrice: Number(fd.get('monthlyAbove5kPrice') ?? 15000),
       monthlyAbove10kPrice: Number(fd.get('monthlyAbove10kPrice') ?? 30000),
-      yearlyUnder5kPrice: Number(fd.get('yearlyUnder5kPrice') ?? 25000),
-      yearlyAround5kPrice: Number(fd.get('yearlyAround5kPrice') ?? 30000),
-      yearlyAbove5kPrice: Number(fd.get('yearlyAbove5kPrice') ?? 35000),
-      yearlyAbove10kPrice: Number(fd.get('yearlyAbove10kPrice') ?? 40000),
+      yearlyUnder2kPrice: Number(fd.get('yearlyUnder2kPrice') ?? 25000),
+      yearlyUnder5kPrice: Number(fd.get('yearlyUnder5kPrice') ?? 30000),
+      yearlyAround5kPrice: Number(fd.get('yearlyAround5kPrice') ?? 36000),
+      yearlyAbove5kPrice: Number(fd.get('yearlyAbove5kPrice') ?? 45000),
+      yearlyAbove10kPrice: Number(fd.get('yearlyAbove10kPrice') ?? 60000),
       incrementPerExtra5k: Number(fd.get('incrementPerExtra5k') ?? 5000),
     };
 
@@ -5853,77 +6023,6 @@ function bindEvents() {
     render();
   });
 
-  document.getElementById('school-firebase-config-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.busyAction === 'save-cloud-db-config') return;
-    const fd = new FormData(e.target as HTMLFormElement);
-    const enabled = fd.get('enabled') === 'on';
-    const ownerEmail = String(fd.get('ownerEmail') || '').trim();
-    const projectId = String(fd.get('projectId') || '').trim();
-    const apiKey = String(fd.get('apiKey') || '').trim();
-    const appId = String(fd.get('appId') || '').trim();
-    const authDomain = String(fd.get('authDomain') || '').trim();
-    const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
-
-    if (enabled && !projectId) {
-      showToast('Enter at least the Firebase Project ID (minimum requirement).');
-      return;
-    }
-
-    const config: SchoolFirebaseConfig | null = enabled
-      ? {
-          enabled: true,
-          ownerEmail,
-          projectId,
-          ...(apiKey ? { apiKey } : {}),
-          ...(appId ? { appId } : {}),
-          ...(authDomain ? { authDomain } : {}),
-          ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
-        }
-      : null;
-
-    state.busyAction = 'save-cloud-db-config';
-    render();
-    const res = await api('/api/admin/cloud-db-config', {
-      method: 'POST',
-      body: JSON.stringify({ config }),
-    });
-    state.busyAction = null;
-    if (res.ok && res.data) {
-      state.schoolFirebaseConfig = res.data.schoolFirebaseConfig || null;
-      await releaseCustomSchoolFirebase(state.currentUser.schoolId || 'default-school');
-      showToast(
-        enabled
-          ? `Own School Firebase (${projectId}) saved!`
-          : 'Own School Firebase disconnected.'
-      );
-    } else {
-      showToast(res.data?.error || 'Could not save School Firebase config.');
-    }
-    render();
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-autofill]').forEach((btn) => {
-    btn.onclick = () => {
-      const schoolId = btn.getAttribute('data-sa-fb-autofill') || '';
-      const ta = document.querySelector<HTMLTextAreaElement>(`textarea[data-sa-fb-snippet="${schoolId}"]`);
-      if (!ta || !ta.value.trim()) {
-        showToast('Paste your firebaseConfig snippet first.');
-        return;
-      }
-      const parsed = parseFirebaseSnippetInput(ta.value);
-      const form = document.querySelector<HTMLFormElement>(`form[data-sa-fb-form="${schoolId}"]`);
-      if (form) {
-        if (parsed.projectId) (form.elements.namedItem('projectId') as HTMLInputElement).value = parsed.projectId;
-        if (parsed.apiKey) (form.elements.namedItem('apiKey') as HTMLInputElement).value = parsed.apiKey;
-        if (parsed.appId) (form.elements.namedItem('appId') as HTMLInputElement).value = parsed.appId;
-        if (parsed.authDomain) (form.elements.namedItem('authDomain') as HTMLInputElement).value = parsed.authDomain;
-        if (parsed.firestoreDatabaseId) (form.elements.namedItem('firestoreDatabaseId') as HTMLInputElement).value = parsed.firestoreDatabaseId;
-        showToast(`Auto-filled fields for ${parsed.projectId || 'school project'}!`);
-      }
-    };
-  });
-
   document.querySelectorAll<HTMLElement>('[data-sa-edit-fb-autofill]').forEach((btn) => {
     btn.onclick = () => {
       const inp = document.querySelector<HTMLInputElement>('input[data-sa-edit-fb-snippet]');
@@ -5944,37 +6043,84 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLFormElement>('form[data-sa-fb-form]').forEach((form) => {
+  // Super Admin 4-Provider Multi-Cloud DB Management
+  const readCloudDbFormConfig = (form: HTMLFormElement): { config: SchoolCloudDbConfig; storageLimitMb?: number } => {
+    const fd = new FormData(form);
+    const providerRaw = String(fd.get('provider') || 'platform') as CloudDbProvider;
+    const provider: CloudDbProvider =
+      providerRaw === 'firebase' ||
+      providerRaw === 'supabase' ||
+      providerRaw === 'cloudflare' ||
+      providerRaw === 'custom_postgres'
+        ? providerRaw
+        : 'platform';
+    const rawCap = String(fd.get('storageLimitMb') ?? '').trim();
+    const storageLimitMb = rawCap !== '' && !Number.isNaN(Number(rawCap)) ? Math.max(10, Number(rawCap)) : undefined;
+    const trim = (name: string) => String(fd.get(name) || '').trim() || undefined;
+    return {
+      storageLimitMb,
+      config: {
+        provider,
+        enabled: provider !== 'platform',
+        ownerEmail: trim('ownerEmail'),
+        projectId: trim('projectId'),
+        apiKey: trim('apiKey'),
+        appId: trim('appId'),
+        authDomain: trim('authDomain'),
+        firestoreDatabaseId: trim('firestoreDatabaseId'),
+        supabaseUrl: trim('supabaseUrl'),
+        supabaseAnonKey: trim('supabaseAnonKey'),
+        supabaseServiceKey: trim('supabaseServiceKey'),
+        cloudflareAccountId: trim('cloudflareAccountId'),
+        cloudflareD1DatabaseId: trim('cloudflareD1DatabaseId'),
+        cloudflareApiToken: trim('cloudflareApiToken'),
+        cloudflareWorkerUrl: trim('cloudflareWorkerUrl'),
+        connectionString: trim('connectionString'),
+        dbName: trim('dbName'),
+      },
+    };
+  };
+
+  document.querySelectorAll<HTMLSelectElement>('select[data-sa-clouddb-provider]').forEach((sel) => {
+    sel.onchange = () => {
+      const schoolId = sel.getAttribute('data-sa-clouddb-provider') || '';
+      const chosen = sel.value;
+      (['firebase', 'supabase', 'cloudflare', 'custom_postgres'] as const).forEach((p) => {
+        const panel = document.querySelector<HTMLElement>(`[data-provider-fields="${schoolId}-${p}"]`);
+        if (panel) {
+          panel.classList.toggle('hidden', chosen !== p);
+        }
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLFormElement>('form[data-sa-clouddb-form]').forEach((form) => {
     form.onsubmit = async (e) => {
       e.preventDefault();
-      const schoolId = form.getAttribute('data-sa-fb-form') || '';
+      const schoolId = form.getAttribute('data-sa-clouddb-form') || '';
       if (!schoolId) return;
-      const fd = new FormData(form);
-      const projectId = String(fd.get('projectId') || '').trim();
-      const ownerEmail = String(fd.get('ownerEmail') || '').trim();
-      const apiKey = String(fd.get('apiKey') || '').trim();
-      const appId = String(fd.get('appId') || '').trim();
-      const authDomain = String(fd.get('authDomain') || '').trim();
-      const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
-
-      if (!projectId) {
-        showToast('Firebase Project ID is required (minimum requirement).');
+      const { config, storageLimitMb } = readCloudDbFormConfig(form);
+      if (config.provider === 'firebase' && !config.projectId) {
+        showToast('Enter Firebase Project ID to enable Firebase DB.');
         return;
       }
-
-      const config: SchoolFirebaseConfig = {
-        enabled: true,
-        projectId,
-        ...(ownerEmail ? { ownerEmail } : {}),
-        ...(apiKey ? { apiKey } : {}),
-        ...(appId ? { appId } : {}),
-        ...(authDomain ? { authDomain } : {}),
-        ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
-      };
-
-      state.busyAction = `sa-fb-save-${schoolId}`;
+      if (config.provider === 'supabase' && (!config.supabaseUrl || !config.supabaseServiceKey)) {
+        showToast('Enter Supabase Project URL and Service Role Key.');
+        return;
+      }
+      if (config.provider === 'custom_postgres' && !config.connectionString) {
+        showToast('Enter PostgreSQL / Hosting sync DSN or REST endpoint URL.');
+        return;
+      }
+      state.busyAction = `sa-clouddb-save-${schoolId}`;
       render();
-      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-config`, {
+      if (storageLimitMb !== undefined) {
+        await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ storageLimitMb }),
+        });
+      }
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/cloud-db-config`, {
         method: 'POST',
         body: JSON.stringify({ config }),
       });
@@ -5982,116 +6128,215 @@ function bindEvents() {
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
         await releaseCustomSchoolFirebase(schoolId);
-        showToast(`Firebase DB configured for school (${projectId})!`);
+        showToast(`Cloud DB (${config.provider}) & storage cap saved!`);
       } else {
-        showToast(res.data?.error || 'Could not save Firebase config.');
+        showToast(res.data?.error || 'Could not save Cloud DB configuration.');
       }
       render();
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-clear]').forEach((btn) => {
+  document.querySelectorAll<HTMLElement>('[data-sa-clouddb-migrate]').forEach((btn) => {
     btn.onclick = async () => {
-      const schoolId = btn.getAttribute('data-sa-fb-clear') || '';
+      const schoolId = btn.getAttribute('data-sa-clouddb-migrate') || '';
       if (!schoolId) return;
-      state.busyAction = `sa-fb-save-${schoolId}`;
+      const form = document.querySelector<HTMLFormElement>(`form[data-sa-clouddb-form="${schoolId}"]`);
+      const parsed = form ? readCloudDbFormConfig(form) : { config: null };
+      state.busyAction = `sa-clouddb-migrate-${schoolId}`;
       render();
-      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-config`, {
+      try {
+        const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/cloud-db/migrate`, {
+          method: 'POST',
+          body: JSON.stringify({ config: parsed.config }),
+        });
+        if (!res.ok) {
+          showToast(res.data?.error || 'Cloud DB migration failed.');
+          return;
+        }
+        if (res.data?.requiresClientFirebasePush && res.data?.snapshot) {
+          const snap = res.data.snapshot;
+          const fbCfg = parsed.config;
+          if (fbCfg?.projectId && fbCfg?.apiKey && fbCfg?.appId) {
+            const out = await syncWorkspaceToCustomSchoolFirestore({
+              schoolId,
+              schoolName: snap.schoolName,
+              schoolCode: snap.schoolCode,
+              cfg: {
+                enabled: true,
+                projectId: fbCfg.projectId,
+                apiKey: fbCfg.apiKey,
+                appId: fbCfg.appId,
+                authDomain: fbCfg.authDomain,
+                firestoreDatabaseId: fbCfg.firestoreDatabaseId,
+                ownerEmail: fbCfg.ownerEmail,
+              },
+              dateKey: state.selectedDate,
+              classes: snap.classes,
+              leaveRequests: snap.leaveRequests,
+              auditLogs: snap.auditLogs,
+              teacherAllocations: snap.teacherAllocations,
+              passwordResetRequests: snap.passwordResetRequests,
+              notifications: snap.notifications,
+            });
+            const ack = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-synced`, {
+              method: 'POST',
+              body: JSON.stringify({ ownerEmail: out.email }),
+            });
+            if (ack.ok && ack.data?.overview) {
+              state.superAdminOverview = ack.data.overview;
+            }
+            showToast(`Migrated ${out.syncedClasses} classes to Firebase (${out.projectId})!`);
+          } else {
+            if (res.data?.overview) state.superAdminOverview = res.data.overview;
+            showToast(res.data?.summary || 'Firebase config saved (add API Key + App ID to push snapshot).');
+          }
+        } else {
+          if (res.data?.overview) state.superAdminOverview = res.data.overview;
+          showToast(res.data?.summary || 'Database shifted cleanly!');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Migration failed.');
+      } finally {
+        state.busyAction = null;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-clouddb-reset]').forEach((btn) => {
+    btn.onclick = async () => {
+      const schoolId = btn.getAttribute('data-sa-clouddb-reset') || '';
+      if (!schoolId) return;
+      state.busyAction = `sa-clouddb-save-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/cloud-db-config`, {
         method: 'POST',
-        body: JSON.stringify({ config: null }),
+        body: JSON.stringify({ config: { provider: 'platform', enabled: false } }),
       });
       state.busyAction = null;
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
         await releaseCustomSchoolFirebase(schoolId);
-        showToast('School Firebase disconnected; reverted to platform shared DB.');
+        showToast('School database reset to Platform Default (Cloudflare DO).');
       } else {
-        showToast(res.data?.error || 'Could not reset Firebase config.');
+        showToast(res.data?.error || 'Could not reset school database.');
       }
       render();
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-copy-rules]').forEach((btn) => {
+  // Super Admin Budget 5k PDF, Yearly Vouchers & 1-Day Module Launch Popup
+  document.querySelectorAll<HTMLElement>('[data-action="download-budget-5k-pdf"]').forEach((btn) => {
     btn.onclick = async () => {
-      const email = btn.getAttribute('data-sa-fb-copy-rules') || '';
-      const rules = buildSuggestedSchoolFirestoreRules(email);
       try {
-        await navigator.clipboard.writeText(rules);
-        showToast('Firestore Security Rules copied to clipboard!');
-      } catch {
-        showToast('Rules ready for Firebase Console.');
-      }
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-test]').forEach((btn) => {
-    btn.onclick = async () => {
-      const schoolId = btn.getAttribute('data-sa-fb-test') || '';
-      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
-      const cfg = school?.customFirebaseConfig;
-      if (!cfg || !cfg.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
-        showToast('Please enter and save Project ID, API Key, and App ID to test live connection.');
-        return;
-      }
-      state.busyAction = `sa-fb-save-${schoolId}`;
-      render();
-      const res = await testCustomSchoolFirestoreConnection(schoolId, cfg);
-      state.busyAction = null;
-      render();
-      if (res.ok) {
-        showToast(`Connected cleanly to school Firebase (${res.projectId}) · Email: ${res.email}`);
-      } else {
-        showToast(res.error || 'Connection to school Firebase failed.');
-      }
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-sync]').forEach((btn) => {
-    btn.onclick = async () => {
-      const schoolId = btn.getAttribute('data-sa-fb-sync') || '';
-      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
-      const cfg = school?.customFirebaseConfig;
-      if (!cfg || !cfg.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
-        showToast('Configure API Key and App ID before storing data in school Firebase.');
-        return;
-      }
-      state.busyAction = `sa-fb-sync-${schoolId}`;
-      render();
-      try {
-        const snapRes = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-snapshot`);
-        if (!snapRes.ok || !snapRes.data?.snapshot) {
-          showToast(snapRes.data?.error || 'Could not fetch school workspace snapshot.');
+        const headers: Record<string, string> = {};
+        if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+        const resp = await fetch(buildApiUrl('/api/superadmin/budget-guide-pdf'), { headers });
+        if (!resp.ok) {
+          showToast('Could not generate 5,000-user budget PDF.');
           return;
         }
-        const snap = snapRes.data.snapshot;
-        const out = await syncWorkspaceToCustomSchoolFirestore({
-          schoolId,
-          schoolName: snap.schoolName,
-          schoolCode: snap.schoolCode,
-          cfg,
-          dateKey: state.selectedDate,
-          classes: snap.classes,
-          leaveRequests: snap.leaveRequests,
-          auditLogs: snap.auditLogs,
-          teacherAllocations: snap.teacherAllocations,
-          passwordResetRequests: snap.passwordResetRequests,
-          notifications: snap.notifications,
-        });
-        const ack = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-synced`, {
-          method: 'POST',
-          body: JSON.stringify({ ownerEmail: out.email }),
-        });
-        if (ack.ok && ack.data?.overview) {
-          state.superAdminOverview = ack.data.overview;
-        }
-        showToast(`Successfully stored ${out.syncedClasses} classes in school Firebase (${out.projectId})!`);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to sync school data to Firebase.');
-      } finally {
-        state.busyAction = null;
-        render();
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'Backend-Budget-5000-Users-Plan.pdf';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast('5,000-User Rs. 9,000 Budget PDF downloaded!');
+      } catch {
+        showToast('Could not download 5,000-user budget PDF.');
       }
+    };
+  });
+
+  document.getElementById('create-voucher-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-voucher') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const code = String(fd.get('code') || '').trim().toUpperCase();
+    const discountPercent = Number(fd.get('discountPercent') || 0);
+    const note = String(fd.get('note') || '').trim();
+    if (!code || discountPercent <= 0) {
+      showToast('Enter voucher code and valid discount percentage (1–80%).');
+      return;
+    }
+    state.busyAction = 'create-voucher';
+    render();
+    const res = await api('/api/superadmin/vouchers', {
+      method: 'POST',
+      body: JSON.stringify({ code, discountPercent, note: note || undefined }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.overview) {
+      state.superAdminOverview = res.data.overview;
+      showToast(`Yearly Voucher ${code} (-${discountPercent}%) created!`);
+    } else {
+      showToast(res.data?.error || 'Could not create yearly voucher.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-voucher]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute('data-delete-voucher') || '';
+      if (!id) return;
+      const res = await api(`/api/superadmin/vouchers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast('Yearly voucher deleted.');
+      } else {
+        showToast(res.data?.error || 'Could not delete voucher.');
+      }
+      render();
+    };
+  });
+
+  document.getElementById('launch-module-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'launch-module') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const title = String(fd.get('title') || '').trim();
+    const moduleKey = String(fd.get('moduleKey') || 'new_module').trim();
+    const platformScope = String(fd.get('platformScope') || 'all').trim();
+    const description = String(fd.get('description') || '').trim();
+    if (!title || !description) {
+      showToast('Enter feature title and announcement message.');
+      return;
+    }
+    state.busyAction = 'launch-module';
+    render();
+    const res = await api('/api/superadmin/launch-module', {
+      method: 'POST',
+      body: JSON.stringify({ title, moduleKey, platformScope, description }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      if (res.data?.announcement) {
+        state.activeModuleLaunch = res.data.announcement;
+        state.dismissedModuleLaunchId = null;
+      }
+      showToast('24-Hour Module Launch Popup broadcasted to Web, EXE & APK!');
+    } else {
+      showToast(res.data?.error || 'Could not publish module launch popup.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="clear-module-launch"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const res = await api('/api/superadmin/launch-module', { method: 'DELETE' });
+      if (res.ok) {
+        if (res.data?.overview) state.superAdminOverview = res.data.overview;
+        state.activeModuleLaunch = null;
+        showToast('Module launch broadcast stopped.');
+      } else {
+        showToast(res.data?.error || 'Could not stop broadcast.');
+      }
+      render();
     };
   });
 
@@ -6152,8 +6397,10 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="voice-lang-select"]').forEach((btn) => {
     btn.onclick = () => {
       const lang = btn.dataset.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
+      if(state.voiceLogRecording||state.busyAction==='voice-bullets'||state.voiceLogLang===lang)return;
       state.voiceLogLang = lang;formattedDiary='';
-      render();
+      if(state.voiceLogTranscript.trim())void formatVoiceToBullets(state.voiceLogTranscript);
+      else render();
     };
   });
 
@@ -6180,11 +6427,10 @@ function bindEvents() {
       render();showToast('Use 1–20 points and up to 4,000 characters.');return false;
     }
     const language = state.voiceLogLang;
-    if(!state.isOnline){render();showToast('Connect to translate your notes.');return false;}
     state.busyAction = 'voice-bullets';
     render();
     const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
-    const res = await api('/api/teacher/voice-bullets', {
+    const res = !state.isOnline ? {ok:false,data:null} : await api('/api/teacher/voice-bullets', {
       method: 'POST',
       body: JSON.stringify({
         transcript:localBullets.join('\n'),
@@ -6195,20 +6441,21 @@ function bindEvents() {
     });
     state.busyAction = null;
     if(state.voiceLogTranscript.trim()!==clean || language!==state.voiceLogLang){render();return false;}
-    if(res.ok&&res.data?.bullets?.length){
-      const english=state.voiceLogLang==='en-US';
-      const wrong=/[\u0900-\u097f]/.test(clean)||(english?/[\u0600-\u06ff]|\b(aaj|mein|hai|hain|kaam|kal|bachon|parhaya|humne|karen|kiya|karna)\b/i.test(clean):!/[\u0600-\u06ff]/.test(clean));
-      if(!res.data.usedAi&&wrong){render();showToast('Translation unavailable. Check the Gemini key and school AI settings. Original notes retained.');return false}
-      state.voiceLogTranscript=res.data.bullets.map((s:string)=>'• '+s.replace(/^•\s*/, '')).join('\n');
+    const ai=res.ok&&res.data?.usedAi&&res.data.bullets?.length;
+    const points=ai?res.data.bullets:await translateLesson(localBullets,language==='en-US');
+    if(state.voiceLogTranscript.trim()!==clean||language!==state.voiceLogLang)return false;
+    if(points){
+      state.voiceLogTranscript=points.map((s:string)=>'• '+s.replace(/^•\s*/, '')).join('\n');
       formattedDiary=state.voiceLogLang+state.voiceLogTranscript;
       render();
       const topic=document.querySelector<HTMLInputElement>('#teacher-upload-course-form input[name="chapterOrTopic"]');
-      if(topic && !topic.value.trim() && res.data.usedAi && res.data.chapterOrTopic)topic.value=res.data.chapterOrTopic;
-      if(!res.data.usedAi)showToast('Local formatting only. Check wording before saving.');
+      if(topic && !topic.value.trim() && ai && res.data.chapterOrTopic){
+        topic.value = String(res.data.chapterOrTopic).slice(0, 45).trim();
+      }
       return true;
     }
     render();
-    showToast(res.data?.error||'Formatting failed. Original notes retained.');return false;
+    showToast('Translation unavailable for this wording. Original notes retained for editing.');return false;
   };
 
   document.querySelectorAll<HTMLElement>('[data-action="convert-voice-bullets"]').forEach((btn) => {
@@ -6277,7 +6524,7 @@ function bindEvents() {
           const combined=splitSpokenTextToBulletsLocal(baseText+'\n'+speech).map(p=>'• '+p).join('\n');
           state.voiceLogTranscript=combined;
           const ta = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
-          if (ta) ta.value = combined;
+          if(ta)ta.value=lessonPoints(splitSpokenTextToBulletsLocal(combined),state.voiceLogLang==='en-US')?.map(p=>'• '+p).join('\n')||combined;
         };
         rec.onerror = () => {
           if(voiceRecognition!==rec)return;
@@ -7530,12 +7777,6 @@ function bindEvents() {
     const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
     const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
     let customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
-    const answer=state.courseMaterials.find(m=>m.id===materialId)?.submissions?.find(s=>s.studentId===studentId);
-    if(!customText&&!answer?.submissionText&&answer?.fileUrl?.startsWith('data:image/')){
-      state.busyAction='hxai-analyze';render();showToast('Reading submission on this device…');
-      try{customText=await (await import('./portal/ocr')).readPhoto(answer.fileUrl)}catch{}
-      state.busyAction=null;
-    }
     state.hxaiSelectedMaterialId = materialId;
     state.hxaiSelectedStudentId = studentId;
     state.hxaiCustomText = customText;
@@ -7547,6 +7788,16 @@ function bindEvents() {
 
     state.busyAction = 'hxai-analyze';
     render();
+    let localOcrText = '';
+    if (materialId && studentId && !customText) {
+      const mat = state.courseMaterials.find((m) => m.id === materialId);
+      const sub = mat?.submissions?.find((s) => s.studentId.toLowerCase() === studentId.toLowerCase());
+      if (sub?.fileUrl?.startsWith('data:image/')) {
+        showToast('Reading student work on this device…');
+        try{localOcrText=await (await import('./portal/ocr')).readPhoto(sub.fileUrl)}
+        catch{if(!sub.submissionText){state.busyAction=null;render();showToast('Photo unclear. Retake it or paste the answer for review.');return}}
+      }
+    }
     const res = await api('/api/hxai/teacher/analyze', {
       method: 'POST',
       body: JSON.stringify({
@@ -7554,6 +7805,7 @@ function bindEvents() {
         materialId: materialId || undefined,
         studentId: studentId || undefined,
         customText: customText || undefined,
+        ocrText: localOcrText || undefined,
       }),
     });
     state.busyAction = null;
@@ -7565,6 +7817,42 @@ function bindEvents() {
       render();
       showToast(res.data?.error || 'Could not analyze assignment.');
     }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-confirm-apply-marks"]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (state.busyAction === 'hxai-apply-marks') return;
+      const materialId = btn.dataset.materialId || '';
+      const submissionId = btn.dataset.submissionId || '';
+      const customInp = btn.parentElement?.querySelector<HTMLInputElement>('[data-hxai-grade-input]');
+      const marks = customInp && customInp.value !== '' ? Number(customInp.value) : Number(btn.dataset.marks);
+      if(customInp&&!customInp.reportValidity())return;
+      if (!materialId || !submissionId || Number.isNaN(marks)) {
+        showToast('Missing assignment or recommended mark details.');
+        return;
+      }
+      const feedback =
+        [state.hxaiTeacherResult?.summary,...(state.hxaiTeacherResult?.strengthReasons||[]).slice(0,2),...(state.hxaiTeacherResult?.deductionReasons||[]).slice(0,3)].filter(Boolean).join('\n').slice(0,1500) ||
+        'Graded with HxAI assistant review.';
+      state.busyAction = 'hxai-apply-marks';
+      render();
+      const res = await api(`/api/courses/${encodeURIComponent(materialId)}/grade`, {
+        method: 'POST',
+        body: JSON.stringify({
+          submissionId,
+          marksObtained: marks,
+          teacherFeedback: feedback,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Applied ${marks} marks cleanly to student submission!`);
+      } else {
+        showToast(res.data?.error || 'Could not apply recommended marks.');
+      }
+      render();
+    };
   });
 
   const updateSuperAdminHxAIConfig = async (body: Record<string, unknown>, successMsg: string) => {
@@ -8027,7 +8315,7 @@ function bindEvents() {
       const file = inp.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        const out = await compressPhotoSilently(file, 32 * 1024 * 1024, 750_000);
         state.ocrSourceImageUrl = out.dataUrl;
         render();
         showToast('Marks sheet photo loaded — click Detect & Computerize Marks List!');
@@ -8091,8 +8379,10 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok && Array.isArray(res.data?.rows)) {
       state.ocrMarksRows = res.data.rows;
-      showToast(res.data.rows.length?'Review the detected names and marks before submitting.':'No clear marks found. Correct the scanned lines or add rows manually.');
+      state.ocrResultNote = typeof res.data.note === 'string' ? res.data.note : '';
+      showToast(res.data.note || `Loaded ${res.data.rows.length} student mark entry/entries!`);
     } else {
+      state.ocrResultNote = '';
       showToast(res.data?.error || 'Could not detect marks from sheet.');
     }
     render();
@@ -8115,14 +8405,23 @@ function bindEvents() {
       if (Number.isNaN(idx) || !field || !state.ocrMarksRows[idx]) return;
       const cur = state.ocrMarksRows[idx];
       if (field === 'obtainedMarks') {
-        const val=inp.valueAsNumber;
-        const grade=computeExamGrade(val,cur.maxMarks);
-        state.ocrMarksRows[idx]={...cur,obtainedMarks:val,grade};
-        const cell=inp.closest('tr')?.lastElementChild;
-        if(cell)cell.textContent=inp.validity.valid && Number.isFinite(val)?grade:'—';
+        const val = inp.valueAsNumber;
+        const grade = computeExamGrade(val, cur.maxMarks);
+        state.ocrMarksRows[idx] = { ...cur, obtainedMarks: val, grade };
+        const cell = inp.closest('tr')?.querySelector('[data-ocr-grade-cell]');
+        if (cell) cell.textContent = inp.validity.valid && Number.isFinite(val) ? grade : '—';
       } else if (field === 'studentId' || field === 'studentName') {
         state.ocrMarksRows[idx] = { ...cur, [field]: inp.value };
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-ocr-row]').forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.getAttribute('data-remove-ocr-row'));
+      if (Number.isNaN(idx)) return;
+      state.ocrMarksRows = state.ocrMarksRows.filter((_, i) => i !== idx);
+      render();
     };
   });
 
@@ -8149,7 +8448,7 @@ function bindEvents() {
     btn.onclick = async () => {
       if (state.busyAction === 'submit-ocr-results' || state.ocrMarksRows.length === 0) return;
       if(!syncMarks())return;
-      if(state.ocrMarksRows.some(row=>!Number.isFinite(row.obtainedMarks)||row.obtainedMarks<0||row.obtainedMarks>state.ocrMaxMarks||!row.studentId.trim()||!row.studentName.trim())){
+      if(state.ocrMarksRows.some(row=>!Number.isFinite(row.obtainedMarks)||row.obtainedMarks<0||row.obtainedMarks>state.ocrMaxMarks||!row.studentId.trim()||row.studentId.startsWith('ROW-')||!row.studentName.trim())){
         showToast('Check student IDs, names and marks before submitting.');return;
       }
       const cycle = state.examCycles.find((c) => c.id === state.ocrExamId);
@@ -8171,6 +8470,7 @@ function bindEvents() {
       if (res.ok) {
         state.ocrMarksRows = [];
         state.ocrSourceImageUrl = '';
+        state.ocrResultNote = '';
         await reloadWorkspace();
         showToast('Computerized marks list sent to Admin for final approval!');
       } else {
@@ -8218,6 +8518,9 @@ async function bootstrap() {
     state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
     if (statusRes.data?.publicPricing) {
       state.publicPricing = statusRes.data.publicPricing;
+      if (statusRes.data.publicPricing.activeModuleLaunch !== undefined) {
+        state.activeModuleLaunch = statusRes.data.publicPricing.activeModuleLaunch || null;
+      }
     }
   } else if (statusRes.networkError) {
     state.isOnline = false;

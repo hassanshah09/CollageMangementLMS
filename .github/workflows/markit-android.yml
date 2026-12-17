@@ -99,7 +99,8 @@ jobs:
           }
 
           $mainActivity = Get-Content -LiteralPath 'mobile-android/app/src/main/java/com/markit/campus/MainActivity.java' -Raw
-          if ($mainActivity -notmatch 'https://collagemangementlms\.65912\.workers\.dev') {
+          $originSource = Get-Content -LiteralPath 'mobile-android/app/src/main/java/com/markit/campus/Alerts.java' -Raw
+          if ($mainActivity -notmatch 'BASE\s*=\s*Alerts\.BASE' -or $originSource -notmatch 'https://collagemangementlms\.65912\.workers\.dev') {
             throw 'MainActivity.java must use live origin https://collagemangementlms.65912.workers.dev'
           }
 

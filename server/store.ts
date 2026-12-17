@@ -4409,10 +4409,23 @@ export class MarkItStore {
     if (!m || !m.submissions) return { error: 'Assignment or submissions not found.' };
     const sub = m.submissions.find((s) => s.id === params.submissionId);
     if (!sub) return { error: 'Submission not found.' };
-    sub.marksObtained = Math.max(0, Math.min(m.maxMarks || 100, Math.round(params.marksObtained)));
+    const maxM = Math.max(1, m.maxMarks || 100);
+    sub.marksObtained = Math.max(0, Math.min(maxM, Math.round(params.marksObtained * 2) / 2));
     sub.status = 'Graded';
-    if (params.teacherFeedback) {
-      sub.submissionText = (sub.submissionText ? `${sub.submissionText}\n\n[Teacher Feedback]: ` : '[Teacher Feedback]: ') + params.teacherFeedback;
+    if (typeof params.teacherFeedback === 'string' && params.teacherFeedback.trim()) {
+      sub.teacherFeedback = params.teacherFeedback.trim();
+    }
+    if (sub.studentId) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        targetUserId: sub.studentId,
+        type: 'exam',
+        title: `Assignment Graded · ${m.title}`,
+        message: `${m.subjectName}: ${sub.marksObtained}/${m.maxMarks || 10} Marks${sub.teacherFeedback ? ` — ${sub.teacherFeedback.slice(0, 120)}` : ''}`,
+        createdAt: `${formatNowTime()} · Today`,
+        read: false,
+      });
+      this.state.notifications = this.state.notifications.slice(0, 500);
     }
     this.save();
     return { submission: sub };
@@ -8119,6 +8132,21 @@ export class MarkItStore {
     ocrSourceImageUrl?: string;
   }): ExamResultSubmission {
     if (!Array.isArray(this.state.examResultSubmissions)) this.state.examResultSubmissions = [];
+    const classStudents = this.state.users.filter(
+      (u) => u.role === 'student' && u.isActive !== false && u.className.toLowerCase() === params.className.trim().toLowerCase()
+    );
+    const resolvedRows = params.rows.slice(0, 300).map((r) => {
+      if (!r.studentId || /^ROW-/i.test(r.studentId.trim())) {
+        const nm = (r.studentName || '').trim().toLowerCase();
+        const found = classStudents.find(
+          (u) => u.name.trim().toLowerCase() === nm || (nm.length >= 3 && u.name.toLowerCase().includes(nm))
+        );
+        if (found) {
+          return { ...r, studentId: found.id, studentName: found.name };
+        }
+      }
+      return r;
+    });
     const sub: ExamResultSubmission = {
       id: `res-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       examId: params.examId || 'custom',
@@ -8128,7 +8156,7 @@ export class MarkItStore {
       teacherId: params.teacherId,
       teacherName: params.teacherName,
       maxMarks: Math.max(1, Number(params.maxMarks) || 100),
-      rows: params.rows.slice(0, 300),
+      rows: resolvedRows,
       ocrSourceImageUrl: params.ocrSourceImageUrl,
       status: 'pending_approval',
       opened:Date.now(),

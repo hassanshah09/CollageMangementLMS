@@ -12,6 +12,7 @@
   "desktopFilename": "MarkIt-Setup-x64.exe",
   "desktopUrl": "/downloads/MarkIt-Setup-x64.exe",
   "desktopAvailable": true,
+  "desktopVersion": "1.0.0",
   "desktopExeUrl": "/downloads/MarkIt-Setup-x64.exe",
   "desktopSizeBytes": 793944,
   "desktopSha256": "7feb9f43e6cdef6596c8636f94ad67327bb52a787252a2515652e328ac1c82da"
