@@ -701,3 +701,6 @@ html:not(.dark) [data-portal]:not([data-portal=admin]) .campus-menu [aria-curren
 [data-portal=teacher] .launch-ribbon .font-display,[data-portal=student] .launch-ribbon .font-display{font-size:13px}
 [data-portal=teacher] .launch-ribbon .text-slate-200,[data-portal=student] .launch-ribbon .text-slate-200{display:none}
 @media (max-width:590px){.day-heading{padding-left:10px}.day-heading h2{font-size:20px}.day-tools button{font-size:12px;padding:8px 10px}.school-day-foot{font-size:12px}.role-insights .no-stat small{min-height:0}}
+
+html:not(.dark) [data-portal]:not([data-portal=admin]) .sidebar-navy-gold [data-action=logout]{color:#a9233b;background:#fff7f8;border-color:#f1cdd6}
+html:not(.dark) [data-portal]:not([data-portal=admin]) .sidebar-navy-gold [data-action=logout]:hover{background:#ffe8eb}

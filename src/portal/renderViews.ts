@@ -1844,7 +1844,8 @@ function renderWheelGraph(
   subtitle: string
 ): string {
   const total = present + absent + leave;
-  const pct = total > 0 ? Math.round((present / total) * 100) : 100;
+  if (!total) return '';
+  const pct = Math.round((present / total) * 100);
   const r = 52;
   const c = 2 * Math.PI * r;
   const pLen = total > 0 ? (present / total) * c : c;
@@ -6508,7 +6509,7 @@ function renderAdminContent(state: PortalState): string {
                         </div>
                         <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate">Teacher: <strong>${esc(sc.teacherName)}</strong> (${esc(sc.teacherId)})</p>
                         <div class="flex items-center justify-between text-[10px] font-semibold text-slate-500">
-                          <span>${targetedCount > 0 ? `${targetedCount} Assigned Student(s)` : `All ${sc.enrolledCount} Class Students`}</span>
+                          <span>${targetedCount > 0 ? `${targetedCount} Assigned Student(s)` : `All ${sc.enrolledCount ?? 0} Class Students`}</span>
                           <span class="text-emerald-700 dark:text-emerald-400">${materialCount} file(s)</span>
                         </div>
                       </div>`;
@@ -7367,7 +7368,7 @@ function renderAdminContent(state: PortalState): string {
                       </button>
                     </div>
                     <p class="text-xs text-slate-600 dark:text-slate-300">Teacher: <strong>${esc(sc.teacherName)}</strong> (${esc(sc.teacherId)})</p>
-                    <p class="text-[11px] font-mono text-slate-500">${esc(sc.schedule)} · ${esc(sc.room)} · ${sc.enrolledCount} students enrolled</p>
+                    <p class="text-[11px] font-mono text-slate-500">${esc(sc.schedule)} · ${esc(sc.room)} · ${sc.enrolledCount ?? 0} students enrolled</p>
                   </div>
                 `
                     )
@@ -8146,7 +8147,7 @@ function renderTeacherContent(state: PortalState): string {
 
                   <div>
                     <label class="block mb-2">Lesson notes · Output in ${state.voiceLogLang==='ur-PK'?'Urdu':'professional English'}. Pause one second, say “next” or “dot”, or press Enter.</label>
-                    <label>Microphone language <select data-mic-language><option value="ur-PK">Urdu</option><option value="en-US">English</option></select></label>
+                    <label>I speak <select data-mic-language><option value="ur-PK">Urdu</option><option value="en-US">English</option></select></label>
                     <textarea name="voiceTranscript" data-voice-transcript rows="6" dir="auto" placeholder="Speak or type your lesson here" class="w-full rounded-xl border border-emerald-300 p-3 mt-2">${esc(state.voiceLogTranscript)}</textarea>
                   </div>
                 </div>
@@ -8193,7 +8194,7 @@ function renderTeacherContent(state: PortalState): string {
                             ? `<p class="text-[10px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5">Covered by ${esc(sc.substituteTeacherName)}</p>`
                             : ''
                         }
-                        <p class="text-[11px] text-slate-500 mt-0.5">${sc.targetStudentIds?.length ? `${sc.targetStudentIds.length} Assigned Student(s)` : `${sc.enrolledCount} Class Students`}</p>
+                        <p class="text-[11px] text-slate-500 mt-0.5">${sc.targetStudentIds?.length ? `${sc.targetStudentIds.length} Assigned Student(s)` : `${sc.enrolledCount ?? 0} Class Students`}</p>
                       </button>`;
                       })
                       .join('')}
@@ -8465,7 +8466,7 @@ function renderTeacherContent(state: PortalState): string {
               <div class="card-surface p-5 space-y-2">
                 <div class="flex items-center justify-between gap-2">
                   <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-xs font-bold text-[#0a2463] dark:text-amber-300">${esc(sc.className)}</span>
-                  <span class="text-xs font-mono text-slate-500">${sc.enrolledCount} students</span>
+                  <span class="text-xs font-mono text-slate-500">${sc.enrolledCount ?? 0} students</span>
                 </div>
                 <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(sc.subjectName)}</h3>
                 <p class="text-xs opacity-70">${esc(sc.room)}</p>
