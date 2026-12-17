@@ -21,6 +21,7 @@ import {
   type HxAIPendingAction,
   type HxAIRolePermissions,
   type PhotoOriginalMeta,
+  type SchoolCloudDbConfig,
   type SchoolFirebaseConfig,
   type SchoolPlanType,
   type SchoolTenant,
@@ -30,6 +31,7 @@ import {
   type UserProfile,
   type UserRole,
 } from '../src/types/markit.ts';
+import { generateBudget5000UsersPdfBytes } from './budgetPdf.ts';
 import {
   computeExamGrade,
   convertVoiceTranscriptToBullets,
@@ -540,6 +542,28 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse({ ok: true, request: attached.request }, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/public/validate-voucher') {
+    const body = await readJsonBody<{ code?: string; planType?: 'monthly' | 'yearly' }>(req);
+    const planType: 'monthly' | 'yearly' = body.planType === 'yearly' ? 'yearly' : 'monthly';
+    const check = manager.validateVoucher(String(body.code || ''), planType);
+    if (!check.valid) {
+      return jsonResponse({ ok: false, error: check.error }, 400, cors);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        voucher: {
+          code: check.voucher.code,
+          discountPercent: check.voucher.discountPercent,
+          validForPlan: check.voucher.validForPlan,
+          note: check.voucher.note,
+        },
+      },
+      200,
+      cors
+    );
+  }
+
   if (method === 'POST' && path === '/api/public/customer-requests') {
     const body = await readJsonBody<{
       schoolName?: string;
@@ -565,6 +589,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         scannedAt: string;
       };
       includeHxAI?: boolean;
+      voucherCode?: string;
       forceNew?: boolean;
     }>(req);
     const receiptStr = typeof body.receiptImageUrl === 'string' ? body.receiptImageUrl : undefined;
@@ -602,6 +627,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
             }
           : undefined,
       includeHxAI: Boolean(body.includeHxAI),
+      voucherCode: typeof body.voucherCode === 'string' ? body.voucherCode.trim() : undefined,
       forceNew: Boolean(body.forceNew),
     });
     if (result.duplicateEmail && result.existingRequest) {
@@ -956,8 +982,12 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
             includeYearAnalytics: false,
           }),
           hxaiAccess: manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role),
+          activeModuleLaunch: manager.getActiveModuleLaunch(),
           ...(auth.userRecord.role === 'admin'
-            ? { schoolFirebaseConfig: auth.tenant.customFirebaseConfig || null }
+            ? {
+                schoolFirebaseConfig: auth.tenant.customFirebaseConfig || null,
+                schoolStorage: manager.getSchoolStorageStats(auth.tenant.id),
+              }
             : {}),
         },
       },
@@ -1198,8 +1228,10 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       customDays?: number;
       maxStudents?: number;
       maxTeachers?: number;
+      storageLimitMb?: number;
       seedMode?: 'empty' | 'demo';
       customFirebaseConfig?: SchoolFirebaseConfig | null;
+      cloudDbConfig?: SchoolCloudDbConfig | null;
     }>(req);
 
     const planType: SchoolPlanType =
@@ -1221,8 +1253,10 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       customDays: typeof body.customDays === 'number' ? body.customDays : undefined,
       maxStudents: typeof body.maxStudents === 'number' ? body.maxStudents : undefined,
       maxTeachers: typeof body.maxTeachers === 'number' ? body.maxTeachers : undefined,
+      storageLimitMb: typeof body.storageLimitMb === 'number' ? body.storageLimitMb : undefined,
       seedMode: body.seedMode === 'demo' ? 'demo' : 'empty',
       customFirebaseConfig: body.customFirebaseConfig ?? null,
+      cloudDbConfig: body.cloudDbConfig ?? null,
       gmailAccessToken: gmail.gmailAccessToken,
       gmailFromEmail: gmail.gmailFromEmail,
     });
@@ -1266,7 +1300,9 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
         expireNow?: boolean;
         maxStudents?: number;
         maxTeachers?: number;
+        storageLimitMb?: number;
         customFirebaseConfig?: SchoolFirebaseConfig | null;
+        cloudDbConfig?: SchoolCloudDbConfig | null;
         rechargePhone?: string;
         rechargeMessage?: string;
         hxaiOverride?: {
@@ -1391,6 +1427,155 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       200,
       cors
     );
+  }
+
+  const superSchoolCloudCfgMatch = /^\/api\/superadmin\/schools\/([^/]+)\/cloud-db-config$/.exec(path);
+  if (method === 'POST' && superSchoolCloudCfgMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const schoolId = decodeURIComponent(superSchoolCloudCfgMatch[1]);
+    const body = await readJsonBody<{ config?: SchoolCloudDbConfig | null }>(req);
+    const res = manager.updateSchoolCloudDbConfig(schoolId, body.config ?? null);
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    const store = manager.getSchoolStore(schoolId);
+    if (store) {
+      broadcastForSchool(schoolId, store, {
+        kind: 'cloud_db:updated',
+        message: `Cloud database updated by Super Admin (${res.school.cloudDbConfig?.provider || 'platform'})`,
+      });
+    }
+    return jsonResponse({ ok: true, school: res.school, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  const superSchoolCloudMigrateMatch = /^\/api\/superadmin\/schools\/([^/]+)\/cloud-db\/migrate$/.exec(path);
+  if (method === 'POST' && superSchoolCloudMigrateMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const schoolId = decodeURIComponent(superSchoolCloudMigrateMatch[1]);
+    const body = await readJsonBody<{ config?: SchoolCloudDbConfig | null }>(req);
+    const res = await manager.migrateSchoolCloudDb(schoolId, body.config ?? null);
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        school: res.school,
+        summary: res.summary,
+        requiresClientFirebasePush: res.requiresClientFirebasePush,
+        snapshot: res.snapshot,
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'GET' && path === '/api/superadmin/vouchers') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    return jsonResponse({ vouchers: manager.getVouchers() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/vouchers') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      code?: string;
+      discountPercent?: number;
+      maxUses?: number;
+      expiresAt?: string | null;
+      note?: string;
+    }>(req);
+    const created = manager.createVoucher({
+      code: String(body.code || ''),
+      discountPercent: Number(body.discountPercent) || 0,
+      maxUses: body.maxUses ? Number(body.maxUses) : undefined,
+      expiresAt: body.expiresAt || null,
+      note: typeof body.note === 'string' ? body.note : undefined,
+    });
+    if ('error' in created) {
+      return jsonResponse({ error: created.error }, 400, cors);
+    }
+    return jsonResponse({ ok: true, voucher: created.voucher, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  const voucherDeleteMatch = /^\/api\/superadmin\/vouchers\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && voucherDeleteMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const ok = manager.deleteVoucher(decodeURIComponent(voucherDeleteMatch[1]));
+    if (!ok) {
+      return jsonResponse({ error: 'Voucher not found.' }, 404, cors);
+    }
+    return jsonResponse({ ok: true, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/launch-module') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      moduleKey?: string;
+      title?: string;
+      description?: string;
+      platformScope?: 'all' | 'web' | 'desktop_exe' | 'android_apk';
+    }>(req);
+    const announcement = manager.publishModuleLaunch({
+      moduleKey: String(body.moduleKey || 'new_module'),
+      title: String(body.title || 'New Feature Launched!'),
+      description: String(body.description || 'A new feature is now live for 24 hours across Web, Desktop EXE, and Android APK.'),
+      platformScope: body.platformScope || 'all',
+    });
+    for (const s of manager.getSchools()) {
+      const store = manager.getSchoolStore(s.id);
+      if (store) {
+        broadcastForSchool(s.id, store, {
+          kind: 'module:launched',
+          message: announcement.title,
+        });
+      }
+    }
+    return jsonResponse({ ok: true, announcement, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'DELETE' && path === '/api/superadmin/launch-module') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    manager.clearModuleLaunch();
+    return jsonResponse({ ok: true, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/superadmin/budget-guide-pdf') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const pdfBytes = await generateBudget5000UsersPdfBytes();
+    return new Response(new Uint8Array(pdfBytes), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/pdf',
+        'Content-Disposition': 'attachment; filename="Backend-Budget-5000-Users-Plan.pdf"',
+        'Cache-Control': 'no-store',
+        ...cors,
+      },
+    });
   }
 
   const superSchoolFbSyncedMatch = /^\/api\/superadmin\/schools\/([^/]+)\/firebase-synced$/.exec(path);
@@ -2935,6 +3120,16 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       maxMarks?: number;
     }>(req);
 
+    const storageCheck = manager.getSchoolStorageStats(auth.tenant.id);
+    if (storageCheck.isFull && !body.editId) {
+      return jsonResponse(
+        {
+          error: `Campus storage limit (${storageCheck.limitMb} MB) reached. Delete old files or ask Super Admin to expand storage / migrate to Cloud DB.`,
+        },
+        400,
+        cors
+      );
+    }
     if (!body.subjectClassId) {
       return jsonResponse({ error: 'Assigned subject is required.' }, 400, cors);
     }
@@ -3087,6 +3282,16 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       fileName?: string;
       photoOriginalMeta?: PhotoOriginalMeta;
     }>(req);
+    const storageCheck = manager.getSchoolStorageStats(auth.tenant.id);
+    if (storageCheck.isFull) {
+      return jsonResponse(
+        {
+          error: `Campus storage capacity (${storageCheck.limitMb} MB) is full. Please notify your School Admin.`,
+        },
+        400,
+        cors
+      );
+    }
     const materialId = decodeURIComponent(courseSubMatch[1]);
     const subRes = auth.store.submitAssignmentWork({
       materialId,
@@ -4815,18 +5020,33 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'Class, subject, and at least 1 student mark row are required.' }, 400, cors);
     }
 
-    if (body.rows.length > 300 || !Number.isFinite(body.maxMarks) || Number(body.maxMarks)<1 ||
-        body.rows.some(row => !row || !Number.isFinite(row.obtainedMarks) || row.obtainedMarks < 0 ||
-        row.obtainedMarks > Number(body.maxMarks) || !String(row.studentName || '').trim() ||
-        !String(row.studentId || '').trim() || /^ROW-/i.test(row.studentId)) ||
-        new Set(body.rows.map(row=>String(row.studentId).trim().toLowerCase())).size !== body.rows.length)
-      return jsonResponse({error:'Check student names, unique IDs and marks. Submit up to 300 rows.'},400,cors);
+    if (
+      body.rows.length > 300 ||
+      !Number.isFinite(body.maxMarks) ||
+      Number(body.maxMarks) < 1 ||
+      body.rows.some(
+        (row) =>
+          !row ||
+          !Number.isFinite(row.obtainedMarks) ||
+          row.obtainedMarks < 0 ||
+          row.obtainedMarks > Number(body.maxMarks) ||
+          !String(row.studentName || '').trim()
+      )
+    ) {
+      return jsonResponse({ error: 'Check student names and marks (0 to Max Marks, up to 300 rows).' }, 400, cors);
+    }
     const maxMarks = Math.max(1, Number(body.maxMarks) || 100);
-    const normalizedRows: ExamMarkRow[] = body.rows.map((r) => {
+    const seenIds = new Set<string>();
+    const normalizedRows: ExamMarkRow[] = body.rows.map((r, idx) => {
       const rowMax = maxMarks;
       const obtained = Math.max(0, Math.min(rowMax, Number(r.obtainedMarks) || 0));
+      let sid = String(r.studentId || '').trim() || `ROW-${idx + 1}`;
+      while (seenIds.has(sid.toLowerCase())) {
+        sid = `${sid}-${idx + 1}`;
+      }
+      seenIds.add(sid.toLowerCase());
       return {
-        studentId: String(r.studentId || '').trim(),
+        studentId: sid,
         studentName: String(r.studentName || '').trim(),
         rollLabel: r.rollLabel ? String(r.rollLabel).trim() : undefined,
         className,

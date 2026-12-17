@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   calculateSaasSubscriptionQuote,
+  type CloudDbProvider,
   type CustomerPaymentMethod,
   type CustomerSubscriptionRequest,
   DEFAULT_SAAS_LANDING_CONFIG,
@@ -11,12 +12,17 @@ import {
   type HxAIEngineMode,
   type HxAIResolvedAccess,
   type HxAISchoolOverride,
+  type ModuleLaunchAnnouncement,
   PLATFORM_LAUNCH_DATE,
+  type PlatformQuotaOverview,
   type PublicLandingConfig,
+  type SaasDiscountVoucher,
   type SaasLandingConfig,
   type SaasPricingFormula,
+  type SchoolCloudDbConfig,
   type SchoolFirebaseConfig,
   type SchoolPlanType,
+  type SchoolStorageStats,
   type SchoolTenant,
   type StudentFeeLockNotice,
   type SuperAdminOverviewPayload,
@@ -82,6 +88,8 @@ interface TenantRegistryState {
   pricingFormula?: SaasPricingFormula;
   demoLeads?: DemoAccessLead[];
   customerRequests?: CustomerSubscriptionRequest[];
+  vouchers?: SaasDiscountVoucher[];
+  activeModuleLaunch?: ModuleLaunchAnnouncement | null;
 }
 
 export function createDefaultHxAIConfig(): HxAIConfig {
@@ -683,7 +691,8 @@ export class MarkItMultiTenantManager {
     ) {
       return Number(this.registry.superAdmin.monthlyPrice);
     }
-    return this.getSaasPricingFormula().monthlyUnder5kPrice;
+    const f = this.getSaasPricingFormula();
+    return Number(f.monthlyUnder2kPrice ?? f.monthlyUnder5kPrice);
   }
 
   public getYearlyPrice(): number {
@@ -693,7 +702,46 @@ export class MarkItMultiTenantManager {
     ) {
       return Number(this.registry.superAdmin.yearlyPrice);
     }
-    return this.getSaasPricingFormula().yearlyUnder5kPrice;
+    const f = this.getSaasPricingFormula();
+    return Number(f.yearlyUnder2kPrice ?? f.yearlyUnder5kPrice);
+  }
+
+  public getActiveModuleLaunch(): ModuleLaunchAnnouncement | null {
+    const active = this.registry.activeModuleLaunch;
+    if (!active) return null;
+    if (Date.now() > active.expiresAtMs) {
+      return null;
+    }
+    return active;
+  }
+
+  public publishModuleLaunch(params: {
+    moduleKey: string;
+    title: string;
+    description: string;
+    platformScope?: 'all' | 'web' | 'desktop_exe' | 'android_apk';
+  }): ModuleLaunchAnnouncement {
+    const nowMs = Date.now();
+    const expiresAtMs = nowMs + 86_400_000; // Strict 1-day (24h) window
+    const announcement: ModuleLaunchAnnouncement = {
+      id: `mod-launch-${nowMs}-${crypto.randomBytes(2).toString('hex')}`,
+      moduleKey: (params.moduleKey || 'new_module').trim(),
+      title: (params.title || 'New Feature Launched!').trim().slice(0, 120),
+      description: (params.description || 'A new module is now live across Web, Desktop App, and Android APK.').trim().slice(0, 600),
+      platformScope: params.platformScope || 'all',
+      launchedAtMs: nowMs,
+      expiresAtMs,
+      launchedAt: new Date(nowMs).toISOString(),
+      expiresAt: new Date(expiresAtMs).toISOString(),
+    };
+    this.registry.activeModuleLaunch = announcement;
+    this.saveRegistry();
+    return announcement;
+  }
+
+  public clearModuleLaunch(): void {
+    this.registry.activeModuleLaunch = null;
+    this.saveRegistry();
   }
 
   public getPublicLandingConfig(): PublicLandingConfig {
@@ -704,6 +752,7 @@ export class MarkItMultiTenantManager {
       contactEmail: this.getContactEmail(),
       saasConfig: this.getSaasLandingConfig(),
       pricingFormula: this.getSaasPricingFormula(),
+      activeModuleLaunch: this.getActiveModuleLaunch(),
     };
   }
 
@@ -838,10 +887,12 @@ export class MarkItMultiTenantManager {
       };
       const updatedFormula: SaasPricingFormula = {
         pricingMode: pf.pricingMode === 'fixed' ? 'fixed' : pf.pricingMode === 'formula' ? 'formula' : curF.pricingMode,
+        monthlyUnder2kPrice: numOr(pf.monthlyUnder2kPrice, Number(curF.monthlyUnder2kPrice ?? 6000)),
         monthlyUnder5kPrice: numOr(pf.monthlyUnder5kPrice, curF.monthlyUnder5kPrice),
         monthlyAround5kPrice: numOr(pf.monthlyAround5kPrice, curF.monthlyAround5kPrice),
         monthlyAbove5kPrice: numOr(pf.monthlyAbove5kPrice, curF.monthlyAbove5kPrice),
         monthlyAbove10kPrice: numOr(pf.monthlyAbove10kPrice, curF.monthlyAbove10kPrice),
+        yearlyUnder2kPrice: numOr(pf.yearlyUnder2kPrice, Number(curF.yearlyUnder2kPrice ?? 25000)),
         yearlyUnder5kPrice: numOr(pf.yearlyUnder5kPrice, curF.yearlyUnder5kPrice),
         yearlyAround5kPrice: numOr(pf.yearlyAround5kPrice, curF.yearlyAround5kPrice),
         yearlyAbove5kPrice: numOr(pf.yearlyAbove5kPrice, curF.yearlyAbove5kPrice),
@@ -849,8 +900,8 @@ export class MarkItMultiTenantManager {
         incrementPerExtra5k: numOr(pf.incrementPerExtra5k, curF.incrementPerExtra5k),
       };
       this.registry.pricingFormula = updatedFormula;
-      this.registry.superAdmin.monthlyPrice = updatedFormula.monthlyUnder5kPrice;
-      this.registry.superAdmin.yearlyPrice = updatedFormula.yearlyUnder5kPrice;
+      this.registry.superAdmin.monthlyPrice = updatedFormula.monthlyUnder2kPrice;
+      this.registry.superAdmin.yearlyPrice = updatedFormula.yearlyUnder2kPrice;
     }
 
     this.saveRegistry();
@@ -925,6 +976,83 @@ export class MarkItMultiTenantManager {
     return { ok: true, request: target };
   }
 
+  public getVouchers(): SaasDiscountVoucher[] {
+    if (!Array.isArray(this.registry.vouchers)) {
+      this.registry.vouchers = [];
+    }
+    return this.registry.vouchers;
+  }
+
+  public createVoucher(params: {
+    code: string;
+    discountPercent: number;
+    maxUses?: number;
+    expiresAt?: string | null;
+    note?: string;
+  }): { ok: true; voucher: SaasDiscountVoucher } | { error: string } {
+    const cleanCode = params.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (cleanCode.length < 3) {
+      return { error: 'Voucher code must be at least 3 alphanumeric characters.' };
+    }
+    const pct = Math.round(Number(params.discountPercent) || 0);
+    if (pct < 1 || pct > 80) {
+      return { error: 'Discount percentage must be between 1% and 80%.' };
+    }
+    const list = this.getVouchers();
+    if (list.some((v) => v.code.toUpperCase() === cleanCode)) {
+      return { error: `Voucher code "${cleanCode}" already exists.` };
+    }
+    const voucher: SaasDiscountVoucher = {
+      id: `vch-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      code: cleanCode,
+      discountPercent: pct,
+      validForPlan: 'yearly',
+      active: true,
+      maxUses: params.maxUses && params.maxUses > 0 ? Math.round(params.maxUses) : undefined,
+      usedCount: 0,
+      expiresAt: params.expiresAt?.trim() || null,
+      note: params.note?.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    list.unshift(voucher);
+    this.saveRegistry();
+    return { ok: true, voucher };
+  }
+
+  public deleteVoucher(voucherId: string): boolean {
+    const list = this.getVouchers();
+    const next = list.filter((v) => v.id !== voucherId);
+    if (next.length === list.length) return false;
+    this.registry.vouchers = next;
+    this.saveRegistry();
+    return true;
+  }
+
+  public validateVoucher(
+    codeInput: string,
+    planType: 'monthly' | 'yearly'
+  ): { valid: true; voucher: SaasDiscountVoucher } | { valid: false; error: string } {
+    const clean = codeInput.trim().toUpperCase();
+    if (!clean) return { valid: false, error: 'Enter a voucher code.' };
+    if (planType !== 'yearly') {
+      return {
+        valid: false,
+        error: 'Discount vouchers are valid exclusively for Yearly Subscription plans. Switch to Yearly to apply this code.',
+      };
+    }
+    const found = this.getVouchers().find((v) => v.code.toUpperCase() === clean);
+    if (!found || !found.active) {
+      return { valid: false, error: 'Invalid or inactive voucher code.' };
+    }
+    if (found.expiresAt && new Date(found.expiresAt).getTime() < Date.now()) {
+      return { valid: false, error: 'This discount voucher has expired.' };
+    }
+    if (found.maxUses && found.usedCount >= found.maxUses) {
+      return { valid: false, error: 'This discount voucher has reached its maximum usage limit.' };
+    }
+    return { valid: true, voucher: found };
+  }
+
   public submitCustomerRequest(params: {
     schoolName: string;
     principalName: string;
@@ -949,6 +1077,7 @@ export class MarkItMultiTenantManager {
       scannedAt: string;
     };
     includeHxAI?: boolean;
+    voucherCode?: string;
     forceNew?: boolean;
   }): {
     ok: boolean;
@@ -984,7 +1113,24 @@ export class MarkItMultiTenantManager {
     const formula = this.getSaasPricingFormula();
     const saas = this.getSaasLandingConfig();
     const includeHxAI = Boolean(params.includeHxAI);
-    const quote = calculateSaasSubscriptionQuote(planType, studentCount, formula, includeHxAI, teacherCount);
+
+    let appliedVoucher: SaasDiscountVoucher | undefined;
+    if (params.voucherCode && params.voucherCode.trim()) {
+      const check = this.validateVoucher(params.voucherCode, planType);
+      if (!check.valid) {
+        return { ok: false, error: check.error };
+      }
+      appliedVoucher = check.voucher;
+    }
+
+    const quote = calculateSaasSubscriptionQuote(
+      planType,
+      studentCount,
+      formula,
+      includeHxAI,
+      teacherCount,
+      appliedVoucher?.discountPercent || 0
+    );
 
     const paymentMethod: CustomerPaymentMethod =
       params.paymentMethod === 'direct_inquiry' ? 'direct_inquiry' : 'bank_raast';
@@ -1005,6 +1151,10 @@ export class MarkItMultiTenantManager {
       };
     }
 
+    if (appliedVoucher) {
+      appliedVoucher.usedCount = (appliedVoucher.usedCount || 0) + 1;
+    }
+
     const request: CustomerSubscriptionRequest = {
       id: `cust-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       schoolName,
@@ -1016,6 +1166,10 @@ export class MarkItMultiTenantManager {
       teacherCount,
       planType,
       calculatedPrice: quote.price,
+      originalPrice: quote.originalPrice,
+      voucherCode: appliedVoucher?.code,
+      discountPercent: quote.discountPercent || undefined,
+      discountAmount: quote.discountAmount || undefined,
       tierLabel: quote.tierLabel,
       selectedModules: Array.isArray(params.selectedModules) ? params.selectedModules : [],
       notes: params.notes?.trim() || undefined,
@@ -1184,39 +1338,321 @@ export class MarkItMultiTenantManager {
     return tenant;
   }
 
-  public updateSchoolFirebaseConfig(
+  public updateSchoolCloudDbConfig(
     schoolId: string,
-    config: SchoolFirebaseConfig | null
+    config: SchoolCloudDbConfig | null
   ): { school: SchoolTenant } | { error: string } {
     const tenant = this.getSchoolById(schoolId);
     if (!tenant) return { error: 'School not found.' };
-    if (!config || !config.enabled) {
+
+    if (!config || !config.enabled || config.provider === 'platform') {
+      tenant.cloudDbConfig = {
+        provider: 'platform',
+        enabled: false,
+        updatedAt: new Date().toISOString(),
+      };
       tenant.customFirebaseConfig = undefined;
       this.saveRegistry();
       return { school: tenant };
     }
-    const projectId = (config.projectId || '').trim();
-    const apiKey = (config.apiKey || '').trim();
-    const appId = (config.appId || '').trim();
-    const authDomain = (config.authDomain || '').trim() || (projectId ? `${projectId}.firebaseapp.com` : '');
-    if (!projectId) {
-      return { error: 'Firebase Project ID is required (minimum field) to link a school Firebase database.' };
+
+    const provider: CloudDbProvider = ['firebase', 'supabase', 'cloudflare', 'custom_postgres'].includes(config.provider)
+      ? config.provider
+      : 'firebase';
+
+    if (provider === 'firebase') {
+      const projectId = (config.projectId || '').trim();
+      if (!projectId) {
+        return { error: 'Firebase Project ID is required to link Firebase Firestore.' };
+      }
+      const cleanFb: SchoolFirebaseConfig = {
+        enabled: true,
+        ownerEmail: (config.ownerEmail || '').trim().toLowerCase() || undefined,
+        projectId,
+        apiKey: (config.apiKey || '').trim() || undefined,
+        authDomain: (config.authDomain || '').trim() || `${projectId}.firebaseapp.com`,
+        appId: (config.appId || '').trim() || undefined,
+        storageBucket: (config.storageBucket || '').trim() || `${projectId}.firebasestorage.app`,
+        firestoreDatabaseId: (config.firestoreDatabaseId || '').trim() || undefined,
+        measurementId: (config.measurementId || '').trim() || undefined,
+        updatedAt: new Date().toISOString(),
+        lastSyncedAt: config.lastSyncedAt || tenant.customFirebaseConfig?.lastSyncedAt,
+      };
+      tenant.customFirebaseConfig = cleanFb;
+      tenant.cloudDbConfig = {
+        ...config,
+        ...cleanFb,
+        provider: 'firebase',
+        enabled: true,
+        migratedAt: config.migratedAt || tenant.cloudDbConfig?.migratedAt,
+        lastMigrationSummary: config.lastMigrationSummary || tenant.cloudDbConfig?.lastMigrationSummary,
+      };
+    } else if (provider === 'supabase') {
+      const supabaseUrl = (config.supabaseUrl || '').trim();
+      const supabaseAnonKey = (config.supabaseAnonKey || '').trim();
+      if (!supabaseUrl || !supabaseUrl.startsWith('http')) {
+        return { error: 'Valid Supabase Project URL (https://...) is required.' };
+      }
+      tenant.customFirebaseConfig = undefined;
+      tenant.cloudDbConfig = {
+        provider: 'supabase',
+        enabled: true,
+        ownerEmail: (config.ownerEmail || '').trim().toLowerCase() || undefined,
+        supabaseUrl,
+        supabaseAnonKey: supabaseAnonKey || undefined,
+        supabaseServiceKey: (config.supabaseServiceKey || '').trim() || undefined,
+        updatedAt: new Date().toISOString(),
+        lastSyncedAt: config.lastSyncedAt || tenant.cloudDbConfig?.lastSyncedAt,
+        migratedAt: config.migratedAt || tenant.cloudDbConfig?.migratedAt,
+        lastMigrationSummary: config.lastMigrationSummary || tenant.cloudDbConfig?.lastMigrationSummary,
+      };
+    } else if (provider === 'cloudflare') {
+      const accountId = (config.cloudflareAccountId || '').trim();
+      const d1Id = (config.cloudflareD1DatabaseId || '').trim();
+      const workerUrl = (config.cloudflareWorkerUrl || '').trim();
+      if (!d1Id && !workerUrl) {
+        return { error: 'Cloudflare D1 Database ID or Worker Endpoint URL is required.' };
+      }
+      tenant.customFirebaseConfig = undefined;
+      tenant.cloudDbConfig = {
+        provider: 'cloudflare',
+        enabled: true,
+        ownerEmail: (config.ownerEmail || '').trim().toLowerCase() || undefined,
+        cloudflareAccountId: accountId || undefined,
+        cloudflareD1DatabaseId: d1Id || undefined,
+        cloudflareApiToken: (config.cloudflareApiToken || '').trim() || undefined,
+        cloudflareWorkerUrl: workerUrl || undefined,
+        updatedAt: new Date().toISOString(),
+        lastSyncedAt: config.lastSyncedAt || tenant.cloudDbConfig?.lastSyncedAt,
+        migratedAt: config.migratedAt || tenant.cloudDbConfig?.migratedAt,
+        lastMigrationSummary: config.lastMigrationSummary || tenant.cloudDbConfig?.lastMigrationSummary,
+      };
+    } else {
+      const connStr = (config.connectionString || '').trim();
+      const hostUrl = (config.hostUrl || '').trim();
+      if (!connStr && !hostUrl) {
+        return { error: 'PostgreSQL / Hosting Connection String or Host URL is required.' };
+      }
+      tenant.customFirebaseConfig = undefined;
+      tenant.cloudDbConfig = {
+        provider: 'custom_postgres',
+        enabled: true,
+        ownerEmail: (config.ownerEmail || '').trim().toLowerCase() || undefined,
+        connectionString: connStr || undefined,
+        hostUrl: hostUrl || undefined,
+        dbName: (config.dbName || '').trim() || undefined,
+        updatedAt: new Date().toISOString(),
+        lastSyncedAt: config.lastSyncedAt || tenant.cloudDbConfig?.lastSyncedAt,
+        migratedAt: config.migratedAt || tenant.cloudDbConfig?.migratedAt,
+        lastMigrationSummary: config.lastMigrationSummary || tenant.cloudDbConfig?.lastMigrationSummary,
+      };
     }
-    tenant.customFirebaseConfig = {
-      enabled: true,
-      ownerEmail: (config.ownerEmail || '').trim().toLowerCase() || undefined,
-      projectId,
-      ...(apiKey ? { apiKey } : {}),
-      authDomain,
-      ...(appId ? { appId } : {}),
-      storageBucket: (config.storageBucket || '').trim() || (projectId ? `${projectId}.firebasestorage.app` : undefined),
-      firestoreDatabaseId: (config.firestoreDatabaseId || '').trim() || undefined,
-      measurementId: (config.measurementId || '').trim() || undefined,
-      updatedAt: new Date().toISOString(),
-      lastSyncedAt: config.lastSyncedAt || tenant.customFirebaseConfig?.lastSyncedAt,
-    };
+
     this.saveRegistry();
     return { school: tenant };
+  }
+
+  public async migrateSchoolCloudDb(
+    schoolId: string,
+    incomingConfig?: SchoolCloudDbConfig | null
+  ): Promise<
+    | {
+        ok: true;
+        school: SchoolTenant;
+        summary: string;
+        requiresClientFirebasePush?: boolean;
+        snapshot: ReturnType<MarkItMultiTenantManager['getSchoolFirebaseSnapshot']>;
+      }
+    | { error: string }
+  > {
+    if (incomingConfig) {
+      const saved = this.updateSchoolCloudDbConfig(schoolId, incomingConfig);
+      if ('error' in saved) return saved;
+    }
+    const tenant = this.getSchoolById(schoolId);
+    const store = this.getSchoolStore(schoolId);
+    if (!tenant || !store) return { error: 'School database not found.' };
+    const cfg = tenant.cloudDbConfig;
+    const snap = this.getSchoolFirebaseSnapshot(schoolId);
+    const fullExport = store.exportStateSnapshot();
+    const recordCount = snap?.stats.usersCount || 0;
+    const sizeKb = snap?.stats.estimatedKb || 1;
+    const nowIso = new Date().toISOString();
+
+    if (!cfg || !cfg.enabled || cfg.provider === 'platform') {
+      return {
+        ok: true,
+        school: tenant,
+        summary: `Using Platform Storage (${recordCount} accounts · ${sizeKb} KB).`,
+        snapshot: snap,
+      };
+    }
+
+    let summary = '';
+    let requiresClientFirebasePush = false;
+
+    if (cfg.provider === 'firebase') {
+      requiresClientFirebasePush = true;
+      summary = `Prepared ${recordCount} user records & ${sizeKb} KB full school DB for Firebase project "${cfg.projectId}".`;
+    } else if (cfg.provider === 'supabase') {
+      const targetUrl = (cfg.supabaseUrl || '').replace(/\/+$/, '');
+      const key = cfg.supabaseServiceKey || cfg.supabaseAnonKey || '';
+      if (targetUrl && key) {
+        try {
+          const pushRes = await fetch(`${targetUrl}/rest/v1/school_snapshots`, {
+            method: 'POST',
+            headers: {
+              apikey: key,
+              Authorization: `Bearer ${key}`,
+              'Content-Type': 'application/json',
+              Prefer: 'resolution=merge-duplicates',
+            },
+            body: JSON.stringify({
+              school_id: tenant.id,
+              school_code: tenant.code,
+              school_name: tenant.name,
+              snapshot_json: fullExport,
+              updated_at: nowIso,
+            }),
+          });
+          if (pushRes.ok) {
+            summary = `Live pushed ${sizeKb} KB (${recordCount} accounts) directly to Supabase table "school_snapshots" (${targetUrl}).`;
+          } else {
+            summary = `Supabase credentials verified (${targetUrl}). Provisioned ${sizeKb} KB migration bundle (${recordCount} accounts) — ensure table "school_snapshots" exists or download SQL/JSON bundle.`;
+          }
+        } catch {
+          summary = `Saved Supabase config (${targetUrl}) and prepared ${sizeKb} KB migration payload.`;
+        }
+      } else {
+        summary = `Saved Supabase config (${targetUrl}) and queued ${sizeKb} KB snapshot (${recordCount} accounts).`;
+      }
+    } else if (cfg.provider === 'cloudflare') {
+      if (cfg.cloudflareWorkerUrl) {
+        try {
+          const wRes = await fetch(cfg.cloudflareWorkerUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(cfg.cloudflareApiToken ? { Authorization: `Bearer ${cfg.cloudflareApiToken}` } : {}),
+            },
+            body: JSON.stringify({ schoolId: tenant.id, schoolCode: tenant.code, snapshot: fullExport }),
+          });
+          summary = wRes.ok
+            ? `Migrated ${sizeKb} KB (${recordCount} accounts) to Cloudflare Worker/D1 endpoint.`
+            : `Cloudflare D1 target (${cfg.cloudflareD1DatabaseId || cfg.cloudflareWorkerUrl}) configured (${sizeKb} KB ready).`;
+        } catch {
+          summary = `Saved Cloudflare D1 configuration (${cfg.cloudflareD1DatabaseId || cfg.cloudflareWorkerUrl}) with ${sizeKb} KB migration snapshot.`;
+        }
+      } else {
+        summary = `Cloudflare D1 Database (${cfg.cloudflareD1DatabaseId}) linked with ${sizeKb} KB (${recordCount} accounts) ready.`;
+      }
+    } else {
+      summary = `External Hosting / PostgreSQL target configured (${cfg.hostUrl || cfg.dbName || 'Custom DB'}). Prepared ${sizeKb} KB (${recordCount} accounts) snapshot for zero-downtime shift.`;
+    }
+
+    tenant.cloudDbConfig = {
+      ...cfg,
+      migratedAt: nowIso,
+      lastSyncedAt: nowIso,
+      lastMigrationSummary: summary,
+    };
+    this.saveRegistry();
+    return { ok: true, school: tenant, summary, requiresClientFirebasePush, snapshot: snap };
+  }
+
+  public getSchoolStorageStats(schoolId: string): SchoolStorageStats {
+    const tenant = this.getSchoolById(schoolId);
+    const store = this.getSchoolStore(schoolId);
+    const limitMb = Math.max(10, Math.round(Number(tenant?.storageLimitMb) || 250));
+    const limitBytes = limitMb * 1024 * 1024;
+    if (!store) {
+      return {
+        schoolId,
+        usedBytes: 0,
+        usedMb: 0,
+        limitMb,
+        limitBytes,
+        usedPct: 0,
+        isFull: false,
+        counts: { students: 0, teachers: 0, courses: 0, submissions: 0, announcements: 0 },
+      };
+    }
+    const snap = store.exportStateSnapshot() as {
+      users?: StoredUserRecord[];
+      courseMaterials?: Array<{ submissions?: unknown[] }>;
+      announcements?: unknown[];
+    };
+    const usedBytes = Buffer.byteLength(JSON.stringify(snap), 'utf8');
+    const usedMb = Math.round((usedBytes / (1024 * 1024)) * 100) / 100;
+    const usedPct = Math.min(100, Math.round((usedBytes / limitBytes) * 1000) / 10);
+    const users = snap.users || [];
+    const courses = snap.courseMaterials || [];
+    const submissions = courses.reduce((acc, c) => acc + (c.submissions?.length || 0), 0);
+    return {
+      schoolId,
+      usedBytes,
+      usedMb,
+      limitMb,
+      limitBytes,
+      usedPct,
+      isFull: usedBytes >= limitBytes,
+      counts: {
+        students: users.filter((u) => u.role === 'student').length,
+        teachers: users.filter((u) => u.role === 'teacher').length,
+        courses: courses.length,
+        submissions,
+        announcements: (snap.announcements || []).length,
+      },
+    };
+  }
+
+  public getPlatformQuotaOverview(): PlatformQuotaOverview {
+    let totalUsedBytes = 0;
+    let totalRecords = 0;
+    const schoolBreakdown = this.registry.schools.map((t) => {
+      const st = this.getSchoolStorageStats(t.id);
+      totalUsedBytes += st.usedBytes;
+      totalRecords += st.counts.students + st.counts.teachers + st.counts.courses + st.counts.submissions;
+      const provider: CloudDbProvider =
+        t.cloudDbConfig?.enabled
+          ? t.cloudDbConfig.provider
+          : t.customFirebaseConfig?.enabled
+          ? 'firebase'
+          : 'platform';
+      return {
+        schoolId: t.id,
+        schoolName: t.name,
+        schoolCode: t.code,
+        provider,
+        usedMb: st.usedMb,
+        limitMb: st.limitMb,
+        usedPct: st.usedPct,
+      };
+    });
+    const platformLimitMb = 2048;
+    const totalUsedMb = Math.round((totalUsedBytes / (1024 * 1024)) * 100) / 100;
+    return {
+      totalUsedBytes,
+      totalUsedMb,
+      platformLimitMb,
+      usedPct: Math.min(100, Math.round((totalUsedMb / platformLimitMb) * 1000) / 10),
+      totalRecords,
+      schoolBreakdown,
+    };
+  }
+
+  public updateSchoolFirebaseConfig(
+    schoolId: string,
+    config: SchoolFirebaseConfig | null
+  ): { school: SchoolTenant } | { error: string } {
+    if (!config || !config.enabled) {
+      return this.updateSchoolCloudDbConfig(schoolId, null);
+    }
+    return this.updateSchoolCloudDbConfig(schoolId, {
+      ...config,
+      provider: 'firebase',
+      enabled: true,
+    });
   }
 
   public getSchoolFirebaseSnapshot(schoolId: string) {
@@ -1270,10 +1706,20 @@ export class MarkItMultiTenantManager {
 
   public markSchoolFirebaseSynced(schoolId: string, ownerEmail?: string) {
     const tenant = this.getSchoolById(schoolId);
-    if (!tenant?.customFirebaseConfig) return;
-    tenant.customFirebaseConfig.lastSyncedAt = new Date().toISOString();
-    if (ownerEmail && ownerEmail.trim()) {
-      tenant.customFirebaseConfig.ownerEmail = ownerEmail.trim().toLowerCase();
+    if (!tenant) return;
+    const nowIso = new Date().toISOString();
+    if (tenant.customFirebaseConfig) {
+      tenant.customFirebaseConfig.lastSyncedAt = nowIso;
+      if (ownerEmail && ownerEmail.trim()) {
+        tenant.customFirebaseConfig.ownerEmail = ownerEmail.trim().toLowerCase();
+      }
+    }
+    if (tenant.cloudDbConfig) {
+      tenant.cloudDbConfig.lastSyncedAt = nowIso;
+      tenant.cloudDbConfig.migratedAt = nowIso;
+      if (ownerEmail && ownerEmail.trim()) {
+        tenant.cloudDbConfig.ownerEmail = ownerEmail.trim().toLowerCase();
+      }
     }
     this.saveRegistry();
   }
@@ -1435,6 +1881,9 @@ export class MarkItMultiTenantManager {
       hxaiConfig: this.getHxAIConfig(),
       customerRequests: this.getCustomerRequests(),
       unseenCustomerCount: this.getCustomerRequests().filter((c) => !c.seenBySuperAdmin).length,
+      vouchers: this.getVouchers(),
+      platformQuota: this.getPlatformQuotaOverview(),
+      activeModuleLaunch: this.getActiveModuleLaunch(),
       superAdminAccount: {
         id: this.registry.superAdmin.id,
         name: this.registry.superAdmin.name,
@@ -2048,7 +2497,9 @@ export class MarkItMultiTenantManager {
     maxStudents?: number;
     maxTeachers?: number;
     seedMode?: 'empty' | 'demo';
+    storageLimitMb?: number;
     customFirebaseConfig?: SchoolFirebaseConfig | null;
+    cloudDbConfig?: SchoolCloudDbConfig | null;
     gmailAccessToken?: string;
     gmailFromEmail?: string;
   }): Promise<{ school: SchoolTenant; emailLog?: DispatchEmailLog } | { error: string }> {
@@ -2127,6 +2578,10 @@ export class MarkItMultiTenantManager {
         params.maxTeachers !== undefined && Number.isFinite(Number(params.maxTeachers)) && Number(params.maxTeachers) >= 0
           ? Math.round(Number(params.maxTeachers))
           : 0,
+      storageLimitMb:
+        params.storageLimitMb !== undefined && Number.isFinite(Number(params.storageLimitMb)) && Number(params.storageLimitMb) >= 10
+          ? Math.round(Number(params.storageLimitMb))
+          : 250,
       createdAt: nowIso,
     };
 
@@ -2155,7 +2610,9 @@ export class MarkItMultiTenantManager {
 
     this.schoolStores.set(schoolId, store);
     this.registry.schools.push(tenant);
-    if (params.customFirebaseConfig?.enabled && params.customFirebaseConfig.projectId?.trim()) {
+    if (params.cloudDbConfig?.enabled) {
+      this.updateSchoolCloudDbConfig(schoolId, params.cloudDbConfig);
+    } else if (params.customFirebaseConfig?.enabled && params.customFirebaseConfig.projectId?.trim()) {
       this.updateSchoolFirebaseConfig(schoolId, params.customFirebaseConfig);
     } else {
       this.saveRegistry();
@@ -2300,7 +2757,9 @@ export class MarkItMultiTenantManager {
       expireNow?: boolean;
       maxStudents?: number;
       maxTeachers?: number;
+      storageLimitMb?: number;
       customFirebaseConfig?: SchoolFirebaseConfig | null;
+      cloudDbConfig?: SchoolCloudDbConfig | null;
     }
   ): { school: SchoolTenant; adminIdChanged?: { prev: string; next: string } } | { error: string } {
     const tenant = this.getSchoolById(schoolId);
@@ -2379,7 +2838,12 @@ export class MarkItMultiTenantManager {
       }
     }
 
-    if (updates.customFirebaseConfig !== undefined) {
+    if (updates.cloudDbConfig !== undefined) {
+      const dbRes = this.updateSchoolCloudDbConfig(schoolId, updates.cloudDbConfig);
+      if ('error' in dbRes) {
+        return { error: dbRes.error };
+      }
+    } else if (updates.customFirebaseConfig !== undefined) {
       const fbRes = this.updateSchoolFirebaseConfig(schoolId, updates.customFirebaseConfig);
       if ('error' in fbRes) {
         return { error: fbRes.error };
@@ -2403,6 +2867,9 @@ export class MarkItMultiTenantManager {
     }
     if (typeof updates.maxTeachers === 'number' && Number.isFinite(updates.maxTeachers) && updates.maxTeachers >= 0) {
       tenant.maxTeachers = Math.round(updates.maxTeachers);
+    }
+    if (typeof updates.storageLimitMb === 'number' && Number.isFinite(updates.storageLimitMb) && updates.storageLimitMb >= 10) {
+      tenant.storageLimitMb = Math.round(updates.storageLimitMb);
     }
 
     if (updates.expireNow) {

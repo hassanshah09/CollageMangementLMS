@@ -9,6 +9,7 @@ import {
   ClassInchargeAssignment,
   ClassSection,
   ClassSectionConfig,
+  CloudDbProvider,
   CourseMaterial,
   CourseMaterialType,
   CoursePdfAccessMode,
@@ -44,18 +45,23 @@ import {
   LEAVE_ISSUE_REASONS,
   LOCKED_MODULES,
   LockedModuleItem,
+  ModuleLaunchAnnouncement,
   MonthlyCatalogPoint,
   PAKISTANI_BANKS_CATALOG,
   PasswordResetRequest,
   PLATFORM_LAUNCH_DATE,
+  PlatformQuotaOverview,
   ProvisionedUser,
   PublicLandingConfig,
+  SaasDiscountVoucher,
   SaasLandingConfig,
   SaasPricingFormula,
   SchoolAnnouncement,
   SchoolBankAccount,
+  SchoolCloudDbConfig,
   SchoolFirebaseConfig,
   SchoolPlanType,
+  SchoolStorageStats,
   SchoolTenant,
   SectionLetter,
   StudentExamResultsSummary,
@@ -249,6 +255,9 @@ export interface PortalState {
   subIncludeHxAI: boolean;
   subExistingRequest: CustomerSubscriptionRequest | null;
   subSubmittedRequest: CustomerSubscriptionRequest | null;
+  subVoucherCode: string;
+  subAppliedVoucher: SaasDiscountVoucher | null;
+  subVoucherError: string | null;
   saasSimStudents: string;
   customerSearch: string;
   notifFilterTab: 'all' | 'teacher' | 'student' | 'queries';
@@ -343,6 +352,10 @@ export interface PortalState {
   hxaiUsageTeacherFilter: string;
   hxaiTeacherUsageLogs: HxAITeacherUsageLog[];
   schoolFirebaseConfig: SchoolFirebaseConfig | null;
+  schoolStorage: SchoolStorageStats | null;
+  activeModuleLaunch: ModuleLaunchAnnouncement | null;
+  dismissedModuleLaunchId: string | null;
+  superAdminCloudProviderFilter: 'all' | CloudDbProvider;
   examRooms: ExamRoomConfig[];
   examCycles: ExamCycle[];
   examPapers: ExamPaperRecord[];
@@ -811,25 +824,83 @@ function renderLaunchCountdownBanner(state: PortalState): string {
       ? `Official Campus Portal Launch: 2nd March 2027 (${daysLeft} day${daysLeft === 1 ? '' : 's'} remaining)`
       : 'Official Launch Milestone Active — 2nd March 2027';
   return `
-    <div class="mx-3 sm:mx-6 mt-3 px-3.5 sm:px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/40 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm no-print">
-      <div class="flex items-center gap-2.5">
-        <span class="w-7 h-7 rounded-lg bg-amber-400 text-[#071947] font-bold flex items-center justify-center shrink-0">
-          ${icon('calendar', 'w-4 h-4')}
+    <div class="mx-3 sm:mx-6 mt-3 px-3.5 sm:px-5 md:px-7 py-2.5 md:py-4 rounded-xl md:rounded-2xl bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] text-white border border-amber-400/50 flex flex-wrap items-center justify-between gap-2.5 md:gap-4 text-xs md:text-sm shadow-sm md:shadow-md no-print">
+      <div class="flex items-center gap-2.5 md:gap-3.5">
+        <span class="w-7 h-7 md:w-10 md:h-10 rounded-lg md:rounded-xl bg-amber-400 text-[#071947] font-bold flex items-center justify-center shrink-0">
+          ${icon('calendar', 'w-4 h-4 md:w-5 md:h-5')}
         </span>
         <div>
-          <span class="font-display font-bold text-amber-300">${esc(label)}</span>
+          <span class="font-display font-bold md:text-base text-amber-300">${esc(label)}</span>
           <span class="hidden md:inline text-slate-200 ml-2">· Upcoming Exams, Syllabus &amp; Report Cards unlock on schedule.</span>
         </div>
       </div>
       <div class="flex items-center gap-2 shrink-0">
         ${
           state.currentUser.role === 'admin' && parts.isBeforeLaunch
-            ? `<button type="button" data-action="open-admin-launch-popup" class="px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-300 text-[#071947] font-display text-[11px] font-bold cursor-pointer">Launch Countdown</button>`
+            ? `<button type="button" data-action="open-admin-launch-popup" class="px-3 md:px-4 py-1.5 md:py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] font-display text-[11px] md:text-xs font-extrabold cursor-pointer shadow-xs">Launch Countdown</button>`
             : ''
         }
-        <span class="px-2.5 py-0.5 rounded-md bg-white/10 border border-amber-300/40 font-mono text-[11px] font-bold text-amber-300 tabular-nums shrink-0">
+        <span class="px-2.5 md:px-3.5 py-0.5 md:py-1.5 rounded-md md:rounded-lg bg-white/10 border border-amber-300/40 font-mono text-[11px] md:text-xs font-bold text-amber-300 tabular-nums shrink-0">
           Target: 02 Mar 2027
         </span>
+      </div>
+    </div>
+  `;
+}
+
+function renderModuleLaunchPopupModal(state: PortalState): string {
+  const launch = state.activeModuleLaunch || state.publicPricing?.activeModuleLaunch;
+  if (!launch || !launch.expiresAtMs || launch.expiresAtMs <= Date.now()) return '';
+  if (state.dismissedModuleLaunchId === launch.id) return '';
+  try {
+    if (typeof localStorage !== 'undefined' && localStorage.getItem(`markit_module_launch_seen_${launch.id}`) === '1') {
+      return '';
+    }
+  } catch {
+    // ignore storage check failure
+  }
+  const remainMs = Math.max(0, launch.expiresAtMs - Date.now());
+  const remainHrs = Math.floor(remainMs / 3600000);
+  const remainMins = Math.floor((remainMs % 3600000) / 60000);
+  const scopeLabel =
+    launch.platformScope === 'android_apk'
+      ? 'Android APK Live'
+      : launch.platformScope === 'desktop_exe'
+      ? 'Desktop EXE Live'
+      : launch.platformScope === 'web'
+      ? 'Web Portal Live'
+      : 'Web · Desktop EXE · Android APK';
+
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-md card-surface overflow-hidden shadow-2xl border-2 border-amber-400/80 animate-modal-pop">
+        <div class="bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] px-5 py-4 text-white flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-amber-400 text-[#071947] flex items-center justify-center shrink-0 font-bold">
+              ${icon('hxai', 'w-5 h-5')}
+            </span>
+            <div class="min-w-0">
+              <span class="inline-block px-2 py-0.5 rounded bg-emerald-500 text-white text-[10px] font-extrabold uppercase tracking-wider">New Module Launched · 24h Notice</span>
+              <p class="text-[11px] text-amber-200 font-mono truncate mt-0.5">${esc(scopeLabel)} · ${remainHrs}h ${remainMins}m left</p>
+            </div>
+          </div>
+          <button type="button" data-dismiss-module-launch="${esc(launch.id)}" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+        <div class="p-5 space-y-4 bg-white dark:bg-slate-900">
+          <div class="space-y-1.5">
+            <p class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">Feature Key: ${esc(launch.moduleKey)}</p>
+            <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white leading-snug">${esc(launch.title)}</h3>
+            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">${esc(launch.description)}</p>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
+            This announcement displays once for 24 hours across Web Portal, Desktop EXE, and Android APK.
+          </div>
+          <button type="button" data-dismiss-module-launch="${esc(launch.id)}" class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-xs shadow-md cursor-pointer">
+            Got It — Explore Feature
+          </button>
+        </div>
       </div>
     </div>
   `;
@@ -2322,11 +2393,11 @@ function getEffectiveLandingPricing(state: PortalState): PublicLandingConfig {
   const monthlyPrice =
     typeof sa?.monthlyPrice === 'number' && Number.isFinite(sa.monthlyPrice)
       ? sa.monthlyPrice
-      : state.publicPricing?.monthlyPrice ?? pricingFormula.monthlyUnder5kPrice;
+      : state.publicPricing?.monthlyPrice ?? pricingFormula.monthlyUnder2kPrice ?? pricingFormula.monthlyUnder5kPrice;
   const yearlyPrice =
     typeof sa?.yearlyPrice === 'number' && Number.isFinite(sa.yearlyPrice)
       ? sa.yearlyPrice
-      : state.publicPricing?.yearlyPrice ?? pricingFormula.yearlyUnder5kPrice;
+      : state.publicPricing?.yearlyPrice ?? pricingFormula.yearlyUnder2kPrice ?? pricingFormula.yearlyUnder5kPrice;
   const rechargePhone = sa?.rechargePhone || state.publicPricing?.rechargePhone || '+92 300 0000000';
   const contactEmail =
     sa?.contactEmail || saasConfig.contactEmail || state.publicPricing?.contactEmail || DEFAULT_SAAS_LANDING_CONFIG.contactEmail;
@@ -2337,6 +2408,7 @@ function getEffectiveLandingPricing(state: PortalState): PublicLandingConfig {
     contactEmail,
     saasConfig: { ...saasConfig, contactEmail },
     pricingFormula,
+    activeModuleLaunch: state.publicPricing?.activeModuleLaunch || state.activeModuleLaunch || null,
   };
 }
 
@@ -2690,7 +2762,16 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
   const parsedStudents = Math.max(0, Math.round(Number(state.subStudentCount) || 0));
   const parsedTeachers = Math.max(0, Math.round(Number(state.subTeacherCount) || 0));
   const includeHxAI = Boolean(state.subIncludeHxAI);
-  const quote = calculateSaasSubscriptionQuote(planType, parsedStudents, pricing.pricingFormula, includeHxAI, parsedTeachers);
+  const appliedDiscountPct =
+    planType === 'yearly' && state.subAppliedVoucher ? state.subAppliedVoucher.discountPercent : 0;
+  const quote = calculateSaasSubscriptionQuote(
+    planType,
+    parsedStudents,
+    pricing.pricingFormula,
+    includeHxAI,
+    parsedTeachers,
+    appliedDiscountPct
+  );
   const phoneDigits = pricing.rechargePhone.replace(/\D/g, '') || '923000000000';
   const requirePayment = Boolean(saas.requirePaymentVerification);
   const selectedPaymentMethod: CustomerPaymentMethod =
@@ -2912,9 +2993,34 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                   Monthly Plan
                 </button>
                 <button type="button" data-sub-plan="yearly" class="h-11 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${planType === 'yearly' ? 'bg-gradient-to-r from-amber-400 to-yellow-400 text-[#071947] shadow-md' : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}">
-                  Yearly Plan
+                  Yearly Plan (Voucher Eligible)
                 </button>
               </div>
+              ${
+                planType === 'yearly'
+                  ? `<div class="p-3 rounded-xl bg-white/90 dark:bg-slate-950/80 border border-amber-300/70 dark:border-amber-500/40 space-y-2 text-xs">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-bold text-[#0a2463] dark:text-amber-300">Have a Yearly Discount Voucher Code?</span>
+                        ${
+                          state.subAppliedVoucher
+                            ? `<span class="px-2 py-0.5 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold">Applied: ${esc(state.subAppliedVoucher.code)} (-${state.subAppliedVoucher.discountPercent}%)</span>`
+                            : `<span class="text-[10px] font-semibold text-slate-500">Yearly Plan Only</span>`
+                        }
+                      </div>
+                      <div class="flex items-center gap-2">
+                        <input type="text" name="voucherCode" data-action="sub-voucher-input" value="${esc(state.subVoucherCode || '')}" placeholder="Enter voucher code (e.g. YEARLY20)" class="flex-1 h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono uppercase" />
+                        <button type="button" data-action="apply-sub-voucher" ${state.busyAction === 'apply-sub-voucher' ? 'disabled' : ''} class="h-9 px-3.5 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer shrink-0">
+                          ${busyBtnContent(state, 'apply-sub-voucher', 'Apply Code')}
+                        </button>
+                      </div>
+                      ${
+                        state.subVoucherError
+                          ? `<p class="text-[11px] font-semibold text-red-600 dark:text-red-400">${esc(state.subVoucherError)}</p>`
+                          : ''
+                      }
+                    </div>`
+                  : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Starter Tier (&lt;2,000 Users): Rs. ${(pricing.pricingFormula.monthlyUnder2kPrice ?? 6000).toLocaleString()}/mo · Switch to <strong>Yearly Plan</strong> to apply Discount Vouchers.</p>`
+              }
             </div>
 
             <!-- Section 2: School & Principal Details -->
@@ -3241,6 +3347,14 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                     <span class="text-slate-200">HxAI Smart Add-On</span>
                     <span class="font-mono font-bold ${includeHxAI ? 'text-emerald-300' : 'text-slate-300'} tabular-nums" data-sub-live-hxai>${includeHxAI ? `+Rs. ${quote.hxaiFee.toLocaleString()}` : 'Not Selected (Rs. 0)'}</span>
                   </div>
+                  ${
+                    quote.discountAmount > 0
+                      ? `<div class="flex items-center justify-between gap-2 pt-1 border-t border-white/10 text-emerald-300 font-bold">
+                          <span>Yearly Voucher (${esc(state.subAppliedVoucher?.code || 'APPLIED')} · -${quote.discountPercent}%)</span>
+                          <span class="font-mono tabular-nums">-Rs. ${quote.discountAmount.toLocaleString()}</span>
+                        </div>`
+                      : ''
+                  }
                   <div class="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
                     <span class="text-slate-200">Pricing Tier</span>
                     <span class="font-semibold text-white text-right" data-sub-live-tier>${esc(quote.tierLabel)}</span>
@@ -3339,6 +3453,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
 
       ${renderSchoolMarkazDemoModal(state)}
       ${renderInstallApkModal(state)}
+      ${renderModuleLaunchPopupModal(state)}
       ${renderFloatingInstallApkWidget(state)}
 
       <!-- Hero Section -->
@@ -4062,7 +4177,7 @@ function getNavItems(
     return [
       { id: 'schools', label: 'All Schools', shortLabel: 'Schools', iconName: 'overview' },
       { id: 'customers', label: 'Customers', shortLabel: 'Customers', iconName: 'roster' },
-      { id: 'firebase', label: 'Firebase DBs', shortLabel: 'Firebase', iconName: 'shield' },
+      { id: 'firebase', label: 'Cloud DBs (4 Providers)', shortLabel: 'Cloud DB', iconName: 'shield' },
       { id: 'create', label: 'Add School', shortLabel: 'Add', iconName: 'user-plus' },
       { id: 'saas', label: 'SaaS', shortLabel: 'SaaS', iconName: 'grid' },
       { id: 'hxai', label: 'HxAI Control', shortLabel: 'HxAI', iconName: 'hxai' },
@@ -4592,6 +4707,7 @@ export function renderAppShell(state: PortalState): string {
       ${renderAssignmentReviewModal(state)}
       ${renderStudentAssignmentSubmitModal(state)}
       ${renderInstallApkModal(state)}
+      ${renderModuleLaunchPopupModal(state)}
 
       <div class="flex-1 min-w-0 w-full flex flex-col">
         ${
@@ -5095,26 +5211,43 @@ function renderAdminContent(state: PortalState): string {
         </button>`).join('')}
       </nav>
 
-      ${
-        yearStats
-          ? `
-        <details class="card-surface p-5"><summary class="cursor-pointer font-bold">Attendance trends · ${esc(yearStats.year)}</summary><div class="grid grid-cols-1 lg:grid-cols-2 gap-5 mt-4">
+      ${(() => {
+        const yStats = yearStats;
+        const graphPresent = yStats ? yStats.overallPresent : present;
+        const graphAbsent = yStats ? yStats.overallAbsent : absent;
+        const graphLeave = yStats ? yStats.overallLeave : leave;
+        const monthlyPoints: MonthlyCatalogPoint[] = yStats?.monthlyCatalog?.length
+          ? yStats.monthlyCatalog
+          : state.classes.slice(0, 12).map((c) => {
+              const cPresent = c.students.filter((s) => s.status === 'P').length;
+              const cAbsent = c.students.filter((s) => s.status === 'A').length;
+              const cLeave = c.students.filter((s) => s.status === 'L').length;
+              const tot = cPresent + cAbsent + cLeave;
+              return {
+                monthKey: c.code || c.id,
+                label: c.gradeLabel.replace('Class ', 'C'),
+                present: cPresent,
+                absent: cAbsent,
+                leave: cLeave,
+                rate: tot > 0 ? Math.round((cPresent / tot) * 100) : 0,
+              };
+            });
+        return `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 animate-tab-enter">
           ${renderWheelGraph(
-            yearStats.overallPresent,
-            yearStats.overallAbsent,
-            yearStats.overallLeave,
-            `School Attendance Wheel (${yearStats.year})`,
-            'Overall year-to-date day-wise attendance breakdown'
+            graphPresent,
+            graphAbsent,
+            graphLeave,
+            yStats ? `School Attendance Wheel (${yStats.year})` : `Today Attendance Wheel (${state.selectedDate})`,
+            yStats ? 'Overall year-to-date day-wise attendance breakdown' : 'Live campus roll-call distribution across classes'
           )}
           ${renderMonthlyCatalogGraph(
-            yearStats.monthlyCatalog,
-            `Monthly Attendance Catalog (${yearStats.year})`,
-            'Month-by-month percentage of students present'
+            monthlyPoints,
+            yStats ? `Monthly Attendance Catalog (${yStats.year})` : 'Class-Wise Attendance Bar Chart',
+            yStats ? 'Month-by-month percentage of students present' : 'Present attendance % per class section'
           )}
-        </div></details>
-      `
-          : ''
-      }
+        </div>`;
+      })()}
 
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div class="lg:col-span-7 card-surface p-5 space-y-4">
@@ -7531,80 +7664,48 @@ function renderAdminContent(state: PortalState): string {
       </div>
     </div>
 
-    <div class="card-surface p-5 space-y-4">
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <div class="flex flex-wrap items-center gap-2">
-            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Own School Cloud Database (School's Gmail / Firebase)</h3>
-            <span class="px-2 py-0.5 rounded-md text-[10px] font-bold ${fbActive ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">
-              ${fbActive ? `Connected · ${esc(fbCfg?.projectId)}` : 'Not Linked Yet'}
-            </span>
+    ${(() => {
+      const storage = state.schoolStorage;
+      const usedMb = storage?.usedMb ?? 0;
+      const limitMb = storage?.limitMb ?? 50;
+      const usedPct = storage?.usedPct ?? 0;
+      const barTone =
+        usedPct >= 95 ? 'bg-red-600' : usedPct >= 75 ? 'bg-amber-500' : 'bg-emerald-600';
+      return `
+      <div class="card-surface card-surface-3d p-5 space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Formatted Campus Data Export (Excel &amp; PDF)</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Download human-readable, structured school records as Formatted Excel (.xlsx) or Formatted PDF (.pdf) reports — ready for audit, printing, or board review.</p>
           </div>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Use this exact same app URL while storing and syncing your school's cloud database inside <strong>your own Gmail Firebase project</strong> (zero DB load on the platform owner). Super Admin still controls your portal license &amp; locks centrally.
-          </p>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" data-action="admin-export-formatted-xlsx" class="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer">
+              ${icon('download', 'w-4 h-4')}
+              <span>Download Formatted Excel (.xlsx)</span>
+            </button>
+            <button type="button" data-action="admin-export-formatted-pdf" class="h-10 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer">
+              ${icon('download', 'w-4 h-4')}
+              <span>Download Formatted PDF (.pdf)</span>
+            </button>
+          </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2 shrink-0">
+
+        <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="font-bold text-slate-900 dark:text-white">Campus Storage &amp; Database Capacity</span>
+            <span class="font-mono font-bold ${usedPct >= 95 ? 'text-red-600 dark:text-red-400' : 'text-[#0a2463] dark:text-amber-300'}">${usedMb} MB / ${limitMb} MB (${usedPct}%)</span>
+          </div>
+          <div class="h-3 rounded-full bg-slate-200 dark:bg-slate-700 overflow-hidden">
+            <div class="h-full ${barTone} rounded-full transition-all" style="width:${Math.min(100, Math.max(2, usedPct))}%"></div>
+          </div>
           ${
-            fbActive
-              ? `<button type="button" data-action="test-custom-firebase" class="h-9 px-3 rounded-xl border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer">
-                  ${busyBtnContent(state, 'test-custom-fb', 'Test School Gmail DB')}
-                </button>
-                <button type="button" data-action="sync-cloud-db" class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer">
-                  ${busyBtnContent(state, 'sync-cloud', 'Sync to Own Firebase')}
-                </button>`
-              : ''
+            storage?.isFull
+              ? `<p class="text-[11px] font-bold text-red-600 dark:text-red-400">Storage capacity reached 100% — new file uploads are paused. Contact Super Admin to increase your school limit.</p>`
+              : `<p class="text-[11px] text-slate-500 dark:text-slate-400">Tracked records: ${storage?.counts.students ?? 0} students · ${storage?.counts.teachers ?? 0} teachers · ${storage?.counts.courses ?? 0} courses · ${storage?.counts.submissions ?? 0} submissions · ${storage?.counts.announcements ?? 0} announcements</p>`
           }
-          <button type="button" data-action="copy-school-rules" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-            Copy Firestore Rules
-          </button>
         </div>
-      </div>
-
-      <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
-        <p><strong>1-Year Free Spark Quota Guard (10,000 Ideal Users):</strong></p>
-        <p>1. Open <span class="font-mono">console.firebase.google.com</span> on the school's Gmail &rarr; Create Project &rarr; enable <strong>Firestore Database</strong>. Enter just <span class="font-mono font-bold">projectId</span> below (minimum required), or add <span class="font-mono">apiKey</span> + <span class="font-mono">appId</span> for live browser sync.</p>
-        <p>2. Course entries &amp; homework photos up to 2 MB store efficiently in lightweight format; large videos/files can use Google Drive links.${fbCfg?.lastSyncedAt ? ` · Last synced: <span class="font-mono font-semibold">${esc(fbCfg.lastSyncedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}</p>
-      </div>
-
-      <form id="school-firebase-config-form" class="space-y-3">
-        <label class="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
-          <input type="checkbox" name="enabled" ${fbCfg?.enabled ? 'checked' : ''} class="w-4 h-4 rounded border-slate-300 text-[#0a2463]" />
-          <span>Enable Own School Firebase Cloud Database for this campus</span>
-        </label>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">School Owner Gmail (optional)</label>
-            <input name="ownerEmail" type="email" value="${esc(fbCfg?.ownerEmail || state.currentUser.email || '')}" placeholder="school.admin@gmail.com" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID (Minimum Required) *</label>
-            <input name="projectId" value="${esc(fbCfg?.projectId || '')}" placeholder="e.g. al-noor-school-db" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key (optional)</label>
-            <input name="apiKey" value="${esc(fbCfg?.apiKey || '')}" placeholder="AIzaSy..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID (optional)</label>
-            <input name="appId" value="${esc(fbCfg?.appId || '')}" placeholder="1:123456:web:abcd..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Auth Domain (optional)</label>
-            <input name="authDomain" value="${esc(fbCfg?.authDomain || '')}" placeholder="projectId.firebaseapp.com" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firestore Database ID (optional)</label>
-            <input name="firestoreDatabaseId" value="${esc(fbCfg?.firestoreDatabaseId || '')}" placeholder="(default)" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button type="submit" ${state.busyAction === 'save-cloud-db-config' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
-            ${busyBtnContent(state, 'save-cloud-db-config', 'Save Own Firebase Config')}
-          </button>
-        </div>
-      </form>
-    </div>
+      </div>`;
+    })()}
 
     <div class="card-surface p-5 border-red-200 dark:border-red-900/60 bg-red-50/35 dark:bg-red-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div>
@@ -10165,15 +10266,29 @@ function renderHxAIAssistantScreen(state: PortalState): string {
 
                 ${
                   res
-                    ? `<div class="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-4">
+                    ? `<div class="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-4 animate-enter">
                         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
                           <div class="min-w-0">
-                            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white truncate">${esc(res.assignmentTitle)}</h3>
-                            <p class="text-xs text-slate-500">${esc(res.studentName || 'Manual Draft')}${res.studentId ? ` (${esc(res.studentId)})` : ''}</p>
+                            <div class="flex flex-wrap items-center gap-2">
+                              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white truncate">${esc(res.assignmentTitle)}</h3>
+                              ${res.usedGeminiVision ? `<span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 text-[10px] font-bold">Gemini Vision OCR</span>` : ''}
+                              ${res.verdictLabel ? `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[10px] font-bold">${esc(res.verdictLabel)}</span>` : ''}
+                            </div>
+                            <p class="text-xs text-slate-500 mt-0.5">${esc(res.studentName || 'Manual Draft')}${res.studentId ? ` (${esc(res.studentId)})` : ''}</p>
                           </div>
-                          <div class="px-3.5 py-2 rounded-xl bg-[#0a2463] text-white text-center shrink-0">
-                            <span class="text-[10px] uppercase tracking-wider text-amber-300 block">${esc(res.scoreLabel)}</span>
-                            <span class="text-xl font-bold">${res.unavailable?'N/A':res.scoreValue+'/100'}</span>
+                          <div class="flex flex-wrap items-center gap-2 shrink-0">
+                            ${
+                              typeof res.topicRelevancePct === 'number'
+                                ? `<div class="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-center">
+                                    <span class="text-[10px] uppercase tracking-wider text-emerald-700 dark:text-emerald-300 block font-bold">Topic Match</span>
+                                    <span class="text-base font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums">${res.topicRelevancePct}%</span>
+                                  </div>`
+                                : ''
+                            }
+                            <div class="px-3.5 py-2 rounded-xl bg-[#0a2463] text-white text-center shrink-0">
+                              <span class="text-[10px] uppercase tracking-wider text-amber-300 block">${esc(res.scoreLabel)}</span>
+                              <span class="text-xl font-bold tabular-nums">${res.unavailable ? 'N/A' : res.scoreValue + '/100'}</span>
+                            </div>
                           </div>
                         </div>
 
@@ -10185,8 +10300,91 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                             : ''
                         }
 
+                        ${
+                          res.wheelMetrics && res.wheelMetrics.length > 0
+                            ? `<div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                                ${res.wheelMetrics
+                                  .map((m) => {
+                                    const maxV = Math.max(1, Number(m.max) || 100);
+                                    const pct = Math.min(100, Math.max(0, Math.round((m.earned / maxV) * 100)));
+                                    const r = 24;
+                                    const circ = 2 * Math.PI * r;
+                                    const dash = (pct / 100) * circ;
+                                    const stroke = m.color || (pct >= 75 ? '#059669' : pct >= 50 ? '#d97706' : '#dc2626');
+                                    return `
+                                    <div class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex items-center gap-3">
+                                      <div class="relative w-14 h-14 shrink-0 flex items-center justify-center">
+                                        <svg viewBox="0 0 60 60" class="w-full h-full -rotate-90">
+                                          <circle cx="30" cy="30" r="${r}" fill="none" stroke="currentColor" class="text-slate-200 dark:text-slate-700" stroke-width="6" />
+                                          <circle cx="30" cy="30" r="${r}" fill="none" stroke="${stroke}" stroke-width="6" stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" />
+                                        </svg>
+                                        <span class="absolute text-[11px] font-extrabold font-mono text-slate-900 dark:text-white">${pct}%</span>
+                                      </div>
+                                      <div class="min-w-0">
+                                        <p class="text-[11px] font-bold text-slate-900 dark:text-white leading-tight">${esc(m.label)}</p>
+                                        <p class="text-[10px] font-mono text-slate-500 mt-0.5">${m.earned}/${m.max}</p>
+                                      </div>
+                                    </div>`;
+                                  })
+                                  .join('')}
+                              </div>`
+                            : ''
+                        }
+
+                        ${
+                          res.submissionImageUrl || res.ocrExtractedText
+                            ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                ${
+                                  res.submissionImageUrl
+                                    ? `<div class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                                        <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Submitted Photo</p>
+                                        <img src="${esc(res.submissionImageUrl)}" alt="Student Submission" class="max-h-52 rounded-lg border border-slate-200 dark:border-slate-700 object-contain mx-auto" />
+                                      </div>`
+                                    : ''
+                                }
+                                ${
+                                  res.ocrExtractedText
+                                    ? `<details class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs" open>
+                                        <summary class="cursor-pointer font-bold text-slate-800 dark:text-slate-100">OCR Extracted Text</summary>
+                                        <pre class="mt-2 whitespace-pre-wrap font-mono text-[11px] text-slate-700 dark:text-slate-300 max-h-44 overflow-y-auto">${esc(res.ocrExtractedText)}</pre>
+                                      </details>`
+                                    : ''
+                                }
+                              </div>`
+                            : ''
+                        }
+
                         <p class="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">${esc(res.summary)}</p>
-                        ${res.highlightedPassages.map(p=>`<blockquote class="rounded-xl border-l-4 border-amber-500 bg-amber-50 text-slate-900 p-3 text-xs"><mark>${esc(p.excerpt)}</mark><p>${esc(p.note)} · ${esc(p.sourceRef||"Style review")}</p></blockquote>`).join("")}
+                        ${res.topicRelevanceNote ? `<p class="text-xs font-medium text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 p-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800">Topic Relevance Note: ${esc(res.topicRelevanceNote)}</p>` : ''}
+
+                        ${
+                          (res.strengthReasons?.length || 0) > 0 || (res.deductionReasons?.length || 0) > 0
+                            ? `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                ${
+                                  (res.strengthReasons?.length || 0) > 0
+                                    ? `<div class="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
+                                        <h4 class="font-display text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Why Good / Strengths</h4>
+                                        <ul class="list-disc pl-4 space-y-1 text-xs text-emerald-950 dark:text-emerald-100">
+                                          ${res.strengthReasons!.map((r) => `<li>${esc(r)}</li>`).join('')}
+                                        </ul>
+                                      </div>`
+                                    : ''
+                                }
+                                ${
+                                  (res.deductionReasons?.length || 0) > 0
+                                    ? `<div class="p-3 rounded-xl bg-red-50/70 dark:bg-red-950/30 border border-red-200 dark:border-red-800 space-y-1.5">
+                                        <h4 class="font-display text-xs font-bold uppercase tracking-wider text-red-800 dark:text-red-300">Marks Deduction Reasons</h4>
+                                        <ul class="list-disc pl-4 space-y-1 text-xs text-red-950 dark:text-red-100">
+                                          ${res.deductionReasons!.map((r) => `<li>${esc(r)}</li>`).join('')}
+                                        </ul>
+                                      </div>`
+                                    : ''
+                                }
+                              </div>`
+                            : ''
+                        }
+
+                        ${res.highlightedPassages.map((p) => `<blockquote class="rounded-xl border-l-4 border-amber-500 bg-amber-50 text-slate-900 p-3 text-xs"><mark>${esc(p.excerpt)}</mark><p>${esc(p.note)} · ${esc(p.sourceRef || 'Style review')}</p></blockquote>`).join('')}
 
                         ${
                           res.findings.length > 0
@@ -10215,6 +10413,28 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                                 <ul class="list-disc pl-4 space-y-1 text-xs text-slate-700 dark:text-slate-300">
                                   ${res.suggestions.map((s) => `<li>${esc(s)}</li>`).join('')}
                                 </ul>
+                              </div>`
+                            : ''
+                        }
+
+                        ${
+                          res.assignmentId && res.submissionId && typeof res.recommendedMarks === 'number'
+                            ? `<div class="p-3.5 rounded-xl bg-[#0a2463] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div class="text-xs">
+                                  <span class="text-amber-300 font-bold uppercase tracking-wider block text-[10px]">Suggested AI Grade</span>
+                                  <strong class="font-mono text-base">${res.recommendedMarks} / ${res.assignmentMaxMarks ?? 10} Marks</strong>
+                                </div>
+                                <button
+                                  type="button"
+                                  data-action="hxai-confirm-apply-marks"
+                                  data-material-id="${esc(res.assignmentId)}"
+                                  data-submission-id="${esc(res.submissionId)}"
+                                  data-marks="${res.recommendedMarks}"
+                                  ${state.busyAction === 'hxai-apply-marks' ? 'disabled' : ''}
+                                  class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs cursor-pointer shrink-0"
+                                >
+                                  ${busyBtnContent(state, 'hxai-apply-marks', 'Confirm & Apply Recommended Marks')}
+                                </button>
                               </div>`
                             : ''
                         }
@@ -10487,6 +10707,55 @@ function renderSuperAdminHxAIControl(state: PortalState, schools: SchoolTenant[]
         </div>
       </div>
 
+      <!-- 1-Day Module Launch Broadcaster -->
+      ${(() => {
+        const curLaunch = state.superAdminOverview?.activeModuleLaunch || state.activeModuleLaunch;
+        const activeNow = Boolean(curLaunch && curLaunch.expiresAtMs > Date.now());
+        return `
+        <div class="card-surface p-5 space-y-3.5 border-l-4 border-l-amber-400">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-2.5">
+            <div>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">1-Day Module Launch Broadcast Popup (Web · EXE · APK)</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Push a 24-hour once-per-user popup whenever you launch a new module across Website, Desktop EXE, and Android APK.</p>
+            </div>
+            ${
+              activeNow && curLaunch
+                ? `<div class="flex items-center gap-2 shrink-0">
+                    <span class="px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold">Live: ${esc(curLaunch.title)}</span>
+                    <button type="button" data-action="clear-module-launch" class="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 text-[11px] font-semibold cursor-pointer">Stop Popup</button>
+                  </div>`
+                : ''
+            }
+          </div>
+          <form id="launch-module-form" class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Feature Title *</label>
+              <input name="title" required placeholder="e.g. AI Photo Assignment Grader Live!" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Module Key</label>
+              <input name="moduleKey" placeholder="e.g. ai_photo_grader" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Target Platforms</label>
+              <select name="platformScope" class="w-full h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
+                <option value="all">All (Web + Desktop EXE + Android APK)</option>
+                <option value="web">Web Portal Only</option>
+                <option value="desktop_exe">Desktop EXE Only</option>
+                <option value="android_apk">Android APK Only</option>
+              </select>
+            </div>
+            <div class="sm:col-span-2">
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Announcement Message *</label>
+              <input name="description" required placeholder="Describe what launched and where users can open it..." class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <button type="submit" ${state.busyAction === 'launch-module' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
+              ${busyBtnContent(state, 'launch-module', 'Broadcast 24h Popup')}
+            </button>
+          </form>
+        </div>`;
+      })()}
+
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <!-- Global Master Toggle & Engine Mode -->
         <div class="card-surface p-5 space-y-3">
@@ -10628,19 +10897,27 @@ function renderSuperAdminSaasControl(state: PortalState): string {
   const simYearly = calculateSaasSubscriptionQuote('yearly', simCount, f);
   const pb = saas.platformBank || DEFAULT_SAAS_LANDING_CONFIG.platformBank!;
 
+  const vouchers = state.superAdminOverview?.vouchers || [];
+
   return `
     <div class="max-w-4xl space-y-6">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">SaaS Landing Page, Contact &amp; Billing Engine</h2>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Update your SuperAdmin WhatsApp, Email, Preferred Pakistani Receiving Bank, public landing copy, and student-tier billing formulas.
+            Update your SuperAdmin WhatsApp, Email, Preferred Pakistani Receiving Bank, Yearly Discount Vouchers, 5,000-User Backend Budget PDF, and student-tier billing formulas.
           </p>
         </div>
-        <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
-          ${icon('arrow-left', 'w-4 h-4')}
-          <span>All Schools</span>
-        </button>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button type="button" data-action="download-budget-5k-pdf" class="h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('download', 'w-4 h-4')}
+            <span>5,000-User Rs. 9,000 Budget PDF</span>
+          </button>
+          <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('arrow-left', 'w-4 h-4')}
+            <span>All Schools</span>
+          </button>
+        </div>
       </div>
 
       <!-- Standalone Quick Contact & Preferred Bank Update Form -->
@@ -10842,40 +11119,48 @@ function renderSuperAdminSaasControl(state: PortalState): string {
 
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 pt-2 border-t border-slate-100 dark:border-slate-800">
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly Base (&lt; 5,000 Students) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly Base (&lt; 2,000 Users) Rs.</label>
+              <input name="monthlyUnder2kPrice" type="number" min="0" required value="${f.monthlyUnder2kPrice ?? 6000}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly (2,000–4,999 Users) Rs.</label>
               <input name="monthlyUnder5kPrice" type="number" min="0" required value="${f.monthlyUnder5kPrice}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly (~5,000 Students) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly (~5,000 Users) Rs.</label>
               <input name="monthlyAround5kPrice" type="number" min="0" required value="${f.monthlyAround5kPrice}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly (5,501–10k Students) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly (5,501–10k Users) Rs.</label>
               <input name="monthlyAbove5kPrice" type="number" min="0" required value="${f.monthlyAbove5kPrice}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly (&gt; 10,000 Students Base) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Monthly (&gt; 10,000 Users Base) Rs.</label>
               <input name="monthlyAbove10kPrice" type="number" min="0" required value="${f.monthlyAbove10kPrice}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
 
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly Base (&lt; 5,000 Students) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly Base (&lt; 2,000 Users) Rs.</label>
+              <input name="yearlyUnder2kPrice" type="number" min="0" required value="${f.yearlyUnder2kPrice ?? 25000}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly (2,000–4,999 Users) Rs.</label>
               <input name="yearlyUnder5kPrice" type="number" min="0" required value="${f.yearlyUnder5kPrice}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly (~5,000 Students) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly (~5,000 Users) Rs.</label>
               <input name="yearlyAround5kPrice" type="number" min="0" required value="${f.yearlyAround5kPrice}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly (5,501–10k Students) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly (5,501–10k Users) Rs.</label>
               <input name="yearlyAbove5kPrice" type="number" min="0" required value="${f.yearlyAbove5kPrice}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly (&gt; 10,000 Students Base) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Yearly (&gt; 10,000 Users Base) Rs.</label>
               <input name="yearlyAbove10kPrice" type="number" min="0" required value="${f.yearlyAbove10kPrice}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Extra Step Increment (+5k Students) Rs.</label>
+              <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Extra Step Increment (+5k Users) Rs.</label>
               <input name="incrementPerExtra5k" type="number" min="0" required value="${f.incrementPerExtra5k}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
@@ -10900,6 +11185,61 @@ function renderSuperAdminSaasControl(state: PortalState): string {
           ${busyBtnContent(state, 'superadmin-saas', 'Save &amp; Publish All SaaS Settings to Landing &amp; Checkout')}
         </button>
       </form>
+
+      <!-- Yearly Discount Vouchers Manager -->
+      <div class="card-surface p-5 sm:p-6 space-y-4 border-l-4 border-l-amber-400">
+        <div>
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Discount Vouchers Manager (Yearly Plans Only)</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Create promotional discount codes strictly redeemable on Yearly Subscriptions (Monthly plans automatically reject vouchers).</p>
+        </div>
+        <form id="create-voucher-form" class="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Voucher Code *</label>
+            <input name="code" required placeholder="e.g. YEARLY20" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono uppercase" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Discount % (1–80) *</label>
+            <input name="discountPercent" type="number" min="1" max="80" value="20" required class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Note / Max Uses</label>
+            <input name="note" placeholder="Optional campaign note" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+          </div>
+          <button type="submit" ${state.busyAction === 'create-voucher' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs cursor-pointer">
+            ${busyBtnContent(state, 'create-voucher', '+ Create Yearly Voucher')}
+          </button>
+        </form>
+        ${
+          vouchers.length === 0
+            ? `<p class="text-xs text-slate-500">No active yearly vouchers created yet.</p>`
+            : `<div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                <table class="w-full text-xs text-left">
+                  <thead class="bg-slate-50 dark:bg-slate-900">
+                    <tr>
+                      <th class="px-3 py-2 font-bold">Code</th>
+                      <th class="px-3 py-2 font-bold">Discount</th>
+                      <th class="px-3 py-2 font-bold">Scope</th>
+                      <th class="px-3 py-2 font-bold">Uses</th>
+                      <th class="px-3 py-2 font-bold">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                    ${vouchers
+                      .map(
+                        (v) => `<tr>
+                          <td class="px-3 py-2 font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(v.code)}</td>
+                          <td class="px-3 py-2 font-mono font-bold text-emerald-700 dark:text-emerald-400">-${v.discountPercent}%</td>
+                          <td class="px-3 py-2">Yearly Only</td>
+                          <td class="px-3 py-2 font-mono">${v.usedCount}${v.maxUses ? `/${v.maxUses}` : ''}</td>
+                          <td class="px-3 py-2"><button type="button" data-delete-voucher="${esc(v.id)}" class="text-red-600 hover:underline font-semibold cursor-pointer">Delete</button></td>
+                        </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>`
+        }
+      </div>
     </div>
   `;
 }
@@ -11219,14 +11559,30 @@ function renderSuperAdminCustomers(state: PortalState): string {
 }
 
 function renderSuperAdminFirebaseControl(state: PortalState, schools: SchoolTenant[]): string {
-  const configuredCount = schools.filter((s) => s.customFirebaseConfig?.enabled && s.customFirebaseConfig?.projectId).length;
+  const quota: PlatformQuotaOverview | undefined = state.superAdminOverview?.platformQuota;
+  const externalCount = schools.filter(
+    (s) =>
+      (s.cloudDbConfig?.enabled && s.cloudDbConfig?.provider !== 'platform') ||
+      (s.customFirebaseConfig?.enabled && s.customFirebaseConfig?.projectId)
+  ).length;
+  const totalUsedMb = quota?.totalUsedMb ?? 0;
+  const platformLimitMb = quota?.platformLimitMb ?? 512;
+  const platformPct = quota?.usedPct ?? 0;
+  const providerLabels: Record<CloudDbProvider, string> = {
+    platform: 'Platform Default (Cloudflare DO SQLite)',
+    firebase: 'Google Firebase Firestore',
+    supabase: 'Supabase PostgreSQL REST',
+    cloudflare: 'Cloudflare Worker / D1',
+    custom_postgres: 'Custom Hosting / PostgreSQL',
+  };
+
   return `
     <div class="space-y-5">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Per-School Firebase Databases &amp; 1-Year Quota Guard</h2>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Multi-Cloud School Databases &amp; Platform Storage Quota</h2>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Attach a customer school's Firebase account (Minimum: <strong>Project ID</strong> only) and push that particular school's data directly into their own Firebase — keeping Node light and lasting 1 full year for 10,000 ideal users.
+            Choose any database provider per school (<strong>Firebase</strong>, <strong>Supabase</strong>, <strong>Cloudflare D1</strong>, or <strong>Custom PostgreSQL</strong>), enter credentials, and click <strong>Migrate / Shift School Data</strong> directly without touching code.
           </p>
         </div>
         <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
@@ -11235,103 +11591,171 @@ function renderSuperAdminFirebaseControl(state: PortalState, schools: SchoolTena
         </button>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-        <div class="card-surface p-4 border-l-4 border-l-emerald-500 space-y-1">
-          <p class="text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">1-Year Spark Quota Target</p>
-          <p class="font-display text-lg font-extrabold text-slate-900 dark:text-white">${FIREBASE_10K_QUOTA_LIMITS.idealUsersTarget.toLocaleString()} Ideal Users / 365 Days</p>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Metadata-only Firestore sync prevents daily read/write &amp; storage exhaustion.</p>
+      <!-- Global Platform Storage Bar -->
+      <div class="card-surface p-4 sm:p-5 space-y-2.5 border-l-4 border-l-[#0a2463]">
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div>
+            <span class="font-display text-sm font-bold text-slate-900 dark:text-white">Platform Storage Utilization</span>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">${externalCount} / ${schools.length} schools shifted to dedicated cloud DBs · ${quota?.totalRecords ?? 0} total platform records</p>
+          </div>
+          <span class="font-mono text-sm font-extrabold ${platformPct >= 90 ? 'text-red-600' : 'text-[#0a2463] dark:text-amber-300'}">${totalUsedMb} MB / ${platformLimitMb} MB (${platformPct}%)</span>
         </div>
-        <div class="card-surface p-4 border-l-4 border-l-[#0a2463] space-y-1">
-          <p class="text-[11px] font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">Optimized Photo &amp; Cloud Guard</p>
-          <p class="font-display text-lg font-extrabold text-slate-900 dark:text-white">2 MB Photos &amp; Voice Bullets</p>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Supports homework &amp; notes photos up to 2 MB seamlessly while keeping campus sync fast.</p>
-        </div>
-        <div class="card-surface p-4 border-l-4 border-l-amber-400 space-y-1">
-          <p class="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-300">Dedicated School DBs Linked</p>
-          <p class="font-display text-lg font-extrabold text-slate-900 dark:text-white">${configuredCount} / ${schools.length} Schools</p>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Each linked school writes directly to its own Firebase project.</p>
+        <div class="h-3 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+          <div class="h-full ${platformPct >= 90 ? 'bg-red-600' : platformPct >= 70 ? 'bg-amber-500' : 'bg-emerald-600'} rounded-full" style="width:${Math.min(100, Math.max(2, platformPct))}%"></div>
         </div>
       </div>
 
       <div class="space-y-4">
         ${
           schools.length === 0
-            ? `<div class="card-surface p-8 text-center text-xs text-slate-500">No schools provisioned yet. Use Add School to create one.</div>`
+            ? `<div class="card-surface p-8 text-center text-xs text-slate-500">No schools registered yet. Use Add School to create one.</div>`
             : schools
                 .map((s) => {
-                  const fb = s.customFirebaseConfig;
-                  const linked = Boolean(fb?.enabled && fb?.projectId);
-                  const canLiveSync = Boolean(linked && fb?.apiKey && fb?.appId);
+                  const db: SchoolCloudDbConfig = s.cloudDbConfig || {
+                    provider: s.customFirebaseConfig?.enabled ? 'firebase' : 'platform',
+                    enabled: Boolean(s.customFirebaseConfig?.enabled),
+                    ownerEmail: s.customFirebaseConfig?.ownerEmail,
+                    projectId: s.customFirebaseConfig?.projectId,
+                    apiKey: s.customFirebaseConfig?.apiKey,
+                    appId: s.customFirebaseConfig?.appId,
+                    authDomain: s.customFirebaseConfig?.authDomain,
+                    firestoreDatabaseId: s.customFirebaseConfig?.firestoreDatabaseId,
+                  };
+                  const activeProvider: CloudDbProvider = db.provider || 'platform';
+                  const schoolUsage = quota?.schoolBreakdown?.find((b) => b.schoolId === s.id);
+                  const limitMb = s.storageLimitMb ?? schoolUsage?.limitMb ?? 50;
+                  const usedMb = schoolUsage?.usedMb ?? 0;
+                  const usedPct = schoolUsage?.usedPct ?? 0;
+
                   return `
-                <div class="card-surface p-5 space-y-3.5 border ${linked ? 'border-emerald-300 dark:border-emerald-800' : 'border-slate-200 dark:border-slate-800'}">
+                <div class="card-surface p-5 space-y-3.5 border ${activeProvider !== 'platform' && db.enabled ? 'border-emerald-300 dark:border-emerald-800' : 'border-slate-200 dark:border-slate-800'}">
                   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-100 dark:border-slate-800 pb-3">
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-2">
                         <h3 class="font-display text-base font-bold text-slate-900 dark:text-white truncate">${esc(s.name)}</h3>
                         <span class="font-mono text-[11px] text-slate-500">${esc(s.code)}</span>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold ${linked ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">
-                          ${linked ? `Firebase Linked: ${esc(fb?.projectId)}` : 'Minimum Config Not Set'}
+                        <span class="px-2 py-0.5 rounded text-[10px] font-bold ${activeProvider !== 'platform' && db.enabled ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'}">
+                          ${esc(providerLabels[activeProvider])}
                         </span>
+                        <span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-bold">${usedMb} MB / ${limitMb} MB (${usedPct}%)</span>
                       </div>
                       <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        Admin ID: <strong class="font-mono">${esc(s.adminId)}</strong> · Students: <strong>${s.studentCount ?? 0}</strong> · Teachers: <strong>${s.teacherCount ?? 0}</strong>${fb?.lastSyncedAt ? ` · Last Synced: <span class="font-mono">${esc(fb.lastSyncedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}
+                        Admin ID: <strong class="font-mono">${esc(s.adminId)}</strong> · Students: <strong>${s.studentCount ?? 0}</strong> · Teachers: <strong>${s.teacherCount ?? 0}</strong>${db.migratedAt ? ` · Last Shifted: <span class="font-mono">${esc(db.migratedAt.slice(0, 19).replace('T', ' '))}</span>` : ''}
                       </p>
+                      ${db.lastMigrationSummary ? `<p class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 mt-0.5">${esc(db.lastMigrationSummary)}</p>` : ''}
                     </div>
                     <div class="flex flex-wrap items-center gap-2 shrink-0">
                       ${
-                        canLiveSync
-                          ? `<button type="button" data-sa-fb-test="${esc(s.id)}" class="h-8 px-3 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold cursor-pointer">Test Connection</button>
-                             <button type="button" data-sa-fb-sync="${esc(s.id)}" ${state.busyAction === `sa-fb-sync-${s.id}` ? 'disabled' : ''} class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Store School Data in Its Firebase</button>`
-                          : linked
-                          ? `<span class="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">Add API Key &amp; App ID to push live data</span>`
+                        activeProvider !== 'platform'
+                          ? `<button type="button" data-sa-clouddb-migrate="${esc(s.id)}" ${state.busyAction === `sa-clouddb-migrate-${s.id}` ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                              ${busyBtnContent(state, `sa-clouddb-migrate-${s.id}`, 'Migrate / Shift Data Now')}
+                            </button>`
                           : ''
                       }
-                      <button type="button" data-sa-fb-copy-rules="${esc(fb?.ownerEmail || s.adminEmail || '')}" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold cursor-pointer">Copy Rules</button>
                     </div>
                   </div>
 
-                  <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-2">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                      <label class="text-[11px] font-bold text-slate-700 dark:text-slate-200">Quick Auto-Fill: Paste Firebase Web Config Snippet</label>
-                      <button type="button" data-sa-fb-autofill="${esc(s.id)}" class="h-7 px-2.5 rounded-lg bg-[#0a2463] text-white text-[10px] font-bold cursor-pointer">Extract Fields</button>
+                  <form data-sa-clouddb-form="${esc(s.id)}" class="space-y-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Database Provider *</label>
+                        <select name="provider" data-sa-clouddb-provider="${esc(s.id)}" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold">
+                          <option value="platform" ${activeProvider === 'platform' ? 'selected' : ''}>Platform Default (Cloudflare DO)</option>
+                          <option value="firebase" ${activeProvider === 'firebase' ? 'selected' : ''}>Firebase (Firestore)</option>
+                          <option value="supabase" ${activeProvider === 'supabase' ? 'selected' : ''}>Supabase (PostgreSQL)</option>
+                          <option value="cloudflare" ${activeProvider === 'cloudflare' ? 'selected' : ''}>Cloudflare (Worker / D1)</option>
+                          <option value="custom_postgres" ${activeProvider === 'custom_postgres' ? 'selected' : ''}>Custom Hosting / PostgreSQL</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Campus Storage Limit (MB)</label>
+                        <input name="storageLimitMb" type="number" min="10" max="5000" value="${limitMb}" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Owner Email (Optional)</label>
+                        <input name="ownerEmail" type="email" value="${esc(db.ownerEmail || s.adminEmail || '')}" placeholder="owner@gmail.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                      </div>
                     </div>
-                    <textarea data-sa-fb-snippet="${esc(s.id)}" rows="2" placeholder="Paste const firebaseConfig = { apiKey: '...', projectId: '...', appId: '...' } from Firebase Console" class="w-full p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono"></textarea>
-                  </div>
 
-                  <form data-sa-fb-form="${esc(s.id)}" class="space-y-3">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    <!-- Firebase Fields -->
+                    <div data-provider-fields="${esc(s.id)}-firebase" class="${activeProvider === 'firebase' ? '' : 'hidden'} grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 p-3 rounded-xl bg-amber-50/40 dark:bg-slate-900/60 border border-amber-200 dark:border-slate-700">
                       <div>
-                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase Project ID (Minimum Required) *</label>
-                        <input name="projectId" required value="${esc(fb?.projectId || '')}" placeholder="school-firebase-project" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                        <label class="block text-[11px] font-semibold mb-1">Firebase Project ID *</label>
+                        <input name="projectId" value="${esc(db.projectId || '')}" placeholder="school-firebase-id" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                       </div>
                       <div>
-                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Customer Gmail (optional)</label>
-                        <input name="ownerEmail" type="email" value="${esc(fb?.ownerEmail || s.adminEmail || '')}" placeholder="customer@gmail.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                        <label class="block text-[11px] font-semibold mb-1">Web API Key</label>
+                        <input name="apiKey" value="${esc(db.apiKey || '')}" placeholder="AIzaSy..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                       </div>
                       <div>
-                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firestore Database ID (optional)</label>
-                        <input name="firestoreDatabaseId" value="${esc(fb?.firestoreDatabaseId || '')}" placeholder="(default)" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                        <label class="block text-[11px] font-semibold mb-1">Firebase App ID</label>
+                        <input name="appId" value="${esc(db.appId || '')}" placeholder="1:123:web:..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                       </div>
                       <div>
-                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Web API Key (for live sync)</label>
-                        <input name="apiKey" value="${esc(fb?.apiKey || '')}" placeholder="AIzaSy..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                        <label class="block text-[11px] font-semibold mb-1">Auth Domain</label>
+                        <input name="authDomain" value="${esc(db.authDomain || '')}" placeholder="project.firebaseapp.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                       </div>
                       <div>
-                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Firebase App ID (for live sync)</label>
-                        <input name="appId" value="${esc(fb?.appId || '')}" placeholder="1:123:web:abc..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
-                      </div>
-                      <div>
-                        <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Auth Domain (optional)</label>
-                        <input name="authDomain" value="${esc(fb?.authDomain || '')}" placeholder="project.firebaseapp.com" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                        <label class="block text-[11px] font-semibold mb-1">Firestore DB ID</label>
+                        <input name="firestoreDatabaseId" value="${esc(db.firestoreDatabaseId || '')}" placeholder="(default)" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                       </div>
                     </div>
+
+                    <!-- Supabase Fields -->
+                    <div data-provider-fields="${esc(s.id)}-supabase" class="${activeProvider === 'supabase' ? '' : 'hidden'} grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-emerald-50/40 dark:bg-slate-900/60 border border-emerald-200 dark:border-slate-700">
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Supabase Project URL *</label>
+                        <input name="supabaseUrl" value="${esc(db.supabaseUrl || '')}" placeholder="https://xyz.supabase.co" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Supabase Anon Key</label>
+                        <input name="supabaseAnonKey" value="${esc(db.supabaseAnonKey || '')}" placeholder="eyJhbGci..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Service Role Key *</label>
+                        <input name="supabaseServiceKey" value="${esc(db.supabaseServiceKey || '')}" placeholder="eyJhbGci..." class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                    </div>
+
+                    <!-- Cloudflare D1 Fields -->
+                    <div data-provider-fields="${esc(s.id)}-cloudflare" class="${activeProvider === 'cloudflare' ? '' : 'hidden'} grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-xl bg-sky-50/40 dark:bg-slate-900/60 border border-sky-200 dark:border-slate-700">
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Cloudflare Account ID</label>
+                        <input name="cloudflareAccountId" value="${esc(db.cloudflareAccountId || '')}" placeholder="32-char Account ID" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">D1 Database ID</label>
+                        <input name="cloudflareD1DatabaseId" value="${esc(db.cloudflareD1DatabaseId || '')}" placeholder="UUID" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Cloudflare API Token</label>
+                        <input name="cloudflareApiToken" value="${esc(db.cloudflareApiToken || '')}" placeholder="Bearer Token" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Custom Sync Worker URL</label>
+                        <input name="cloudflareWorkerUrl" value="${esc(db.cloudflareWorkerUrl || '')}" placeholder="https://school-sync.workers.dev" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                    </div>
+
+                    <!-- Custom Hosting / Postgres Fields -->
+                    <div data-provider-fields="${esc(s.id)}-custom_postgres" class="${activeProvider === 'custom_postgres' ? '' : 'hidden'} grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-xl bg-violet-50/40 dark:bg-slate-900/60 border border-violet-200 dark:border-slate-700">
+                      <div class="sm:col-span-2">
+                        <label class="block text-[11px] font-semibold mb-1">PostgreSQL / REST Sync Endpoint / DSN *</label>
+                        <input name="connectionString" value="${esc(db.connectionString || '')}" placeholder="postgresql://user:pass@host:5432/db or https://api.host/sync" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Database Name</label>
+                        <input name="dbName" value="${esc(db.dbName || '')}" placeholder="school_db" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                      </div>
+                    </div>
+
                     <div class="flex flex-wrap items-center gap-2">
-                      <button type="submit" ${state.busyAction === `sa-fb-save-${s.id}` ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
-                        ${busyBtnContent(state, `sa-fb-save-${s.id}`, 'Save Firebase Config')}
+                      <button type="submit" ${state.busyAction === `sa-clouddb-save-${s.id}` ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
+                        ${busyBtnContent(state, `sa-clouddb-save-${s.id}`, 'Save Provider &amp; Storage Config')}
                       </button>
                       ${
-                        linked
-                          ? `<button type="button" data-sa-fb-clear="${esc(s.id)}" class="h-9 px-3 rounded-xl border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 text-xs font-semibold cursor-pointer">Reset to Platform</button>`
+                        activeProvider !== 'platform'
+                          ? `<button type="button" data-sa-clouddb-reset="${esc(s.id)}" class="h-9 px-3 rounded-xl border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 text-xs font-semibold cursor-pointer">Reset to Platform</button>`
                           : ''
                       }
                     </div>
@@ -11791,9 +12215,11 @@ function renderSuperAdminContent(state: PortalState): string {
                   <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs pt-0.5">
                     <span class="font-semibold ${statusClass}">${esc(status.label)}</span>
                     <span class="text-slate-500 dark:text-slate-400">${esc(status.planSummary)}</span>
-                    <span class="text-slate-600 dark:text-slate-300 tabular-nums">Capacity: ${school.teacherCount ?? 0}/${school.maxTeachers === 0 ? 'Unlimited' : (school.maxTeachers ?? 'Unlimited')} Teachers · ${school.studentCount ?? 0}/${school.maxStudents === 0 ? 'Unlimited' : (school.maxStudents ?? 'Unlimited')} Students</span>
+                    <span class="text-slate-600 dark:text-slate-300 tabular-nums">Capacity: ${school.teacherCount ?? 0}/${school.maxTeachers === 0 ? 'Unlimited' : (school.maxTeachers ?? 'Unlimited')} Teachers · ${school.studentCount ?? 0}/${school.maxStudents === 0 ? 'Unlimited' : (school.maxStudents ?? 'Unlimited')} Students · Cap: ${school.storageLimitMb ?? 50} MB</span>
                     ${
-                      school.customFirebaseConfig?.enabled && school.customFirebaseConfig?.projectId
+                      school.cloudDbConfig?.enabled && school.cloudDbConfig?.provider !== 'platform'
+                        ? `<span class="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold uppercase">Cloud DB: ${esc(school.cloudDbConfig.provider)}</span>`
+                        : school.customFirebaseConfig?.enabled && school.customFirebaseConfig?.projectId
                         ? `<span class="px-2 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-mono text-[10px] font-semibold">Own Firebase DB: ${esc(school.customFirebaseConfig.projectId)}</span>`
                         : `<span class="text-slate-400 text-[11px]">DB: Platform Shared</span>`
                     }
@@ -11961,7 +12387,7 @@ function renderEditSchoolModal(state: PortalState): string {
               <option value="lifetime">Set Lifetime (No Expiry)</option>
             </select>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Students Limit (0 = Unlimited)</label>
               <input name="maxStudents" type="number" min="0" value="${s.maxStudents ?? 0}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
@@ -11969,6 +12395,10 @@ function renderEditSchoolModal(state: PortalState): string {
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Max Teachers Limit (0 = Unlimited)</label>
               <input name="maxTeachers" type="number" min="0" value="${s.maxTeachers ?? 0}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Storage Cap (MB)</label>
+              <input name="storageLimitMb" type="number" min="10" max="5000" value="${s.storageLimitMb ?? 50}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">

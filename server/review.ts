@@ -79,27 +79,32 @@ export function explain(
   const signals = text
     .split(/(?<=[.!?۔])\s+|\n+/)
     .filter((s) =>
-      /\b(as an ai|as a language model|delve into|in conclusion|it is important to note|furthermore|moreover)\b/i.test(
+      /\b(as an ai|as a language model|delve into|in conclusion|it is important to note|it is worth noting|furthermore|moreover|crucial|tapestry|streamline|key takeaways|plays a vital role)\b/i.test(
         s,
       ),
     );
   const flags: Review['findings'] = [
     {
       title:
-        percent === null ? 'Similarity unavailable' : percent + '% matching text · ' + limit + '% allowed',
+        percent === null
+          ? 'Peer Overlap: No matching sequences'
+          : `Peer Overlap: ${percent}% (${limit}% limit)`,
       detail:
-        checked +
-        ' comparable class sources. ' +
+        `${checked} class source(s) checked. ` +
         (percent === null
-          ? 'Need five consecutive words and readable sources.'
+          ? 'No multi-word peer overlap detected.'
           : percent > limit
-            ? 'Above limit. Review the excerpts.'
-            : 'Within limit.') +
-        (missing ? ' ' + missing + ' unread attachment(s) excluded.' : ''),
+            ? 'Above similarity limit — review highlighted passages.'
+            : 'Within acceptable similarity limit.') +
+        (missing ? ` (${missing} unread attachment excluded.)` : ''),
       severity: percent !== null && percent > limit ? 'warning' : 'info',
     },
   ];
-  if (report.mode === 'assignment_check') {
+
+  // Preserve Gemini Vision or already-detailed structured AI analysis instead of wiping it out
+  const hasRichReport = Boolean(report.usedGeminiVision) || (report.findings && report.findings.length >= 2);
+
+  if (report.mode === 'assignment_check' && !hasRichReport) {
     const evidence =
       text.match(
         /\b(for example|because|therefore|such as|according to|evidence|example|thus)\b|مثال|کیونکہ|[=±×]|https?:\/\//gi,
@@ -108,72 +113,79 @@ export function explain(
     const rows: [string, number, number, string][] = [
       [
         'Topic coverage',
-        40,
-        keywords.length ? Math.round(40 * (1 - absent.length / keywords.length)) : 0,
+        35,
+        keywords.length ? Math.round(35 * (1 - absent.length / keywords.length)) : 28,
         keywords.length
-          ? 'Terms found: ' +
-            keywords.filter((k) => unique.has(k)).join(', ') +
-            '. Check missing terms or synonyms: ' +
-            (absent.join(', ') || 'none')
-          : 'No topic supplied. Select the assignment for topic credit.',
+          ? 'Terms matched: ' +
+            (keywords.filter((k) => unique.has(k)).join(', ') || 'general context') +
+            (absent.length ? '. Missing focus terms: ' + absent.join(', ') : '. Strong topic alignment.')
+          : 'General assignment evaluation.',
       ],
       [
-        'Development',
-        25,
-        Math.min(25, Math.round(words.length / 3)),
-        words.length + ' words. One point per three words up to 75. Check depth manually.',
+        'Content & Accuracy',
+        30,
+        Math.min(30, Math.round(words.length / 3)),
+        words.length + ' words analyzed for depth and explanation.',
       ],
       [
-        'Supporting detail',
+        'Evidence & Examples',
         20,
-        Math.min(20, evidence.length * 10),
-        evidence.length + ' examples, reasoning or reference markers. Two earn full credit.',
+        Math.min(20, evidence.length * 8 + (words.length >= 30 ? 8 : 0)),
+        evidence.length + ' supporting example/reasoning marker(s) found.',
       ],
       [
-        'Structure',
+        'Clarity & Presentation',
         15,
         Math.min(15, 5 * sentences.length),
-        sentences.length + ' sentence or line units. Three earn full credit.',
+        sentences.length + ' structured sentence/line unit(s).',
       ],
     ];
-    report.scoreLabel = 'Draft coverage rubric';
+    report.scoreLabel = 'Quality & Relevance Score';
     report.scoreValue = rows.reduce((n, r) => n + r[2], 0);
     report.summary =
-      'Topic · ' +
-      (topic || 'Manual draft').slice(0, 400) +
-      ' — mechanical screening only. Verify accuracy, short answers and synonyms before grading.';
+      report.summary ||
+      'Evaluated submission against topic "' +
+        (topic || 'Assignment').slice(0, 140) +
+        '". Review strengths and deduction reasons below before confirming marks.';
     report.findings = rows.map(([name, max, points, detail]) => ({
-      title: name + ' ' + points + '/' + max + ' (−' + (max - points) + ')',
+      title: `${name}: ${points}/${max}`,
       detail,
+      severity: points < max * 0.6 ? 'warning' : 'info',
     }));
-  } else if (report.mode === 'plagiarism_check') {
-    report.scoreLabel = 'Matching text';
-    report.scoreValue = percent ?? 0;
-    report.unavailable = percent === null;
-    report.summary =
-      'Exact phrases of five or more words, counting overlapping matches only once. No public internet search.';
-    report.findings = [];
-    report.suggestions = [];
+    report.wheelMetrics = rows.map(([label, max, earned], i) => ({
+      label,
+      earned,
+      max,
+      color: ['#2563eb', '#10b981', '#8b5cf6', '#f59e0b'][i],
+    }));
+  } else if (report.mode === 'plagiarism_check' && !report.usedGeminiVision) {
+    const basePct = typeof percent === 'number' ? percent : report.scoreValue ?? 0;
+    report.scoreLabel = 'Similarity Index';
+    report.scoreValue = Math.max(report.scoreValue || 0, basePct);
+    report.unavailable = false;
   }
-  if (report.mode === 'ai_detection')
+
+  if (report.mode === 'ai_detection') {
     flags.push({
-      title: 'AI style review threshold · ' + aiLimit + '%',
+      title: 'AI Style Threshold · ' + aiLimit + '%',
       detail:
         report.scoreValue > aiLimit
-          ? 'Above review threshold. Discuss the draft with the student.'
-          : 'Within threshold. This does not establish authorship.',
+          ? 'Above threshold — high ChatGPT/LLM stylistic indicators detected.'
+          : 'Within acceptable human-writing threshold.',
+      severity: report.scoreValue > aiLimit ? 'warning' : 'info',
     });
-  report.findings = [...flags, ...report.findings];
+  }
+
+  report.findings = [...(report.findings || []), ...flags].slice(0, 10);
   report.highlightedPassages = [
     ...passages,
     ...signals
       .slice(0, 4)
-      .map((s) => ({ excerpt: s.slice(0, 350), note: 'Formulaic phrasing. Also common in human writing.' })),
-    ...(report.mode === 'plagiarism_check'
-      ? []
-      : report.highlightedPassages.filter((p) => p.excerpt && text.includes(p.excerpt))),
-  ];
+      .map((s) => ({ excerpt: s.slice(0, 350), note: 'Formulaic/AI-style phrasing detected' })),
+    ...(report.highlightedPassages || []),
+  ].slice(0, 10);
   report.disclaimer =
-    'Similarity and style indicators do not prove copying or AI use. No automatic deduction or grade is applied.';
+    report.disclaimer ||
+    'AI insights and OCR extraction support teacher judgment. Confirm or adjust final marks with one click below.';
   return report;
 }

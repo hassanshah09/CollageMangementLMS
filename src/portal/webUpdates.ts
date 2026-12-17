@@ -1,4 +1,4 @@
-// The installed clients load the live web shell. Only refresh idle sessions.
+// The installed clients (Desktop EXE, Android APK, and Web) load the live web shell and auto-update when idle.
 if (import.meta.env.PROD && location.protocol === 'https:') {
   const script = document.querySelector<HTMLScriptElement>('script[type=module][src*="/assets/"]')?.src;
   let lastActivity = Date.now();
@@ -10,11 +10,12 @@ if (import.meta.env.PROD && location.protocol === 'https:') {
       },
       { passive: true },
     );
+
   async function refresh() {
     if (
       !script ||
       document.hidden ||
-      Date.now() - lastActivity < 60000 ||
+      Date.now() - lastActivity < 25000 ||
       document.querySelector('dialog[open],form:focus-within,textarea:not(:empty)')
     )
       return;
@@ -35,12 +36,16 @@ if (import.meta.env.PROD && location.protocol === 'https:') {
       if (!resp.ok) return;
       const html = new DOMParser().parseFromString(await resp.text(), 'text/html');
       const next = html.querySelector('script[type=module][src*="/assets/"]')?.getAttribute('src');
-      if (next && new URL(next, location.href).href !== script && Date.now() - lastActivity >= 60000)
+      if (next && new URL(next, location.href).href !== script && Date.now() - lastActivity >= 25000) {
         location.reload();
+      }
     } catch {
       /* Keep the current app while offline. */
     }
   }
-  setInterval(refresh, 180000);
-  document.addEventListener('visibilitychange', refresh);
+
+  setInterval(refresh, 90000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) void refresh();
+  });
 }

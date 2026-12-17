@@ -270,6 +270,98 @@ export const FIREBASE_10K_QUOTA_LIMITS = {
   maxImageBase64Chars: 140_000, // ~100 KB compressed image cap (logos/announcements)
 } as const;
 
+export type CloudDbProvider = 'platform' | 'firebase' | 'supabase' | 'cloudflare' | 'custom_postgres';
+
+export interface SchoolCloudDbConfig {
+  provider: CloudDbProvider;
+  enabled: boolean;
+  ownerEmail?: string;
+  // Firebase
+  projectId?: string;
+  apiKey?: string;
+  authDomain?: string;
+  appId?: string;
+  firestoreDatabaseId?: string;
+  storageBucket?: string;
+  measurementId?: string;
+  // Supabase
+  supabaseUrl?: string;
+  supabaseAnonKey?: string;
+  supabaseServiceKey?: string;
+  // Cloudflare D1 / R2
+  cloudflareAccountId?: string;
+  cloudflareD1DatabaseId?: string;
+  cloudflareApiToken?: string;
+  cloudflareWorkerUrl?: string;
+  // Custom Hosting / PostgreSQL
+  connectionString?: string;
+  hostUrl?: string;
+  dbName?: string;
+  updatedAt?: string;
+  lastSyncedAt?: string;
+  migratedAt?: string;
+  lastMigrationSummary?: string;
+}
+
+export interface SchoolStorageStats {
+  schoolId: string;
+  usedBytes: number;
+  usedMb: number;
+  limitMb: number;
+  limitBytes: number;
+  usedPct: number;
+  isFull: boolean;
+  counts: {
+    students: number;
+    teachers: number;
+    courses: number;
+    submissions: number;
+    announcements: number;
+  };
+}
+
+export interface PlatformQuotaOverview {
+  totalUsedBytes: number;
+  totalUsedMb: number;
+  platformLimitMb: number;
+  usedPct: number;
+  totalRecords: number;
+  schoolBreakdown: Array<{
+    schoolId: string;
+    schoolName: string;
+    schoolCode: string;
+    provider: CloudDbProvider;
+    usedMb: number;
+    limitMb: number;
+    usedPct: number;
+  }>;
+}
+
+export interface SaasDiscountVoucher {
+  id: string;
+  code: string;
+  discountPercent: number;
+  validForPlan: 'yearly';
+  active: boolean;
+  maxUses?: number;
+  usedCount: number;
+  expiresAt?: string | null;
+  note?: string;
+  createdAt: string;
+}
+
+export interface ModuleLaunchAnnouncement {
+  id: string;
+  moduleKey: string;
+  title: string;
+  description: string;
+  platformScope: 'all' | 'web' | 'desktop_exe' | 'android_apk';
+  launchedAtMs: number;
+  expiresAtMs: number;
+  launchedAt: string;
+  expiresAt: string;
+}
+
 export interface SchoolTenant {
   id: string;
   code: string;
@@ -289,12 +381,14 @@ export interface SchoolTenant {
   lockReason?: string;
   maxStudents: number;
   maxTeachers: number;
+  storageLimitMb?: number;
   createdAt: string;
   teacherCount?: number;
   studentCount?: number;
   activeSessions?: number;
   factoryResetDone?: boolean;
   customFirebaseConfig?: SchoolFirebaseConfig;
+  cloudDbConfig?: SchoolCloudDbConfig;
 }
 
 export interface DispatchEmailLog {
@@ -375,10 +469,12 @@ export interface SaasLandingConfig {
 
 export interface SaasPricingFormula {
   pricingMode: 'formula' | 'fixed';
+  monthlyUnder2kPrice?: number;
   monthlyUnder5kPrice: number;
   monthlyAround5kPrice: number;
   monthlyAbove5kPrice: number;
   monthlyAbove10kPrice: number;
+  yearlyUnder2kPrice?: number;
   yearlyUnder5kPrice: number;
   yearlyAround5kPrice: number;
   yearlyAbove5kPrice: number;
@@ -404,11 +500,11 @@ export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
     'Every department in your school works together in one synchronized system with clear role permissions.',
   pricingTitle: "Invest in Your School's Digital Future",
   pricingSubtitle:
-    'Flexible subscription plans designed for schools managing 3,000 to 4,000+ students. Click Buy Now to open the campus setup & quote page.',
+    'Flexible subscription plans starting at Rs. 6,000/mo for campuses under 2,000 users and Rs. 9,000/mo for ~5,000 users.',
   monthlyCardHint:
-    'Manage 3,000 to 4,000 students easily on the standard monthly plan — flexible scaling as your campus grows.',
+    'Starting at Rs. 6,000/mo (< 2,000 users) and scaling smoothly to Rs. 9,000/mo (~5,000 users).',
   yearlyCardHint:
-    'Annual school operations starting at Rs. 25,000 with full campus setup, bank challans, and priority Admin WhatsApp support.',
+    'Annual school operations starting at Rs. 25,000 (< 2,000 users) with voucher discount eligibility & full support.',
   contactTitle: 'Connect Directly With Admin Support',
   contactSubtitle:
     'Have questions about campus onboarding, custom modules, or school billing? Contact our Admin team directly by WhatsApp or Email.',
@@ -427,14 +523,16 @@ export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
 
 export const DEFAULT_SAAS_PRICING_FORMULA: SaasPricingFormula = {
   pricingMode: 'formula',
-  monthlyUnder5kPrice: 6000,
-  monthlyAround5kPrice: 8500,
+  monthlyUnder2kPrice: 6000,
+  monthlyUnder5kPrice: 7500,
+  monthlyAround5kPrice: 9000,
   monthlyAbove5kPrice: 15000,
   monthlyAbove10kPrice: 30000,
-  yearlyUnder5kPrice: 25000,
-  yearlyAround5kPrice: 30000,
-  yearlyAbove5kPrice: 35000,
-  yearlyAbove10kPrice: 40000,
+  yearlyUnder2kPrice: 25000,
+  yearlyUnder5kPrice: 30000,
+  yearlyAround5kPrice: 36000,
+  yearlyAbove5kPrice: 45000,
+  yearlyAbove10kPrice: 60000,
   incrementPerExtra5k: 5000,
 };
 
@@ -443,9 +541,13 @@ export function calculateSaasSubscriptionQuote(
   studentCountInput: number,
   formula: SaasPricingFormula = DEFAULT_SAAS_PRICING_FORMULA,
   includeHxAI: boolean = false,
-  teacherCountInput: number = 0
+  teacherCountInput: number = 0,
+  discountPercentInput: number = 0
 ): {
   price: number;
+  originalPrice: number;
+  discountPercent: number;
+  discountAmount: number;
   basePrice: number;
   hxaiFee: number;
   tierLabel: string;
@@ -455,80 +557,58 @@ export function calculateSaasSubscriptionQuote(
   teacherCount: number;
 } {
   const f = { ...DEFAULT_SAAS_PRICING_FORMULA, ...formula };
+  const monthlyUnder2k = Number(f.monthlyUnder2kPrice ?? DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder2kPrice ?? 6000);
+  const yearlyUnder2k = Number(f.yearlyUnder2kPrice ?? DEFAULT_SAAS_PRICING_FORMULA.yearlyUnder2kPrice ?? 25000);
   const students = Math.max(0, Math.round(Number(studentCountInput) || 0));
   const teachers = Math.max(0, Math.round(Number(teacherCountInput) || 0));
   const totalUsers = students + teachers;
   const hxaiFee = includeHxAI ? (planType === 'yearly' ? 10000 : 1000) : 0;
 
+  let base = planType === 'yearly' ? yearlyUnder2k : monthlyUnder2k;
+  let tierLabel = 'Starter Campus (< 2,000 Users)';
+  let isFormulaApplied = f.pricingMode === 'formula';
+
   if (f.pricingMode === 'fixed' || totalUsers <= 0) {
-    const base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
-    return {
-      price: base + hxaiFee,
-      basePrice: base,
-      hxaiFee,
-      tierLabel:
-        f.pricingMode === 'fixed'
-          ? 'Standard Fixed Plan'
-          : 'Base Package (Up to 4,999 Users)',
-      isFormulaApplied: f.pricingMode === 'formula',
-      totalUsers,
-      studentCount: students,
-      teacherCount: teachers,
-    };
+    base = planType === 'yearly' ? yearlyUnder2k : monthlyUnder2k;
+    tierLabel = f.pricingMode === 'fixed' ? 'Standard Fixed Plan' : 'Starter Campus (< 2,000 Users)';
+  } else if (totalUsers < 2000) {
+    base = planType === 'yearly' ? yearlyUnder2k : monthlyUnder2k;
+    tierLabel = `Starter Tier (< 2,000 Users · ${totalUsers.toLocaleString()} Total)`;
+  } else if (totalUsers < 5000) {
+    base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
+    tierLabel = `Growth Tier (2,000 – 4,999 Users · ${totalUsers.toLocaleString()} Total)`;
+  } else if (totalUsers <= 5500) {
+    base = planType === 'yearly' ? f.yearlyAround5kPrice : f.monthlyAround5kPrice;
+    tierLabel = `5,000 Users Campus Tier (${totalUsers.toLocaleString()} Users)`;
+  } else if (totalUsers <= 10000) {
+    base = planType === 'yearly' ? f.yearlyAbove5kPrice : f.monthlyAbove5kPrice;
+    tierLabel = `5,501 – 10,000 Users Tier (${totalUsers.toLocaleString()} Users)`;
+  } else {
+    const extraBlocks = Math.floor((totalUsers - 10001) / 5000);
+    const extraAmount = extraBlocks * Math.max(0, f.incrementPerExtra5k);
+    const baseAbove10k = planType === 'yearly' ? f.yearlyAbove10kPrice : f.monthlyAbove10kPrice;
+    base = baseAbove10k + extraAmount;
+    tierLabel = `Enterprise 10,000+ Users Tier (${totalUsers.toLocaleString()} Users)`;
   }
 
-  if (totalUsers < 5000) {
-    const base = planType === 'yearly' ? f.yearlyUnder5kPrice : f.monthlyUnder5kPrice;
-    return {
-      price: base + hxaiFee,
-      basePrice: base,
-      hxaiFee,
-      tierLabel: `Standard Tier (Under 5,000 Users · ${totalUsers.toLocaleString()} Total)`,
-      isFormulaApplied: true,
-      totalUsers,
-      studentCount: students,
-      teacherCount: teachers,
-    };
-  }
+  const originalPrice = base + hxaiFee;
+  // Vouchers strictly apply to Yearly plans only
+  const appliedPct =
+    planType === 'yearly'
+      ? Math.max(0, Math.min(80, Math.round(Number(discountPercentInput) || 0)))
+      : 0;
+  const discountAmount = appliedPct > 0 ? Math.round((originalPrice * appliedPct) / 100) : 0;
+  const finalPrice = Math.max(0, originalPrice - discountAmount);
 
-  if (totalUsers <= 5500) {
-    const base = planType === 'yearly' ? f.yearlyAround5kPrice : f.monthlyAround5kPrice;
-    return {
-      price: base + hxaiFee,
-      basePrice: base,
-      hxaiFee,
-      tierLabel: `5,000 Users Campus Tier (${totalUsers.toLocaleString()} Users)`,
-      isFormulaApplied: true,
-      totalUsers,
-      studentCount: students,
-      teacherCount: teachers,
-    };
-  }
-
-  if (totalUsers <= 10000) {
-    const base = planType === 'yearly' ? f.yearlyAbove5kPrice : f.monthlyAbove5kPrice;
-    return {
-      price: base + hxaiFee,
-      basePrice: base,
-      hxaiFee,
-      tierLabel: `5,501 – 10,000 Users Tier (${totalUsers.toLocaleString()} Users)`,
-      isFormulaApplied: true,
-      totalUsers,
-      studentCount: students,
-      teacherCount: teachers,
-    };
-  }
-
-  const extraBlocks = Math.floor((totalUsers - 10001) / 5000);
-  const extraAmount = extraBlocks * Math.max(0, f.incrementPerExtra5k);
-  const baseAbove10k = planType === 'yearly' ? f.yearlyAbove10kPrice : f.monthlyAbove10kPrice;
-  const baseTotal = baseAbove10k + extraAmount;
   return {
-    price: baseTotal + hxaiFee,
-    basePrice: baseTotal,
+    price: finalPrice,
+    originalPrice,
+    discountPercent: appliedPct,
+    discountAmount,
+    basePrice: base,
     hxaiFee,
-    tierLabel: `Enterprise 10,000+ Users Tier (${totalUsers.toLocaleString()} Users)`,
-    isFormulaApplied: true,
+    tierLabel,
+    isFormulaApplied,
     totalUsers,
     studentCount: students,
     teacherCount: teachers,
@@ -542,6 +622,7 @@ export interface PublicLandingConfig {
   contactEmail: string;
   saasConfig: SaasLandingConfig;
   pricingFormula: SaasPricingFormula;
+  activeModuleLaunch?: ModuleLaunchAnnouncement | null;
 }
 
 export type CustomerPaymentMethod = 'bank_raast' | 'direct_inquiry';
@@ -557,6 +638,10 @@ export interface CustomerSubscriptionRequest {
   teacherCount: number;
   planType: 'monthly' | 'yearly';
   calculatedPrice: number;
+  originalPrice?: number;
+  voucherCode?: string;
+  discountPercent?: number;
+  discountAmount?: number;
   tierLabel: string;
   selectedModules: string[];
   notes?: string;
@@ -592,6 +677,9 @@ export interface SuperAdminOverviewPayload {
   customerRequests?: CustomerSubscriptionRequest[];
   unseenCustomerCount?: number;
   hxaiConfig?: HxAIConfig;
+  vouchers?: SaasDiscountVoucher[];
+  platformQuota?: PlatformQuotaOverview;
+  activeModuleLaunch?: ModuleLaunchAnnouncement | null;
   superAdminAccount?: {
     id: string;
     name: string;
@@ -1305,13 +1393,26 @@ export interface HxAITeacherAnalysisFinding {
 }
 
 export interface HxAITeacherAnalysisResult {
-  unavailable?:boolean;
+  unavailable?: boolean;
   mode: 'assignment_check' | 'plagiarism_check' | 'ai_detection';
+  assignmentId?: string;
+  submissionId?: string;
   assignmentTitle: string;
   studentName?: string;
   studentId?: string;
   scoreLabel: string;
   scoreValue: number;
+  verdictLabel?: string;
+  recommendedMarks?: number;
+  assignmentMaxMarks?: number;
+  topicRelevancePct?: number;
+  topicRelevanceNote?: string;
+  deductionReasons?: string[];
+  strengthReasons?: string[];
+  ocrExtractedText?: string;
+  submissionImageUrl?: string;
+  usedGeminiVision?: boolean;
+  wheelMetrics?: Array<{ label: string; earned: number; max: number; color?: string }>;
   summary: string;
   disclaimer?: string;
   findings: HxAITeacherAnalysisFinding[];

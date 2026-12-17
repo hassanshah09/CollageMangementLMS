@@ -12,6 +12,7 @@ import android.speech.RecognizerIntent;
 import android.util.Base64;
 import org.json.JSONObject;
 import java.io.*;
+import java.net.*;
 import java.util.*;
 
 public class MainActivity extends Activity {
@@ -68,22 +69,64 @@ public class MainActivity extends Activity {
         settings.setAllowContentAccess(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         web.setWebViewClient(new WebViewClient(){
+            private String resolveMimeType(String path,boolean mainFrame,String contentType){
+                if(mainFrame||"/".equals(path)||"/login".equals(path)||"/demo".equals(path)||"/subscribe".equals(path))
+                    return "text/html";
+                int dot=path.lastIndexOf('.');
+                String ext=dot>=0?path.substring(dot+1).toLowerCase(Locale.US):"";
+                if("js".equals(ext)||"mjs".equals(ext))return "application/javascript";
+                if("css".equals(ext))return "text/css";
+                if("html".equals(ext))return "text/html";
+                if("svg".equals(ext))return "image/svg+xml";
+                if("json".equals(ext))return "application/json";
+                if("png".equals(ext))return "image/png";
+                if("jpg".equals(ext)||"jpeg".equals(ext))return "image/jpeg";
+                if("webp".equals(ext))return "image/webp";
+                if("woff2".equals(ext))return "font/woff2";
+                String mapped=ext.isEmpty()?null:MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+                if(mapped!=null)return mapped;
+                if(contentType!=null&&!contentType.isEmpty())return contentType.split(";")[0].trim();
+                return "application/octet-stream";
+            }
             public WebResourceResponse shouldInterceptRequest(WebView view,WebResourceRequest req){
                 Uri uri=req.getUrl();
                 if(!home(uri))return null;
                 String path=uri.getPath();
                 if(path==null||path.isEmpty())path="/";
-                if(path.startsWith("/api/")||path.equals("/ws"))return null;
+                if(path.startsWith("/api/")||path.equals("/ws")||path.startsWith("/downloads/"))return null;
                 String file=req.isForMainFrame()?"index.html":path.substring(1);
                 if(file.contains(".."))return null;
-                String ext=file.substring(file.lastIndexOf('.')+1);
-                String type=MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
-                if(ext.equals("js"))type="application/javascript";
-                if(ext.equals("css"))type="text/css";
-                if(ext.equals("html"))type="text/html";
-                if(ext.equals("svg"))type="image/svg+xml";
+                HttpURLConnection conn=null;
                 try{
-                    String encoding=type!=null&&type.startsWith("image/")?null:"UTF-8";
+                    conn=(HttpURLConnection)new URL(uri.toString()).openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setConnectTimeout(3500);
+                    conn.setReadTimeout(5000);
+                    conn.setUseCaches(false);
+                    conn.setRequestProperty("Cache-Control","no-cache");
+                    if(conn.getResponseCode()==200){
+                        String liveType=resolveMimeType(path,req.isForMainFrame(),conn.getContentType());
+                        String encoding=liveType.startsWith("image/")||liveType.startsWith("font/")||liveType.equals("application/octet-stream")?null:"UTF-8";
+                        ByteArrayOutputStream out=new ByteArrayOutputStream();
+                        byte[] chunk=new byte[8192];
+                        int n;
+                        try(InputStream in=conn.getInputStream()){
+                            while((n=in.read(chunk))!=-1){
+                                out.write(chunk,0,n);
+                                if(out.size()>12*1024*1024)break;
+                            }
+                        }
+                        return new WebResourceResponse(liveType,encoding,200,"OK",
+                            Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(out.toByteArray()));
+                    }
+                }catch(IOException ignored){
+                    // Offline or unreachable: fall back cleanly to bundled APK assets below.
+                }finally{
+                    if(conn!=null)conn.disconnect();
+                }
+                String type=resolveMimeType(file,req.isForMainFrame(),null);
+                try{
+                    String encoding=type.startsWith("image/")||type.startsWith("font/")||type.equals("application/octet-stream")?null:"UTF-8";
                     return new WebResourceResponse(type,encoding,200,"OK",
                         Collections.singletonMap("Cache-Control","no-store"),getAssets().open(file));
                 }
