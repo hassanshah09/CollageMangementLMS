@@ -1,0 +1,534 @@
+.campus-overlay,
+.campus-shell .fixed.inset-0[class*='backdrop-blur'] {
+  background: radial-gradient(ellipse at 20% 0, #35265f80, transparent 65%), #050b20db;
+  backdrop-filter: blur(11px);
+}
+.install-picker,
+.tour-panel,
+#admin-launch-countdown-modal > div {
+  color: #f7f9ff;
+  background:
+    radial-gradient(ellipse at 0 0, #38236a80, transparent 50%),
+    radial-gradient(ellipse at 98% 95%, #063e5666, transparent 52%), #101830;
+  border: 1px solid #ffffff26;
+  box-shadow:
+    inset 0 1px #ffffff17,
+    0 26px 110px #02041fb8,
+    0 0 75px #5348de22;
+  border-radius: 28px;
+  padding: clamp(16px, 3vw, 30px);
+  max-height: 94dvh;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #405075 transparent;
+}
+.install-picker {
+  width: min(764px, 100%);
+}
+.install-picker > header,
+.tour-top,
+.tour-top button,
+.platform header,
+.install-picker footer,
+.platform a,
+.day-links,
+.day-links button,
+.roll-progress,
+.action-strip button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.install-picker > header {
+  gap: 14px;
+  margin-bottom: 24px;
+}
+.install-logo,
+.tour-emblem img {
+  width: 52px;
+  height: 52px;
+  background: white;
+  border-radius: 16px;
+  box-shadow:
+    0 0 0 5px #ffffff10,
+    0 6px 23px #947eff33;
+}
+.install-picker h2,
+.tour-panel h2 {
+  font: 800 24px/1.25 var(--font-display);
+  letter-spacing: -0.04em;
+}
+.install-picker p,
+.install-picker footer,
+.tour-panel p {
+  font-size: 13px;
+  color: #c3cee8;
+}
+.install-picker > header button {
+  margin-left: auto;
+  background: #ffffff0d;
+  border: 1px solid #ffffff20;
+  border-radius: 12px;
+  padding: 10px;
+  cursor: pointer;
+}
+.platforms {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+}
+.platform {
+  --accent: #bc9cff;
+  --from: #773adb;
+  --to: #5443d2;
+  background: linear-gradient(165deg, color-mix(in srgb, var(--accent) 11%, transparent), #18223c 75%);
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  border-radius: 21px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  padding: 22px;
+}
+.windows {
+  --accent: #59e1f9;
+  --from: #3259db;
+  --to: #007da4;
+}
+.platform header {
+  justify-content: space-between;
+}
+.platform header span,
+.tour-top > span,
+.day-hero small,
+.campus-menu small {
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.13em;
+  font-size: 10px;
+}
+.platform header span {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  padding: 6px 11px;
+  border-radius: 9px;
+}
+.platform small {
+  font: 11px var(--font-mono);
+  color: #c5cde6;
+}
+.platform h3 {
+  font: 800 21px var(--font-display);
+  margin-bottom: 4px;
+}
+.showcase {
+  height: 175px;
+  display: grid;
+  place-items: center;
+  position: relative;
+  background: radial-gradient(
+    ellipse closest-side,
+    color-mix(in srgb, var(--accent) 20%, transparent),
+    transparent
+  );
+}
+.mock-device {
+  border: 2px solid var(--accent);
+  background: #090d20;
+  box-shadow:
+    0 8px 32px #0005,
+    0 0 21px color-mix(in srgb, var(--accent) 26%, transparent);
+  padding: 6px;
+  width: 84px;
+  height: 140px;
+  border-radius: 18px;
+  position: relative;
+}
+.mock-screen {
+  height: 100%;
+  border-radius: 11px;
+  padding: 9px 5px;
+  background: linear-gradient(140deg, #322661, #131c3e);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+.mock-brand {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 8px;
+  font-weight: bold;
+  justify-content: center;
+  flex-direction: column;
+}
+.mock-brand img {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+.mock-report {
+  flex: 1;
+  text-align: left;
+  border-radius: 6px;
+  background: #fff1;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 6px;
+}
+.mock-report div {
+  display: flex;
+  align-items: end;
+  flex: 1;
+  gap: 5%;
+}
+.mock-report u {
+  background: linear-gradient(var(--accent), #7261fd);
+  flex: 1;
+  border-radius: 2px;
+}
+.windows .mock-device {
+  width: 177px;
+  height: 108px;
+  border-radius: 13px;
+  margin-bottom: 17px;
+}
+.windows .mock-device:after {
+  content: '';
+  display: block;
+  position: absolute;
+  left: 30%;
+  width: 40%;
+  height: 22px;
+  bottom: -23px;
+  background: linear-gradient(90deg, transparent 31%, #6589aa 31% 69%, transparent 69%);
+  border-bottom: 5px solid #9dcee4;
+}
+.windows .mock-screen {
+  flex-direction: row;
+  padding: 10px;
+  background: linear-gradient(140deg, #183755, #111738);
+}
+.windows .mock-brand {
+  width: 40px;
+}
+.windows .mock-report {
+  padding: 8px;
+  font-size: 8px;
+}
+.install-note {
+  font-size: 13px;
+  line-height: 1.55;
+  color: #cad5ef;
+  margin: 16px 0 22px;
+  flex: 1;
+}
+.platform a {
+  color: white;
+  justify-content: center;
+  padding: 14px 6px;
+  background: linear-gradient(110deg, var(--from), var(--to));
+  box-shadow:
+    inset 0 0 0 1px #ffffff38,
+    0 5px 22px color-mix(in srgb, var(--accent) 17%, transparent);
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: 13px;
+  margin-bottom: 12px;
+}
+.platform a:hover,
+.install-picker button:hover {
+  filter: brightness(1.17);
+}
+.install-picker footer {
+  margin-top: 21px;
+  justify-content: center;
+  font-size: 12px;
+}
+.tour-panel {
+  width: min(540px, 100%);
+  display: grid;
+  gap: 20px;
+}
+.tour-top {
+  justify-content: space-between;
+  color: #b9a9ff;
+}
+.tour-top button {
+  font-size: 12px;
+  white-space: nowrap;
+  color: #dde7ff;
+  cursor: pointer;
+}
+.tour-track {
+  background: #ffffff1a;
+  border-radius: 5px;
+  overflow: hidden;
+}
+.tour-track i {
+  display: block;
+  height: 4px;
+  background: linear-gradient(90deg, #9774ff, #58e1fa);
+}
+.tour-steps {
+  display: grid;
+  gap: 10px;
+}
+.tour-steps > div {
+  border-radius: 15px;
+  background: #ffffff09;
+  border-color: #ffffff17;
+  padding: 15px;
+}
+.tour-steps > div > span {
+  background: #916bff30;
+  color: #ceb8ff;
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+}
+.tour-steps > div:nth-child(2) > span {
+  background: #0dceb424;
+  color: #4ae8cb;
+}
+.tour-steps > div:nth-child(3) > span {
+  background: #4387ff2b;
+  color: #84baff;
+}
+.tour-panel .font-bold {
+  color: #fff;
+  font-size: 14px;
+}
+.tour-panel button.bg-amber-400,
+#admin-launch-countdown-modal button.bg-amber-400 {
+  color: white;
+  background: linear-gradient(100deg, #7141dd, #3264d6);
+  border-radius: 12px;
+}
+.tour-emblem img {
+  margin: auto;
+  width: 70px;
+  height: 70px;
+}
+.campus-menu small {
+  display: block;
+  padding: 14px 12px 6px;
+  color: #a9bbdf;
+}
+.campus-menu button {
+  height: auto;
+  min-height: 42px;
+  margin: 2px 0;
+  padding-block: 7px;
+  font-size: 13px;
+}
+.campus-menu [aria-current='page'] {
+  background: linear-gradient(105deg, #664bd988, #316cc744);
+  box-shadow:
+    inset 3px 0 #ac98ff,
+    inset 0 0 0 1px #aaaaff44;
+}
+.campus-menu [aria-current='page'] span {
+  color: white;
+}
+.campus-shell .sidebar-navy-gold {
+  background:
+    radial-gradient(ellipse at 20% 0, #39256677, transparent 44%),
+    linear-gradient(175deg, #171e42, #08152e 82%, #092e43);
+}
+.day-hero {
+  border-radius: 22px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 24px 28px;
+  gap: 18px;
+  flex-wrap: wrap;
+  background:
+    radial-gradient(ellipse at 94% 100%, #066b8077, transparent 52%),
+    repeating-radial-gradient(circle at 76% 145%, transparent 0 24px, #dbecff10 25px, transparent 26px),
+    linear-gradient(115deg, #281b60, #17254e 56%, #102642);
+  color: white;
+  box-shadow: 0 10px 28px #1427741c;
+}
+.day-hero small {
+  color: #98eafa;
+}
+.day-hero h2 {
+  font: 800 clamp(21px, 2vw, 28px)/1.3 var(--font-display);
+  margin: 5px 0;
+  overflow-wrap: anywhere;
+}
+.day-hero p {
+  font-size: 13px;
+  color: #d1d9ef;
+}
+.day-links button,
+.roll-progress {
+  font-size: 13px;
+  padding: 12px 15px;
+  cursor: pointer;
+  background: #ffffff0d;
+  border: 1px solid #ffffff25;
+  border-radius: 16px;
+  text-align: left;
+}
+.roll-progress span {
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+  background: conic-gradient(#59e0dd var(--done), #ffffff22 0);
+  border-radius: 50%;
+}
+.roll-progress span b {
+  display: grid;
+  place-items: center;
+  width: 51px;
+  height: 51px;
+  border-radius: 50%;
+  background: #16294c;
+}
+.action-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.action-strip button {
+  background: var(--surface);
+  color: var(--ink);
+  padding: 14px 18px;
+  border-radius: 15px;
+  border: 1px solid var(--border-hairline);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 14px #10274c09;
+}
+.action-strip svg {
+  color: #8675ec;
+}
+.action-strip b {
+  margin-left: auto;
+  background: #8572e91a;
+  color: var(--ink);
+  border-radius: 9px;
+  padding: 4px 10px;
+}
+.action-strip button:hover,
+.day-links button:hover,
+.roll-progress:hover {
+  border-color: #9788f7;
+}
+.day-tools {
+  display: grid;
+  gap: 12px;
+}
+.portal-content .metric-row .card-surface {
+  border-top: 1px solid var(--border-hairline);
+  box-shadow:
+    inset 0 -3px color-mix(in srgb, var(--tile) 75%, transparent),
+    0 6px 16px #19385b0b;
+}
+.portal-content .metric-row p {
+  letter-spacing: -0.035em;
+}
+.portal-content .card-surface > h3:first-child {
+  font-size: 16px;
+}
+.campus-shell .fixed.inset-0[class*='backdrop-blur'] > div[class*='max-w-'] {
+  border-radius: 22px;
+  box-shadow:
+    0 26px 88px #030b2666,
+    0 0 0 1px #998aff33;
+}
+@media (max-width: 680px) {
+  .platforms {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .platform {
+    padding: 14px;
+    text-align: left;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    column-gap: 8px;
+  }
+  .platform header,
+  .platform .install-note,
+  .platform a,
+  .platform > small {
+    grid-column: 1/-1;
+  }
+  .showcase {
+    display: none;
+  }
+  .platform h3 {
+    font-size: 17px;
+    margin: 9px 0 0;
+  }
+  .platform p {
+    align-self: end;
+    font-size: 11px;
+  }
+  .platform .install-note {
+    margin: 7px 0 12px;
+    font-size: 12px;
+  }
+  .platform a {
+    padding: 11px;
+    margin-bottom: 7px;
+  }
+  .platform > small {
+    text-align: center;
+    font-size: 10px;
+  }
+  .install-picker h2 {
+    font-size: 20px;
+  }
+  .install-picker > header {
+    margin-bottom: 14px;
+  }
+  .day-hero {
+    padding: 18px;
+    gap: 12px;
+  }
+  .action-strip {
+    gap: 6px;
+  }
+  .action-strip button {
+    flex-direction: column;
+    padding: 10px 4px;
+    font-size: 11px;
+    gap: 6px;
+  }
+  .action-strip b {
+    margin: auto;
+  }
+  .tour-panel {
+    gap: 14px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .tour-panel,
+  .install-picker,
+  #admin-launch-countdown-modal > div {
+    animation: panel-in 0.27s ease-out;
+  }
+  .campus-shell button,
+  .platform a {
+    transition:
+      background-color 0.18s ease,
+      border-color 0.18s ease,
+      filter 0.18s ease,
+      box-shadow 0.18s ease;
+  }
+  @keyframes panel-in {
+    from {
+      opacity: 0;
+      transform: translateY(9px) scale(0.99);
+    }
+  }
+}

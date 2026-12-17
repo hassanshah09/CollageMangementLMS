@@ -1,3 +1,5 @@
+import {startAndroidVoice,cancelAndroidVoice} from './portal/android';
+import {splitLesson as splitSpokenTextToBulletsLocal,computeExamGrade} from './types/lesson';
 import './portal/portal.css';
 import {bindTeachers,selectLessons} from './portal/teachers';
 import './portal/webUpdates';
@@ -6,6 +8,7 @@ import {bindDesk} from './portal/coordination';
 import {dueNow} from './types/coordination';
 import './portal/coordination.css';
 import './index.css';
+import './portal/campus.css';
 import {
   AnnouncementAudience,
   ASSETS,
@@ -825,18 +828,6 @@ async function downloadRestoredPhoto(
   }
 }
 
-function splitSpokenTextToBulletsLocal(raw: string): string[] {
-  const normalized = String(raw || '')
-    .replace(/\b(?:next|dot)\b|(?:نیکسٹ|ڈاٹ|اگلا نکتہ)/gi,'\n')
-    .replace(/\r?\n+/g, '\n')
-    .replace(
-      /(?:^|\s)(?:point\s*(?:number|no\.?)?\s*\d+|نکتہ\s*نمبر\s*\d+|پوائنٹ\s*نمبر\s*\d+)\s*[:.\-]?\s*/gi,
-      '\n'
-    )
-    .replace(/[;•]+/g, '\n');
-  const lines=normalized.split('\n').map(line=>line.replace(/^[-*•\s]+/,'').trim()).filter(Boolean);
-  return Array.from(new Set(lines)).slice(0, 18);
-}
 
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   if (state.isDemoMode) return;
@@ -1532,6 +1523,14 @@ async function handleSignOut() {
   ws?.close();
   ws = null;
   authToken = null;
+  cancelAndroidVoice();
+  state.voiceLogRecording=false;
+  const oldMic=voiceRecognition;
+  voiceRecognition=null;
+  try{oldMic?.stop()}catch{}
+  state.voiceLogTranscript=formattedDiary=courseDocumentText=studentDocumentText='';
+  state.ocrMarksRows=[];
+  state.ocrSourceImageUrl='';
   courseDraftMimeType = '';
   if (!wasDemo) {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
@@ -1636,9 +1635,9 @@ function updateFeeEdges(){
   if(smart)smart.onchange=async()=>{
     const file=smart.files?.[0];if(!file)return;
     try{
-      const out=file.type.startsWith('image/')?await (await fetch((await prepare(file,compressPhotoSilently)).dataUrl)).blob():await pack(file);
+      const out=file.type.startsWith('image/')?await (await fetch((await prepare(file,compressPhotoSilently)).dataUrl)).blob():/\.mp3$/i.test(file.name)?await (await import('./portal/audio')).compactAudio(file):await pack(file);
       if(out.size>=file.size){showToast('Already compressed. Original file is smaller.');return}
-      const a=document.createElement('a');a.href=URL.createObjectURL(out);a.download=file.name+(out.type==='application/gzip'?'.gz':'.jpg');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      const a=document.createElement('a');a.href=URL.createObjectURL(out);a.download=out.type==='audio/mpeg'?file.name.replace(/\.mp3$/i,'-compact.mp3'):file.name+(out.type==='application/gzip'?'.gz':'.jpg');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
       showToast('Compressed to '+Math.ceil(out.size/1024)+' KB');
     }catch(err){showToast(String(err))}
   };
@@ -6168,8 +6167,11 @@ function bindEvents() {
 
   const voiceTranscriptArea = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
   if (voiceTranscriptArea) {
+    voiceTranscriptArea.readOnly = state.voiceLogRecording;
     voiceTranscriptArea.oninput = () => {
+      const edited = formattedDiary === state.voiceLogLang + state.voiceLogTranscript.trim();
       state.voiceLogTranscript = voiceTranscriptArea.value;
+      if (edited) formattedDiary = state.voiceLogTranscript.trim() ? state.voiceLogLang + state.voiceLogTranscript.trim() : '';
     };
   }
 
@@ -6182,7 +6184,11 @@ function bindEvents() {
       return;
     }
     const localBullets = splitSpokenTextToBulletsLocal(clean);
-    if(!state.isOnline){showToast('Connect to translate your notes.');return false;}
+    if(!localBullets.length || localBullets.length>20 || clean.length>4000){
+      render();showToast('Use 1–20 points and up to 4,000 characters.');return false;
+    }
+    const language = state.voiceLogLang;
+    if(!state.isOnline){render();showToast('Connect to translate your notes.');return false;}
     state.busyAction = 'voice-bullets';
     render();
     const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
@@ -6196,15 +6202,20 @@ function bindEvents() {
       }),
     });
     state.busyAction = null;
-    if(state.voiceLogTranscript.trim()!==clean)return false;
+    if(state.voiceLogTranscript.trim()!==clean || language!==state.voiceLogLang){render();return false;}
     if(res.ok&&res.data?.bullets?.length){
       const english=state.voiceLogLang==='en-US';
       const wrong=/[\u0900-\u097f]/.test(clean)||(english?/[\u0600-\u06ff]|\b(aaj|mein|hai|hain|kaam|kal|bachon|parhaya|humne|karen|kiya|karna)\b/i.test(clean):!/[\u0600-\u06ff]/.test(clean));
-      if(!res.data.usedAi&&wrong){showToast('Translation unavailable. Check the server Gemini configuration. Original notes retained.');return false}
+      if(!res.data.usedAi&&wrong){render();showToast('Translation unavailable. Check the Gemini key and school AI settings. Original notes retained.');return false}
       state.voiceLogTranscript=res.data.bullets.map((s:string)=>'• '+s.replace(/^•\s*/, '')).join('\n');
       formattedDiary=state.voiceLogLang+state.voiceLogTranscript;
-      render();return true;
+      render();
+      const topic=document.querySelector<HTMLInputElement>('#teacher-upload-course-form input[name="chapterOrTopic"]');
+      if(topic && !topic.value.trim() && res.data.usedAi && res.data.chapterOrTopic)topic.value=res.data.chapterOrTopic;
+      if(!res.data.usedAi)showToast('Local formatting only. Check wording before saving.');
+      return true;
     }
+    render();
     showToast(res.data?.error||'Formatting failed. Original notes retained.');return false;
   };
 
@@ -6226,6 +6237,14 @@ function bindEvents() {
         return;
       }
 
+      if(startAndroidVoice(micLang,text=>{
+        state.voiceLogRecording=false;
+        if(!text || !document.querySelector('[data-voice-transcript]')){render();return}
+        state.voiceLogTranscript=splitSpokenTextToBulletsLocal(state.voiceLogTranscript+'\n'+text).map(p=>'• '+p).join('\n');
+        void formatVoiceToBullets(state.voiceLogTranscript);
+      })){
+        state.voiceLogRecording=true;render();return;
+      }
       const SpeechRec =
         (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
         (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
@@ -6244,33 +6263,41 @@ function bindEvents() {
         let stopped=false;
         const stop=rec.stop.bind(rec);
         rec.stop=()=>{stopped=true;stop()};
-        const breaks=new Set<number>();
         let lastSpeech=0;
-        rec.onspeechstart=()=>{if(lastSpeech&&Date.now()-lastSpeech>=6000)breaks.add(-1)};
-        rec.onresult = (ev: any) => {
-          if((breaks.has(-1)||lastSpeech&&Date.now()-lastSpeech>=6000)&&ev.resultIndex>0)breaks.add(ev.resultIndex);
-          breaks.delete(-1);lastSpeech=Date.now();
-          let finalStr = '';
-          let interimStr = '';
-          for (let i = 0; i < ev.results.length; i += 1) {
-            const txt=(breaks.has(i)?'\n':'')+(ev.results[i][0]?.transcript||'');
-            if (ev.results[i].isFinal) finalStr += `${txt} `;
-            else interimStr += txt;
+        let previous = '';
+        const pauseOffsets = new Set<number>();
+        rec.onresult = (ev:any) => {
+          if (voiceRecognition !== rec || !state.voiceLogRecording) return;
+          let speech = '';
+          for (let i=0;i<ev.results.length;i++){
+            const text = ev.results[i][0]?.transcript?.trim();
+            if(text) speech += (speech?' ':'') + text;
           }
-          const combined = [baseText, finalStr.trim(), interimStr.trim()].filter(Boolean).join(' ');
-          state.voiceLogTranscript = combined;
+          if(lastSpeech && Date.now()-lastSpeech>=1000 && previous && speech.startsWith(previous+' ')){
+            pauseOffsets.add(previous.length);
+          }
+          if(previous!==speech)lastSpeech=Date.now();
+          previous=speech;
+          for(const offset of Array.from(pauseOffsets).reverse()){
+            if(speech[offset]===' ') speech=speech.slice(0,offset)+'\n'+speech.slice(offset+1);
+            else pauseOffsets.delete(offset);
+          }
+          const combined=splitSpokenTextToBulletsLocal(baseText+'\n'+speech).map(p=>'• '+p).join('\n');
+          state.voiceLogTranscript=combined;
           const ta = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
           if (ta) ta.value = combined;
         };
         rec.onerror = () => {
+          if(voiceRecognition!==rec)return;
           state.voiceLogRecording = false;
           voiceRecognition = null;
           render();
           showToast('Microphone stopped or permission denied.');
         };
         rec.onend = () => {
+          if(voiceRecognition!==rec)return;
           if(!stopped&&state.voiceLogRecording&&document.querySelector('[data-voice-transcript]')&&state.voiceLogTranscript.trim()!==baseText){
-            baseText=state.voiceLogTranscript.trim()+'\n';breaks.clear();lastSpeech=0;
+            baseText=state.voiceLogTranscript.trim();pauseOffsets.clear();lastSpeech=0;previous='';
             try{rec.start();return}catch{/* Some recognizers cannot restart. */}
           }
           const wasRecording = state.voiceLogRecording;
@@ -6286,7 +6313,7 @@ function bindEvents() {
         state.voiceLogRecording = true;
         rec.start();
         render();
-        showToast('Listening · Pause six seconds or say next for a new point');
+        showToast('Listening · Pause one second or say next for a new point');
       } catch {
         state.voiceLogRecording = false;
         showToast('Could not start microphone.');
@@ -6398,6 +6425,7 @@ function bindEvents() {
       if(!await formatVoiceToBullets(rawVoiceTranscript))return;
     }
     const voiceBullets=splitSpokenTextToBulletsLocal(state.voiceLogTranscript);
+    if(voiceBullets.length>20||state.voiceLogTranscript.length>4000){showToast('Use up to 20 points and 4,000 characters.');return;}
 
     if (!subjectClassId) {
       showToast('No assigned subject found for your account.');
@@ -6417,7 +6445,7 @@ function bindEvents() {
       method: 'POST',
       body: JSON.stringify({
         subjectClassId,
-        chapterOrTopic,
+        chapterOrTopic:chapterOrTopic||document.querySelector<HTMLInputElement>('#teacher-upload-course-form input[name="chapterOrTopic"]')?.value.trim()||undefined,
         textContent:[voiceBullets.join('\n'),state.courseDraftPdfDataUrl&&courseDocumentText].filter(Boolean).join('\n')||undefined,
         voiceBullets: voiceBullets.length > 0 ? voiceBullets : undefined,
         isVoiceLog: voiceBullets.length > 0,
@@ -6473,7 +6501,7 @@ function bindEvents() {
       }
 
       if (!authToken) return;
-      showToast('Opening photo...');
+      showToast('Opening attachment...');
       try {
         const resp = await fetch(buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file`), {
           headers: { Authorization: `Bearer ${authToken}` },
@@ -6492,7 +6520,7 @@ function bindEvents() {
         state.courseViewingMaterial = { item, blobUrl };
         render();
       } catch {
-        showToast('Network error while loading photo');
+        showToast('Network error while loading file');
       }
     };
   });
@@ -6506,7 +6534,7 @@ function bindEvents() {
       if (state.isDemoMode) {
         const demoFile = getDemoCourseMaterialBlob(id);
         if (!demoFile) {
-          showToast('No downloadable photo attached');
+          showToast('No downloadable file attached');
           return;
         }
         const url = URL.createObjectURL(demoFile.blob);
@@ -6552,9 +6580,9 @@ function bindEvents() {
           a.remove();
         }
         URL.revokeObjectURL(url);
-        showToast('Course photo downloaded in original dimensions!');
+        showToast('Course file download started.');
       } catch {
-        showToast('Network error while downloading photo');
+        showToast('Network error while downloading file');
       }
     };
   });
@@ -8011,6 +8039,18 @@ function bindEvents() {
       }
     };
   });
+  const marksForm = document.querySelector<HTMLFormElement>('#teacher-ocr-scan-form');
+  function syncMarks(){
+    if(!marksForm || !marksForm.reportValidity())return false;
+    const fd=new FormData(marksForm);
+    state.ocrClassName=String(fd.get('className')||'').trim();
+    state.ocrExamId=String(fd.get('examId')||'').trim();
+    state.ocrSubjectName=String(fd.get('subjectName')||'').trim();
+    state.ocrMaxMarks=Number(fd.get('maxMarks'));
+    state.ocrMarksRows=state.ocrMarksRows.map(row=>({...row,className:state.ocrClassName,maxMarks:state.ocrMaxMarks,grade:computeExamGrade(row.obtainedMarks,state.ocrMaxMarks)}));
+    return Boolean(state.ocrClassName && state.ocrSubjectName && state.ocrMaxMarks>=1);
+  }
+  marksForm?.addEventListener('change',()=>{if(syncMarks() && state.ocrMarksRows.length && !marksForm.querySelector<HTMLTextAreaElement>('[name=rawText]')?.value)render()});
 
   document.getElementById('teacher-ocr-scan-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -8062,8 +8102,11 @@ function bindEvents() {
       if (Number.isNaN(idx) || !field || !state.ocrMarksRows[idx]) return;
       const cur = state.ocrMarksRows[idx];
       if (field === 'obtainedMarks') {
-        const val = Math.max(0, Math.min(cur.maxMarks || state.ocrMaxMarks || 100, Number(inp.value) || 0));
-        state.ocrMarksRows[idx] = { ...cur, obtainedMarks: val };
+        const val=inp.valueAsNumber;
+        const grade=computeExamGrade(val,cur.maxMarks);
+        state.ocrMarksRows[idx]={...cur,obtainedMarks:val,grade};
+        const cell=inp.closest('tr')?.lastElementChild;
+        if(cell)cell.textContent=inp.validity.valid && Number.isFinite(val)?grade:'—';
       } else if (field === 'studentId' || field === 'studentName') {
         state.ocrMarksRows[idx] = { ...cur, [field]: inp.value };
       }
@@ -8072,6 +8115,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-action="add-ocr-row"]').forEach((btn) => {
     btn.onclick = () => {
+      if(!syncMarks())return;
       const maxM = state.ocrMaxMarks || 100;
       state.ocrMarksRows = [
         ...state.ocrMarksRows,
@@ -8091,6 +8135,10 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="submit-ocr-results"]').forEach((btn) => {
     btn.onclick = async () => {
       if (state.busyAction === 'submit-ocr-results' || state.ocrMarksRows.length === 0) return;
+      if(!syncMarks())return;
+      if(state.ocrMarksRows.some(row=>!Number.isFinite(row.obtainedMarks)||row.obtainedMarks<0||row.obtainedMarks>state.ocrMaxMarks||!row.studentId.trim()||!row.studentName.trim())){
+        showToast('Check student IDs, names and marks before submitting.');return;
+      }
       const cycle = state.examCycles.find((c) => c.id === state.ocrExamId);
       state.busyAction = 'submit-ocr-results';
       render();

@@ -962,14 +962,10 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
   const cur = slides[idx];
 
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
-      <div class="w-full max-w-lg max-h-[92vh] overflow-y-auto rounded-2xl bg-gradient-to-br from-[#061333] via-[#091d4a] to-[#0d2a6b] text-white border border-amber-400/40 shadow-2xl p-5 sm:p-6 space-y-5 animate-enter">
-        <div class="flex items-center justify-between gap-2 text-xs">
-          <span class="px-2.5 py-1 rounded-md bg-amber-400/15 border border-amber-400/35 text-amber-300 font-semibold">${esc(cur.badge)}</span>
-          <button type="button" data-action="skip-post-onboarding" class="text-slate-300 hover:text-white font-semibold cursor-pointer">
-            Skip &times;
-          </button>
-        </div>
+    <div class="campus-overlay fixed inset-0 z-50 grid place-items-center p-3 no-print">
+      <section role="dialog" aria-modal="true" aria-label="Portal tour" class="tour-panel">
+        <div class="tour-top"><span>${esc(cur.badge)}</span><button type="button" data-action="skip-post-onboarding">Skip tour ${icon('close','w-4 h-4')}</button></div>
+        <div class="tour-track" aria-label="Step ${idx+1} of ${slides.length}"><i style="width:${100*(idx+1)/slides.length}%"></i></div>
 
         <div class="flex items-center gap-3.5">
           <div class="w-14 h-14 rounded-2xl bg-white/10 p-1 border border-amber-400/60 overflow-hidden shrink-0">
@@ -981,7 +977,7 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
           </div>
         </div>
 
-        <div class="space-y-2.5">
+        <div class="tour-steps">
           ${cur.items
             .map(
               (item) => `
@@ -1004,7 +1000,7 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
             ${slides
               .map(
                 (_, i) =>
-                  `<button type="button" data-post-onboard-dot="${i}" class="h-2 rounded-full transition-all cursor-pointer ${
+                `<button type="button" aria-label="Step ${i+1}" data-post-onboard-dot="${i}" class="h-2 rounded-full transition-all cursor-pointer ${
                     i === idx ? 'w-6 bg-amber-400' : 'w-2 bg-white/30'
                   }"></button>`
               )
@@ -1022,13 +1018,13 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
             </button>
           </div>
         </div>
-      </div>
+      </section>
     </div>
   `;
 }
 
 function renderAdminLaunchPopupModal(state: PortalState): string {
-  if (!state.adminLaunchPopupOpen || !state.isAuthenticated || state.currentUser.role !== 'admin') {
+  if (state.postLoginOnboardingOpen || !state.adminLaunchPopupOpen || !state.isAuthenticated || state.currentUser.role !== 'admin') {
     return '';
   }
   const parts = getLaunchCountdownParts(state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
@@ -1985,27 +1981,21 @@ export function renderSplashScreen(state: PortalState): string {
   const current = slides[slide];
 
   return `
-    <div class="min-h-screen bg-gradient-to-br from-[#061333] via-[#091d4a] to-[#0d2a6b] text-white flex flex-col items-center justify-center p-4 sm:p-6 relative overflow-hidden">
-      <div class="absolute inset-0 opacity-20 pointer-events-none" style="background: radial-gradient(circle at 50% 30%, rgba(251,191,36,0.35), transparent 60%);"></div>
-
-      <div class="relative z-10 flex flex-col items-center text-center max-w-md w-full space-y-5 animate-enter">
+    <div class="campus-overlay min-h-screen p-3 grid place-items-center">
+      <div class="tour-panel text-center">
         <div class="w-full flex items-center justify-between text-xs px-1">
           <span class="text-amber-300 font-semibold uppercase tracking-wider text-[11px]">${esc(current.badge)}</span>
           <button type="button" data-action="skip-splash" class="text-slate-300 hover:text-white font-medium cursor-pointer">Skip to Login &rarr;</button>
         </div>
 
-        <div class="relative">
-          <div class="w-20 h-20 rounded-2xl bg-[#091d4a] p-1 shadow-2xl border-2 border-amber-400/80 overflow-hidden mx-auto">
-            <img src="${ASSETS.logo}" alt="MarkIt Logo" class="w-full h-full object-cover rounded-xl" />
-          </div>
-        </div>
+        <div class="tour-emblem"><img src="${ASSETS.logo}" alt="MarkIt"></div>
 
         <div class="space-y-1">
           <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">${esc(current.title)}</h1>
           <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">${esc(current.subtitle)}</p>
         </div>
 
-        <div class="w-full grid grid-cols-1 gap-2.5 text-left">
+        <div class="tour-steps text-left">
           ${current.items
             .map(
               (item) => `
@@ -2663,24 +2653,31 @@ function renderInstallApkModal(state: PortalState): string {
   if (updateModal) return updateModal;
   if (!state.installApkModalOpen || isMobileOrAndroidClient()) return '';
   const dl = state.installDownloadState;
-  const logo='<img src="'+esc(ASSETS.logo)+'" alt="MarkIt" class="w-11 h-11 rounded-xl bg-white p-0.5">';
+  const logo=`<img src="${esc(ASSETS.logo)}" alt="" class="install-logo">`;
   const platform=(desktop:boolean)=>{
     const file=desktop?'MarkIt-Setup-x64.exe':'MarkIt.apk';
     const size=formatCourseBytes(desktop?dl.desktopSizeBytes||793944:state.apkReleaseInfo.sizeBytes||2574186);
-    return `<section class="install-platform ${desktop?'pc':''}">
-      <div class="flex justify-between items-center"><strong>${desktop?'WINDOWS DESKTOP':'MOBILE APP'}</strong><small>${esc(size)}</small></div>
-      <div class="device-art"><div>${logo}<b>MarkIt</b></div></div>
-      <h3 class="text-xl font-extrabold">${desktop?'MarkIt Desktop Setup':'MarkIt'}</h3>
-      <p class="font-mono text-xs mb-4">${file}${desktop?'':' · Android'}</p>
-      ${desktop?'<p class="rounded-xl p-3 text-left border border-white/20 bg-white/5 mb-4 text-xs leading-5">1. Open the downloaded setup file and follow the installation steps.<br>2. Connect to the internet to access your school.</p>':''}
-      <a href="/downloads/${file}" download="${file}">${icon('download','w-4 h-4')} Download ${desktop?'Desktop Setup':'MarkIt.apk'}</a>
-    </section>`;
+    return `<article class="platform ${desktop?'windows':'android'}">
+      <header><span>${desktop?'Windows':'Android'}</span><small>${esc(size)}</small></header>
+      <div class="showcase" aria-hidden="true">
+        <div class="mock-device"><div class="mock-screen">
+          <div class="mock-brand">${logo} MarkIt</div>
+          <div class="mock-report"><b>Attendance</b><i></i><div>${[45,70,60,80,68,96,85].map(n=>`<u style="height:${n}%"></u>`).join('')}</div></div>
+        </div></div>
+      </div>
+      <h3>${desktop?'MarkIt Desktop':'MarkIt Mobile'}</h3>
+      <p>${desktop?'Windows 10 or 11 · 64-bit':'Android 8.0 or later'}</p>
+      <div class="install-note">${desktop?'Open the online installer and follow Setup. This installer is unsigned.':'Open the APK on your phone, choose Install and sign in with your school ID.'}</div>
+      <a href="/downloads/${file}" download="${file}">${icon('download','w-4 h-4')} Download ${desktop?'Setup EXE':'Android APK'}</a>
+      <small>${file}</small>
+    </article>`;
   };
-  return `<div class="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-3">
+  return `<div class="campus-overlay fixed inset-0 z-[100] flex items-center justify-center p-3">
     <section role="dialog" aria-modal="true" aria-label="Install MarkIt" class="install-picker">
-      <div class="flex gap-3 items-center mb-5">${logo}<div class="flex-1"><h2 class="text-xl font-bold">Install MarkIt</h2><p class="text-xs text-indigo-200">Choose your platform to download directly</p></div>
-      <button type="button" data-action="close-install-apk-modal" class="rounded-xl bg-white/10 w-10 h-10 text-xl cursor-pointer" aria-label="Close">×</button></div>
-      <div class="grid sm:grid-cols-2 gap-4">${platform(false)}${platform(true)}</div>
+      <header>${logo}<div><h2>Install MarkIt</h2><p>Choose the device you want to use.</p></div>
+      <button type="button" data-action="close-install-apk-modal" aria-label="Close">${icon('close','w-5 h-5')}</button></header>
+      <div class="platforms">${platform(false)}${platform(true)}</div>
+      <footer>${icon('shield','w-4 h-4')} Both apps connect to your school online. Internet required.</footer>
     </section></div>`;
 }
 
@@ -4397,12 +4394,13 @@ export function renderAppShell(state: PortalState): string {
 
         <div class="my-4 border-t border-white/10"></div>
 
-        <nav class="space-y-1">
+          <nav class="campus-menu">
           ${navItems
             .map((item) => {
               const active = item.id === resolvedNavActive;
               return `
-                <button
+                  ${item===navItems[0]?'<small>Workspace</small>':role==='admin'&&item.id==='registry'?'<small>Academics</small>':role==='admin'&&item.id==='fees'?'<small>Management</small>':item.id==='profile'?'<small>Account</small>':''}
+                  <button aria-current="${active?'page':'false'}"
                   type="button"
                   data-nav-tab="${item.id}"
                   class="w-full h-10 px-3 rounded-xl flex items-center justify-between text-xs sm:text-sm transition-colors cursor-pointer ${
@@ -4415,7 +4413,7 @@ export function renderAppShell(state: PortalState): string {
                     <span class="${active ? 'text-amber-400' : 'text-slate-400'} shrink-0">
                       ${icon(item.iconName, 'w-[18px] h-[18px]')}
                     </span>
-                    <span class="truncate">${esc(item.label)}</span>
+                      <span class="leading-tight">${esc(item.label)}</span>
                   </span>
                   ${
                     item.id === 'alerts' && unreadCount > 0
@@ -4690,6 +4688,13 @@ export function renderAppShell(state: PortalState): string {
         ${renderOfflineBanner(state)}
 
         <main class="portal-content flex-1 min-w-0 p-3.5 sm:p-6 lg:p-8 pb-24 md:pb-8 max-w-7xl w-full mx-auto space-y-5">
+          ${(role==='teacher'||role==='student')&&activeTab==='today'&&!state.activeClassId&&!state.currentUser.mustSetupProfile&&(!state.desk||state.desk.records?.[0]?.record)?`
+            <section class="day-hero">
+              <div><small>${role==='teacher'?'Teaching':'Student'} workspace</small><h2>Welcome, ${esc(displayName)}</h2>
+              <p>${esc(role==='teacher'?state.currentUser.subjectDetails||'Faculty':state.currentUser.className)} · ${esc(state.selectedDate)}</p></div>
+              <div class="day-links"><button data-nav-tab="courses">${icon('subjects','w-4 h-4')} Courses</button>
+                <button data-nav-tab="exams">${icon('schedule','w-4 h-4')} Exams</button></div>
+            </section>`:''}
           ${bodyHtml}
         </main>
       </div>
@@ -5001,33 +5006,20 @@ function renderAdminContent(state: PortalState): string {
     const yearStats = state.yearAnalytics;
     const pendingLeavesCount = state.leaveRequests.filter((l) => l.status === 'Pending').length;
     return `
-      ${renderDatePickerBar(state)}
-      ${renderPasswordResetRequestsCard(state)}
-
-      ${
-        state.currentUser.schoolExpiresAt
-          ? `<div class="p-3.5 rounded-2xl bg-gradient-to-r from-[#0a2463] via-[#13368a] to-[#0a2463] text-white border border-amber-400/50 flex flex-wrap items-center justify-between gap-3 text-xs shadow-md">
-              <div class="flex items-center gap-2.5">
-                <span class="w-8 h-8 rounded-xl bg-amber-400 text-[#071947] font-bold flex items-center justify-center shrink-0">
-                  ${icon('calendar', 'w-4 h-4')}
-                </span>
-                <div>
-                  <span class="font-display font-bold text-amber-300">Active Portal Subscription Valid Until: ${esc(state.currentUser.schoolExpiresAt.slice(0, 10))}</span>
-                  <span class="hidden sm:inline text-slate-200 ml-2">· Full access active for attendance, fees, courses &amp; timetable.</span>
-                </div>
-              </div>
-              <span class="px-3 py-1 rounded-lg bg-white/10 border border-amber-300/40 font-mono text-xs font-bold text-amber-300 tabular-nums">
-                Expires: ${esc(state.currentUser.schoolExpiresAt.slice(0, 10))}
-              </span>
-            </div>`
-          : ''
-      }
-
-      <div class="admin-heading card-surface p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-        <div>
-          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · Summary</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Simple day-wise overview for ${esc(state.selectedDate)} · ${pendingLeavesCount} leave request(s) waiting${state.currentUser.schoolExpiresAt ? ` · Access valid until ${esc(state.currentUser.schoolExpiresAt.slice(0, 10))}` : ''}</p>
+      <section class="day-hero">
+        <div><small>School administration</small><h2>Welcome, ${esc(state.currentUser.nickname||state.currentUser.name)}</h2>
+          <p>${esc(state.currentUser.schoolName||state.currentUser.campusName)}${state.currentUser.schoolExpiresAt?' · Plan ends '+esc(state.currentUser.schoolExpiresAt.slice(0,10)):''}</p>
         </div>
+        <button class="roll-progress" data-nav-tab="registry"><span style="--done:${Math.round(100*marked.length/Math.max(1,state.classes.length))}%"><b>${marked.length}/${state.classes.length}</b></span><div><b>Class registers</b><p>${pending.length} pending</p></div></button>
+      </section>
+      <div class="action-strip">
+        <button data-nav-tab="reports">${icon('leave','w-4 h-4')} Leave requests <b>${pendingLeavesCount}</b></button>
+        <button data-nav-tab="fees">${icon('receipt','w-4 h-4')} Fee proofs <b>${state.feeChallans.filter(c=>c.status==='PendingVerification').length}</b></button>
+        <button data-nav-tab="coordination">${icon('directory','w-4 h-4')} Open queries <b>${(state.desk?.tickets||[]).filter(t=>!t.reply).length}</b></button>
+      </div>
+      ${renderPasswordResetRequestsCard(state)}
+      <section class="day-tools">
+        <div class="flex justify-between items-center gap-3 flex-wrap"><h2 class="font-display font-bold text-lg">Daily attendance</h2>
         <div class="flex items-center gap-2 flex-wrap">
           <button type="button" data-nav-tab="analytics" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
             ${icon('chart', 'w-4 h-4')}
@@ -5050,7 +5042,9 @@ function renderAdminContent(state: PortalState): string {
               : ''
           }
         </div>
-      </div>
+        </div>
+        ${renderDatePickerBar(state)}
+      </section>
 
       <div class="metric-row grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         <div class="card-surface p-4 flex items-start justify-between gap-2">
@@ -5104,7 +5098,7 @@ function renderAdminContent(state: PortalState): string {
       ${
         yearStats
           ? `
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <details class="card-surface p-5"><summary class="cursor-pointer font-bold">Attendance trends · ${esc(yearStats.year)}</summary><div class="grid grid-cols-1 lg:grid-cols-2 gap-5 mt-4">
           ${renderWheelGraph(
             yearStats.overallPresent,
             yearStats.overallAbsent,
@@ -5117,7 +5111,7 @@ function renderAdminContent(state: PortalState): string {
             `Monthly Attendance Catalog (${yearStats.year})`,
             'Month-by-month percentage of students present'
           )}
-        </div>
+        </div></details>
       `
           : ''
       }
@@ -7967,15 +7961,15 @@ function renderTeacherContent(state: PortalState): string {
                   </div>
 
                   <div>
-                    <label class="block mb-2">Lesson notes · Output in ${state.voiceLogLang==='ur-PK'?'Urdu':'professional English'}. Pause 6 seconds, say “next” or “dot”, or press Enter.</label>
+                    <label class="block mb-2">Lesson notes · Output in ${state.voiceLogLang==='ur-PK'?'Urdu':'professional English'}. Pause one second, say “next” or “dot”, or press Enter.</label>
                     <label>Microphone language <select data-mic-language><option value="ur-PK">Urdu</option><option value="en-US">English</option></select></label>
                     <textarea name="voiceTranscript" data-voice-transcript rows="6" dir="auto" placeholder="Speak or type your lesson here" class="w-full rounded-xl border border-emerald-300 p-3 mt-2">${esc(state.voiceLogTranscript)}</textarea>
                   </div>
                 </div>
 
                 <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2 text-xs">
-            <label>Attach photo, PDF, DOCX or text · Smart compression to 2 MB</label>
-            <input id="teacher-course-photo-input" type="file" accept="image/*,.pdf,.txt,.docx" class="block w-full text-xs cursor-pointer"/>
+            <label>Attach photo, MP3, PDF, DOCX or text · Smart compression to 2 MB</label>
+            <input id="teacher-course-photo-input" type="file" accept="image/*,.pdf,.txt,.docx,.mp3" class="block w-full text-xs cursor-pointer"/>
                   <div id="teacher-photo-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
                     <span id="teacher-photo-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
                     <button type="button" id="teacher-photo-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
@@ -9976,7 +9970,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             </div>
             <div class="min-w-0">
               <h2 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">HxAI · Teacher Tools &amp; Quiz Builder</h2>
-              <label class="block text-xs mt-2">Smart Compress · Photos or lossless GZIP <input id="smart-pack" type="file" class="cursor-pointer"></label>
+              <label class="block text-xs mt-2">Smart Compress · Photos, smaller MP3 copies or lossless GZIP <input id="smart-pack" type="file" class="cursor-pointer"></label>
               <p class="text-xs text-slate-500 dark:text-slate-400">Scoped strictly to your assigned subjects (${state.subjectClasses.length}), uploaded course outlines, and submissions. Activity is logged for Principal review.</p>
             </div>
           </div>
@@ -12269,7 +12263,7 @@ function renderCoursePdfViewerModal(state: PortalState): string {
               canDownload
                 ? `<button type="button" data-download-course-pdf="${esc(item.id)}" class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                     ${icon('download', 'w-3.5 h-3.5')}
-                    <span>Download Photo</span>
+                    <span>Download file</span>
                   </button>`
                 : ''
             }
@@ -12282,6 +12276,7 @@ function renderCoursePdfViewerModal(state: PortalState): string {
           ${
             isImageFile
               ? `<img src="${esc(blobUrl)}" alt="${esc(item.title)}" class="max-w-full max-h-[75vh] object-contain rounded-xl border border-slate-200 dark:border-slate-800 bg-white shadow-md" />`
+              : /\.mp3$/i.test(item.pdfFileName||'') ? `<audio controls ${isStudentOpenOnly?'controlslist="nodownload"':''} src="${esc(blobUrl)}" class="w-full max-w-xl"></audio>`
               : `<iframe src="${esc(viewerSrc)}" title="${esc(item.title)}" class="w-full h-[72vh] rounded-xl border border-slate-200 dark:border-slate-800 bg-white"></iframe>`
           }
         </div>
@@ -12381,8 +12376,8 @@ function renderTeacherAssignmentsView(
 
         <div data-replace hidden><label><input type="checkbox" name="removeAttachment"> Remove existing file</label> · Upload to replace <button type="button" data-cancel-edit class="underline">Cancel editing</button></div>
         <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2 text-xs">
-            <label>Attach photo, PDF, DOCX or text · Smart compression to 2 MB</label>
-            <input id="teacher-assignment-photo-input" type="file" accept="image/*,.pdf,.txt,.docx" class="block w-full text-xs cursor-pointer"/>
+            <label>Attach photo, MP3, PDF, DOCX or text · Smart compression to 2 MB</label>
+            <input id="teacher-assignment-photo-input" type="file" accept="image/*,.pdf,.txt,.docx,.mp3" class="block w-full text-xs cursor-pointer"/>
           <div id="teacher-assignment-photo-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
             <span id="teacher-assignment-photo-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
             <button type="button" id="teacher-assignment-photo-clear" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
@@ -12714,8 +12709,8 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
           </div>
 
           <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-            <label>Attach photo, PDF, DOCX or text · Smart compression to 2 MB</label>
-            <input id="student-submission-file-input" type="file" accept="image/*,.pdf,.txt,.docx" class="block w-full text-xs cursor-pointer"/>
+            <label>Attach photo, MP3, PDF, DOCX or text · Smart compression to 2 MB</label>
+            <input id="student-submission-file-input" type="file" accept="image/*,.pdf,.txt,.docx,.mp3" class="block w-full text-xs cursor-pointer"/>
             <div id="student-file-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
               <span id="student-file-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
               <button type="button" id="student-file-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
