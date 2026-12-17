@@ -10532,9 +10532,15 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                         ${
                           res.assignmentId && res.submissionId && typeof res.recommendedMarks === 'number'
                             ? `<div class="p-3.5 rounded-xl bg-[#0a2463] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                <div class="text-xs">
-                                  <span class="text-amber-300 font-bold uppercase tracking-wider block text-[10px]">Suggested AI Grade</span>
-                                  <strong class="font-mono text-base">${res.recommendedMarks} / ${res.assignmentMaxMarks ?? 10} Marks</strong>
+                                <div class="text-xs flex items-center gap-2.5 flex-wrap">
+                                  <div>
+                                    <span class="text-amber-300 font-bold uppercase tracking-wider block text-[10px]">Suggested AI Grade</span>
+                                    <span class="text-[11px] text-slate-200">Adjust if needed before applying:</span>
+                                  </div>
+                                  <div class="inline-flex items-center gap-1.5 bg-white/10 rounded-lg px-2 py-1 border border-white/20">
+                                    <input type="number" step="0.5" min="0" max="${res.assignmentMaxMarks ?? 10}" value="${res.recommendedMarks}" data-hxai-grade-input class="w-16 h-7 px-1.5 rounded bg-white text-slate-900 font-mono font-bold text-xs text-center" />
+                                    <strong class="font-mono text-xs">/ ${res.assignmentMaxMarks ?? 10} Marks</strong>
+                                  </div>
                                 </div>
                                 <button
                                   type="button"
@@ -10545,7 +10551,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                                   ${state.busyAction === 'hxai-apply-marks' ? 'disabled' : ''}
                                   class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs cursor-pointer shrink-0"
                                 >
-                                  ${busyBtnContent(state, 'hxai-apply-marks', 'Confirm & Apply Recommended Marks')}
+                                  ${busyBtnContent(state, 'hxai-apply-marks', 'Confirm & Apply Marks')}
                                 </button>
                               </div>`
                             : ''
@@ -14043,6 +14049,7 @@ function renderTeacherExamsView(state: PortalState): string {
                         <th class="px-3 py-2 font-bold w-28">Obtained</th>
                         <th class="px-3 py-2 font-bold">Max</th>
                         <th class="px-3 py-2 font-bold">Grade</th>
+                        <th class="px-2 py-2 font-bold w-10 text-center"></th>
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
@@ -14054,7 +14061,8 @@ function renderTeacherExamsView(state: PortalState): string {
                           <td class="px-3 py-1.5"><input data-ocr-field="studentName" data-ocr-idx="${idx}" value="${esc(row.studentName)}" class="w-full min-w-36 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" /></td>
                           <td class="px-3 py-1.5"><input data-ocr-field="obtainedMarks" data-ocr-idx="${idx}" type="number" min="0" max="${row.maxMarks}" value="${row.obtainedMarks}" class="w-20 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold" /></td>
                           <td class="px-3 py-1.5 font-mono">${row.maxMarks}</td>
-                          <td class="px-3 py-1.5 font-bold">${esc(row.grade)}</td>
+                          <td data-ocr-grade-cell class="px-3 py-1.5 font-bold">${esc(row.grade)}</td>
+                          <td class="px-2 py-1.5 text-center"><button type="button" data-remove-ocr-row="${idx}" title="Remove row" class="w-7 h-7 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 text-xs font-bold cursor-pointer">&times;</button></td>
                         </tr>`
                         )
                         .join('')}

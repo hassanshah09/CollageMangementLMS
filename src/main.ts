@@ -7838,7 +7838,8 @@ function bindEvents() {
       if (state.busyAction === 'hxai-apply-marks') return;
       const materialId = btn.dataset.materialId || '';
       const submissionId = btn.dataset.submissionId || '';
-      const marks = Number(btn.dataset.marks);
+      const customInp = btn.parentElement?.querySelector<HTMLInputElement>('[data-hxai-grade-input]');
+      const marks = customInp && customInp.value !== '' ? Number(customInp.value) : Number(btn.dataset.marks);
       if (!materialId || !submissionId || Number.isNaN(marks)) {
         showToast('Missing assignment or recommended mark details.');
         return;
@@ -8373,6 +8374,9 @@ function bindEvents() {
 
     state.busyAction = 'ocr-scan';
     render();
+    if (!rawText && state.ocrSourceImageUrl) {
+      showToast('Scanning uploaded marks sheet photo...');
+    }
     const detectedLocalText = !rawText && state.ocrSourceImageUrl
       ? await extractLocalTextFromImageDataUrl(state.ocrSourceImageUrl)
       : '';
@@ -8408,14 +8412,23 @@ function bindEvents() {
       if (Number.isNaN(idx) || !field || !state.ocrMarksRows[idx]) return;
       const cur = state.ocrMarksRows[idx];
       if (field === 'obtainedMarks') {
-        const val=inp.valueAsNumber;
-        const grade=computeExamGrade(val,cur.maxMarks);
-        state.ocrMarksRows[idx]={...cur,obtainedMarks:val,grade};
-        const cell=inp.closest('tr')?.lastElementChild;
-        if(cell)cell.textContent=inp.validity.valid && Number.isFinite(val)?grade:'—';
+        const val = inp.valueAsNumber;
+        const grade = computeExamGrade(val, cur.maxMarks);
+        state.ocrMarksRows[idx] = { ...cur, obtainedMarks: val, grade };
+        const cell = inp.closest('tr')?.querySelector('[data-ocr-grade-cell]');
+        if (cell) cell.textContent = inp.validity.valid && Number.isFinite(val) ? grade : '—';
       } else if (field === 'studentId' || field === 'studentName') {
         state.ocrMarksRows[idx] = { ...cur, [field]: inp.value };
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-ocr-row]').forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.getAttribute('data-remove-ocr-row'));
+      if (Number.isNaN(idx)) return;
+      state.ocrMarksRows = state.ocrMarksRows.filter((_, i) => i !== idx);
+      render();
     };
   });
 
@@ -8464,6 +8477,7 @@ function bindEvents() {
       if (res.ok) {
         state.ocrMarksRows = [];
         state.ocrSourceImageUrl = '';
+        state.ocrResultNote = '';
         await reloadWorkspace();
         showToast('Computerized marks list sent to Admin for final approval!');
       } else {

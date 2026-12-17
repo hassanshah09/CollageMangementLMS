@@ -1,5 +1,6 @@
-// Zero-API client-side image preprocessor and text detector for marks sheets & student photo submissions.
-// Runs before optional server AI fallback so photo uploads work seamlessly even without cloud keys.
+// Zero-API client-side image preprocessor and multi-engine OCR extractor
+// Uses native browser TextDetector first, then lazy Tesseract.js OCR fallback (with safe timeout)
+// so marks sheets & student assignment photos read automatically without requiring cloud API keys.
 
 interface DetectedTextBlock {
   rawValue?: string;
@@ -22,11 +23,12 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
 
 function enhanceImageCanvas(img: HTMLImageElement): HTMLCanvasElement {
   const maxWidth = 1800;
-  const scale = img.naturalWidth > 0 && img.naturalWidth < 1100
-    ? Math.min(2, 1400 / img.naturalWidth)
-    : img.naturalWidth > maxWidth
-    ? maxWidth / img.naturalWidth
-    : 1;
+  const scale =
+    img.naturalWidth > 0 && img.naturalWidth < 1100
+      ? Math.min(2, 1400 / img.naturalWidth)
+      : img.naturalWidth > maxWidth
+      ? maxWidth / img.naturalWidth
+      : 1;
   const w = Math.max(1, Math.round(img.naturalWidth * scale));
   const h = Math.max(1, Math.round(img.naturalHeight * scale));
   const canvas = document.createElement('canvas');
@@ -84,20 +86,55 @@ function groupBlocksIntoLines(blocks: DetectedTextBlock[]): string {
     .join('\n');
 }
 
+async function runTesseractBrowserOcr(canvas: HTMLCanvasElement): Promise<string> {
+  try {
+    const modUrl = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js';
+    const timeoutPromise = new Promise<string>((resolve) => setTimeout(() => resolve(''), 16000));
+    const ocrPromise = (async () => {
+      const mod = (await import(/* @vite-ignore */ modUrl)) as {
+        createWorker?: (lang: string) => Promise<{
+          recognize: (img: string | HTMLCanvasElement) => Promise<{ data?: { text?: string } }>;
+          terminate: () => Promise<void>;
+        }>;
+      };
+      if (!mod?.createWorker) return '';
+      const worker = await mod.createWorker('eng');
+      try {
+        const res = await worker.recognize(canvas);
+        return (res?.data?.text || '').trim();
+      } finally {
+        await worker.terminate().catch(() => {});
+      }
+    })();
+    return await Promise.race([ocrPromise, timeoutPromise]);
+  } catch {
+    return '';
+  }
+}
+
 export async function extractLocalTextFromImageDataUrl(dataUrl: string): Promise<string> {
   if (!dataUrl || typeof window === 'undefined') return '';
-  const DetectorCtor = (window as unknown as { TextDetector?: new () => TextDetectorInstance }).TextDetector;
-  if (!DetectorCtor) return '';
 
   try {
     const img = await loadImageElement(dataUrl);
     const enhanced = enhanceImageCanvas(img);
-    const detector = new DetectorCtor();
-    let blocks = await detector.detect(enhanced);
-    if (!blocks || blocks.length === 0) {
-      blocks = await detector.detect(img);
+
+    const DetectorCtor = (window as unknown as { TextDetector?: new () => TextDetectorInstance }).TextDetector;
+    if (DetectorCtor) {
+      try {
+        const detector = new DetectorCtor();
+        let blocks = await detector.detect(enhanced);
+        if (!blocks || blocks.length === 0) {
+          blocks = await detector.detect(img);
+        }
+        const nativeText = groupBlocksIntoLines(blocks || []);
+        if (nativeText.trim()) return nativeText;
+      } catch {
+        // Proceed to universal browser Tesseract OCR
+      }
     }
-    return groupBlocksIntoLines(blocks || []);
+
+    return await runTesseractBrowserOcr(enhanced);
   } catch {
     return '';
   }

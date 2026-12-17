@@ -103,12 +103,16 @@ export function parseQuestions(raw: string): Question[] {
     const line = lines[i].trim();
     if (!line || isJunkLine(line)) continue;
 
-    // Preserve ONLY explicit section headings typed by the teacher (never auto-invent parts)
-    if (
-      /^(?:section|part)\s+[a-z0-9]+(?:\s*[:\-–(].*)?$/i.test(line) &&
-      line.length <= 90 &&
-      !/\?\s*$/.test(line)
-    ) {
+    // Detect teacher-written section headings (e.g. "Section A: MCQs", "Short Questions", "Objective Part")
+    const isExplicitSection =
+      (
+        /^(?:section|part|unit)\s+[a-z0-9]+(?:\s*[:\-–(].*)?$/i.test(line) ||
+        /^(?:objective|subjective|short(?:\s+answer)?|long(?:\s+answer)?|essay|descriptive|mcq(?:s)?|fill\s+in\s+the\s+blanks?|true\s*[\/&]\s*false|matching)\s*(?:part|section|questions?)?(?:\s*[:\-–(].*)?$/i.test(line)
+      ) &&
+      line.length <= 95 &&
+      !/\?\s*$/.test(line);
+
+    if (isExplicitSection) {
       activeSection = line.replace(/\s*[:\-–]\s*$/, '');
       continue;
     }
@@ -451,7 +455,8 @@ export async function preview(s: PortalState, initialPaper: Paper) {
       nextPage();
     };
 
-    // Group ONLY when explicit section headings exist or MCQ vs Written layout differs — NO automatic "PART A / PART B" banners!
+    // Group purely by teacher-written sections (or layout split only if teacher mixes MCQs with long written items)
+    // ZERO automatic "PART A / PART B" banners!
     type QEntry = { q: Question; num: number };
     const groups: Array<{ sectionHeading?: string; isMcq: boolean; items: QEntry[] }> = [];
     p.questions.forEach((q, idx) => {
@@ -465,9 +470,71 @@ export async function preview(s: PortalState, initialPaper: Paper) {
     });
 
     const qSize = qFontSize;
-    const optSize = Math.max(8, qFontSize - 1);
-    const qLineH = Math.max(11, qSize * 1.28);
-    const optLineH = Math.max(9.8, optSize * 1.26);
+    const optSize = Math.max(7.5, qFontSize - 1);
+    const qLineH = Math.max(10.5, qSize * 1.28);
+    const optLineH = Math.max(9.5, optSize * 1.26);
+
+    const drawOrnamentalSectionDivider = (headingText: string, centerY: number) => {
+      const title = headingText.toUpperCase();
+      setFont(Math.max(9.5, Math.min(15, qSize + 0.5)), true);
+      const textW = Math.min(CONTENT_W - 140, c.measureText(title).width);
+      const pillW = textW + 40;
+      const pillH = Math.max(20, qSize + 9);
+      const pillX = PAGE_W / 2 - pillW / 2;
+      const pillY = centerY - pillH / 2;
+
+      // Double horizontal rule flanking left & right up to decorative bubbles
+      const gapFromPill = 20;
+      const leftLineEnd = pillX - gapFromPill;
+      const rightLineStart = pillX + pillW + gapFromPill;
+
+      c.strokeStyle = pal.rule;
+      c.lineWidth = 0.85;
+      if (leftLineEnd > MARGIN_X + 10) {
+        c.beginPath();
+        c.moveTo(MARGIN_X, centerY - 1.8);
+        c.lineTo(leftLineEnd, centerY - 1.8);
+        c.moveTo(MARGIN_X, centerY + 1.8);
+        c.lineTo(leftLineEnd, centerY + 1.8);
+        c.stroke();
+      }
+      if (rightLineStart < PAGE_W - MARGIN_X - 10) {
+        c.beginPath();
+        c.moveTo(rightLineStart, centerY - 1.8);
+        c.lineTo(PAGE_W - MARGIN_X, centerY - 1.8);
+        c.moveTo(rightLineStart, centerY + 1.8);
+        c.lineTo(PAGE_W - MARGIN_X, centerY + 1.8);
+        c.stroke();
+      }
+
+      // Small decorative double bubbles flanking both sides
+      c.fillStyle = pal.accent;
+      c.beginPath();
+      c.arc(pillX - 14, centerY, 2.1, 0, Math.PI * 2);
+      c.arc(pillX + pillW + 14, centerY, 2.1, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = pal.accent;
+      c.lineWidth = 0.9;
+      c.beginPath();
+      c.arc(pillX - 7, centerY, 2.8, 0, Math.PI * 2);
+      c.stroke();
+      c.beginPath();
+      c.arc(pillX + pillW + 7, centerY, 2.8, 0, Math.PI * 2);
+      c.stroke();
+
+      // Double rounded-bracket / ornamental capsule centered around the section heading
+      c.strokeStyle = pal.accent;
+      c.lineWidth = 1.25;
+      drawRoundedRect(c, pillX, pillY, pillW, pillH, pillH / 2);
+      c.stroke();
+      c.lineWidth = 0.7;
+      drawRoundedRect(c, pillX + 2.5, pillY + 2.5, pillW - 5, pillH - 5, (pillH - 5) / 2);
+      c.stroke();
+
+      c.fillStyle = pal.accent;
+      write(title, PAGE_W / 2, centerY + (qSize * 0.34), textW + 12, 'center');
+      c.fillStyle = pal.ink;
+    };
 
     groups.forEach((grp, gIdx) => {
       const desiredCols =
@@ -485,33 +552,19 @@ export async function preview(s: PortalState, initialPaper: Paper) {
       const colW = (CONTENT_W - colGap * (desiredCols - 1)) / desiredCols;
 
       if (gIdx > 0) {
-        if (y > MAX_Y - 70) {
+        if (y > MAX_Y - 75) {
           nextPage();
         } else {
-          y += 6;
+          y += 8;
         }
       }
       curCol = 0;
 
-      // Render section banner ONLY if teacher explicitly included one in text (zero auto-generated "PART A" or green fills)
+      // Render centered ornamental double-bracket + bubble divider ONLY when teacher supplied a section title
       if (grp.sectionHeading) {
-        if (pal.bandBg !== 'transparent') {
-          c.fillStyle = pal.bandBg;
-          drawRoundedRect(c, MARGIN_X, y - 11, CONTENT_W, 18, 3);
-          c.fill();
-        }
-        c.strokeStyle = pal.bandBorder;
-        c.lineWidth = 0.8;
-        c.beginPath();
-        c.moveTo(MARGIN_X, y + 6);
-        c.lineTo(MARGIN_X + CONTENT_W, y + 6);
-        c.stroke();
-
-        c.fillStyle = pal.accent;
-        setFont(Math.max(9.5, qSize), true);
-        write(grp.sectionHeading.toUpperCase(), MARGIN_X + 2, y + 1, CONTENT_W - 4, 'left');
-        c.fillStyle = pal.ink;
-        y += 16;
+        const dividerCenterY = y + 2;
+        drawOrnamentalSectionDivider(grp.sectionHeading, dividerCenterY);
+        y += Math.max(22, qSize + 13);
       } else if (gIdx > 0) {
         c.strokeStyle = '#cbd5e1';
         c.lineWidth = 0.7;
@@ -840,14 +893,29 @@ export async function preview(s: PortalState, initialPaper: Paper) {
   };
   sizeValueChip = document.createElement('span');
   sizeValueChip.className = 'px-2 text-[11px] font-mono font-bold text-slate-800';
+  const sizeRange = document.createElement('input');
+  sizeRange.type = 'range';
+  sizeRange.min = '8';
+  sizeRange.max = '20';
+  sizeRange.step = '0.5';
+  sizeRange.value = String(qFontSize);
+  sizeRange.className = 'w-16 accent-[#0a2463] cursor-pointer mx-1';
+  sizeRange.title = 'Adjust Question Font Size (8px - 20px)';
+  sizeRange.oninput = () => {
+    qFontSize = Number(sizeRange.value) || 11;
+    renderCanvasPages();
+  };
   fontGroup.append(
     makeMiniBtn('A−', () => {
       qFontSize = Math.max(8, Math.round((qFontSize - 0.5) * 2) / 2);
+      sizeRange.value = String(qFontSize);
       renderCanvasPages();
     }),
     sizeValueChip,
+    sizeRange,
     makeMiniBtn('A+', () => {
-      qFontSize = Math.min(16, Math.round((qFontSize + 0.5) * 2) / 2);
+      qFontSize = Math.min(20, Math.round((qFontSize + 0.5) * 2) / 2);
+      sizeRange.value = String(qFontSize);
       renderCanvasPages();
     })
   );
@@ -856,13 +924,14 @@ export async function preview(s: PortalState, initialPaper: Paper) {
   const presetSelect = document.createElement('select');
   presetSelect.className = 'h-7 px-2 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold cursor-pointer';
   presetSelect.innerHTML = `
-    <option value="10">Compact (30+ Qs/pg)</option>
+    <option value="9.5">Ultra-Dense (35+ Qs/pg)</option>
     <option value="11" selected>Academic Crisp (11px)</option>
-    <option value="12.5">Standard (12.5px)</option>
-    <option value="14">Large Print (14px)</option>
+    <option value="13">Standard (13px)</option>
+    <option value="16">Large Print (16px)</option>
   `;
   presetSelect.onchange = () => {
     qFontSize = Number(presetSelect.value) || 11;
+    sizeRange.value = String(qFontSize);
     renderCanvasPages();
   };
   leftControls.append(presetSelect);
@@ -1001,7 +1070,7 @@ export async function preview(s: PortalState, initialPaper: Paper) {
       .map((q, idx) => {
         const bg = highlightAll || q.highlighted ? 'background:#fef08a;' : '';
         const secBanner = q.section
-          ? `<div style="font-weight:bold;font-size:${qFontSize}pt;text-transform:uppercase;border-bottom:1px solid #9ca3af;margin:6px 0 4px 0;">${escHtml(q.section)}</div>`
+          ? `<div style="text-align:center;margin:10px 0 6px 0;border-bottom:1.5px double #111827;line-height:0.1em;"><span style="background:#ffffff;padding:2px 12px;border:1.5px double #111827;border-radius:999px;font-weight:bold;font-size:${qFontSize}pt;text-transform:uppercase;">&#9675; &#9679; (${escHtml(q.section)}) &#9679; &#9675;</span></div>`
           : '';
         const opts = q.options.length
           ? `<div style="margin:2px 0 0 14px;font-size:${Math.max(8, qFontSize - 0.5)}pt;line-height:1.28;">${q.options
