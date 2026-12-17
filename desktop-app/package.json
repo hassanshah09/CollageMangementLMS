@@ -37,7 +37,7 @@
           "arch": ["x64"]
         }
       ],
-      "icon": "assets/markit_logo.ico",
+      "icon": "builder.ico",
       "verifyUpdateCodeSignature": true
     },
     "nsis": {
@@ -50,9 +50,9 @@
       "shortcutName": "MarkIt Campus",
       "runAfterFinish": true,
       "deleteAppDataOnUninstall": false,
-      "installerIcon": "assets/markit_logo.ico",
-      "uninstallerIcon": "assets/markit_logo.ico",
-      "installerHeaderIcon": "assets/markit_logo.ico",
+      "installerIcon": "builder.ico",
+      "uninstallerIcon": "builder.ico",
+      "installerHeaderIcon": "builder.ico",
       "artifactName": "MarkIt-Setup-${version}-x64.exe"
     },
     "portable": {
