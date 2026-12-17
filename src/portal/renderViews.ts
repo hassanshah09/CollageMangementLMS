@@ -4340,6 +4340,15 @@ export function renderAppShell(state: PortalState): string {
         : activeTab
       : activeTab;
   const unreadCount = state.notifications.filter((n) => !n.read).length;
+  const badge=(id:string)=>{
+    const pending=state.leaveRequests.filter(r=>r.status==='Pending'&&(role==='admin'||role==='teacher'&&r.applicantRole!=='teacher')).length;
+    const types:Record<string,string>={fees:'fee',announcements:'announcement',exams:'exam',attendance:'attendance',leaves:'leave',reports:'leave',passwords:'password_reset'};
+    let n=id==='alerts'?unreadCount:state.notifications.filter(m=>!m.read&&m.type===types[id]).length;
+    if(id==='leaves'||id==='reports')n=role==='student'?n:pending;
+    if(id==='coordination')n=(state.desk?.tickets||[]).filter(t=>!t.reply).length;
+    if(id==='fees'&&role==='admin')n=Math.max(n,state.feeChallans.filter(c=>c.status==='PendingVerification').length);
+    return n?'<b class="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-rose-600 text-white text-[10px]">'+(n>9?'9+':n)+'</b>':'';
+  };
   const displayName = state.currentUser.nickname || state.currentUser.name;
   const rawSchoolName =
     state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
@@ -4416,11 +4425,9 @@ export function renderAppShell(state: PortalState): string {
                       <span class="leading-tight">${esc(item.label)}</span>
                   </span>
                   ${
-                    item.id === 'alerts' && unreadCount > 0
-                      ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-amber-400 text-[#091d4a] tabular-nums">${unreadCount}</span>`
-                      : item.id === 'customers' && (state.superAdminOverview?.unseenCustomerCount || 0) > 0
+                    badge(item.id) || (item.id === 'customers' && (state.superAdminOverview?.unseenCustomerCount || 0) > 0
                       ? `<span class="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-400 text-[#071947] tabular-nums">${state.superAdminOverview?.unseenCustomerCount}</span>`
-                      : ''
+                      : '')
                   }
                 </button>
               `;
@@ -4474,7 +4481,7 @@ export function renderAppShell(state: PortalState): string {
                 >
                   <span class="${active ? 'text-amber-400' : 'text-slate-400'}">
                     ${icon(item.iconName, 'w-[17px] h-[17px]')}
-                  </span>
+                    ${badge(item.id)}</span>
                   <span class="text-[10px] font-medium truncate max-w-full">${esc(item.shortLabel)}</span>
                 </button>
               `;
@@ -4519,11 +4526,7 @@ export function renderAppShell(state: PortalState): string {
             >
               <span class="relative ${active ? 'text-amber-400' : 'text-slate-400'}">
                 ${icon(item.iconName, 'w-[18px] h-[18px]')}
-                ${
-                  item.id === 'alerts' && unreadCount > 0
-                    ? `<span class="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-amber-400"></span>`
-                    : ''
-                }
+                <span class="absolute -top-2 -right-3">${badge(item.id)}</span>
               </span>
               <span class="text-[10px] font-medium truncate max-w-full px-1 ${active ? 'text-amber-300 font-semibold' : 'text-slate-300'}">${esc(item.shortLabel)}</span>
             </button>
@@ -4656,7 +4659,7 @@ export function renderAppShell(state: PortalState): string {
               <span class="hidden sm:inline">Alerts</span>
               ${
                 unreadCount > 0
-                  ? `<span class="px-1.5 py-0.5 rounded-md bg-[#0a2463] text-amber-300 text-[10px] font-bold tabular-nums">${unreadCount}</span>`
+                  ? `<span class="px-1.5 rounded-full bg-rose-600 text-white text-xs">${unreadCount>9?'9+':unreadCount}</span>`
                   : ''
               }
             </button>`
@@ -5017,6 +5020,7 @@ function renderAdminContent(state: PortalState): string {
         <button data-nav-tab="fees">${icon('receipt','w-4 h-4')} Fee proofs <b>${state.feeChallans.filter(c=>c.status==='PendingVerification').length}</b></button>
         <button data-nav-tab="coordination">${icon('directory','w-4 h-4')} Open queries <b>${(state.desk?.tickets||[]).filter(t=>!t.reply).length}</b></button>
       </div>
+      ${pendingLeavesCount?renderLeaveReviewCard(state.leaveRequests.filter(l=>l.status==='Pending'),'Pending leave requests'):''}
       ${renderPasswordResetRequestsCard(state)}
       <section class="day-tools">
         <div class="flex justify-between items-center gap-3 flex-wrap"><h2 class="font-display font-bold text-lg">Daily attendance</h2>
@@ -8438,6 +8442,7 @@ function renderTeacherContent(state: PortalState): string {
     : undefined;
 
   return `
+    ${pendingLeaves?renderLeaveReviewCard(state.leaveRequests.filter(l=>l.applicantRole!=='teacher'&&l.status==='Pending'),'Student leave requests'):''}
     ${
       featuredSlot
         ? `<div class="card-surface p-5 bg-gradient-to-r from-[#0a2463] to-[#13368a] text-white border border-amber-400/50 shadow-lg space-y-3">

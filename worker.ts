@@ -26,6 +26,7 @@ declare const WebSocketPair: {
 };
 
 interface CfSqlStorage {
+  readonly databaseSize?:number;
   exec<T = Record<string, unknown>>(
     query: string,
     ...bindings: unknown[]
@@ -134,6 +135,11 @@ export class MarkItDurableObject {
             'sessions',
             json
           );
+        },
+        databaseBytes:()=>this.ctx.storage.sql.databaseSize||0,
+        measureSchool:(id:string)=>{
+          const prefix='blob:'+id+':';
+          return ['store_kv','school_parts'].reduce((total,table)=>total+Number(this.ctx.storage.sql.exec<{n:number}>('SELECT COALESCE(SUM(length(CAST(v AS BLOB))),0) AS n FROM '+table+' WHERE k=? OR substr(k,1,?)=?','school:'+id,prefix.length,prefix).toArray()[0]?.n||0),0)
         },
         loadKey: (key: string) => {
           const rows = this.ctx.storage.sql

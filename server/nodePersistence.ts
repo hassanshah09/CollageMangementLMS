@@ -106,6 +106,11 @@ export function createNodePersistence(customFilePath?: string): StorePersistence
       ensureDir();
       writeAtomicWithBackup(filePath, json);
     },
+    measureSchool(id:string){
+      ensureDir();
+      const prefix=path.basename(keyFile('blob:'+id+':'),'.json');
+      return fs.readdirSync(dir).filter(n=>n===path.basename(keyFile('school:'+id))||n.startsWith(prefix)&&n.endsWith('.json')).reduce((total,n)=>total+fs.statSync(path.join(dir,n)).size,0);
+    },
     loadKey(key: string) {
       ensureDir();
       return readWithBackupFallback(keyFile(key));

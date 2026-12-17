@@ -910,8 +910,8 @@ async function api(path: string, opts: RequestInit = {}) {
     }
     return { ok: resp.ok, status: resp.status, data, networkError: false };
   } catch {
-    state.isOnline = false;
-    return { ok: false, status: 0, data: { error: 'No internet connection' }, networkError: true };
+    state.isOnline = navigator.onLine;
+    return { ok: false, status: 0, data: { error: navigator.onLine?'Server did not confirm the request. Please retry.':'No internet connection' }, networkError: true };
   }
 }
 
@@ -4345,36 +4345,28 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-approve-leave]').forEach((el) => {
-    el.onclick = async () => {
-      const res = await api(`/api/leaves/${el.dataset.approveLeave}/status`, {
-        method: 'POST',
-        body: JSON.stringify({ status: 'Approved' }),
-      });
-      if (res.ok) {
+  document.querySelectorAll<HTMLButtonElement>('[data-approve-leave],[data-reject-leave]').forEach(el=>{
+    el.onclick=async ev=>{
+      ev.preventDefault();
+      const id=el.dataset.approveLeave||el.dataset.rejectLeave;
+      if(!id||el.disabled)return;
+      const status=el.dataset.approveLeave?'Approved':'Rejected';
+      const row=state.leaveRequests.find(l=>l.id===id);
+      const buttons=Array.from(document.querySelectorAll<HTMLButtonElement>('[data-approve-leave],[data-reject-leave]')).filter(b=>(b.dataset.approveLeave||b.dataset.rejectLeave)===id);
+      buttons.forEach(b=>b.disabled=true);
+      const send=()=>api('/api/leaves/'+encodeURIComponent(id)+'/status',{method:'POST',body:JSON.stringify({status})});
+      let res=await send();
+      if(res.networkError&&navigator.onLine){await new Promise(resolve=>setTimeout(resolve,700));res=await send()}
+      if(res.ok&&res.data?.leaveRequest){
+        if(row)Object.assign(row,res.data.leaveRequest);
+        render();showToast(status==='Approved'?'Approved · Attendance marked L':'Leave declined');
         await reloadWorkspace();
-        showToast('Leave accepted & attendance marked as Leave (L)');
-      } else {
-        showToast(res.data?.error || 'Could not accept leave');
+      }else{
+        buttons.forEach(b=>b.disabled=false);showToast(res.data?.error||'Leave was not confirmed.');
+        if(res.status===409)await reloadWorkspace();
       }
     };
   });
-
-  document.querySelectorAll<HTMLElement>('[data-reject-leave]').forEach((el) => {
-    el.onclick = async () => {
-      const res = await api(`/api/leaves/${el.dataset.rejectLeave}/status`, {
-        method: 'POST',
-        body: JSON.stringify({ status: 'Rejected' }),
-      });
-      if (res.ok) {
-        await reloadWorkspace();
-        showToast('Leave rejected');
-      } else {
-        showToast(res.data?.error || 'Could not reject leave');
-      }
-    };
-  });
-
   document.querySelectorAll<HTMLElement>('[data-ack-audit]').forEach((el) => {
     el.onclick = async () => {
       await api(`/api/admin/audits/${el.dataset.ackAudit}/ack`, { method: 'POST' });
@@ -8083,13 +8075,13 @@ function bindEvents() {
     let detected=rawText;
     if(!detected&&state.ocrSourceImageUrl){
       showToast('Reading the image on this device…');
-      try{detected=await (await import('./portal/ocr')).readPhoto(state.ocrSourceImageUrl)}catch{}
+      try{detected=await (await import('./portal/ocr')).readPhoto(state.ocrSourceImageUrl)}catch(err){
+        state.busyAction=null;render();showToast(err instanceof Error?err.message:'Retake the photo or enter marks manually.');return;
+      }
     }
     const res = await api('/api/exams/ocr-marks', {
       method: 'POST',
       body: JSON.stringify({
-        imageBase64: detected?undefined:state.ocrSourceImageUrl || undefined,
-        mimeType: 'image/jpeg',
         rawText: detected || undefined,
         className,
         subjectName,
@@ -8099,11 +8091,14 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok && Array.isArray(res.data?.rows)) {
       state.ocrMarksRows = res.data.rows;
-      showToast(`Detected ${res.data.rows.length} student mark entry/entries!`);
+      showToast(res.data.rows.length?'Review the detected names and marks before submitting.':'No clear marks found. Correct the scanned lines or add rows manually.');
     } else {
       showToast(res.data?.error || 'Could not detect marks from sheet.');
     }
     render();
+    const scanned=document.querySelector<HTMLTextAreaElement>('#teacher-ocr-scan-form [name=rawText]');
+    if(scanned)scanned.value=detected;
+    document.querySelector('#marks-word')?.scrollIntoView({block:'center'});
   });
 
   document.getElementById('marks-word')?.addEventListener('click',async()=>{
@@ -8113,7 +8108,7 @@ function bindEvents() {
     const row=state.ocrMarksRows[Number(select.dataset.selectStudent)],student=state.directory.find(u=>u.id===select.value);
     if(row&&student){row.studentId=student.id;row.studentName=student.name;render()}
   });
-  document.querySelectorAll<HTMLInputElement>('[data-ocr-field').forEach((inp) => {
+  document.querySelectorAll<HTMLInputElement>('[data-ocr-field]').forEach((inp) => {
     inp.oninput = () => {
       const idx = Number(inp.dataset.ocrIdx);
       const field = inp.dataset.ocrField as keyof ExamMarkRow | undefined;

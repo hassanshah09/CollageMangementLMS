@@ -204,15 +204,48 @@ export class MarkItMultiTenantManager {
     this.writeKv(SESSIONS_KV_KEY, JSON.stringify(this.sessionsState));
   }
 
+  private sizes=new Map<string,number>();
+  private size(id:string){
+    if(!this.sizes.has(id)){
+      const prefix='blob:'+id+':';
+      this.sizes.set(id,this.persistence.measureSchool?.(id)??[...this.fallbackKv].reduce((n,[k,v])=>n+(k==='school:'+id||k.startsWith(prefix)?Buffer.byteLength(v):0),0));
+    }
+    return this.sizes.get(id)!
+  }
+  private quotas():Record<string,number>{return JSON.parse(this.readKv('storage_limits_v1')||'{}')}
+  public storageOverview(){
+    const limits=this.quotas();
+    return {databaseBytes:this.persistence.databaseBytes?.()||null,capacity:limits.total||null,schools:this.registry.schools.map(s=>({id:s.id,name:s.name,expires:s.expiresAt,used:this.size(s.id),limit:limits[s.id]||null}))}
+  }
+  public setStorageLimit(id:string,mb:number){
+    if(!Number.isSafeInteger(mb)||mb<0||mb>1000000||id!=='total'&&!this.registry.schools.some(s=>s.id===id))return false;
+    const limits=this.quotas();limits[id]=mb*1000000;
+    this.writeKv('storage_limits_v1',JSON.stringify(limits));return true
+  }
+  private writeSchool(id:string,key:string,json:string|null){
+    const limits=this.quotas();
+    if(!limits.total&&!limits[id]&&!this.sizes.has(id)){
+      if(json===null)this.removeKv(key);else this.writeKv(key,json);
+      return;
+    }
+    const before=this.size(id);
+    const change=Buffer.byteLength(json||'')-Buffer.byteLength(this.readKv(key)||'');
+    if(change>0&&((limits[id]&&before+change>limits[id])||(limits.total&&this.registry.schools.reduce((sum,s)=>sum+this.size(s.id),0)+change>limits.total))){
+      this.schoolStores.delete(id);
+      throw Error('Storage limit reached. Ask Super Admin to increase the allocation or remove unused files.');
+    }
+    if(json===null)this.removeKv(key);else this.writeKv(key,json);
+    this.sizes.set(id,before+change)
+  }
   private createSchoolPersistence(schoolId: string): StorePersistence {
     const key = `school:${schoolId}`;
     const blobPrefix = `blob:${schoolId}:`;
     return {
       loadRaw: () => this.readKv(key),
-      saveRaw: (json: string) => this.writeKv(key, json),
+      saveRaw: (json: string) => this.writeSchool(schoolId,key, json),
       loadKey: (subKey: string) => this.readKv(`${blobPrefix}${subKey}`),
-      saveKey: (subKey: string, json: string) => this.writeKv(`${blobPrefix}${subKey}`, json),
-      deleteKey: (subKey: string) => this.removeKv(`${blobPrefix}${subKey}`),
+      saveKey: (subKey: string, json: string) => this.writeSchool(schoolId,`${blobPrefix}${subKey}`, json),
+      deleteKey: (subKey: string) => this.writeSchool(schoolId,`${blobPrefix}${subKey}`,null),
       loadSessionsRaw: () => JSON.stringify({ sessions: {}, deviceBindings: {} }),
       saveSessionsRaw: () => {
         // Global session store manages active auth tokens across tenants

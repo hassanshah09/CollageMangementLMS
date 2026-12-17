@@ -198,6 +198,8 @@ export interface StoreState {
 }
 
 export interface StorePersistence {
+  measureSchool?(id:string):number;
+  databaseBytes?():number;
   loadRaw(): string | null;
   saveRaw(json: string): void;
   loadSessionsRaw?(): string | null;
@@ -2728,11 +2730,12 @@ export class MarkItStore {
       const visibleClasses = [...ownClasses, ...subClasses];
 
       const myGrades = new Set(visibleClasses.map((c) => c.gradeLabel));
+      for(const sc of this.state.subjectClasses)if(sc.teacherId.toLowerCase()===uidLower||coveringPermIds.has(sc.teacherId.toLowerCase()))myGrades.add(sc.className);
       const teacherLeaves = enrichedLeaves.filter((l) => {
         if (l.applicantRole === 'teacher') {
           return l.studentId.toLowerCase() === uidLower;
         }
-        return myGrades.size === 0 || myGrades.has(l.gradeSection);
+        return myGrades.has(l.gradeSection);
       });
 
       const mySubjectClasses = this.computeEnrichedSubjectClasses(
@@ -5456,6 +5459,8 @@ export class MarkItStore {
   ) {
     const lr = this.state.leaveRequests.find((l) => l.id === leaveId);
     if (!lr) return null;
+    if(lr.status===status)return lr;
+    if(lr.status!=='Pending')return null;
     lr.status = status;
     lr.reviewedBy = `${actorName} (${actorId})`;
     lr.reviewedAt = `${formatNowTime()} · Today`;
@@ -5478,7 +5483,8 @@ export class MarkItStore {
         }
       } else {
         for (const dKey of coveredDates) {
-          const dayClasses = this.getClassesForDate(dKey);
+          // Batch all dates with the decision and audit entry in one persistence write.
+          const dayClasses = this.state.attendanceByDate[dKey] ??= cloneClassesForDate(this.state.classes,dKey);
           const cls =
             dayClasses.find((c) => c.students.some((s) => s.id.toLowerCase() === lr.studentId.toLowerCase())) ||
             dayClasses.find((c) => c.gradeLabel === lr.gradeSection);

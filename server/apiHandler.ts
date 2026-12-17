@@ -423,6 +423,12 @@ function requireRole(
 }
 
 export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
+  try{return await runMarkItApi(req,ctx)}catch(error){
+    if(error instanceof Error&&error.message.startsWith('Storage limit reached.'))return jsonResponse({error:error.message},507,buildCorsHeaders(req.headers.get('origin')||'',ctx.allowedOriginsEnv,ctx.appUrlEnv,ctx.requestOrigin||new URL(req.url).origin));
+    throw error;
+  }
+}
+async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
   const {
     manager,
     onUserIdRedirects,
@@ -975,6 +981,16 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     return jsonResponse(manager.getSuperAdminOverview(), 200, cors);
   }
 
+  if(path==='/api/superadmin/storage'&&(method==='GET'||method==='POST')){
+    const auth=authenticateRequest(req,manager,cors);
+    if(auth instanceof Response)return auth;
+    if(auth.kind!=='superadmin')return jsonResponse({error:'Super Admin access only.'},403,cors);
+    if(method==='POST'){
+      const {id,mb}=await readJsonBody<{id:string,mb:number}>(req);
+      if(!manager.setStorageLimit(id,mb))return jsonResponse({error:'Select a school and a valid storage limit.'},400,cors)
+    }
+    return jsonResponse(manager.storageOverview(),200,{...cors,'Cache-Control':'no-store'})
+  }
   if (method === 'POST' && path === '/api/superadmin/credentials') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -3338,6 +3354,10 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!status || !['Pending', 'Approved', 'Rejected', 'Acknowledged'].includes(status)) {
       return jsonResponse({ error: 'Invalid status. Use Approved or Rejected.' }, 400, cors);
     }
+    if(auth.userRecord.role==='teacher'){
+      const leave=auth.store.getWorkspaceForUser(auth.userRecord,undefined,undefined,{includeYearAnalytics:false}).leaveRequests?.find(r=>r.id===leaveId);
+      if(!leave||leave.applicantRole==='teacher')return jsonResponse({error:'Only your students’ requests may be reviewed.'},403,cors)
+    }
     const updated = auth.store.updateLeaveStatus(
       leaveId,
       status,
@@ -3346,7 +3366,7 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       rejectReason
     );
     if (!updated) {
-      return jsonResponse({ error: 'Leave request not found' }, 404, cors);
+      return jsonResponse({error:'Request missing or already reviewed. Refresh the dashboard.'},409,cors);
     }
     const rejectionNote = rejectReason?.trim() || 'Annual leave limit or policy restriction';
     const roleLabel = updated.applicantRole === 'teacher' ? 'Teacher ' : '';
