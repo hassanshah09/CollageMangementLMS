@@ -117,3 +117,101 @@ test('A/B, numeric choices and written questions', () => {
   );
   assert.equal(compare('not enough', []).percent, null);
 });
+
+import { splitLesson, computeExamGrade } from '../src/types/lesson';
+import { convertVoiceTranscriptToBullets } from './hxaiService';
+
+test('Voice commands and pauses retain decimals, order and Urdu points', async () => {
+  const bullets = splitLesson('• Read 1.25 next Read the next chapter dot Practice\nReview');
+  assert.deepEqual(bullets, ['Read 1.25', 'Read the next chapter', 'Practice', 'Review']);
+  assert.deepEqual(splitLesson('سبق پڑھیں ڈاٹ سوال لکھیں'), ['سبق پڑھیں', 'سوال لکھیں']);
+  const local = await convertVoiceTranscriptToBullets({
+    transcript: bullets.join('\n'),
+    engineMode: 'builtin_only',
+  });
+  assert.deepEqual(local.bullets, bullets);
+  assert.equal(local.usedAi, false);
+});
+
+test('Add Result submits a PG row for review and publishes the same marks', () => {
+  const { store, teacher } = setup();
+  const grade = computeExamGrade(45, 50);
+  assert.equal(grade, 'A+');
+  const result = store.submitExamResult({
+    examId: 'sample',
+    examTitle: 'Final',
+    teacherId: teacher.id,
+    teacherName: teacher.name,
+    className: 'PG',
+    subjectName: 'English',
+    maxMarks: 50,
+    rows: [
+      { className: 'PG', studentId: 'OS001', studentName: 'Sample', maxMarks: 50, obtainedMarks: 45, grade },
+    ],
+  });
+  assert.equal(result.status, 'pending_approval');
+  const approved = store.approveOrRejectExamResult({
+    submissionId: result.id,
+    action: 'approve',
+    actorId: 'admin',
+  });
+  assert.ok(approved && 'status' in approved);
+  assert.equal(approved.status, 'approved');
+  assert.equal(approved.rows[0].obtainedMarks, 45);
+});
+
+test('Course audio retrieval preserves MP3 attachment bytes', () => {
+  const { store, teacher, base } = setup();
+  const bytes = Buffer.from('ID3 audio test');
+  const upload = store.uploadCourseMaterial({
+    ...base,
+    materialType: 'photo',
+    title: 'Reading aloud',
+    pdfFileName: 'story.mp3',
+    pdfDataUrl: 'data:audio/mpeg;base64,' + bytes.toString('base64'),
+  });
+  assert.ok('item' in upload);
+  const file = store.getCourseMaterialFile(upload.item.id, teacher, true);
+  assert.ok('buffer' in file);
+  assert.equal(file.mimeType, 'audio/mpeg');
+  assert.deepEqual(file.buffer, bytes);
+});
+
+test('Voice chooses an available Gemini text model and keeps separate translated points', async () => {
+  const before = process.env.GEMINI_API_KEY;
+  const model = process.env.HXAI_TEACHER_MODEL;
+  const fetchBefore = globalThis.fetch;
+  const urls: string[] = [];
+  try {
+    process.env.GEMINI_API_KEY = 'local-test-only';
+    delete process.env.HXAI_TEACHER_MODEL;
+    globalThis.fetch = async (input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      urls.push(url);
+      if (!url.includes('generateContent'))
+        return Response.json({
+          models: [{ name: 'models/gemini-9.0-flash', supportedGenerationMethods: ['generateContent'] }],
+        });
+      const text = JSON.stringify({
+        chapterOrTopic: 'Reading',
+        title: 'Reading practice',
+        bullets: ['Read the book.', 'Answer the questions.'],
+      });
+      return Response.json({
+        candidates: [{ content: { role: 'model', parts: [{ text }] }, finishReason: 'STOP' }],
+      });
+    };
+    const result = await convertVoiceTranscriptToBullets({
+      transcript: 'کتاب پڑھیں\nسوالوں کے جواب دیں',
+      lang: 'en-US',
+    });
+    assert.equal(result.usedAi, true);
+    assert.deepEqual(result.bullets, ['Read the book.', 'Answer the questions.']);
+    assert.ok(urls.some((url) => url.includes('gemini-9.0-flash:generateContent')));
+  } finally {
+    globalThis.fetch = fetchBefore;
+    if (before === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = before;
+    if (model !== undefined) process.env.HXAI_TEACHER_MODEL = model;
+  }
+});

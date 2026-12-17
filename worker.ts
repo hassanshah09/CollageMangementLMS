@@ -61,6 +61,8 @@ interface CfFetcher {
 }
 
 export interface Env {
+  GEMINI_API_KEY?: string;
+  HXAI_TEACHER_MODEL?: string;
   MARKIT_DO: CfDurableObjectNamespace;
   ASSETS: CfFetcher;
   ADMIN_PASSCODE?: string;
@@ -82,6 +84,9 @@ export class MarkItDurableObject {
   private manager!: MarkItMultiTenantManager;
 
   constructor(ctx: CfDurableObjectState, env: Env) {
+    // These bindings are only available inside the school backend.
+    if (env.GEMINI_API_KEY) process.env.GEMINI_API_KEY = env.GEMINI_API_KEY;
+    if (env.HXAI_TEACHER_MODEL) process.env.HXAI_TEACHER_MODEL = env.HXAI_TEACHER_MODEL;
     this.ctx = ctx;
     this.env = env;
 

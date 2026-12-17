@@ -1,6 +1,7 @@
 import type { PhotoOriginalMeta } from '../types/markit';
 const maximum = 2 * 1024 * 1024;
 export function documentType(name: string) {
+  if (/\.mp3$/i.test(name)) return 'audio/mpeg';
   if (/\.pdf$/i.test(name)) return 'application/pdf';
   if (/\.docx$/i.test(name)) return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
   if (/\.txt$/i.test(name)) return 'text/plain';
@@ -33,8 +34,19 @@ export async function prepare(
     return { ...result, text: '' };
   }
   const type = documentType(file.name);
-  if (type === 'application/octet-stream') throw Error('Use a photo, PDF, DOCX or TXT file.');
-  const packed = await pack(file);
+  if (type === 'application/octet-stream') throw Error('Use a photo, MP3, PDF, DOCX or TXT file.');
+  let packed: Blob = await pack(file);
+  let name = file.name;
+  if (type === 'audio/mpeg' && packed.size > maximum) {
+    if (
+      !confirm(
+        'This MP3 exceeds 2 MB after lossless compression. Upload a smaller, lower-quality speech copy? Only the copy will be available to download. Cancel to keep the original and use a link.',
+      )
+    )
+      throw Error('Audio upload cancelled.');
+    packed = await (await import('./audio')).compactAudio(file);
+    name = file.name.replace(/\.mp3$/i, '-compact.mp3');
+  }
   if (packed.size > maximum)
     throw Error('Still larger than 2 MB after compression. Split the document or share a Drive link.');
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -45,12 +57,18 @@ export async function prepare(
   });
   let text = '';
   try {
-    text = (await (await import('./cv')).extract(file)).trim().slice(0, 20000);
+    if (type !== 'audio/mpeg') text = (await (await import('./cv')).extract(file)).trim().slice(0, 20000);
   } catch {}
   return {
     dataUrl,
     text,
-    photoOriginalMeta: { fileName: file.name, width: 0, height: 0, sizeBytes: file.size, mimeType: type },
+    photoOriginalMeta: {
+      fileName: name,
+      width: 0,
+      height: 0,
+      sizeBytes: name === file.name ? file.size : packed.size,
+      mimeType: type,
+    },
   };
 }
 

@@ -4121,17 +4121,17 @@ export class MarkItStore {
     const parseAttachment = (rawData: string, rawName?: string, rawSize?: number, fallbackMime?: string) => {
       const m = /^data:([^;]+);base64,/.exec(rawData);
       if (!m) {
-        return { error: 'Please attach a valid Photo (JPG, PNG, or WebP) up to 2 MB.' };
+        return { error: 'Please attach a supported file up to 2 MB.' };
       }
       if(rawData.length>2796400||Buffer.byteLength(rawData.slice(m[0].length),'base64')>2097152){
         return {
-          error: 'Photo exceeds maximum allowed 2 MB size. Please select a smaller image.',
+          error: 'File exceeds 2 MB after compression.',
         };
       }
       const detectedMime = m[1].toLowerCase();
       const fileExt = (rawName || '').toLowerCase();
       const allowedMimes = new Set([
-        'application/pdf','application/gzip','text/plain',
+        'application/pdf','application/gzip','text/plain','audio/mpeg',
         'image/jpeg',
         'image/jpg',
         'image/png',
@@ -4143,7 +4143,7 @@ export class MarkItStore {
         'application/vnd.openxmlformats-officedocument.presentationml.presentation',
       ]);
       if(!allowedMimes.has(detectedMime)){
-        return { error: 'Only Photos (JPG, PNG, WebP) are supported here.' };
+        return { error: 'Unsupported attachment type.' };
       }
       const defaultExt = detectedMime.includes('png') ? 'png' : detectedMime.includes('webp') ? 'webp' : 'jpg';
       const safeName = (rawName || `${cleanTitle}.${defaultExt}`)
@@ -4481,7 +4481,7 @@ export class MarkItStore {
     if (!m) return { error: 'Assignment not found.' };
     if (params.fileUrl) {
       const fTrim = params.fileUrl.trim();
-      if(!/^https?:\/\//i.test(fTrim)&&(!/^data:(?:image\/(?:jpeg|png|webp)|application\/(?:pdf|gzip|vnd\.openxmlformats-officedocument.wordprocessingml.document)|text\/plain);base64,/i.test(fTrim)||
+      if(!/^https?:\/\//i.test(fTrim)&&(!/^data:(?:audio\/mpeg|image\/(?:jpeg|png|webp)|application\/(?:pdf|gzip|vnd\.openxmlformats-officedocument.wordprocessingml.document)|text\/plain);base64,/i.test(fTrim)||
         fTrim.length>2796400||Buffer.byteLength(fTrim.split(',')[1]||'','base64')>2097152))return {error:'Use a supported file up to 2 MB after compression.'};
     }
     const nowIso = new Date().toISOString();

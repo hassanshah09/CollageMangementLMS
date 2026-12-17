@@ -3011,7 +3011,11 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
     if (!transcript) {
       return jsonResponse({ error: 'Please dictate or type spoken lesson notes first.' }, 400, cors);
     }
+    if (transcript.length > 4000 || transcript.split(/\n+/).length > 20)
+      return jsonResponse({error:'Use up to 20 points and 4,000 characters per lesson.'},400,cors);
+    const access = manager.resolveHxAIAccess(auth.tenant?.id,auth.userRecord.role);
     const result = await convertVoiceTranscriptToBullets({
+      engineMode: access.enabled ? access.engineMode : 'builtin_only',
       transcript,
       subjectName: typeof body.subjectName === 'string' ? body.subjectName : undefined,
       className: typeof body.className === 'string' ? body.className : undefined,
@@ -4811,9 +4815,15 @@ export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Re
       return jsonResponse({ error: 'Class, subject, and at least 1 student mark row are required.' }, 400, cors);
     }
 
+    if (body.rows.length > 300 || !Number.isFinite(body.maxMarks) || Number(body.maxMarks)<1 ||
+        body.rows.some(row => !row || !Number.isFinite(row.obtainedMarks) || row.obtainedMarks < 0 ||
+        row.obtainedMarks > Number(body.maxMarks) || !String(row.studentName || '').trim() ||
+        !String(row.studentId || '').trim() || /^ROW-/i.test(row.studentId)) ||
+        new Set(body.rows.map(row=>String(row.studentId).trim().toLowerCase())).size !== body.rows.length)
+      return jsonResponse({error:'Check student names, unique IDs and marks. Submit up to 300 rows.'},400,cors);
     const maxMarks = Math.max(1, Number(body.maxMarks) || 100);
     const normalizedRows: ExamMarkRow[] = body.rows.map((r) => {
-      const rowMax = Math.max(1, Number(r.maxMarks) || maxMarks);
+      const rowMax = maxMarks;
       const obtained = Math.max(0, Math.min(rowMax, Number(r.obtainedMarks) || 0));
       return {
         studentId: String(r.studentId || '').trim(),
