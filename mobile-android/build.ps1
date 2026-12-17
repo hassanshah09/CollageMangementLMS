@@ -1,5 +1,6 @@
 $ErrorActionPreference='Stop'
-Set-Location $PSScriptRoot
+Push-Location $PSScriptRoot
+try {
 $env:JAVA_HOME=Split-Path (Split-Path (Get-Command javac).Source)
 $bt="$env:ANDROID_HOME\build-tools\35.0.0"
 $android="$env:ANDROID_HOME\platforms\android-35\android.jar"
@@ -31,10 +32,8 @@ Get-ChildItem web/dist -File -Recurse | ForEach-Object {
 }
 & "$bt\zipalign.exe" -f 4 "$out/core.apk" "$out/aligned.apk"; Assert-MarkItBuild
 $key="$HOME\.android\debug.keystore"
-if(!(Test-Path $key)){keytool -genkeypair -keystore $key -storepass android -keypass android -alias androiddebugkey -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -validity 10000; Assert-MarkItBuild}
+if(!(Test-Path $key)){New-Item -ItemType Directory -Force (Split-Path $key) | Out-Null; keytool -genkeypair -keystore $key -storepass android -keypass android -alias androiddebugkey -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -validity 10000; Assert-MarkItBuild}
 & "$bt\apksigner.bat" sign --ks $key --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out "$out/MarkIt.apk" "$out/aligned.apk"; Assert-MarkItBuild
 & "$bt\apksigner.bat" verify --verbose "$out/MarkIt.apk"; Assert-MarkItBuild
 Copy-Item "$out/MarkIt.apk" MarkIt.apk -Force
-
-
-
+} finally { Pop-Location }
