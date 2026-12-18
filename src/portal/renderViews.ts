@@ -123,6 +123,7 @@ export interface OfflineQueuedAction {
 export interface PortalState {
   desk?:import('../types/coordination').Desk;
   showSplash: boolean;
+  sessionRestoring?: boolean;
   theme: ThemeMode;
   routePath: string;
   isAuthenticated: boolean;
@@ -1961,6 +1962,26 @@ function renderMonthlyCatalogGraph(points: MonthlyCatalogPoint[], heading: strin
         <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-600"></span> 85%+ Good</span>
         <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-amber-500"></span> 65–84% Moderate</span>
         <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-red-500"></span> Below 65% Low</span>
+      </div>
+    </div>
+  `;
+}
+
+export function renderSessionRestoringScreen(state: PortalState): string {
+  const logoSrc = state.schoolLogo && /^https?:\/\//i.test(state.schoolLogo)
+    ? state.schoolLogo
+    : '/assets/markit-logo.jpg';
+  return `
+    <div class="min-h-screen w-full flex flex-col items-center justify-center bg-gradient-to-br from-[#071947] via-[#0c2461] to-[#14367a] text-white px-6">
+      <div class="flex flex-col items-center gap-4">
+        <div class="relative w-16 h-16">
+          <img src="${esc(logoSrc)}" alt="MarkIt Campus" class="w-16 h-16 rounded-2xl object-cover shadow-xl border border-[#71ebd4]/50 bg-white" />
+          <div class="absolute -inset-2 rounded-[22px] border-2 border-[#71ebd4]/20 border-t-[#71ebd4] animate-spin"></div>
+        </div>
+        <div class="text-center">
+          <p class="font-display text-lg font-bold tracking-tight">MarkIt Campus</p>
+          <p class="text-xs text-slate-200/80 mt-1">Restoring your session…</p>
+        </div>
       </div>
     </div>
   `;
@@ -12042,8 +12063,9 @@ function renderSuperAdminEmailOtpControl(state: PortalState): string {
           ${
             emailLogs.length > 0
               ? `<div class="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-1.5 max-h-48 overflow-y-auto">
-                  <div class="flex items-center justify-between">
+                  <div class="flex items-center justify-between gap-2">
                     <span class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Sent Email Log (${emailLogs.length})</span>
+                    <button type="button" data-action="clear-all-email-logs" class="text-[10px] font-bold text-red-600 hover:text-red-700 hover:underline cursor-pointer">Clear All</button>
                   </div>
                   ${emailLogs
                     .slice(0, 8)

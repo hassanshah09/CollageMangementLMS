@@ -26,6 +26,13 @@ function startUpdates(app,origin){
     }
     return Buffer.concat(chunks);
   }
+  const stateFile=path.join(app.getPath('userData'),'markit-update-state.json');
+  function readState(){
+    try{return JSON.parse(fs.readFileSync(stateFile,'utf8'))||{}}catch{return {}}
+  }
+  function saveState(next){
+    try{fs.writeFileSync(stateFile,JSON.stringify(next))}catch{}
+  }
   async function check(){
     if(checking)return;
     checking=true;
@@ -33,10 +40,12 @@ function startUpdates(app,origin){
       const m=JSON.parse((await read('version.json',16384)).toString());
       const cert=fs.readFileSync(path.join(__dirname,'assets','updates.pem'));
       if(!verifiedUpdate(m,app.getVersion(),cert))return;
+      if(readState().lastPromptedVersion===m.desktopVersion)return;
       const data=await read('MarkIt-Setup-x64.exe',m.desktopSizeBytes);
       if(data.length!==m.desktopSizeBytes||createHash('sha256').update(data).digest('hex')!==m.desktopSha256)return;
-      const answer=await dialog.showMessageBox({type:'info',buttons:['Update and close','Later'],defaultId:1,cancelId:1,
-        message:'MarkIt '+m.desktopVersion+' is ready',detail:'Save your work before continuing. Setup will update this installation and keep your app data.'});
+      saveState({lastPromptedVersion:m.desktopVersion});
+      const answer=await dialog.showMessageBox({type:'info',buttons:['Restart & Update','Later'],defaultId:0,cancelId:1,
+        message:'MarkIt v'+m.desktopVersion+' is ready',detail:'Restart once to install this update. Your app data stays intact.'});
       if(answer.response!==0)return;
       const dir=fs.mkdtempSync(path.join(app.getPath('temp'),'MarkIt-'));
       const file=path.join(dir,'MarkIt-Setup-x64.exe');

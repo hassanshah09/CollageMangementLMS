@@ -3398,42 +3398,6 @@ function bindEvents() {
         state.previewReceiptImageUrl = null;
         render();
       };
-    } else if (act === 'download-handover-guide-pdf') {
-      el.onclick = () => {
-        const guideDoc = buildDocumentFromTableOrText({
-          title: 'School Markaz Setup, Scaling, Custom Domains & Pricing Guide',
-          subtitle: 'Cloudflare + Isolated DB Architecture for 5,000–20,000 Users, Multi-Domain Routing & PKR Charges',
-          text: [
-            '1. HOW TO GRANT ACCESS TO NEW SCHOOLS (ISOLATED TENANTS):',
-            '• Review incoming paid subscription requests (with compressed receipt & scanned TID) in Super Admin -> Customers.',
-            '• Click "+ Create School Account" (or Add School) to assign a unique School Code, Principal Login ID/Password, Max Students + Max Teachers quota, Expiry Date, and HxAI toggle.',
-            '• Each school runs inside its own isolated data namespace (store_<schoolId>) — zero cross-school data visibility.',
-            '• Give the Principal their Portal URL, School Code, and Admin Login. The Principal creates Teacher & Student IDs directly.',
-            '',
-            '2. SEPARATE DB & LOW-COST SCALING FOR 5,000 TO 20,000 USERS (STUDENTS + TEACHERS):',
-            '• Current Deployment: Cloudflare Workers + Durable Objects (MARKIT_DO SQLite). Cloudflare Workers Paid ($5/mo flat) supports 10M requests/mo across 10–15 schools.',
-            '• Dedicated Per-School Firebase DB (Recommended for 5k–20k User Campuses): Create a dedicated Google Firebase project per large school and link its Project ID, API Key & App ID in Super Admin -> Edit School.',
-            '• Cost Control: MarkIt batches attendance (1 write per class/day) and compresses photos (~150 KB). Spark Free Tier gives 50,000 reads & 20,000 writes/day free (handles ~1k–3.5k users at Rs. 0). On Blaze Pay-As-You-Go, a 5k–10k user school costs ~$2–$6/mo and 15k–20k users ~$6–$14/mo (set a $15 budget alert).',
-            '',
-            '3. MANAGING DIFFERENT CUSTOM DOMAINS PER SCHOOL:',
-            '• Branded Subdomains (Free): Add wildcard CNAME (*) on Cloudflare pointing to your Worker and route *.yourdomain.com/* — give schools almadina.yourdomain.com, beacon.yourdomain.com, etc.',
-            '• School-Owned Domains (e.g. portal.almadina.edu.pk): Use Cloudflare for SaaS Custom Hostnames (first 100 hostnames FREE with automatic SSL). School adds 1 CNAME record pointing to your fallback host.',
-            '• Dedicated Enterprise Worker: For massive 20k+ networks needing separate billing, duplicate wrangler.toml with a new worker name and deploy in 30 seconds.',
-            '',
-            '4. RECOMMENDED PKR PRICING & CHARGES (TOTAL USERS = STUDENTS + TEACHERS):',
-            '• < 2,000 Total Users: Rs. 3,000/mo or Rs. 30,000/yr (Server cost ~Rs. 0–300/mo)',
-            '• 2,000 – 4,999 Total Users: Rs. 4,500–5,000/mo or Rs. 45,000–50,000/yr',
-            '• 5,000 – 5,500 Total Users: Rs. 6,500–8,000/mo or Rs. 65,000–80,000/yr (Cost ~Rs. 800–1,500/mo)',
-            '• 5,501 – 10,000 Total Users: Rs. 10,000–12,000/mo or Rs. 100,000–120,000/yr (Cost ~Rs. 1,500–2,500/mo)',
-            '• 10,001 – 20,000 Total Users: Rs. 15,000–22,000/mo or Rs. 150,000–220,000/yr (Cost ~Rs. 2,500–4,500/mo)',
-            '• Add-Ons: HxAI (+Rs. 1,000/mo or +Rs. 10,000/yr), Custom Domain Setup (Rs. 5,000–10,000 one-time or free on Yearly).',
-          ].join('\n'),
-          fileName: 'School_Markaz_Setup_Scaling_Pricing_Guide',
-          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
-        });
-        triggerPdfExport(guideDoc);
-        showToast('Updated Setup, Scaling & Pricing Guide PDF ready!');
-      };
     } else if (act === 'saas-sim-students') {
       el.oninput = () => {
         const raw = (el as HTMLInputElement).value;

@@ -1719,6 +1719,19 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse({ emails: manager.getEmailLogs() }, 200, cors);
   }
 
+  if (method === 'DELETE' && path === '/api/superadmin/emails') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const cleared = manager.clearAllEmailLogs();
+    return jsonResponse(
+      { ok: true, cleared, emails: manager.getEmailLogs(), overview: manager.getSuperAdminOverview() },
+      200,
+      cors
+    );
+  }
+
   const emailDeleteMatch = /^\/api\/superadmin\/emails\/([^/]+)$/.exec(path);
   if (method === 'DELETE' && emailDeleteMatch) {
     const auth = authenticateRequest(req, manager, cors);
@@ -1730,7 +1743,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (!ok) {
       return jsonResponse({ error: 'Email log not found.' }, 404, cors);
     }
-    return jsonResponse({ ok: true, emails: manager.getEmailLogs() }, 200, cors);
+    return jsonResponse(
+      { ok: true, emails: manager.getEmailLogs(), overview: manager.getSuperAdminOverview() },
+      200,
+      cors
+    );
   }
 
   if (method === 'POST' && path === '/api/superadmin/security') {

@@ -11297,10 +11297,6 @@ function renderSuperAdminContent(state: PortalState): string {
         <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Grant Admin access via Email + OTP, monitor verification status, and lock or manage schools anytime.</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <button type="button" data-action="download-handover-guide-pdf" class="h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-          ${icon('download', 'w-4 h-4')}
-          <span>Setup &amp; Handover Guide (PDF)</span>
-        </button>
         <button type="button" data-action="superadmin-export-backup" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
           ${icon('download', 'w-4 h-4')}
           <span>Export Backup</span>

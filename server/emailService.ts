@@ -203,6 +203,126 @@ function escapeHtml(text?: string): string {
     .replace(/"/g, '&quot;');
 }
 
+const DEFAULT_EMAIL_LOGO_URL = 'https://collagemangementlms.65912.workers.dev/assets/markit-logo.jpg';
+
+function resolveEmailLogoUrl(customLogoUrl?: string, portalOrigin?: string): string {
+  const custom = String(customLogoUrl || '').trim();
+  if (/^https:\/\//i.test(custom) || /^http:\/\//i.test(custom)) return custom;
+  const origin = String(portalOrigin || '').trim().replace(/\/+$/, '');
+  if (/^https:\/\//i.test(origin) && !/localhost|127\.0\.0\.1/i.test(origin)) {
+    return `${origin}/assets/markit-logo.jpg`;
+  }
+  return DEFAULT_EMAIL_LOGO_URL;
+}
+
+function safeEmailHref(url?: string): string {
+  const raw = String(url || '').trim();
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (raw.startsWith('/')) return `https://collagemangementlms.65912.workers.dev${raw}`;
+  return 'https://collagemangementlms.65912.workers.dev/';
+}
+
+function buildBrandedEmailShell(params: {
+  brandName: string;
+  eyebrow: string;
+  title: string;
+  metaHtml?: string;
+  bodyHtml: string;
+  footerNote?: string;
+  supportPhone?: string;
+  logoUrl?: string;
+  portalOrigin?: string;
+}): string {
+  const brand = params.brandName || 'MarkIt Campus';
+  const logoSrc = resolveEmailLogoUrl(params.logoUrl, params.portalOrigin);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+</head>
+<body style="margin:0;padding:0;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#eef2f7;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:580px;background-color:#ffffff;border:1px solid #dbe3ef;border-radius:18px;overflow:hidden;box-shadow:0 8px 28px rgba(7,25,71,0.08);">
+          <!-- Unified Card Header -->
+          <tr>
+            <td style="background-color:#071947;background-image:linear-gradient(135deg,#071947 0%,#14367a 100%);padding:22px 26px;color:#ffffff;">
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+                <tr>
+                  <td width="56" valign="middle" style="padding-right:14px;">
+                    <img src="${escapeHtml(logoSrc)}" alt="${escapeHtml(brand)}" width="46" height="46" style="display:block;width:46px;height:46px;border-radius:12px;object-fit:cover;background-color:#ffffff;border:2px solid rgba(113,235,212,0.55);" />
+                  </td>
+                  <td valign="middle">
+                    <div style="font-size:10px;letter-spacing:0.14em;text-transform:uppercase;color:#71ebd4;font-weight:700;line-height:1.3;">${escapeHtml(params.eyebrow)}</div>
+                    <div style="font-size:20px;font-weight:800;color:#ffffff;margin-top:3px;line-height:1.25;">${escapeHtml(params.title)}</div>
+                    ${params.metaHtml ? `<div style="margin-top:6px;font-size:12px;color:#e2e8f0;line-height:1.35;">${params.metaHtml}</div>` : ''}
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+          <!-- Unified Card Body -->
+          <tr>
+            <td style="padding:24px 26px 22px;background-color:#ffffff;color:#0f172a;font-size:14px;line-height:1.58;">
+              ${params.bodyHtml}
+            </td>
+          </tr>
+          <!-- Unified Card Footer -->
+          <tr>
+            <td style="padding:14px 26px;background-color:#f8fafc;border-top:1px solid #e2e8f0;text-align:center;">
+              ${
+                params.supportPhone
+                  ? `<div style="font-size:11px;color:#334155;margin-bottom:4px;">Support &amp; WhatsApp: <strong style="color:#071947;">${escapeHtml(params.supportPhone)}</strong></div>`
+                  : ''
+              }
+              <div style="font-size:11px;color:#64748b;line-height:1.45;">
+                ${escapeHtml(params.footerNote || `Sent securely by ${brand}. Please do not share sensitive login details.`)}
+              </div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
+function renderEmailInfoRows(rows: Array<{ label: string; value: string; mono?: boolean; highlight?: boolean }>): string {
+  const validRows = rows.filter((r) => r.value !== '');
+  if (!validRows.length) return '';
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#f8fafc;border:1px solid #cbd5e1;border-left:4px solid #071947;border-radius:12px;margin:16px 0;">
+    <tr>
+      <td style="padding:12px 16px;">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">
+          ${validRows
+            .map(
+              (r, idx) => `<tr>
+                <td style="padding:${idx === 0 ? '2px' : '7px'} 10px ${idx === validRows.length - 1 ? '2px' : '7px'} 0;${idx < validRows.length - 1 ? 'border-bottom:1px solid #e2e8f0;' : ''}font-size:12px;color:#64748b;width:136px;vertical-align:top;">${escapeHtml(r.label)}</td>
+                <td style="padding:${idx === 0 ? '2px' : '7px'} 0 ${idx === validRows.length - 1 ? '2px' : '7px'} 0;${idx < validRows.length - 1 ? 'border-bottom:1px solid #e2e8f0;' : ''}font-size:13px;font-weight:700;color:${r.highlight ? '#059669' : '#071947'};${r.mono ? 'font-family:Consolas,Menlo,Monaco,monospace;' : ''}word-break:break-word;vertical-align:top;">${escapeHtml(r.value)}</td>
+              </tr>`
+            )
+            .join('')}
+        </table>
+      </td>
+    </tr>
+  </table>`;
+}
+
+function renderEmailOtpBox(label: string, otpCode: string, helper?: string): string {
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#eff6ff;border:1px solid #bfdbfe;border-radius:12px;margin:16px 0;">
+    <tr>
+      <td align="center" style="padding:16px;">
+        <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.12em;color:#1d4ed8;font-weight:700;">${escapeHtml(label)}</div>
+        <div style="font-size:32px;letter-spacing:0.24em;font-weight:800;color:#071947;font-family:Consolas,Menlo,Monaco,monospace;margin-top:6px;">${escapeHtml(otpCode)}</div>
+        ${helper ? `<div style="font-size:11px;color:#475569;margin-top:8px;line-height:1.45;">${escapeHtml(helper)}</div>` : ''}
+      </td>
+    </tr>
+  </table>`;
+}
+
 export function buildAdminAccessEmailHtml(params: {
   schoolName: string;
   schoolCode: string;
@@ -211,35 +331,47 @@ export function buildAdminAccessEmailHtml(params: {
   temporaryPassword: string;
   otpCode: string;
   loginUrl?: string;
+  brandName?: string;
+  logoUrl?: string;
+  portalOrigin?: string;
 }): { subject: string; htmlBody: string; textBody: string } {
-  const subject = `MarkIt Admin Access & Verification Code — ${params.schoolName}`;
-  const htmlBody = `
-  <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
-    <div style="background: linear-gradient(135deg, #091d4a 0%, #14367a 100%); color: #ffffff; padding: 22px 24px; border-radius: 12px;">
-      <p style="margin: 0; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.8;">MarkIt Multi-School Access</p>
-      <h1 style="margin: 6px 0 0; font-size: 20px; font-weight: 700;">${escapeHtml(params.schoolName)}</h1>
-      <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.9;">School Code: <strong>${escapeHtml(params.schoolCode)}</strong></p>
-    </div>
-    <div style="background: #ffffff; padding: 22px 24px; border-radius: 12px; margin-top: 16px; border: 1px solid #e2e8f0; color: #0f172a;">
-      <p style="margin: 0 0 12px; font-size: 14px;">Hello <strong>${escapeHtml(params.principalName)}</strong>,</p>
-      <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.55; color: #334155;">
+  const brand = params.brandName || 'MarkIt Campus';
+  const subject = `${brand} Admin Access & Verification Code — ${params.schoolName}`;
+  const htmlBody = buildBrandedEmailShell({
+    brandName: brand,
+    eyebrow: `${brand} · Multi-School Access`,
+    title: params.schoolName,
+    metaHtml: `School Code: <strong style="color:#facc15;font-family:Consolas,Menlo,monospace;">${escapeHtml(params.schoolCode)}</strong>`,
+    logoUrl: params.logoUrl,
+    portalOrigin: params.portalOrigin,
+    bodyHtml: `
+      <p style="margin:0 0 10px;font-size:14px;">Hello <strong>${escapeHtml(params.principalName)}</strong>,</p>
+      <p style="margin:0 0 6px;font-size:13px;color:#334155;">
         Super Admin has provisioned your Principal / Administrator portal access for <strong>${escapeHtml(params.schoolName)}</strong>.
       </p>
-      <div style="background: #f1f5f9; padding: 14px 16px; border-radius: 10px; margin-bottom: 16px;">
-        <div style="font-size: 12px; color: #475569; margin-bottom: 4px;">Login Email: <strong style="color: #091d4a;">${escapeHtml(params.adminEmail)}</strong></div>
-        <div style="font-size: 12px; color: #475569;">Temporary Password: <strong style="color: #091d4a; font-family: monospace;">${escapeHtml(params.temporaryPassword)}</strong></div>
-      </div>
-      <div style="background: #eff6ff; border: 1px solid #bfdbfe; padding: 16px; border-radius: 10px; text-align: center; margin-bottom: 16px;">
-        <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: #1d4ed8; font-weight: 700;">2-Step First-Login Verification OTP</div>
-        <div style="font-size: 30px; letter-spacing: 0.25em; font-weight: 800; color: #091d4a; font-family: monospace; margin-top: 6px;">${escapeHtml(params.otpCode)}</div>
-        <div style="font-size: 11px; color: #475569; margin-top: 6px;">Sign in with your Email + Temporary Password, verify this OTP, and set your custom password.</div>
-      </div>
-      <p style="margin: 0; font-size: 12px; color: #64748b;">If you did not expect this access invitation, please ignore this email.</p>
-    </div>
-  </div>`;
+      ${renderEmailInfoRows([
+        { label: 'School Code', value: params.schoolCode, mono: true },
+        { label: 'Login Email', value: params.adminEmail },
+        { label: 'Temporary Password', value: params.temporaryPassword, mono: true, highlight: true },
+      ])}
+      ${renderEmailOtpBox(
+        '2-Step First-Login Verification OTP',
+        params.otpCode,
+        'Sign in with your Email + Temporary Password, verify this OTP, and set your custom password.'
+      )}
+      ${
+        params.loginUrl
+          ? `<div style="text-align:center;margin:18px 0 4px;">
+              <a href="${escapeHtml(safeEmailHref(params.loginUrl))}" style="display:inline-block;background-color:#071947;color:#ffffff;padding:12px 26px;border-radius:10px;font-weight:700;font-size:13px;text-decoration:none;">Open Campus Portal</a>
+            </div>`
+          : ''
+      }
+    `,
+    footerNote: 'If you did not expect this access invitation, you can safely ignore this email.',
+  });
 
   const textBody = [
-    `MarkIt Admin Access — ${params.schoolName} (${params.schoolCode})`,
+    `${brand} Admin Access — ${params.schoolName} (${params.schoolCode})`,
     `Hello ${params.principalName},`,
     `Login Email: ${params.adminEmail}`,
     `Temporary Password: ${params.temporaryPassword}`,
@@ -255,25 +387,30 @@ export function buildAdminOtpEmailHtml(params: {
   principalName: string;
   adminEmail: string;
   otpCode: string;
+  brandName?: string;
+  logoUrl?: string;
+  portalOrigin?: string;
 }): { subject: string; htmlBody: string; textBody: string } {
-  const subject = `Your MarkIt Verification OTP (${params.otpCode}) — ${params.schoolName}`;
-  const htmlBody = `
-  <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 520px; margin: 0 auto; background: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
-    <div style="background: #091d4a; color: #ffffff; padding: 18px 22px; border-radius: 12px;">
-      <h2 style="margin: 0; font-size: 18px;">2-Step Email Verification</h2>
-      <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.85;">${escapeHtml(params.schoolName)}</p>
-    </div>
-    <div style="background: #ffffff; padding: 22px; border-radius: 12px; margin-top: 14px; border: 1px solid #e2e8f0;">
-      <p style="margin: 0 0 12px; font-size: 14px;">Hello <strong>${escapeHtml(params.principalName)}</strong>,</p>
-      <p style="margin: 0 0 14px; font-size: 14px; color: #334155;">Use this 6-digit OTP code to verify your Admin email and configure your permanent password:</p>
-      <div style="background: #eff6ff; border: 1px dashed #3b82f6; padding: 14px; border-radius: 10px; text-align: center;">
-        <span style="font-size: 32px; font-weight: 800; letter-spacing: 0.25em; color: #091d4a; font-family: monospace;">${escapeHtml(params.otpCode)}</span>
-      </div>
-      <p style="margin: 14px 0 0; font-size: 12px; color: #64748b;">This verification code expires in 15 minutes.</p>
-    </div>
-  </div>`;
+  const brand = params.brandName || 'MarkIt Campus';
+  const subject = `Your ${brand} Verification OTP (${params.otpCode}) — ${params.schoolName}`;
+  const htmlBody = buildBrandedEmailShell({
+    brandName: brand,
+    eyebrow: `${brand} · Security Verification`,
+    title: '2-Step Email Verification',
+    metaHtml: escapeHtml(params.schoolName),
+    logoUrl: params.logoUrl,
+    portalOrigin: params.portalOrigin,
+    bodyHtml: `
+      <p style="margin:0 0 10px;font-size:14px;">Hello <strong>${escapeHtml(params.principalName)}</strong>,</p>
+      <p style="margin:0 0 6px;font-size:13px;color:#334155;">
+        Use this 6-digit OTP code to verify your Admin email (<strong style="color:#071947;">${escapeHtml(params.adminEmail)}</strong>) and configure your permanent password:
+      </p>
+      ${renderEmailOtpBox('One-Time Verification Code', params.otpCode, 'This verification code expires in 15 minutes.')}
+    `,
+    footerNote: `Sent securely by ${brand}. Never share your OTP code with anyone.`,
+  });
 
-  const textBody = `Hello ${params.principalName}, your MarkIt 2-Step Verification OTP for ${params.schoolName} is: ${params.otpCode}. It expires in 15 minutes.`;
+  const textBody = `Hello ${params.principalName}, your ${brand} 2-Step Verification OTP for ${params.schoolName} is: ${params.otpCode}. It expires in 15 minutes.`;
   return { subject, htmlBody, textBody };
 }
 
@@ -285,29 +422,35 @@ export function buildDemoApprovalOtpEmailHtml(params: {
   otpCode: string;
   daysGranted: number;
   expiresAt: string;
+  logoUrl?: string;
+  portalOrigin?: string;
 }): { subject: string; htmlBody: string; textBody: string } {
-  const subject = `${params.brandName} Demo Approved (${params.daysGranted} Day Trial) — OTP: ${params.otpCode}`;
-  const htmlBody = `
-  <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
-    <div style="background: linear-gradient(135deg, #091d4a 0%, #14367a 100%); color: #ffffff; padding: 22px 24px; border-radius: 12px;">
-      <p style="margin: 0; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.85;">${escapeHtml(params.brandName)} Interactive Demo</p>
-      <h1 style="margin: 6px 0 0; font-size: 20px; font-weight: 700;">${escapeHtml(params.schoolName)}</h1>
-      <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">Approved Access: <strong>${params.daysGranted} Day(s)</strong> · Valid until ${escapeHtml(params.expiresAt.slice(0, 10))}</p>
-    </div>
-    <div style="background: #ffffff; padding: 22px 24px; border-radius: 12px; margin-top: 16px; border: 1px solid #e2e8f0; color: #0f172a;">
-      <p style="margin: 0 0 12px; font-size: 14px;">Your interactive sandbox demo request has been approved by Super Admin.</p>
-      <div style="background: #f1f5f9; padding: 14px 16px; border-radius: 10px; margin-bottom: 16px;">
-        <div style="font-size: 12px; color: #475569; margin-bottom: 4px;">Demo Email: <strong style="color: #091d4a;">${escapeHtml(params.email)}</strong></div>
-        <div style="font-size: 12px; color: #475569;">Demo Password: <strong style="color: #091d4a; font-family: monospace;">${escapeHtml(params.temporaryPassword)}</strong></div>
+  const brand = params.brandName || 'MarkIt Campus';
+  const subject = `${brand} Demo Approved (${params.daysGranted} Day Trial) — OTP: ${params.otpCode}`;
+  const htmlBody = buildBrandedEmailShell({
+    brandName: brand,
+    eyebrow: `${brand} · Interactive Demo`,
+    title: params.schoolName,
+    metaHtml: `Approved Access: <strong style="color:#facc15;">${params.daysGranted} Day(s)</strong> · Valid until ${escapeHtml(params.expiresAt.slice(0, 10))}`,
+    logoUrl: params.logoUrl,
+    portalOrigin: params.portalOrigin,
+    bodyHtml: `
+      <p style="margin:0 0 10px;font-size:13px;color:#334155;">
+        Your interactive sandbox demo request has been approved by Super Admin. Use the credentials below to explore the portal:
+      </p>
+      ${renderEmailInfoRows([
+        { label: 'Demo Email', value: params.email },
+        { label: 'Demo Password', value: params.temporaryPassword, mono: true, highlight: true },
+        { label: 'Valid Until', value: params.expiresAt.slice(0, 10) },
+      ])}
+      ${renderEmailOtpBox('First-Login Verification OTP', params.otpCode, 'Enter this code on your first demo sign-in.')}
+      <div style="text-align:center;margin:18px 0 4px;">
+        <a href="${escapeHtml(safeEmailHref(params.portalOrigin ? `${params.portalOrigin.replace(/\/+$/, '')}/demo` : '/demo'))}" style="display:inline-block;background-color:#071947;color:#ffffff;padding:12px 26px;border-radius:10px;font-weight:700;font-size:13px;text-decoration:none;">Launch Demo Sandbox</a>
       </div>
-      <div style="background: #eff6ff; border: 1px solid #bfdbfe; padding: 16px; border-radius: 10px; text-align: center;">
-        <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: #1d4ed8; font-weight: 700;">First-Login Verification OTP</div>
-        <div style="font-size: 30px; letter-spacing: 0.25em; font-weight: 800; color: #091d4a; font-family: monospace; margin-top: 6px;">${escapeHtml(params.otpCode)}</div>
-      </div>
-    </div>
-  </div>`;
+    `,
+  });
   const textBody = [
-    `${params.brandName} Demo Approved (${params.daysGranted} Day(s), expires ${params.expiresAt.slice(0, 10)})`,
+    `${brand} Demo Approved (${params.daysGranted} Day(s), expires ${params.expiresAt.slice(0, 10)})`,
     `Demo Email: ${params.email}`,
     `Password: ${params.temporaryPassword}`,
     `First-Login OTP: ${params.otpCode}`,
@@ -323,28 +466,38 @@ export function buildManualDispatchEmailHtml(params: {
   subject: string;
   bodyText: string;
   temporaryPassword?: string;
+  brandName?: string;
+  logoUrl?: string;
+  portalOrigin?: string;
 }): { subject: string; htmlBody: string; textBody: string } {
-  const isPortalCredEmail = Boolean(params.temporaryPassword) || (Boolean(params.schoolCode) && params.schoolCode !== 'CAMPUS');
-  const htmlBody = `
-  <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #f8fafc; padding: 20px; border-radius: 14px; border: 1px solid #e2e8f0;">
-    <div style="background: linear-gradient(135deg, #091d4a 0%, #14367a 100%); color: #ffffff; padding: 16px 20px; border-radius: 10px;">
-      <p style="margin: 0; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.85;">${escapeHtml(params.schoolName)}</p>
-      <h2 style="margin: 4px 0 0; font-size: 17px; font-weight: 700;">${escapeHtml(params.subject)}</h2>
-      ${isPortalCredEmail ? `<p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">School Code: <strong>${escapeHtml(params.schoolCode)}</strong></p>` : ''}
-    </div>
-    <div style="background: #ffffff; padding: 20px; border-radius: 10px; margin-top: 12px; border: 1px solid #e2e8f0; color: #0f172a;">
-      <p style="margin: 0 0 10px; font-size: 14px;">Hello <strong>${escapeHtml(params.recipientName)}</strong>,</p>
-      <p style="margin: 0; font-size: 14px; line-height: 1.6; color: #334155; white-space: pre-line;">${escapeHtml(params.bodyText)}</p>
+  const brand = params.brandName || 'MarkIt Campus';
+  const isPortalCredEmail =
+    Boolean(params.temporaryPassword) || (Boolean(params.schoolCode) && params.schoolCode !== 'CAMPUS');
+  const htmlBody = buildBrandedEmailShell({
+    brandName: brand,
+    eyebrow: params.schoolName,
+    title: params.subject,
+    metaHtml: isPortalCredEmail
+      ? `School Code: <strong style="color:#facc15;font-family:Consolas,Menlo,monospace;">${escapeHtml(params.schoolCode)}</strong>`
+      : undefined,
+    logoUrl: params.logoUrl,
+    portalOrigin: params.portalOrigin,
+    bodyHtml: `
+      <p style="margin:0 0 10px;font-size:14px;">Hello <strong>${escapeHtml(params.recipientName)}</strong>,</p>
+      <div style="margin:0 0 6px;font-size:13px;line-height:1.65;color:#334155;white-space:pre-line;">${escapeHtml(params.bodyText)}</div>
       ${
         isPortalCredEmail
-          ? `<div style="background: #f1f5f9; padding: 12px 14px; border-radius: 8px; margin-top: 14px;">
-              <div style="font-size: 12px; color: #475569; margin-bottom: 4px;">Login Email / ID: <strong style="color: #091d4a;">${escapeHtml(params.toEmail)}</strong></div>
-              ${params.temporaryPassword ? `<div style="font-size: 12px; color: #475569;">Temporary Password: <strong style="color: #091d4a; font-family: monospace;">${escapeHtml(params.temporaryPassword)}</strong></div>` : ''}
-            </div>`
+          ? renderEmailInfoRows([
+              { label: 'School Code', value: params.schoolCode, mono: true },
+              { label: 'Login Email / ID', value: params.toEmail },
+              ...(params.temporaryPassword
+                ? [{ label: 'Temporary Password', value: params.temporaryPassword, mono: true, highlight: true }]
+                : []),
+            ])
           : ''
       }
-    </div>
-  </div>`;
+    `,
+  });
 
   const textBody = [
     `${params.schoolName}${isPortalCredEmail ? ` (${params.schoolCode})` : ''}`,
@@ -372,94 +525,67 @@ export function buildSchoolSettingsUpdatedEmailHtml(params: {
   loginUrl?: string;
   changesSummary?: string[];
   rechargePhone?: string;
+  logoUrl?: string;
+  portalOrigin?: string;
 }): { subject: string; htmlBody: string; textBody: string } {
   const brand = params.brandName || 'MarkIt Campus';
   const subject = `${brand} Settings & Credentials Updated — ${params.schoolName} (${params.schoolCode})`;
-  const portalUrl = params.loginUrl || '/';
+  const portalUrl = safeEmailHref(params.loginUrl || '/');
 
-  const htmlBody = `
-  <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #f8fafc; padding: 24px; border-radius: 18px; border: 1px solid #e2e8f0; color: #0f172a;">
-    <div style="background: linear-gradient(135deg, #071947 0%, #1e3a8a 100%); color: #ffffff; padding: 24px; border-radius: 14px; text-align: left; box-shadow: 0 4px 14px rgba(7,25,71,0.25);">
-      <p style="margin: 0; font-size: 11px; letter-spacing: 0.15em; text-transform: uppercase; color: #71ebd4; font-weight: 700;">${escapeHtml(brand)} · Campus Administration</p>
-      <h1 style="margin: 6px 0 0; font-size: 20px; font-weight: 800; color: #ffffff;">${escapeHtml(params.schoolName)}</h1>
-      <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.9; color: #e2e8f0;">School Code: <strong style="color: #facc15; font-family: monospace; font-size: 14px;">${escapeHtml(params.schoolCode)}</strong></p>
-    </div>
-
-    <div style="background: #ffffff; padding: 24px; border-radius: 14px; margin-top: 16px; border: 1px solid #e2e8f0;">
-      <p style="margin: 0 0 12px; font-size: 15px; font-weight: 600;">Respected <strong>${escapeHtml(params.principalName)}</strong>,</p>
-      <p style="margin: 0 0 18px; font-size: 13px; line-height: 1.6; color: #334155;">
-        Your school settings, account details, or access credentials have been updated by Super Admin on <strong>${escapeHtml(brand)}</strong>. Please find your active credentials and configuration summary below:
-      </p>
-
-      <!-- Credentials Box -->
-      <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #071947; padding: 18px; border-radius: 12px; margin-bottom: 20px;">
-        <h3 style="margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: #071947; font-weight: 800;">Principal / Admin Access Credentials</h3>
-        <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+  const updatesHtml =
+    params.changesSummary && params.changesSummary.length > 0
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;margin:16px 0;">
           <tr>
-            <td style="padding: 6px 0; color: #64748b; width: 140px;">School Code:</td>
-            <td style="padding: 6px 0; font-family: monospace; font-weight: 700; color: #071947;">${escapeHtml(params.schoolCode)}</td>
-          </tr>
-          <tr>
-            <td style="padding: 6px 0; color: #64748b;">Admin Login ID:</td>
-            <td style="padding: 6px 0; font-family: monospace; font-weight: 700; color: #071947;">${escapeHtml(params.adminId)}</td>
-          </tr>
-          ${
-            params.adminPassword
-              ? `<tr>
-                  <td style="padding: 6px 0; color: #64748b;">Password:</td>
-                  <td style="padding: 6px 0; font-family: monospace; font-weight: 700; color: #059669; font-size: 14px;">${escapeHtml(params.adminPassword)}</td>
-                </tr>`
-              : ''
-          }
-          <tr>
-            <td style="padding: 6px 0; color: #64748b;">Registered Email:</td>
-            <td style="padding: 6px 0; font-weight: 600; color: #334155;">${escapeHtml(params.adminEmail)}</td>
-          </tr>
-          ${
-            params.planType
-              ? `<tr>
-                  <td style="padding: 6px 0; color: #64748b;">Active Plan:</td>
-                  <td style="padding: 6px 0; font-weight: 700; text-transform: capitalize; color: #2563eb;">${escapeHtml(params.planType)}${params.expiresAt ? ` (Valid till ${escapeHtml(params.expiresAt.slice(0, 10))})` : ' (Active)'}</td>
-                </tr>`
-              : ''
-          }
-        </table>
-      </div>
-
-      ${
-        params.changesSummary && params.changesSummary.length > 0
-          ? `<div style="background: #f0fdf4; border: 1px solid #bbf7d0; padding: 14px 18px; border-radius: 12px; margin-bottom: 20px;">
-              <h4 style="margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #166534; font-weight: 700;">Recent Updates Applied:</h4>
-              <ul style="margin: 0; padding-left: 20px; font-size: 12px; color: #15803d; line-height: 1.6;">
+            <td style="padding:14px 16px;">
+              <div style="font-size:11px;text-transform:uppercase;letter-spacing:0.08em;color:#166534;font-weight:700;margin-bottom:6px;">Recent Updates Applied</div>
+              <ul style="margin:0;padding-left:18px;font-size:12px;color:#15803d;line-height:1.6;">
                 ${params.changesSummary.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}
               </ul>
-            </div>`
-          : ''
-      }
+            </td>
+          </tr>
+        </table>`
+      : '';
 
-      <div style="text-align: center; margin: 24px 0 16px;">
-        <a href="${escapeHtml(portalUrl)}" style="background: #071947; color: #ffffff; padding: 12px 28px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 14px; box-shadow: 0 4px 12px rgba(7,25,71,0.2);">
+  const htmlBody = buildBrandedEmailShell({
+    brandName: brand,
+    eyebrow: `${brand} · Campus Administration`,
+    title: params.schoolName,
+    metaHtml: `School Code: <strong style="color:#facc15;font-family:Consolas,Menlo,monospace;">${escapeHtml(params.schoolCode)}</strong>`,
+    logoUrl: params.logoUrl,
+    portalOrigin: params.portalOrigin,
+    supportPhone: params.rechargePhone,
+    bodyHtml: `
+      <p style="margin:0 0 10px;font-size:14px;">Respected <strong>${escapeHtml(params.principalName)}</strong>,</p>
+      <p style="margin:0 0 6px;font-size:13px;color:#334155;">
+        Your school settings and access credentials have been updated by Super Admin on <strong>${escapeHtml(brand)}</strong>. Everything you need to sign in is below:
+      </p>
+      ${renderEmailInfoRows([
+        { label: 'School Code', value: params.schoolCode, mono: true },
+        { label: 'Admin Login ID', value: params.adminId, mono: true },
+        ...(params.adminPassword
+          ? [{ label: 'Password', value: params.adminPassword, mono: true, highlight: true }]
+          : []),
+        { label: 'Registered Email', value: params.adminEmail },
+        ...(params.planType
+          ? [
+              {
+                label: 'Active Plan',
+                value: `${params.planType.charAt(0).toUpperCase() + params.planType.slice(1)}${
+                  params.expiresAt ? ` (Valid till ${params.expiresAt.slice(0, 10)})` : ' (Active)'
+                }`,
+              },
+            ]
+          : []),
+      ])}
+      ${updatesHtml}
+      <div style="text-align:center;margin:20px 0 4px;">
+        <a href="${escapeHtml(portalUrl)}" style="display:inline-block;background-color:#071947;color:#ffffff;padding:12px 28px;border-radius:10px;font-weight:700;font-size:14px;text-decoration:none;">
           Open Campus Portal
         </a>
       </div>
-
-      <!-- Quick Handover Guide -->
-      <div style="background: #f1f5f9; padding: 14px 16px; border-radius: 10px; font-size: 12px; color: #475569; line-height: 1.55;">
-        <strong style="color: #071947; display: block; margin-bottom: 4px;">Principal Quick Start Guide:</strong>
-        1. Open the portal link above.<br/>
-        2. Sign in with your <strong>School Code (${escapeHtml(params.schoolCode)})</strong> and <strong>Admin ID (${escapeHtml(params.adminId)})</strong>.<br/>
-        3. From the <strong>Directory</strong> tab, you can add teachers, classes, and students directly.
-      </div>
-
-      ${
-        params.rechargePhone
-          ? `<p style="margin: 16px 0 0; font-size: 11px; color: #64748b; text-align: center;">
-              Super Admin Support &amp; WhatsApp: <strong>${escapeHtml(params.rechargePhone)}</strong>
-            </p>`
-          : ''
-      }
-    </div>
-  </div>`;
+    `,
+    footerNote: `Keep these credentials confidential. Sent securely by ${brand}.`,
+  });
 
   const textBody = [
     `${brand} — School Settings & Credentials Updated`,

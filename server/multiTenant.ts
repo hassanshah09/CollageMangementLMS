@@ -2553,10 +2553,12 @@ export class MarkItMultiTenantManager {
     this.saveRegistry();
 
     const tpl = buildAdminOtpEmailHtml({
+      brandName: this.getEmailBrandName(),
       schoolName: tenant.name,
       principalName: tenant.principalName,
       adminEmail: email,
       otpCode,
+      logoUrl: tenant.logoUrl,
     });
     const sendRes = await sendEmailViaProvider({
       toEmail: email,
@@ -3267,12 +3269,14 @@ export class MarkItMultiTenantManager {
       `Access credentials dispatched for ${schoolName}. Sign in using your email and password to manage your portal.`;
 
     const tpl = buildManualDispatchEmailHtml({
+      brandName,
       schoolName,
       schoolCode,
       recipientName: cleanName,
       toEmail: cleanTo,
       subject,
       bodyText: bodySnippet,
+      logoUrl: targetSchool?.logoUrl,
     });
 
     const sendRes = await sendEmailViaProvider({
@@ -3539,6 +3543,16 @@ export class MarkItMultiTenantManager {
     return false;
   }
 
+  public clearAllEmailLogs(): number {
+    if (!Array.isArray(this.registry.emailLogs)) return 0;
+    const count = this.registry.emailLogs.length;
+    if (count > 0) {
+      this.registry.emailLogs = [];
+      this.saveRegistry();
+    }
+    return count;
+  }
+
   public updateSchool(
     schoolId: string,
     updates: {
@@ -3778,6 +3792,8 @@ export class MarkItMultiTenantManager {
       loginUrl,
       changesSummary: options?.changesSummary,
       rechargePhone,
+      logoUrl: tenant.logoUrl,
+      portalOrigin: baseOrigin || undefined,
     });
 
     const sendRes = await sendEmailViaProvider({

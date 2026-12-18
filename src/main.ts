@@ -71,6 +71,7 @@ import {
   renderDemoSandboxPage,
   renderLoginScreen,
   renderSchoolMarkazLanding,
+  renderSessionRestoringScreen,
   renderSplashScreen,
   renderSubscriptionCheckoutPage,
   StudentTab,
@@ -222,6 +223,7 @@ const deviceId = getOrCreateDeviceId();
 
 const state: PortalState = {
   showSplash: false,
+  sessionRestoring: Boolean(typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_TOKEN_KEY)),
   onboardingSlide: 0,
   theme: (localStorage.getItem('markit_theme_mode') as 'light' | 'dark') || 'light',
   routePath: window.location.pathname.toLowerCase(),
@@ -604,6 +606,7 @@ function handleForcedSchoolLock(params: {
     ? 'You are out of your paid plan or your school portal was locked by Super Admin.'
     : `Portal access for ${schoolName} is currently locked. Neither students nor teachers can access the portal right now. Contact your School Principal.`;
   state.isAuthenticated = false;
+  state.sessionRestoring = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.mobileDrawerOpen = false;
@@ -640,6 +643,7 @@ function handleForcedFeeLock(feeNotice: StudentFeeLockNotice) {
   localStorage.removeItem(STORAGE_TOKEN_KEY);
   localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
   state.isAuthenticated = false;
+  state.sessionRestoring = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.mobileDrawerOpen = false;
@@ -669,6 +673,7 @@ function handleAccountResetForced(reason?: string) {
   localStorage.removeItem(STORAGE_TOKEN_KEY);
   localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
   state.isAuthenticated = false;
+  state.sessionRestoring = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.mobileDrawerOpen = false;
@@ -1362,19 +1367,26 @@ async function reloadWorkspace() {
   );
   if (res.ok && res.data?.workspace) {
     applyWorkspace(res.data);
+    state.sessionRestoring = false;
     render();
   } else if (!state.isDemoMode && res.status === 401) {
     authToken = null;
     localStorage.removeItem(STORAGE_TOKEN_KEY);
+    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
     state.isAuthenticated = false;
+    state.sessionRestoring = false;
     state.currentUser = EMPTY_PROFILE;
     render();
   } else if (!state.isDemoMode && res.networkError) {
     const cached = loadCachedWorkspaceForRememberedUser();
     if (cached) {
       applyWorkspace(cached);
-      render();
     }
+    state.sessionRestoring = false;
+    render();
+  } else {
+    state.sessionRestoring = false;
+    render();
   }
 }
 
@@ -1441,6 +1453,8 @@ function render() {
   const lowerPath = (state.routePath || window.location.pathname || '/').toLowerCase();
   const content = state.showSplash
     ? renderSplashScreen(state)
+    : state.sessionRestoring && !state.isAuthenticated
+    ? renderSessionRestoringScreen(state)
     : state.isAuthenticated
     ? renderAppShell(state)
     : lowerPath === '/demo'
@@ -1533,6 +1547,7 @@ async function handleSignOut() {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
   }
   state.isAuthenticated = false;
+  state.sessionRestoring = false;
   state.isDemoMode = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
@@ -3660,42 +3675,6 @@ function bindEvents() {
       el.onclick = () => {
         state.previewReceiptImageUrl = null;
         render();
-      };
-    } else if (act === 'download-handover-guide-pdf') {
-      el.onclick = () => {
-        const guideDoc = buildDocumentFromTableOrText({
-          title: 'School Markaz Setup, Scaling, Custom Domains & Pricing Guide',
-          subtitle: 'Cloudflare + Isolated DB Architecture for 5,000–20,000 Users, Multi-Domain Routing & PKR Charges',
-          text: [
-            '1. HOW TO GRANT ACCESS TO NEW SCHOOLS (ISOLATED TENANTS):',
-            '• Review incoming paid subscription requests (with compressed receipt & scanned TID) in Super Admin -> Customers.',
-            '• Click "+ Create School Account" (or Add School) to assign a unique School Code, Principal Login ID/Password, Max Students + Max Teachers quota, Expiry Date, and HxAI toggle.',
-            '• Each school runs inside its own isolated data namespace (store_<schoolId>) — zero cross-school data visibility.',
-            '• Give the Principal their Portal URL, School Code, and Admin Login. The Principal creates Teacher & Student IDs directly.',
-            '',
-            '2. SEPARATE DB & LOW-COST SCALING FOR 5,000 TO 20,000 USERS (STUDENTS + TEACHERS):',
-            '• Current Deployment: Cloudflare Workers + Durable Objects (MARKIT_DO SQLite). Cloudflare Workers Paid ($5/mo flat) supports 10M requests/mo across 10–15 schools.',
-            '• Dedicated Per-School Firebase DB (Recommended for 5k–20k User Campuses): Create a dedicated Google Firebase project per large school and link its Project ID, API Key & App ID in Super Admin -> Edit School.',
-            '• Cost Control: MarkIt batches attendance (1 write per class/day) and compresses photos (~150 KB). Spark Free Tier gives 50,000 reads & 20,000 writes/day free (handles ~1k–3.5k users at Rs. 0). On Blaze Pay-As-You-Go, a 5k–10k user school costs ~$2–$6/mo and 15k–20k users ~$6–$14/mo (set a $15 budget alert).',
-            '',
-            '3. MANAGING DIFFERENT CUSTOM DOMAINS PER SCHOOL:',
-            '• Branded Subdomains (Free): Add wildcard CNAME (*) on Cloudflare pointing to your Worker and route *.yourdomain.com/* — give schools almadina.yourdomain.com, beacon.yourdomain.com, etc.',
-            '• School-Owned Domains (e.g. portal.almadina.edu.pk): Use Cloudflare for SaaS Custom Hostnames (first 100 hostnames FREE with automatic SSL). School adds 1 CNAME record pointing to your fallback host.',
-            '• Dedicated Enterprise Worker: For massive 20k+ networks needing separate billing, duplicate wrangler.toml with a new worker name and deploy in 30 seconds.',
-            '',
-            '4. RECOMMENDED PKR PRICING & CHARGES (TOTAL USERS = STUDENTS + TEACHERS):',
-            '• < 2,000 Total Users: Rs. 3,000/mo or Rs. 30,000/yr (Server cost ~Rs. 0–300/mo)',
-            '• 2,000 – 4,999 Total Users: Rs. 4,500–5,000/mo or Rs. 45,000–50,000/yr',
-            '• 5,000 – 5,500 Total Users: Rs. 6,500–8,000/mo or Rs. 65,000–80,000/yr (Cost ~Rs. 800–1,500/mo)',
-            '• 5,501 – 10,000 Total Users: Rs. 10,000–12,000/mo or Rs. 100,000–120,000/yr (Cost ~Rs. 1,500–2,500/mo)',
-            '• 10,001 – 20,000 Total Users: Rs. 15,000–22,000/mo or Rs. 150,000–220,000/yr (Cost ~Rs. 2,500–4,500/mo)',
-            '• Add-Ons: HxAI (+Rs. 1,000/mo or +Rs. 10,000/yr), Custom Domain Setup (Rs. 5,000–10,000 one-time or free on Yearly).',
-          ].join('\n'),
-          fileName: 'School_Markaz_Setup_Scaling_Pricing_Guide',
-          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
-        });
-        triggerPdfExport(guideDoc);
-        showToast('Updated Setup, Scaling & Pricing Guide PDF ready!');
       };
     } else if (act === 'saas-sim-students') {
       el.oninput = () => {
@@ -6064,15 +6043,46 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-email-id]').forEach((btn) => {
     btn.onclick = async () => {
       const emailId = btn.getAttribute('data-delete-email-id') || '';
-      if (!emailId) return;
+      if (!emailId || btn.getAttribute('data-busy') === '1') return;
+      btn.setAttribute('data-busy', '1');
       const res = await api(`/api/superadmin/emails/${encodeURIComponent(emailId)}`, {
         method: 'DELETE',
       });
       if (res.ok) {
-        if (res.data?.overview) state.superAdminOverview = res.data.overview;
-        showToast('Email log removed.');
+        if (res.data?.overview) {
+          state.superAdminOverview = res.data.overview;
+        } else if (state.superAdminOverview) {
+          state.superAdminOverview = {
+            ...state.superAdminOverview,
+            emailLogs: Array.isArray(res.data?.emails)
+              ? res.data.emails
+              : (state.superAdminOverview.emailLogs || []).filter((e) => e.id !== emailId),
+          };
+        }
+        showToast('Email log deleted permanently.');
       } else {
+        btn.removeAttribute('data-busy');
         showToast(res.data?.error || 'Could not remove email log.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="clear-all-email-logs"]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (btn.getAttribute('data-busy') === '1') return;
+      btn.setAttribute('data-busy', '1');
+      const res = await api('/api/superadmin/emails', { method: 'DELETE' });
+      if (res.ok) {
+        if (res.data?.overview) {
+          state.superAdminOverview = res.data.overview;
+        } else if (state.superAdminOverview) {
+          state.superAdminOverview = { ...state.superAdminOverview, emailLogs: [] };
+        }
+        showToast('All email logs cleared.');
+      } else {
+        btn.removeAttribute('data-busy');
+        showToast(res.data?.error || 'Could not clear email logs.');
       }
       render();
     };
@@ -9057,9 +9067,24 @@ async function bootstrap() {
 
   void registerNotificationServiceWorker();
   void testFirestoreConnection();
+  // Restore cached workspace synchronously when a saved token exists to avoid any login flash
+  if (authToken) {
+    state.showSplash = false;
+    const cached = loadCachedWorkspaceForRememberedUser();
+    if (cached?.user?.id) {
+      applyWorkspace(cached);
+      state.sessionRestoring = false;
+    } else {
+      state.sessionRestoring = true;
+    }
+  }
+
   render();
 
-  const statusRes = await api('/api/auth/status');
+  const statusPromise = api('/api/auth/status');
+  const workspacePromise = authToken && state.isOnline ? reloadWorkspace() : Promise.resolve();
+
+  const [statusRes] = await Promise.all([statusPromise, workspacePromise]);
   if (statusRes.ok) {
     state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
     if (statusRes.data?.publicPricing) {
@@ -9074,26 +9099,22 @@ async function bootstrap() {
 
   if (authToken) {
     state.showSplash = false;
-    if (state.isOnline) {
-      await reloadWorkspace();
-      if (state.isAuthenticated) {
-        state.showSplash = false;
-        void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
-        if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
-          void fetchYearAnalytics();
-        }
-        if (state.currentUser.role === 'superadmin') {
-          void reloadSuperAdminOverview();
-        }
-        connectWs();
-        void flushOfflineQueue();
-        void pollDeviceNotifications();
+    state.sessionRestoring = false;
+    if (state.isAuthenticated) {
+      void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+      if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
+        void fetchYearAnalytics();
       }
-    } else {
+      if (state.currentUser.role === 'superadmin') {
+        void reloadSuperAdminOverview();
+      }
+      connectWs();
+      void flushOfflineQueue();
+      void pollDeviceNotifications();
+    } else if (!state.isOnline) {
       const cached = loadCachedWorkspaceForRememberedUser();
       if (cached) {
         applyWorkspace(cached);
-        state.showSplash = false;
       }
     }
   } else {

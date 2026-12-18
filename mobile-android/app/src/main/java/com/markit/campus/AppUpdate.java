@@ -33,16 +33,20 @@ public final class AppUpdate extends BroadcastReceiver {
                     while((b=stream.read())!=-1 && out.size()<16384)out.write(b);
                 }finally{c.disconnect();}
                 JSONObject m=new JSONObject(out.toString("UTF-8"));
+                int serverCode=m.getInt("versionCode");
                 if(!a.getPackageName().equals(m.getString("applicationId"))||
-                    m.getInt("versionCode")<=a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionCode)return;
+                    serverCode<=a.getPackageManager().getPackageInfo(a.getPackageName(),0).versionCode)return;
+                SharedPreferences prefs=a.getSharedPreferences("markit_updates",Context.MODE_PRIVATE);
+                if(prefs.getInt("prompted_version_code",0)>=serverCode)return;
                 String v=m.getString("versionName");
                 a.runOnUiThread(()->{
                     if(a.isFinishing()||a.isDestroyed()||!a.hasWindowFocus()) {next=0;return;}
-                    new AlertDialog.Builder(a).setTitle("MarkIt "+v+" available")
-                        .setMessage("Save your work first. Android will ask you to confirm the update. Your app data stays on this device.")
-                        .setNegativeButton("Later",null).setPositiveButton("Update",(d,w)->{
+                    if(prefs.getInt("prompted_version_code",0)>=serverCode)return;
+                    prefs.edit().putInt("prompted_version_code",serverCode).apply();
+                    new AlertDialog.Builder(a).setTitle("MarkIt v"+v+" ready")
+                        .setMessage("Restart to install this update. Your app data stays on this device.")
+                        .setNegativeButton("Later",null).setPositiveButton("Restart & Update",(d,w)->{
                             if(!a.getPackageManager().canRequestPackageInstalls()){
-                                next=0;
                                 try{a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+a.getPackageName())));}
                                 catch(Exception e){Toast.makeText(a,"Open Android settings to allow app updates.",Toast.LENGTH_LONG).show();}
                                 return;
