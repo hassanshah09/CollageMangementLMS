@@ -495,13 +495,78 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
   }
 
   if (method === 'POST' && path === '/api/public/demo-access') {
-    const body = await readJsonBody<{ email?: string; schoolName?: string }>(req);
-    const email = String(body.email || '').trim();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return jsonResponse({ error: 'Please enter a valid email address to open the interactive demo.' }, 400, cors);
+    const body = await readJsonBody<{
+      email?: string;
+      whatsappNumber?: string;
+      otpChannel?: 'email' | 'whatsapp';
+      schoolName?: string;
+      requesterName?: string;
+      password?: string;
+    }>(req);
+    const res = manager.requestDemoAccess({
+      email: String(body.email || ''),
+      whatsappNumber: typeof body.whatsappNumber === 'string' ? body.whatsappNumber : undefined,
+      otpChannel: body.otpChannel === 'whatsapp' ? 'whatsapp' : 'email',
+      schoolName: typeof body.schoolName === 'string' ? body.schoolName : undefined,
+      requesterName: typeof body.requesterName === 'string' ? body.requesterName : undefined,
+      password: typeof body.password === 'string' ? body.password : undefined,
+    });
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
     }
-    const lead = manager.recordDemoAccessLead(email, typeof body.schoolName === 'string' ? body.schoolName : undefined);
-    return jsonResponse({ ok: true, lead }, 200, cors);
+    return jsonResponse({ ok: true, request: res.request, alreadyApproved: res.alreadyApproved }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/public/demo-login') {
+    const body = await readJsonBody<{ email?: string; password?: string; otp?: string }>(req);
+    const res = manager.verifyDemoLogin({
+      email: String(body.email || ''),
+      password: typeof body.password === 'string' ? body.password : undefined,
+      otp: typeof body.otp === 'string' ? body.otp : undefined,
+    });
+    if ('requiresOtp' in res) {
+      return jsonResponse({ requiresOtp: true, request: res.request, message: res.error }, 202, cors);
+    }
+    if ('expired' in res) {
+      return jsonResponse({ expired: true, request: res.request, error: res.error }, 403, cors);
+    }
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 403, cors);
+    }
+    return jsonResponse({ ok: true, request: res.request }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/public/demo-extension') {
+    const body = await readJsonBody<{ email?: string; requestedDays?: number; reason?: string }>(req);
+    const res = manager.requestDemoExtension({
+      email: String(body.email || ''),
+      requestedDays: body.requestedDays,
+      reason: body.reason,
+    });
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    return jsonResponse({ ok: true, request: res.request }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/public/demo-resend-otp') {
+    const body = await readJsonBody<{
+      email?: string;
+      otpChannel?: 'email' | 'whatsapp';
+      whatsappNumber?: string;
+    }>(req);
+    const gmail = extractGmailSenderHeaders(req);
+    const res = await manager.resendDemoOtp({
+      email: String(body.email || ''),
+      otpChannel: body.otpChannel === 'whatsapp' ? 'whatsapp' : body.otpChannel === 'email' ? 'email' : undefined,
+      whatsappNumber: typeof body.whatsappNumber === 'string' ? body.whatsappNumber : undefined,
+      gmailAccessToken: gmail.gmailAccessToken,
+      gmailFromEmail: gmail.gmailFromEmail,
+    });
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    return jsonResponse(res, 200, cors);
   }
 
   if (method === 'GET' && path === '/api/public/customer-requests/lookup') {
@@ -1626,6 +1691,62 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse({ ok: true, emails: manager.getEmailLogs() }, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/superadmin/security') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{ otpBypassEnabled?: boolean }>(req);
+    const enabled = manager.setOtpBypassEnabled(Boolean(body.otpBypassEnabled));
+    return jsonResponse({ ok: true, otpBypassEnabled: enabled, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  const demoApproveMatch = /^\/api\/superadmin\/demo-requests\/([^/]+)\/approve$/.exec(path);
+  if (method === 'POST' && demoApproveMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const requestId = decodeURIComponent(demoApproveMatch[1]);
+    const body = await readJsonBody<{ action?: 'approve' | 'reject' | 'extend'; days?: number }>(req);
+    const action = body.action === 'reject' ? 'reject' : body.action === 'extend' ? 'extend' : 'approve';
+    const gmail = extractGmailSenderHeaders(req);
+    const res = await manager.approveOrExtendDemoRequest({
+      requestId,
+      action,
+      days: typeof body.days === 'number' ? body.days : Number(body.days) || undefined,
+      gmailAccessToken: gmail.gmailAccessToken,
+      gmailFromEmail: gmail.gmailFromEmail,
+    });
+    if ('error' in res) {
+      return jsonResponse({ error: res.error }, 400, cors);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        request: res.request,
+        otpCode: res.otpCode,
+        tempPassword: res.tempPassword,
+        emailLog: res.emailLog,
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
+  }
+
+  const demoDeleteMatch = /^\/api\/superadmin\/demo-requests\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && demoDeleteMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const requestId = decodeURIComponent(demoDeleteMatch[1]);
+    const ok = manager.deleteDemoRequest(requestId);
+    if (!ok) return jsonResponse({ error: 'Demo request not found.' }, 404, cors);
+    return jsonResponse({ ok: true, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/superadmin/emails/dispatch') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -1635,6 +1756,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       toEmail?: string;
       recipientName?: string;
       schoolId?: string;
+      customSubject?: string;
       customMessage?: string;
     }>(req);
     if (!body.toEmail || !body.toEmail.includes('@')) {
@@ -1643,13 +1765,130 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const gmail = extractGmailSenderHeaders(req);
     const sent = await manager.sendCustomAccessEmail({
       toEmail: body.toEmail,
-      recipientName: body.recipientName || 'School Administrator',
+      recipientName: body.recipientName || 'Recipient',
       schoolId: body.schoolId,
+      customSubject: typeof body.customSubject === 'string' ? body.customSubject : undefined,
       customMessage: body.customMessage,
       gmailAccessToken: gmail.gmailAccessToken,
       gmailFromEmail: gmail.gmailFromEmail,
     });
-    return jsonResponse({ ok: true, email: sent, emailLog: sent }, 200, cors);
+    return jsonResponse({ ok: true, email: sent, emailLog: sent, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/brevo-config') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      apiKey?: string;
+      senderEmail?: string;
+      senderName?: string;
+      whatsappSenderNumber?: string;
+      whatsappTemplateId?: string;
+    }>(req);
+    const brevoStatus = manager.updateBrevoConfig({
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : undefined,
+      senderEmail: typeof body.senderEmail === 'string' ? body.senderEmail : undefined,
+      senderName: typeof body.senderName === 'string' ? body.senderName : undefined,
+      whatsappSenderNumber:
+        typeof body.whatsappSenderNumber === 'string' ? body.whatsappSenderNumber : undefined,
+      whatsappTemplateId:
+        typeof body.whatsappTemplateId === 'string' ? body.whatsappTemplateId : undefined,
+    });
+    return jsonResponse({ ok: true, brevoStatus, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/brevo-test') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{ toEmail?: string }>(req);
+    const toEmail = String(body.toEmail || '').trim();
+    if (!toEmail || !toEmail.includes('@')) {
+      return jsonResponse({ error: 'Enter a valid email address to send a test OTP email.' }, 400, cors);
+    }
+    const gmail = extractGmailSenderHeaders(req);
+    const emailLog = await manager.sendTestBrevoOtpEmail({
+      toEmail,
+      gmailAccessToken: gmail.gmailAccessToken,
+      gmailFromEmail: gmail.gmailFromEmail,
+    });
+    return jsonResponse({ ok: true, emailLog, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/whatsapp/dispatch') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      toPhone?: string;
+      recipientName?: string;
+      schoolName?: string;
+      schoolId?: string;
+      customerId?: string;
+      messageText?: string;
+      messageType?: 'transactional' | 'campaign' | 'otp' | 'update';
+      templateId?: string;
+      broadcastTarget?: 'all_schools' | 'all_customers' | 'all';
+    }>(req);
+
+    if (body.broadcastTarget) {
+      const msg = String(body.messageText || '').trim();
+      if (!msg) {
+        return jsonResponse({ error: 'Enter an update or campaign message to broadcast.' }, 400, cors);
+      }
+      const res = await manager.broadcastAutomatedWhatsApp({
+        target: body.broadcastTarget,
+        messageText: msg,
+        messageType: body.messageType === 'update' ? 'update' : 'campaign',
+      });
+      return jsonResponse({ ok: true, ...res, overview: manager.getSuperAdminOverview() }, 200, cors);
+    }
+
+    let toPhone = String(body.toPhone || '').trim();
+    let recipientName = String(body.recipientName || '').trim();
+    let schoolName = String(body.schoolName || '').trim();
+    let messageText = String(body.messageText || '').trim();
+
+    if (body.schoolId) {
+      const school = manager.getSchoolById(body.schoolId);
+      if (!school) return jsonResponse({ error: 'School not found.' }, 404, cors);
+      toPhone = toPhone || school.adminPhone || '';
+      recipientName = recipientName || school.principalName;
+      schoolName = schoolName || school.name;
+      if (!messageText) {
+        const saPhone = manager.getRechargePhone();
+        messageText = school.isLocked
+          ? `Hello ${school.principalName} (${school.name} · ID: ${school.adminId}), your MarkIt Campus subscription needs renewal/recharge. Support Contact: ${saPhone}`
+          : `Hello ${school.principalName} (${school.name} · ID: ${school.adminId}), update from MarkIt Campus Super Admin. Official Support: ${saPhone}`;
+      }
+    } else if (body.customerId) {
+      const cust = manager.getCustomerRequests().find((c) => c.id === body.customerId);
+      if (!cust) return jsonResponse({ error: 'Customer request not found.' }, 404, cors);
+      toPhone = toPhone || cust.phone || '';
+      recipientName = recipientName || cust.principalName;
+      schoolName = schoolName || cust.schoolName;
+      if (!messageText) {
+        messageText = `Assalam-o-Alaikum ${cust.principalName}, thank you for submitting ${cust.schoolName} on MarkIt Campus (${cust.planType.toUpperCase()} - Rs. ${cust.calculatedPrice.toLocaleString()}).`;
+      }
+    }
+
+    if (!toPhone || !messageText) {
+      return jsonResponse({ error: 'Valid WhatsApp number and message text are required.' }, 400, cors);
+    }
+
+    const whatsappLog = await manager.sendAutomatedWhatsApp({
+      toPhone,
+      recipientName: recipientName || undefined,
+      schoolName: schoolName || undefined,
+      messageText,
+      messageType: body.messageType || 'transactional',
+      templateId: typeof body.templateId === 'string' ? body.templateId : undefined,
+    });
+    return jsonResponse({ ok: true, whatsappLog, overview: manager.getSuperAdminOverview() }, 200, cors);
   }
 
   if (method === 'GET' && path === '/api/superadmin/backup') {
@@ -3336,6 +3575,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       submissionId?: string;
       marksObtained?: number;
       teacherFeedback?: string;
+      annotatedFileUrl?: string;
     }>(req);
     if (!body.submissionId || typeof body.marksObtained !== 'number') {
       return jsonResponse({ error: 'Submission ID and marksObtained are required.' }, 400, cors);
@@ -3346,6 +3586,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       submissionId: body.submissionId,
       marksObtained: body.marksObtained,
       teacherFeedback: body.teacherFeedback,
+      annotatedFileUrl: typeof body.annotatedFileUrl === 'string' ? body.annotatedFileUrl : undefined,
     });
     if ('error' in gradeRes) {
       return jsonResponse({ error: gradeRes.error }, 400, cors);
@@ -4636,6 +4877,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       studentId?: string;
       customText?: string;
       ocrText?: string;
+      imageBase64?: string;
+      mimeType?: string;
     }>(req);
     const mode =
       body.mode === 'plagiarism_check' || body.mode === 'ai_detection'
@@ -4651,6 +4894,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         studentId: typeof body.studentId === 'string' ? body.studentId.trim() : undefined,
         customText: typeof body.customText === 'string' ? body.customText : undefined,
         ocrText: typeof body.ocrText === 'string' ? body.ocrText : undefined,
+        imageBase64: typeof body.imageBase64 === 'string' ? body.imageBase64 : undefined,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
         engineMode: access.engineMode || 'auto',
       });
       auth.store.addAudit({
@@ -4987,6 +5232,35 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse({ok:true,paper},200,cors);
   }
 
+  if (method === 'GET' && path === '/api/exams/lookup-student') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'teacher'], cors);
+    if (roleErr) return roleErr;
+    const q = (url.searchParams.get('q') || '').trim();
+    const className = (url.searchParams.get('className') || '').trim();
+    if (!q) return jsonResponse({ found: false }, 200, cors);
+    const resolved =
+      auth.store.resolveStudentByLoginOrName(q, className || undefined) ||
+      auth.store.resolveStudentByLoginOrName(q, undefined);
+    if (!resolved) return jsonResponse({ found: false }, 200, cors);
+    return jsonResponse(
+      {
+        found: true,
+        student: {
+          id: resolved.id,
+          name: resolved.name,
+          className: resolved.className,
+          sectionCode: resolved.sectionCode,
+          nickname: resolved.nickname,
+        },
+      },
+      200,
+      cors
+    );
+  }
+
   if (method === 'POST' && path === '/api/exams/ocr-marks') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -5009,11 +5283,13 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: 'Select Class and Subject before scanning marks.' }, 400, cors);
     }
 
-    if(auth.userRecord.role==='teacher'&&!auth.store.getSubjectClasses().some(s=>s.teacherId===auth.userRecord.id&&s.className===className))return jsonResponse({error:'Choose one of your assigned classes.'},403,cors);
+    if (auth.userRecord.role === 'teacher' && !auth.store.teacherHasClassAccess(auth.userRecord.id, className)) {
+      return jsonResponse({ error: 'Choose one of your assigned classes.' }, 403, cors);
+    }
     const rosterStudents = auth.store
       .getUsers()
       .filter((u) => u.role === 'student' && u.isActive !== false && u.className.toLowerCase() === className.toLowerCase())
-      .map((u) => ({ id: u.id, name: u.name, nickname:u.nickname, rollLabel: u.id }));
+      .map((u) => ({ id: u.id, name: u.name, nickname: u.nickname, rollLabel: u.id }));
 
     try {
       const result = await extractMarksFromSheetImageOrText({
@@ -5065,37 +5341,51 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
           !Number.isFinite(row.obtainedMarks) ||
           row.obtainedMarks < 0 ||
           row.obtainedMarks > Number(body.maxMarks) ||
-          !String(row.studentName || '').trim()
+          (!String(row.studentName || '').trim() && !String(row.studentId || '').trim())
       )
     ) {
-      return jsonResponse({ error: 'Check student names and marks (0 to Max Marks, up to 300 rows).' }, 400, cors);
+      return jsonResponse({ error: 'Check student IDs/names and marks (0 to Max Marks, up to 300 rows).' }, 400, cors);
     }
     const maxMarks = Math.max(1, Number(body.maxMarks) || 100);
-    if(auth.userRecord.role==='teacher'&&!auth.store.getSubjectClasses().some(s=>s.teacherId===auth.userRecord.id&&s.className===className))return jsonResponse({error:'Choose an assigned class.'},403,cors);
-    const submittedIds=new Set<string>();
-    for(const row of body.rows){
-      const id=String(row.studentId||'').trim().toLowerCase();
-      if(!id||submittedIds.has(id))return jsonResponse({error:'Select each student only once.'},400,cors);
-      submittedIds.add(id);
-      const u=auth.store.getUserById(row.studentId.trim());
-      if(!u||u.role!=='student'||u.className!==className||u.isActive===false||u.name.trim().toLowerCase()!==row.studentName.trim().toLowerCase())return jsonResponse({error:'Confirm every student against the selected class roster.'},400,cors)
+    if (auth.userRecord.role === 'teacher' && !auth.store.teacherHasClassAccess(auth.userRecord.id, className)) {
+      return jsonResponse({ error: 'Choose an assigned class.' }, 403, cors);
     }
-    const normalizedRows: ExamMarkRow[] = body.rows.map((r) => {
-      const rowMax = maxMarks;
-      const obtained = Math.max(0, Math.min(rowMax, Number(r.obtainedMarks) || 0));
-      const sid=auth.store.getUserById(r.studentId.trim())!.id;
-      return {
-        studentId: sid,
-        studentName: String(r.studentName || '').trim(),
-        rollLabel: r.rollLabel ? String(r.rollLabel).trim() : undefined,
-        className,
+    const submittedIds = new Set<string>();
+    const normalizedRows: ExamMarkRow[] = [];
+    for (const r of body.rows) {
+      const idOrName = String(r.studentId || '').trim();
+      const matched =
+        (idOrName && !/^ROW-/i.test(idOrName)
+          ? auth.store.resolveStudentByLoginOrName(idOrName, className)
+          : null) ||
+        (r.studentName ? auth.store.resolveStudentByLoginOrName(String(r.studentName), className) : null);
+      if (!matched) {
+        return jsonResponse(
+          {
+            error: `Student "${idOrName || r.studentName}" was not found in ${className}. Please verify their Login ID (e.g. OS001).`,
+          },
+          400,
+          cors
+        );
+      }
+      const key = matched.id.toLowerCase();
+      if (submittedIds.has(key)) {
+        return jsonResponse({ error: `Duplicate student "${matched.name} (${matched.id})" in marks list.` }, 400, cors);
+      }
+      submittedIds.add(key);
+      const obtained = Math.max(0, Math.min(maxMarks, Number(r.obtainedMarks) || 0));
+      normalizedRows.push({
+        studentId: matched.id,
+        studentName: matched.name,
+        rollLabel: r.rollLabel ? String(r.rollLabel).trim() : matched.id,
+        className: matched.className || className,
         obtainedMarks: obtained,
-        maxMarks: rowMax,
-        grade: computeExamGrade(obtained, rowMax),
+        maxMarks,
+        grade: computeExamGrade(obtained, maxMarks),
         remarks: r.remarks ? String(r.remarks).trim() : undefined,
         ocrConfidence: typeof r.ocrConfidence === 'number' ? r.ocrConfidence : undefined,
-      };
-    });
+      });
+    }
 
     const submission = auth.store.submitExamResult({
       examId: String(body.examId || 'custom'),

@@ -415,6 +415,20 @@ export interface DispatchEmailLog {
   status: 'Sent' | 'Delivered' | 'Queued' | 'Failed';
 }
 
+export interface DispatchWhatsAppLog {
+  id: string;
+  toPhone: string;
+  recipientName: string;
+  schoolName?: string;
+  messageType: 'transactional' | 'campaign' | 'otp' | 'update';
+  messageText: string;
+  provider: string;
+  deliveredLive: boolean;
+  deliveryNote: string;
+  sentAt: string;
+  status: 'Sent' | 'Delivered' | 'Queued' | 'Failed';
+}
+
 export type AnnouncementAudience = 'all' | 'teachers' | 'students';
 
 export interface SchoolAnnouncement {
@@ -484,13 +498,13 @@ export interface SaasPricingFormula {
 }
 
 export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
-  brandName: 'School Markaz',
+  brandName: 'MarkIt Campus',
   brandSubtitle: 'Digital School Management System',
   trustLabel: 'Trusted by 500+ Schools Across Pakistan',
   heroHeadlineStart: 'Transform Your School with',
   heroHeadlineHighlight: 'Smart School Management',
   heroSubtitle:
-    'School Markaz eliminates manual paperwork and daily campus stress. Manage admissions, student & teacher attendance, automated PDF/PNG fee challans, courses, timetables, and parent alerts — all inside one fast platform.',
+    'MarkIt Campus eliminates manual paperwork and daily campus stress. Manage admissions, student & teacher attendance, automated PDF/PNG fee challans, courses, timetables, and parent alerts — all inside one fast platform.',
   primaryCtaLabel: 'Portal Login (Principal / Teacher / Student)',
   demoCtaLabel: 'Create Demo Account',
   featuresTitle: 'Everything Your Campus Needs in One Suite',
@@ -509,14 +523,14 @@ export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
   contactTitle: 'Connect Directly With Admin Support',
   contactSubtitle:
     'Have questions about campus onboarding, custom modules, or school billing? Contact our Admin team directly by WhatsApp or Email.',
-  contactEmail: 'admin@schoolmarkaz.com',
+  contactEmail: 'admin@markitcampus.com',
   demoEmailRequired: true,
   demoAccessLabel: 'Unlimited Free Interactive Demo Access',
   requirePaymentVerification: false,
   platformBank: {
     provider: 'easypaisa',
     bankName: 'EasyPaisa Mobile Account',
-    accountTitle: 'School Markaz Billing',
+    accountTitle: 'MarkIt Campus Billing',
     accountNumber: '0300 1234567',
     instructions: 'Send subscription fee via EasyPaisa, JazzCash, Raast, or any Pakistani Bank and upload your payment receipt screenshot below.',
   },
@@ -665,6 +679,28 @@ export interface CustomerSubscriptionRequest {
   createdAt: string;
 }
 
+export interface DemoAccessRequest {
+  id: string;
+  email: string;
+  whatsappNumber?: string;
+  otpChannel?: 'email' | 'whatsapp';
+  schoolName?: string;
+  requesterName?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'expired';
+  approvedDays?: number;
+  expiresAt?: string;
+  otpRequired?: boolean;
+  otpVerified?: boolean;
+  extensionRequested?: boolean;
+  extensionRequestedDays?: number;
+  extensionReason?: string;
+  extensionRequestedAt?: string;
+  requestedAt: string;
+  updatedAt?: string;
+  lastDeliveredLive?: boolean;
+  lastDeliveryNote?: string;
+}
+
 export interface SuperAdminOverviewPayload {
   schools: SchoolTenant[];
   totals: {
@@ -677,6 +713,19 @@ export interface SuperAdminOverviewPayload {
   };
   customerRequests?: CustomerSubscriptionRequest[];
   unseenCustomerCount?: number;
+  demoRequests?: DemoAccessRequest[];
+  emailLogs?: DispatchEmailLog[];
+  whatsappLogs?: DispatchWhatsAppLog[];
+  otpBypassEnabled?: boolean;
+  brevoStatus?: {
+    configured: boolean;
+    maskedApiKey?: string;
+    senderEmail: string;
+    senderName: string;
+    whatsappConfigured?: boolean;
+    whatsappSenderNumber?: string;
+    whatsappTemplateId?: string;
+  };
   hxaiConfig?: HxAIConfig;
   vouchers?: SaasDiscountVoucher[];
   platformQuota?: PlatformQuotaOverview;
@@ -821,6 +870,7 @@ export interface AssignmentSubmission {
   studentName: string;
   submittedAt: string;
   fileUrl?: string;
+  annotatedFileUrl?: string;
   fileName?: string;
   photoOriginalMeta?: PhotoOriginalMeta;
   submissionText?: string;

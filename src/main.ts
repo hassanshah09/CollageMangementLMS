@@ -150,8 +150,20 @@ function getConfiguredApiBaseUrl(): string {
   if (fromSaved) return fromSaved;
   const fromEnv = normalizeBaseUrl((import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL);
   if (fromEnv) return fromEnv;
-  if (typeof window !== 'undefined' && !window.location.hostname.includes('workers.dev')) {
-    return 'https://collagemangementlms.65912.workers.dev';
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    const proto = window.location.protocol.toLowerCase();
+    const isStaticOrNative =
+      proto === 'capacitor:' ||
+      proto === 'file:' ||
+      host.endsWith('.netlify.app') ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.vercel.app') ||
+      host.endsWith('.web.app') ||
+      host.endsWith('.firebaseapp.com');
+    if (isStaticOrNative) {
+      return 'https://collagemangementlms.65912.workers.dev';
+    }
   }
   return '';
 }
@@ -247,8 +259,15 @@ const state: PortalState = {
   adminLaunchPopupOpen: false,
   schoolMarkazDemoModalOpen: false,
   demoAccessEmail: '',
+  demoAccessWhatsapp: '',
+  demoOtpChannel: 'email',
   demoAccessSchoolName: '',
   demoAccessUnlocked: false,
+  demoGateTab: 'request',
+  demoLoginOtpRequired: false,
+  demoLoginExpired: false,
+  demoStatusBanner: null,
+  hxaiDirectPhotoUrl: '',
   subPlanType: 'monthly',
   subSchoolName: '',
   subPrincipalName: '',
@@ -488,6 +507,62 @@ let ws: WebSocket | null = null;
 let devicePollTimer: number | null = null;
 let lastRenderedAuth = false;
 const alertedNotifIds = new Set<string>();
+type PenTool = 'red-pen' | 'red-marker' | 'green-pen' | 'eraser';
+interface AnnotateStroke {
+  tool: PenTool;
+  points: Array<{ x: number; y: number }>;
+}
+const annotationStates = new Map<string, { tool: PenTool; strokes: AnnotateStroke[] }>();
+
+function redrawAnnotationCanvas(subId: string, canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const st = annotationStates.get(subId);
+  if (!st) return;
+  for (const stroke of st.strokes) {
+    if (stroke.points.length === 0) continue;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (stroke.tool === 'eraser') {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.strokeStyle = 'rgba(0,0,0,1)';
+      ctx.lineWidth = Math.max(16, canvas.width * 0.025);
+    } else if (stroke.tool === 'red-marker') {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.42)';
+      ctx.lineWidth = Math.max(14, canvas.width * 0.022);
+    } else if (stroke.tool === 'green-pen') {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = '#16a34a';
+      ctx.lineWidth = Math.max(3, canvas.width * 0.004);
+    } else {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = Math.max(3, canvas.width * 0.004);
+    }
+    ctx.beginPath();
+    ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+    if (stroke.points.length === 1) {
+      ctx.lineTo(stroke.points[0].x + 0.01, stroke.points[0].y + 0.01);
+    } else {
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function normIdHomoglyph(val: string): string {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/0/g, 'o')
+    .replace(/[\s\-_]/g, '');
+}
 
 function applyThemeClass() {
   document.documentElement.classList.toggle('dark', state.theme === 'dark');
@@ -1527,6 +1602,7 @@ async function handleSignOut() {
   state.hxaiSelectedMaterialId = '';
   state.hxaiSelectedStudentId = '';
   state.hxaiCustomText = '';
+  state.hxaiDirectPhotoUrl = '';
   state.hxaiTeacherResult = null;
   state.hxaiQuizResult = null;
   state.hxaiQuizSubjectId = '';
@@ -1534,6 +1610,7 @@ async function handleSignOut() {
   state.hxaiQuizInstruction = '';
   state.hxaiUsageTeacherFilter = 'all';
   state.hxaiTeacherUsageLogs = [];
+  annotationStates.clear();
   if (!wasDemo) {
     // Keep active device user binding & Web Push subscription after Sign Out
     // so notifications continue arriving until a different user logs in.
@@ -2172,29 +2249,150 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-demo-gate-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      const tab = btn.getAttribute('data-demo-gate-tab') === 'login' ? 'login' : 'request';
+      state.demoGateTab = tab;
+      state.demoStatusBanner = null;
+      render();
+    };
+  });
+
   document.getElementById('demo-email-gate-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'demo-access') return;
     const fd = new FormData(e.target as HTMLFormElement);
     const email = String(fd.get('email') || '').trim();
     const schoolName = String(fd.get('schoolName') || '').trim();
+    const requesterName = String(fd.get('requesterName') || '').trim();
+    const password = String(fd.get('password') || '').trim();
     if (!email) return;
     state.demoAccessEmail = email;
+    state.demoOtpChannel = 'email';
     state.demoAccessSchoolName = schoolName;
+    state.demoStatusBanner = null;
     state.busyAction = 'demo-access';
     render();
     const res = await api('/api/public/demo-access', {
       method: 'POST',
-      body: JSON.stringify({ email, schoolName }),
+      body: JSON.stringify({
+        email,
+        otpChannel: 'email',
+        schoolName: schoolName || undefined,
+        requesterName: requesterName || undefined,
+        password: password || undefined,
+      }),
     });
     state.busyAction = null;
     if (res.ok) {
-      state.demoAccessUnlocked = true;
-      showToast('Unlimited interactive demo unlocked! Select a portal role to begin.');
+      if (res.data?.unlocked) {
+        state.demoAccessUnlocked = true;
+        showToast('Interactive demo unlocked! Select a portal role to begin.');
+      } else if (res.data?.alreadyApproved) {
+        state.demoGateTab = 'login';
+        state.demoStatusBanner = 'Your email is already approved! Sign in with your demo password & OTP.';
+        showToast('Demo already approved — sign in via Approved Login tab.');
+      } else {
+        state.demoGateTab = 'login';
+        state.demoStatusBanner =
+          res.data?.message ||
+          'Demo request submitted to Super Admin (max 3 days). Check your email for Password + OTP once approved.';
+        showToast('Demo request sent to Super Admin!');
+      }
     } else {
-      showToast(res.data?.error || 'Please enter a valid email address.');
+      showToast(res.data?.error || 'Please enter a valid Gmail / email address.');
     }
     render();
+  });
+
+  document.getElementById('demo-approved-login-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'demo-login') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const email = String(fd.get('email') || '').trim();
+    const password = String(fd.get('password') || '').trim();
+    const otp = String(fd.get('otp') || '').trim();
+    if (!email || !password) {
+      showToast('Enter your approved demo email and password.');
+      return;
+    }
+    state.demoAccessEmail = email;
+    state.demoStatusBanner = null;
+    state.busyAction = 'demo-login';
+    render();
+    const res = await api('/api/public/demo-login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, otp: otp || undefined }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.unlocked) {
+      state.demoAccessUnlocked = true;
+      state.demoLoginOtpRequired = false;
+      state.demoLoginExpired = false;
+      state.demoStatusBanner = null;
+      showToast('Demo OTP verified & workspace unlocked! Choose a role.');
+    } else {
+      state.demoLoginOtpRequired = Boolean(res.data?.requiresOtp);
+      state.demoLoginExpired = Boolean(res.data?.expired);
+      const errMsg = String(res.data?.error || 'Could not verify demo login.');
+      state.demoStatusBanner = errMsg;
+      showToast(errMsg);
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="demo-resend-otp"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const formEmail =
+        document.querySelector<HTMLInputElement>('#demo-approved-login-form input[name="email"]')?.value?.trim() ||
+        state.demoAccessEmail;
+      if (!formEmail) {
+        showToast('Enter your approved demo email first.');
+        return;
+      }
+      state.demoOtpChannel = 'email';
+      const res = await api('/api/public/demo-resend-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: formEmail,
+          otpChannel: 'email',
+        }),
+      });
+      if (res.ok) {
+        state.demoStatusBanner = res.data?.deliveredLive
+          ? 'Fresh 6-digit OTP sent to your Email via Brevo!'
+          : `Fresh 6-digit OTP generated (${res.data?.deliveryNote || 'Super Admin Outbox'}).`;
+        showToast(state.demoStatusBanner);
+      } else {
+        showToast(res.data?.error || 'Could not resend demo OTP.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="request-demo-extension"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const formEmail =
+        document.querySelector<HTMLInputElement>('#demo-approved-login-form input[name="email"]')?.value?.trim() ||
+        state.demoAccessEmail;
+      const daysEl = document.getElementById('demo-extend-days-req') as HTMLInputElement | null;
+      const requestedDays = Math.max(1, Math.min(30, Number(daysEl?.value || 3)));
+      if (!formEmail) {
+        showToast('Enter your demo email to request an extension.');
+        return;
+      }
+      const res = await api('/api/public/demo-extension', {
+        method: 'POST',
+        body: JSON.stringify({ email: formEmail, requestedDays }),
+      });
+      if (res.ok) {
+        state.demoStatusBanner = `Extension request (+${requestedDays} day(s)) sent to Super Admin!`;
+        showToast(state.demoStatusBanner);
+      } else {
+        showToast(res.data?.error || 'Could not send extension request.');
+      }
+      render();
+    };
   });
 
   const existingReceiptFileInput = document.querySelector<HTMLInputElement>('[data-existing-receipt-file]');
@@ -5709,6 +5907,187 @@ function bindEvents() {
     });
   }
 
+  document.querySelectorAll<HTMLElement>('[data-action="toggle-otp-bypass"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const nextBypass = btn.getAttribute('data-next-bypass') === 'true';
+      const res = await api('/api/superadmin/security', {
+        method: 'POST',
+        body: JSON.stringify({ otpBypassEnabled: nextBypass }),
+      });
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast(
+          nextBypass
+            ? 'OTP Bypass enabled — Demo & Login proceed without OTP.'
+            : 'OTP Verification re-enabled!'
+        );
+      } else {
+        showToast(res.data?.error || 'Could not update OTP bypass setting.');
+      }
+      render();
+    };
+  });
+
+  document.getElementById('superadmin-custom-email-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'custom-email') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const toEmail = String(fd.get('toEmail') || '').trim();
+    const recipientName = String(fd.get('recipientName') || '').trim();
+    const customSubject = String(fd.get('customSubject') || '').trim();
+    const customMessage = String(fd.get('customMessage') || '').trim();
+    if (!toEmail || !customMessage) {
+      showToast('Enter recipient email and message.');
+      return;
+    }
+    state.busyAction = 'custom-email';
+    render();
+    const res = await api('/api/superadmin/emails/dispatch', {
+      method: 'POST',
+      body: JSON.stringify({
+        toEmail,
+        recipientName: recipientName || undefined,
+        recipientRole: 'admin',
+        customSubject: customSubject || undefined,
+        customMessage,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      form.reset();
+      showToast(
+        res.data?.emailLog?.deliveredLive
+          ? `Email sent live to ${toEmail} via ${res.data.emailLog.provider}!`
+          : `Email logged in Super Admin Outbox (${res.data?.emailLog?.deliveryNote || 'add Brevo key for live send'}).`
+      );
+    } else {
+      showToast(res.data?.error || 'Could not send custom email.');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-brevo-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'brevo-config') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const apiKey = String(fd.get('apiKey') || '').trim();
+    const senderEmail = String(fd.get('senderEmail') || '').trim();
+    const senderName = String(fd.get('senderName') || '').trim();
+    state.busyAction = 'brevo-config';
+    render();
+    const res = await api('/api/superadmin/brevo-config', {
+      method: 'POST',
+      body: JSON.stringify({
+        apiKey: apiKey || undefined,
+        senderEmail: senderEmail || undefined,
+        senderName: senderName || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      showToast('Brevo API Key & Email Sender config saved!');
+    } else {
+      showToast(res.data?.error || 'Could not save Brevo configuration.');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-brevo-test-otp-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'brevo-test') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const toEmail = String(fd.get('toEmail') || '').trim();
+    if (!toEmail || !toEmail.includes('@')) {
+      showToast('Enter a valid email address for the OTP test.');
+      return;
+    }
+    state.busyAction = 'brevo-test';
+    render();
+    const res = await api('/api/superadmin/brevo-test', {
+      method: 'POST',
+      body: JSON.stringify({ toEmail }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      showToast(
+        res.data?.emailLog?.deliveredLive
+          ? `Test OTP email sent live to ${toEmail} via Brevo!`
+          : `Test OTP logged in Outbox (${res.data?.emailLog?.deliveryNote || 'check Brevo API key'}).`
+      );
+    } else {
+      showToast(res.data?.error || 'Could not run Brevo OTP test.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-email-id]').forEach((btn) => {
+    btn.onclick = async () => {
+      const emailId = btn.getAttribute('data-delete-email-id') || '';
+      if (!emailId) return;
+      const res = await api(`/api/superadmin/emails/${encodeURIComponent(emailId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        if (res.data?.overview) state.superAdminOverview = res.data.overview;
+        showToast('Email log removed.');
+      } else {
+        showToast(res.data?.error || 'Could not remove email log.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-demo-action]').forEach((btn) => {
+    btn.onclick = async () => {
+      const action = btn.getAttribute('data-demo-action') as 'approve' | 'reject' | 'extend' | null;
+      const id = btn.getAttribute('data-demo-id') || '';
+      if (!action || !id) return;
+      const daysSel = document.querySelector<HTMLSelectElement | HTMLInputElement>(
+        action === 'extend' ? `[data-demo-extend-days="${id}"]` : `[data-demo-approve-days="${id}"]`
+      );
+      const days = daysSel ? Number(daysSel.value || 3) : 3;
+      const res = await api(`/api/superadmin/demo-requests/${encodeURIComponent(id)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ action, days }),
+      });
+      if (res.ok) {
+        if (res.data?.overview) state.superAdminOverview = res.data.overview;
+        const otpSuffix = res.data?.otpCode ? ` · OTP: ${res.data.otpCode}` : '';
+        showToast(
+          action === 'reject'
+            ? 'Demo request rejected.'
+            : action === 'extend'
+            ? `Demo extended by ${days} day(s)${otpSuffix}`
+            : `Demo approved (${Math.min(3, days)}d)${otpSuffix}`
+        );
+      } else {
+        showToast(res.data?.error || 'Could not update demo request.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-demo-delete]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute('data-demo-delete') || '';
+      if (!id) return;
+      const res = await api(`/api/superadmin/demo-requests/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        if (res.data?.overview) state.superAdminOverview = res.data.overview;
+        showToast('Demo request deleted.');
+      } else {
+        showToast(res.data?.error || 'Could not remove demo request.');
+      }
+      render();
+    };
+  });
+
   document.getElementById('superadmin-saas-contact-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'superadmin-saas-contact') return;
@@ -7001,6 +7380,103 @@ function bindEvents() {
     }
   });
 
+  // Interactive Teacher Checking Pen Canvases inside Assignment Review Modal
+  if (!state.assignmentModalMaterial) {
+    annotationStates.clear();
+  } else {
+    document.querySelectorAll<HTMLCanvasElement>('[data-annotate-canvas]').forEach((canvas) => {
+      const subId = canvas.dataset.annotateCanvas || '';
+      if (!subId) return;
+      const img = document.querySelector<HTMLImageElement>(`[data-annotate-img="${subId}"]`);
+      if (!img) return;
+      if (!annotationStates.has(subId)) {
+        annotationStates.set(subId, { tool: 'red-pen', strokes: [] });
+      }
+      const syncSize = () => {
+        const w = Math.min(1200, img.naturalWidth || img.clientWidth || 800);
+        const h = Math.min(1200, img.naturalHeight || img.clientHeight || 600);
+        if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+          canvas.width = w;
+          canvas.height = h;
+          redrawAnnotationCanvas(subId, canvas);
+        }
+      };
+      if (img.complete) syncSize();
+      else img.onload = syncSize;
+
+      let drawing = false;
+      const getPos = (ev: PointerEvent) => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+        const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+        return { x: (ev.clientX - rect.left) * scaleX, y: (ev.clientY - rect.top) * scaleY };
+      };
+      canvas.onpointerdown = (ev) => {
+        ev.preventDefault();
+        syncSize();
+        canvas.setPointerCapture(ev.pointerId);
+        const st = annotationStates.get(subId);
+        if (!st) return;
+        drawing = true;
+        st.strokes.push({ tool: st.tool, points: [getPos(ev)] });
+        redrawAnnotationCanvas(subId, canvas);
+      };
+      canvas.onpointermove = (ev) => {
+        if (!drawing) return;
+        const st = annotationStates.get(subId);
+        const curStroke = st?.strokes[st.strokes.length - 1];
+        if (!curStroke) return;
+        curStroke.points.push(getPos(ev));
+        redrawAnnotationCanvas(subId, canvas);
+      };
+      const endStroke = () => {
+        drawing = false;
+      };
+      canvas.onpointerup = endStroke;
+      canvas.onpointercancel = endStroke;
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tool-sub][data-pen-tool]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.toolSub || '';
+        const tool = btn.dataset.penTool as PenTool | undefined;
+        if (!subId || !tool) return;
+        const st = annotationStates.get(subId) || { tool: 'red-pen', strokes: [] };
+        st.tool = tool;
+        annotationStates.set(subId, st);
+        document.querySelectorAll<HTMLElement>(`[data-tool-sub="${subId}"]`).forEach((b) => {
+          b.classList.toggle('ring-2', b === btn);
+          b.classList.toggle('ring-offset-1', b === btn);
+          b.classList.toggle('ring-red-400', b === btn);
+        });
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-annotate-undo]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.annotateUndo || '';
+        const st = annotationStates.get(subId);
+        const canvas = document.querySelector<HTMLCanvasElement>(`[data-annotate-canvas="${subId}"]`);
+        if (st && st.strokes.length > 0 && canvas) {
+          st.strokes.pop();
+          redrawAnnotationCanvas(subId, canvas);
+        }
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-annotate-clear]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.annotateClear || '';
+        const st = annotationStates.get(subId);
+        const canvas = document.querySelector<HTMLCanvasElement>(`[data-annotate-canvas="${subId}"]`);
+        if (st && canvas) {
+          st.strokes = [];
+          redrawAnnotationCanvas(subId, canvas);
+        }
+      };
+    });
+  }
+
   // Teacher grade assignment form
   document.querySelectorAll<HTMLFormElement>('[data-grade-assignment-form]').forEach((form) => {
     form.onsubmit = async (e) => {
@@ -7018,23 +7494,47 @@ function bindEvents() {
         return;
       }
 
+      let annotatedFileUrl: string | undefined;
+      const st = annotationStates.get(submissionId);
+      const canvas = document.querySelector<HTMLCanvasElement>(`[data-annotate-canvas="${submissionId}"]`);
+      const img = document.querySelector<HTMLImageElement>(`[data-annotate-img="${submissionId}"]`);
+      if (st && st.strokes.length > 0 && canvas && img && canvas.width > 0 && canvas.height > 0) {
+        try {
+          const out = document.createElement('canvas');
+          out.width = canvas.width;
+          out.height = canvas.height;
+          const octx = out.getContext('2d');
+          if (octx) {
+            octx.fillStyle = '#ffffff';
+            octx.fillRect(0, 0, out.width, out.height);
+            octx.drawImage(img, 0, 0, out.width, out.height);
+            octx.drawImage(canvas, 0, 0, out.width, out.height);
+            annotatedFileUrl = out.toDataURL('image/jpeg', 0.85);
+          }
+        } catch {
+          // fallback without composite
+        }
+      }
+
       const res = await api(`/api/courses/${encodeURIComponent(materialId)}/grade`, {
         method: 'POST',
         body: JSON.stringify({
           submissionId,
           marksObtained,
           teacherFeedback: teacherFeedback || undefined,
+          annotatedFileUrl,
         }),
       });
 
       if (res.ok) {
+        annotationStates.delete(submissionId);
         await reloadWorkspace();
         const updatedMat = state.courseMaterials.find((c) => c.id === materialId);
         if (updatedMat) {
           state.assignmentModalMaterial = updatedMat;
         }
         render();
-        showToast('Grade & feedback saved successfully!');
+        showToast(annotatedFileUrl ? 'Grade, feedback & checked copy saved!' : 'Grade & feedback saved successfully!');
       } else {
         showToast(res.data?.error || 'Could not save grade');
       }
@@ -7471,12 +7971,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-hxai-teacher-mode]').forEach((el) => {
     el.onclick = () => {
       const mode = el.dataset.hxaiTeacherMode;
-      if (
-        mode === 'assignment_check' ||
-        mode === 'plagiarism_check' ||
-        mode === 'ai_detection' ||
-        mode === 'quiz_builder'
-      ) {
+      if (mode === 'assignment_check' || mode === 'ai_detection' || mode === 'quiz_builder') {
         state.hxaiTeacherMode = mode;
         state.hxaiTeacherResult = null;
         render();
@@ -7637,10 +8132,34 @@ function bindEvents() {
     };
   }
 
+  const hxaiDirectPhotoInput = document.getElementById('hxai-direct-photo-input') as HTMLInputElement | null;
+  if (hxaiDirectPhotoInput) {
+    hxaiDirectPhotoInput.onchange = async () => {
+      const file = hxaiDirectPhotoInput.files?.[0];
+      if (!file) return;
+      try {
+        const photo = await compressPhotoSilently(file, 100 * 1024 * 1024, 900_000);
+        state.hxaiDirectPhotoUrl = photo.dataUrl;
+        showToast('Photo ready! Click Run Assignment Check to evaluate.');
+        render();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not load photo.');
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-clear-photo"]').forEach((btn) => {
+    btn.onclick = () => {
+      state.hxaiDirectPhotoUrl = '';
+      render();
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-check-work]').forEach(button=>button.onclick=()=>{
     state.hxaiSelectedMaterialId=button.dataset.checkWork!;
     state.hxaiSelectedStudentId=button.dataset.student!;
     state.hxaiCustomText='';
+    state.hxaiDirectPhotoUrl='';
     state.hxaiTeacherResult=null;
     state.hxaiTeacherMode='assignment_check';
     state.assignmentModalMaterial=null;
@@ -7654,36 +8173,56 @@ function bindEvents() {
     const fd = new FormData(e.target as HTMLFormElement);
     const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
     const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
-    let customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
+    const customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
+    const directPhoto = state.hxaiDirectPhotoUrl || '';
     state.hxaiSelectedMaterialId = materialId;
     state.hxaiSelectedStudentId = studentId;
     state.hxaiCustomText = customText;
 
-    if (!studentId && !customText) {
-      showToast('Select a student submission or paste text to run HxAI review.');
+    if (!studentId && !customText && !directPhoto) {
+      showToast('Select a student submission, upload a photo, or paste text to run HxAI review.');
       return;
     }
 
     state.busyAction = 'hxai-analyze';
     render();
     let localOcrText = '';
-    if (materialId && studentId && !customText) {
+    let imageBase64: string | undefined;
+    let mimeType: string | undefined;
+
+    let photoUrlToRead = directPhoto;
+    if (!photoUrlToRead && materialId && studentId && !customText) {
       const mat = state.courseMaterials.find((m) => m.id === materialId);
       const sub = mat?.submissions?.find((s) => s.studentId.toLowerCase() === studentId.toLowerCase());
       if (sub?.fileUrl?.startsWith('data:image/')) {
-        showToast('Reading student work on this device…');
-        try{localOcrText=await (await import('./portal/ocr')).readPhoto(sub.fileUrl)}
-        catch{if(!sub.submissionText){state.busyAction=null;render();showToast('Photo unclear. Retake it or paste the answer for review.');return}}
+        photoUrlToRead = sub.fileUrl;
       }
     }
+
+    if (photoUrlToRead && photoUrlToRead.startsWith('data:image/')) {
+      const m = /^data:(image\/[^;]+);base64,(.+)$/i.exec(photoUrlToRead);
+      if (m) {
+        mimeType = m[1];
+        imageBase64 = photoUrlToRead;
+      }
+      showToast('Reading student work photo…');
+      try {
+        localOcrText = await (await import('./portal/ocr')).readPhoto(photoUrlToRead);
+      } catch {
+        // Non-fatal: backend Gemini Vision can still inspect imageBase64 directly
+      }
+    }
+
     const res = await api('/api/hxai/teacher/analyze', {
       method: 'POST',
       body: JSON.stringify({
-        mode: state.hxaiTeacherMode || 'assignment_check',
+        mode: state.hxaiTeacherMode === 'ai_detection' ? 'ai_detection' : 'assignment_check',
         materialId: materialId || undefined,
         studentId: studentId || undefined,
         customText: customText || undefined,
         ocrText: localOcrText || undefined,
+        imageBase64,
+        mimeType,
       }),
     });
     state.busyAction = null;
@@ -8211,23 +8750,74 @@ function bindEvents() {
   const marksForm = document.querySelector<HTMLFormElement>('#teacher-ocr-scan-form');
   const transcriptInput=marksForm?.querySelector<HTMLTextAreaElement>('[name=rawText]');
   if(transcriptInput)transcriptInput.oninput=()=>{state.ocrTranscript=transcriptInput.value};
+  const quickWhoInput = document.querySelector<HTMLInputElement>('#quick-student');
+  const quickPreviewEl = document.getElementById('quick-student-preview');
+  const resolveStudentLocally = (query: string, clsName?: string) => {
+    const clean = query.trim();
+    if (!clean) return null;
+    const nq = normIdHomoglyph(clean);
+    const students = state.directory.filter((u) => u.role === 'student');
+    const inClass = clsName ? students.filter((u) => u.className.toLowerCase() === clsName.trim().toLowerCase()) : students;
+    const pool = inClass.length > 0 ? inClass : students;
+    const exact =
+      pool.find((u) => u.id.toLowerCase() === clean.toLowerCase()) ||
+      students.find((u) => u.id.toLowerCase() === clean.toLowerCase());
+    if (exact) return exact;
+    const homoMatches = pool.filter((u) => normIdHomoglyph(u.id) === nq);
+    if (homoMatches.length === 1) return homoMatches[0];
+    const allHomo = students.filter((u) => normIdHomoglyph(u.id) === nq);
+    if (allHomo.length === 1) return allHomo[0];
+    const nameMatches = pool.filter(
+      (u) =>
+        u.name.toLowerCase().includes(clean.toLowerCase()) ||
+        (u.nickname && u.nickname.toLowerCase().includes(clean.toLowerCase()))
+    );
+    return nameMatches.length === 1 ? nameMatches[0] : null;
+  };
+  if (quickWhoInput && quickPreviewEl) {
+    quickWhoInput.oninput = () => {
+      const q = quickWhoInput.value.trim();
+      const cls = marksForm?.querySelector<HTMLInputElement>('[name=className]')?.value || state.ocrClassName;
+      if (!q) {
+        quickPreviewEl.textContent = '';
+        quickPreviewEl.classList.add('hidden');
+        return;
+      }
+      const match = resolveStudentLocally(q, cls);
+      if (match) {
+        quickPreviewEl.textContent = `✓ Matched: ${match.name} (${match.id}) · ${match.className}`;
+        quickPreviewEl.className = 'text-[11px] font-semibold text-emerald-700 dark:text-emerald-300';
+      } else {
+        quickPreviewEl.textContent = `Looking up "${q}" on server on Send (enter ID like OS001 or exact name)`;
+        quickPreviewEl.className = 'text-[11px] font-medium text-amber-700 dark:text-amber-300';
+      }
+    };
+  }
   const sendOne=document.querySelector<HTMLButtonElement>('#quick-send');
   if(sendOne&&marksForm)sendOne.onclick=async()=>{
     const who=document.querySelector<HTMLInputElement>('#quick-student')!;
     const score=document.querySelector<HTMLInputElement>('#quick-mark')!;
-    const name=who.value.trim(),marks=score.valueAsNumber;
-    if(!name||!Number.isFinite(marks)||!score.reportValidity()||!syncMarks()||marks>state.ocrMaxMarks){showToast('Check student ID or nickname and marks.');return}
+    const rawWho=who.value.trim(),marks=score.valueAsNumber;
+    if(!rawWho||!Number.isFinite(marks)||!score.reportValidity()||!syncMarks()||marks<0||marks>state.ocrMaxMarks){showToast('Check student Login ID (e.g. OS001) or name and valid marks.');return}
+    const localMatch = resolveStudentLocally(rawWho, state.ocrClassName);
+    const lookupKey = localMatch ? localMatch.id : rawWho;
     sendOne.disabled=true;
     try{
       const context={className:state.ocrClassName,subjectName:state.ocrSubjectName,maxMarks:state.ocrMaxMarks};
-      const found=await api('/api/exams/ocr-marks',{method:'POST',body:JSON.stringify({...context,rawText:name+' - '+marks})});
+      const found=await api('/api/exams/ocr-marks',{method:'POST',body:JSON.stringify({...context,rawText:lookupKey+' - '+marks})});
       const rows=found.data?.rows;
-      if(!found.ok||rows?.length!==1||!rows[0].studentId||rows[0].studentId.startsWith('ROW-')){showToast(found.data?.error||'No unique student. Enter the full ID for this class.');return}
-      const row=rows[0];
-      if(row.obtainedMarks!==marks||!confirm('Send '+row.studentName+' ('+row.studentId+') · '+marks+'/'+context.maxMarks+' · '+context.subjectName+' to Admin for approval?'))return;
-      const examId=state.ocrExamId||'custom';
+      if(!found.ok||rows?.length!==1||!rows[0].studentId||rows[0].studentId.startsWith('ROW-')){
+        showToast(found.data?.error||'No unique student matched. Check Login ID (e.g. OS001) and Class.');
+        return;
+      }
+      const examId=state.ocrExamId||'Mid-Term Exam';
       const result=await api('/api/exams/results/submit',{method:'POST',body:JSON.stringify({...context,examId,examTitle:state.examCycles.find(c=>c.id===examId)?.title||examId,rows})});
-      if(result.ok){who.value='';score.value='';await reloadWorkspace();showToast('Result sent for Admin approval.')}else showToast(result.data?.error||'Result not sent.');
+      if(result.ok){
+        who.value='';score.value='';
+        if(quickPreviewEl){quickPreviewEl.textContent='';quickPreviewEl.classList.add('hidden');}
+        await reloadWorkspace();
+        showToast(`Sent ${rows[0].studentName} (${rows[0].studentId}) · ${marks}/${context.maxMarks} for Admin approval!`);
+      }else showToast(result.data?.error||'Result not sent.');
     }finally{sendOne.disabled=false}
   };
   function syncMarks(){
@@ -8308,8 +8898,17 @@ function bindEvents() {
         state.ocrMarksRows[idx] = { ...cur, obtainedMarks: val, grade };
         const cell = inp.closest('tr')?.querySelector('[data-ocr-grade-cell]');
         if (cell) cell.textContent = inp.validity.valid && Number.isFinite(val) ? grade : '—';
-      } else if (field === 'studentId' || field === 'studentName') {
-        state.ocrMarksRows[idx] = { ...cur, [field]: inp.value };
+      } else if (field === 'studentId') {
+        const matched = resolveStudentLocally(inp.value, cur.className || state.ocrClassName);
+        if (matched) {
+          state.ocrMarksRows[idx] = { ...cur, studentId: matched.id, studentName: matched.name };
+          const nameInput = inp.closest('tr')?.querySelector<HTMLInputElement>('[data-ocr-field="studentName"]');
+          if (nameInput) nameInput.value = matched.name;
+        } else {
+          state.ocrMarksRows[idx] = { ...cur, studentId: inp.value };
+        }
+      } else if (field === 'studentName') {
+        state.ocrMarksRows[idx] = { ...cur, studentName: inp.value };
       }
     };
   });
@@ -8346,8 +8945,16 @@ function bindEvents() {
     btn.onclick = async () => {
       if (state.busyAction === 'submit-ocr-results' || state.ocrMarksRows.length === 0) return;
       if(!syncMarks())return;
-      if(state.ocrMarksRows.some(row=>!Number.isFinite(row.obtainedMarks)||row.obtainedMarks<0||row.obtainedMarks>state.ocrMaxMarks||!row.studentId.trim()||row.studentId.startsWith('ROW-')||!row.studentName.trim())){
-        showToast('Check student IDs, names and marks before submitting.');return;
+      const resolvedRows = state.ocrMarksRows.map((row) => {
+        if (!row.studentId || row.studentId.startsWith('ROW-') || !row.studentName.trim()) {
+          const m = resolveStudentLocally(row.studentId || row.studentName, row.className || state.ocrClassName);
+          if (m) return { ...row, studentId: m.id, studentName: m.name };
+        }
+        return row;
+      });
+      state.ocrMarksRows = resolvedRows;
+      if(resolvedRows.some(row=>!Number.isFinite(row.obtainedMarks)||row.obtainedMarks<0||row.obtainedMarks>state.ocrMaxMarks||!row.studentId.trim()||row.studentId.startsWith('ROW-')||!row.studentName.trim())){
+        showToast('Check student Login IDs (e.g. OS001), names and marks before submitting.');return;
       }
       const cycle = state.examCycles.find((c) => c.id === state.ocrExamId);
       state.busyAction = 'submit-ocr-results';

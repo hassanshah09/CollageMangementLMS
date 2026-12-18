@@ -6,7 +6,9 @@ import {
   type CustomerSubscriptionRequest,
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
+  type DemoAccessRequest,
   type DispatchEmailLog,
+  type DispatchWhatsAppLog,
   getTodayDateKey,
   type HxAIConfig,
   type HxAIEngineMode,
@@ -33,8 +35,14 @@ import {
 import {
   buildAdminAccessEmailHtml,
   buildAdminOtpEmailHtml,
+  buildDemoApprovalOtpEmailHtml,
   buildManualDispatchEmailHtml,
+  getBrevoStatus,
+  normalizeWhatsAppPhone,
+  saveRootBrevoConfig,
   sendEmailViaProvider,
+  sendWhatsAppViaBrevo,
+  setRuntimeBrevoConfig,
 } from './emailService.ts';
 import {
   hashPassword,
@@ -74,12 +82,20 @@ interface DemoAccessLead {
   accessedAt: string;
 }
 
+interface StoredDemoAccessRequest extends DemoAccessRequest {
+  passwordHash?: string;
+  otpHash?: string;
+  otpExpiresAtMs?: number;
+}
+
 interface TenantRegistryState {
   version: number;
   superAdmin: SuperAdminRecord;
   schools: SchoolTenant[];
   emailLogs?: DispatchEmailLog[];
+  whatsappLogs?: DispatchWhatsAppLog[];
   adminOtps?: Record<string, PendingAdminOtp>;
+  otpBypassEnabled?: boolean;
   vapidKeys?: VapidKeyPair;
   purgedLegacyAdmin?: boolean;
   superAdminCustomized?: boolean;
@@ -87,9 +103,17 @@ interface TenantRegistryState {
   saasConfig?: SaasLandingConfig;
   pricingFormula?: SaasPricingFormula;
   demoLeads?: DemoAccessLead[];
+  demoRequests?: StoredDemoAccessRequest[];
   customerRequests?: CustomerSubscriptionRequest[];
   vouchers?: SaasDiscountVoucher[];
   activeModuleLaunch?: ModuleLaunchAnnouncement | null;
+  brevoConfig?: {
+    apiKey?: string;
+    senderEmail?: string;
+    senderName?: string;
+    whatsappSenderNumber?: string;
+    whatsappTemplateId?: string;
+  };
 }
 
 export function createDefaultHxAIConfig(): HxAIConfig {
@@ -316,10 +340,20 @@ export class MarkItMultiTenantManager {
               ? { ...DEFAULT_SAAS_PRICING_FORMULA, ...parsedReg.pricingFormula }
               : { ...DEFAULT_SAAS_PRICING_FORMULA },
             demoLeads: Array.isArray(parsedReg.demoLeads) ? parsedReg.demoLeads : [],
+            demoRequests: Array.isArray(parsedReg.demoRequests) ? parsedReg.demoRequests : [],
+            whatsappLogs: Array.isArray(parsedReg.whatsappLogs) ? parsedReg.whatsappLogs : [],
+            otpBypassEnabled: Boolean(parsedReg.otpBypassEnabled),
             customerRequests: Array.isArray(parsedReg.customerRequests)
               ? parsedReg.customerRequests
               : [],
+            brevoConfig:
+              parsedReg.brevoConfig && typeof parsedReg.brevoConfig === 'object'
+                ? parsedReg.brevoConfig
+                : undefined,
           };
+          if (this.registry.brevoConfig) {
+            setRuntimeBrevoConfig(this.registry.brevoConfig);
+          }
 
           const envAdminId = process.env.SUPER_ADMIN_ID?.trim() || 'Hassan@9';
           const envAdminPassword = process.env.SUPER_ADMIN_PASSWORD?.trim() || 'HassanShah@9';
@@ -390,6 +424,7 @@ export class MarkItMultiTenantManager {
       },
       schools: [oneItTenant],
       emailLogs: [],
+      whatsappLogs: [],
       adminOtps: {},
       purgedLegacyAdmin: true,
       hxaiConfig: createDefaultHxAIConfig(),
@@ -705,6 +740,18 @@ export class MarkItMultiTenantManager {
     };
   }
 
+  private getEmailBrandName(): string {
+    const brevoName = getBrevoStatus().senderName?.trim();
+    if (brevoName && brevoName.toLowerCase() !== 'school markaz') {
+      return brevoName;
+    }
+    const saasName = (this.registry.saasConfig?.brandName || '').trim();
+    if (saasName && saasName.toLowerCase() !== 'school markaz') {
+      return saasName;
+    }
+    return 'MarkIt Campus';
+  }
+
   public getSaasPricingFormula(): SaasPricingFormula {
     const base = {
       ...DEFAULT_SAAS_PRICING_FORMULA,
@@ -971,6 +1018,534 @@ export class MarkItMultiTenantManager {
     }
     this.saveRegistry();
     return lead;
+  }
+
+  public getOtpBypassEnabled(): boolean {
+    return Boolean(this.registry.otpBypassEnabled);
+  }
+
+  public setOtpBypassEnabled(enabled: boolean): boolean {
+    this.registry.otpBypassEnabled = Boolean(enabled);
+    this.saveRegistry();
+    return this.registry.otpBypassEnabled;
+  }
+
+  private sanitizeDemoRequest(r: StoredDemoAccessRequest): DemoAccessRequest {
+    const expMs = r.expiresAt ? Date.parse(r.expiresAt) : NaN;
+    const isExpired = r.status === 'approved' && Number.isFinite(expMs) && Date.now() > expMs;
+    return {
+      id: r.id,
+      email: r.email,
+      whatsappNumber: r.whatsappNumber,
+      otpChannel: r.otpChannel || 'email',
+      schoolName: r.schoolName,
+      requesterName: r.requesterName,
+      status: isExpired ? 'expired' : r.status,
+      approvedDays: r.approvedDays,
+      expiresAt: r.expiresAt,
+      otpRequired: Boolean(r.otpRequired),
+      otpVerified: Boolean(r.otpVerified),
+      extensionRequested: Boolean(r.extensionRequested),
+      extensionRequestedDays: r.extensionRequestedDays,
+      extensionReason: r.extensionReason,
+      extensionRequestedAt: r.extensionRequestedAt,
+      requestedAt: r.requestedAt,
+      updatedAt: r.updatedAt,
+      lastDeliveredLive: r.lastDeliveredLive,
+      lastDeliveryNote: r.lastDeliveryNote,
+    };
+  }
+
+  public getDemoRequests(): DemoAccessRequest[] {
+    if (!Array.isArray(this.registry.demoRequests)) {
+      this.registry.demoRequests = [];
+    }
+    return this.registry.demoRequests.map((r) => this.sanitizeDemoRequest(r));
+  }
+
+  public getDemoRequestStatusByEmail(email: string): DemoAccessRequest | null {
+    const clean = email.trim().toLowerCase();
+    if (!clean) return null;
+    const found = (this.registry.demoRequests || []).find((r) => r.email.toLowerCase() === clean);
+    return found ? this.sanitizeDemoRequest(found) : null;
+  }
+
+  public requestDemoAccess(params: {
+    email: string;
+    whatsappNumber?: string;
+    otpChannel?: 'email' | 'whatsapp';
+    schoolName?: string;
+    requesterName?: string;
+    password?: string;
+  }): { ok: true; request: DemoAccessRequest; alreadyApproved?: boolean } | { error: string } {
+    const cleanEmail = params.email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { error: 'Please enter a valid Gmail or email address.' };
+    }
+    const cleanWa = normalizeWhatsAppPhone(params.whatsappNumber);
+    const preferredChannel: 'email' | 'whatsapp' = params.otpChannel === 'whatsapp' ? 'whatsapp' : 'email';
+    if (preferredChannel === 'whatsapp' && (!cleanWa || cleanWa.length < 10)) {
+      return { error: 'Please enter a valid WhatsApp number (e.g. 03001234567 or 923001234567) for WhatsApp OTP delivery.' };
+    }
+    this.recordDemoAccessLead(cleanEmail, params.schoolName);
+    if (!Array.isArray(this.registry.demoRequests)) this.registry.demoRequests = [];
+
+    const existing = this.registry.demoRequests.find((r) => r.email.toLowerCase() === cleanEmail);
+    const cleanPwd = (params.password || '').trim();
+    if (existing) {
+      if (params.schoolName?.trim()) existing.schoolName = params.schoolName.trim();
+      if (params.requesterName?.trim()) existing.requesterName = params.requesterName.trim();
+      if (cleanWa) existing.whatsappNumber = cleanWa;
+      if (params.otpChannel) existing.otpChannel = preferredChannel;
+      if (cleanPwd.length >= 4) existing.passwordHash = hashPassword(cleanPwd);
+      const san = this.sanitizeDemoRequest(existing);
+      if (san.status === 'approved') {
+        this.saveRegistry();
+        return { ok: true, request: san, alreadyApproved: true };
+      }
+      if (existing.status === 'rejected' || san.status === 'expired') {
+        existing.status = 'pending';
+        existing.requestedAt = new Date().toISOString();
+      }
+      existing.updatedAt = new Date().toISOString();
+      this.saveRegistry();
+      return { ok: true, request: this.sanitizeDemoRequest(existing) };
+    }
+
+    const reqItem: StoredDemoAccessRequest = {
+      id: `demo-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      email: cleanEmail,
+      whatsappNumber: cleanWa || undefined,
+      otpChannel: preferredChannel,
+      schoolName: params.schoolName?.trim() || undefined,
+      requesterName: params.requesterName?.trim() || undefined,
+      status: 'pending',
+      passwordHash: cleanPwd.length >= 4 ? hashPassword(cleanPwd) : undefined,
+      requestedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    this.registry.demoRequests.unshift(reqItem);
+    if (this.registry.demoRequests.length > 200) {
+      this.registry.demoRequests.length = 200;
+    }
+    this.saveRegistry();
+    return { ok: true, request: this.sanitizeDemoRequest(reqItem) };
+  }
+
+  public async approveOrExtendDemoRequest(params: {
+    requestId: string;
+    action: 'approve' | 'reject' | 'extend';
+    days?: number;
+    gmailAccessToken?: string;
+    gmailFromEmail?: string;
+  }): Promise<{ ok: true; request: DemoAccessRequest; otpCode?: string; tempPassword?: string; emailLog?: DispatchEmailLog } | { error: string }> {
+    if (!Array.isArray(this.registry.demoRequests)) this.registry.demoRequests = [];
+    const target = this.registry.demoRequests.find((r) => r.id === params.requestId);
+    if (!target) return { error: 'Demo request not found.' };
+
+    const nowIso = new Date().toISOString();
+    if (params.action === 'reject') {
+      target.status = 'rejected';
+      target.updatedAt = nowIso;
+      this.saveRegistry();
+      return { ok: true, request: this.sanitizeDemoRequest(target) };
+    }
+
+    const isExtend = params.action === 'extend';
+    const grantedDays = isExtend
+      ? Math.max(1, Math.min(365, Math.round(Number(params.days) || target.extensionRequestedDays || 3)))
+      : Math.max(1, Math.min(3, Math.round(Number(params.days) || 3)));
+
+    const currentExpMs = target.expiresAt ? Date.parse(target.expiresAt) : NaN;
+    const baseMs = isExtend && Number.isFinite(currentExpMs) && currentExpMs > Date.now() ? currentExpMs : Date.now();
+    const expiresAt = new Date(baseMs + grantedDays * 86_400_000).toISOString();
+
+    const tempPassword = target.passwordHash
+      ? '(Your requested password)'
+      : `Demo@${crypto.randomInt(1000, 9999)}`;
+    if (!target.passwordHash) {
+      target.passwordHash = hashPassword(tempPassword);
+    }
+
+    const otpBypass = this.getOtpBypassEnabled();
+    const otpCode = this.generateOtpCode();
+    target.otpHash = hashPassword(otpCode);
+    target.otpExpiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
+    target.otpRequired = !otpBypass;
+    if (!isExtend) target.otpVerified = otpBypass;
+    target.status = 'approved';
+    target.approvedDays = isExtend ? (target.approvedDays || 0) + grantedDays : grantedDays;
+    target.expiresAt = expiresAt;
+    target.extensionRequested = false;
+    target.extensionRequestedDays = undefined;
+    target.extensionReason = undefined;
+    target.updatedAt = nowIso;
+
+    const brandName = this.getEmailBrandName();
+    const useWhatsApp = target.otpChannel === 'whatsapp' && Boolean(target.whatsappNumber);
+
+    let deliveredLive = false;
+    let providerUsed = 'sandbox-outbox';
+    let deliveryNote = '';
+    let emailLog: DispatchEmailLog | undefined;
+
+    if (useWhatsApp && target.whatsappNumber) {
+      const waText = [
+        `*${brandName} Demo ${isExtend ? 'Extended' : 'Approved'}* (${grantedDays} Day(s))`,
+        `Email: ${target.email}`,
+        `Password: ${tempPassword}`,
+        `First-Login OTP: *${otpCode}*`,
+        `Valid until: ${expiresAt.slice(0, 10)}`,
+      ].join('\n');
+      const waLog = await this.sendAutomatedWhatsApp({
+        toPhone: target.whatsappNumber,
+        recipientName: target.requesterName || target.schoolName || 'Demo Requester',
+        schoolName: target.schoolName || brandName,
+        messageText: waText,
+        messageType: 'otp',
+      });
+      deliveredLive = waLog.deliveredLive;
+      providerUsed = waLog.provider;
+      deliveryNote = waLog.deliveryNote;
+      if (!deliveredLive && target.email && target.email.includes('@')) {
+        const tplFallback = buildDemoApprovalOtpEmailHtml({
+          brandName,
+          schoolName: target.schoolName || brandName,
+          email: target.email,
+          temporaryPassword: tempPassword,
+          otpCode,
+          daysGranted: grantedDays,
+          expiresAt,
+        });
+        const fbRes = await sendEmailViaProvider({
+          toEmail: target.email,
+          toName: target.requesterName || target.schoolName,
+          subject: tplFallback.subject,
+          htmlBody: tplFallback.htmlBody,
+          textBody: tplFallback.textBody,
+          senderName: brandName,
+          gmailAccessToken: params.gmailAccessToken,
+          gmailFromEmail: params.gmailFromEmail,
+        });
+        if (fbRes.deliveredLive) {
+          deliveredLive = true;
+          providerUsed = `${fbRes.provider} (WA fallback)`;
+          deliveryNote = `WhatsApp unavailable (${waLog.deliveryNote}); backup OTP emailed live to ${target.email}.`;
+        }
+        emailLog = this.dispatchAccessEmail({
+          toEmail: target.email,
+          recipientName: target.requesterName || target.schoolName || 'Demo Requester',
+          recipientRole: 'admin',
+          schoolName: target.schoolName || brandName,
+          schoolCode: 'DEMO',
+          subject: tplFallback.subject,
+          bodySnippet: `${isExtend ? 'Demo Extended' : 'Demo Approved'} (${grantedDays}d) · WA fallback OTP: ${otpCode}`,
+          loginUrl: '/demo',
+          credentials: {
+            loginIdOrEmail: target.email,
+            temporaryPassword: tempPassword,
+            otpCode,
+          },
+          provider: providerUsed,
+          deliveredLive: fbRes.deliveredLive,
+          deliveryNote,
+        });
+      }
+    } else {
+      const tpl = buildDemoApprovalOtpEmailHtml({
+        brandName,
+        schoolName: target.schoolName || brandName,
+        email: target.email,
+        temporaryPassword: tempPassword,
+        otpCode,
+        daysGranted: grantedDays,
+        expiresAt,
+      });
+      const sendRes = await sendEmailViaProvider({
+        toEmail: target.email,
+        toName: target.requesterName || target.schoolName,
+        subject: tpl.subject,
+        htmlBody: tpl.htmlBody,
+        textBody: tpl.textBody,
+        senderName: brandName,
+        gmailAccessToken: params.gmailAccessToken,
+        gmailFromEmail: params.gmailFromEmail,
+      });
+      deliveredLive = sendRes.deliveredLive;
+      providerUsed = sendRes.provider;
+      deliveryNote =
+        sendRes.error ||
+        (sendRes.deliveredLive
+          ? `Delivered live via ${sendRes.provider}`
+          : 'Saved in Super Admin Outbox (configure Brevo key for live inbox delivery)');
+      emailLog = this.dispatchAccessEmail({
+        toEmail: target.email,
+        recipientName: target.requesterName || target.schoolName || 'Demo Requester',
+        recipientRole: 'admin',
+        schoolName: target.schoolName || brandName,
+        schoolCode: 'DEMO',
+        subject: tpl.subject,
+        bodySnippet: `${isExtend ? 'Demo Extended' : 'Demo Approved'} (${grantedDays} day(s), valid until ${expiresAt.slice(0, 10)}) · OTP: ${otpCode}`,
+        loginUrl: '/demo',
+        credentials: {
+          loginIdOrEmail: target.email,
+          temporaryPassword: tempPassword,
+          otpCode,
+        },
+        provider: providerUsed,
+        deliveredLive,
+        deliveryNote,
+      });
+    }
+
+    target.lastDeliveredLive = deliveredLive;
+    target.lastDeliveryNote = deliveryNote;
+
+    this.saveRegistry();
+    return {
+      ok: true,
+      request: this.sanitizeDemoRequest(target),
+      otpCode,
+      tempPassword,
+      emailLog,
+    };
+  }
+
+  public deleteDemoRequest(requestId: string): boolean {
+    if (!Array.isArray(this.registry.demoRequests)) return false;
+    const before = this.registry.demoRequests.length;
+    this.registry.demoRequests = this.registry.demoRequests.filter((r) => r.id !== requestId);
+    if (this.registry.demoRequests.length !== before) {
+      this.saveRegistry();
+      return true;
+    }
+    return false;
+  }
+
+  public requestDemoExtension(params: {
+    email: string;
+    requestedDays?: number;
+    reason?: string;
+  }): { ok: true; request: DemoAccessRequest } | { error: string } {
+    const cleanEmail = params.email.trim().toLowerCase();
+    if (!cleanEmail) return { error: 'Enter your registered demo email address.' };
+    const target = (this.registry.demoRequests || []).find((r) => r.email.toLowerCase() === cleanEmail);
+    if (!target) {
+      return { error: 'No demo account found for this email. Please submit a Demo Access Request first.' };
+    }
+    target.extensionRequested = true;
+    target.extensionRequestedDays = Math.max(1, Math.min(30, Math.round(Number(params.requestedDays) || 3)));
+    target.extensionReason = params.reason?.trim().slice(0, 240) || 'Need more time to test modules.';
+    target.extensionRequestedAt = new Date().toISOString();
+    target.updatedAt = new Date().toISOString();
+    this.saveRegistry();
+    return { ok: true, request: this.sanitizeDemoRequest(target) };
+  }
+
+  public async resendDemoOtp(params: {
+    email: string;
+    otpChannel?: 'email' | 'whatsapp';
+    whatsappNumber?: string;
+    gmailAccessToken?: string;
+    gmailFromEmail?: string;
+  }): Promise<
+    | { ok: true; deliveredLive: boolean; provider: string; channel: 'email' | 'whatsapp'; deliveryNote?: string }
+    | { error: string }
+  > {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const target = (this.registry.demoRequests || []).find((r) => r.email.toLowerCase() === cleanEmail);
+    if (!target || target.status !== 'approved') {
+      return { error: 'Approved demo account not found for this email.' };
+    }
+    const cleanWa = normalizeWhatsAppPhone(params.whatsappNumber) || target.whatsappNumber;
+    const channel: 'email' | 'whatsapp' =
+      (params.otpChannel || target.otpChannel) === 'whatsapp' ? 'whatsapp' : 'email';
+    if (channel === 'whatsapp' && (!cleanWa || cleanWa.length < 10)) {
+      return { error: 'Enter a valid WhatsApp number to send OTP via WhatsApp.' };
+    }
+    if (cleanWa) target.whatsappNumber = cleanWa;
+    target.otpChannel = channel;
+
+    const otpCode = this.generateOtpCode();
+    target.otpHash = hashPassword(otpCode);
+    target.otpExpiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
+    target.updatedAt = new Date().toISOString();
+    const brandName = this.getEmailBrandName();
+
+    if (channel === 'whatsapp' && cleanWa) {
+      const waText = `${brandName} Demo Verification OTP: *${otpCode}* (valid 24 hours).`;
+      const waLog = await this.sendAutomatedWhatsApp({
+        toPhone: cleanWa,
+        recipientName: target.requesterName || target.schoolName || 'Demo User',
+        schoolName: target.schoolName || brandName,
+        messageText: waText,
+        messageType: 'otp',
+      });
+      if (waLog.deliveredLive) {
+        this.saveRegistry();
+        return {
+          ok: true,
+          deliveredLive: true,
+          provider: waLog.provider,
+          channel: 'whatsapp',
+          deliveryNote: waLog.deliveryNote,
+        };
+      }
+      if (!target.email || !target.email.includes('@')) {
+        this.saveRegistry();
+        return {
+          ok: true,
+          deliveredLive: false,
+          provider: waLog.provider,
+          channel: 'whatsapp',
+          deliveryNote: waLog.deliveryNote,
+        };
+      }
+      // Automatic live email fallback if WhatsApp sender is not registered on Brevo yet
+      const tplFb = buildDemoApprovalOtpEmailHtml({
+        brandName,
+        schoolName: target.schoolName || brandName,
+        email: target.email,
+        temporaryPassword: '(Your approved demo password)',
+        otpCode,
+        daysGranted: target.approvedDays || 3,
+        expiresAt: target.expiresAt || new Date(Date.now() + 86_400_000).toISOString(),
+      });
+      const fbRes = await sendEmailViaProvider({
+        toEmail: target.email,
+        toName: target.requesterName || target.schoolName,
+        subject: tplFb.subject,
+        htmlBody: tplFb.htmlBody,
+        textBody: tplFb.textBody,
+        senderName: brandName,
+        gmailAccessToken: params.gmailAccessToken,
+        gmailFromEmail: params.gmailFromEmail,
+      });
+      const fbNote = fbRes.deliveredLive
+        ? `WhatsApp unavailable (${waLog.deliveryNote}) — backup OTP sent to ${target.email}`
+        : waLog.deliveryNote;
+      this.dispatchAccessEmail({
+        toEmail: target.email,
+        recipientName: target.requesterName || target.schoolName || 'Demo User',
+        recipientRole: 'admin',
+        schoolName: target.schoolName || brandName,
+        schoolCode: 'DEMO',
+        subject: tplFb.subject,
+        bodySnippet: `Resent Demo Verification OTP (WA fallback): ${otpCode}`,
+        loginUrl: '/demo',
+        credentials: { loginIdOrEmail: target.email, otpCode },
+        provider: fbRes.provider,
+        deliveredLive: fbRes.deliveredLive,
+        deliveryNote: fbNote,
+      });
+      this.saveRegistry();
+      return {
+        ok: true,
+        deliveredLive: fbRes.deliveredLive,
+        provider: fbRes.provider,
+        channel: fbRes.deliveredLive ? 'email' : 'whatsapp',
+        deliveryNote: fbNote,
+      };
+    }
+
+    const tpl = buildDemoApprovalOtpEmailHtml({
+      brandName,
+      schoolName: target.schoolName || brandName,
+      email: target.email,
+      temporaryPassword: '(Your approved demo password)',
+      otpCode,
+      daysGranted: target.approvedDays || 3,
+      expiresAt: target.expiresAt || new Date(Date.now() + 86_400_000).toISOString(),
+    });
+    const sendRes = await sendEmailViaProvider({
+      toEmail: target.email,
+      toName: target.requesterName || target.schoolName,
+      subject: tpl.subject,
+      htmlBody: tpl.htmlBody,
+      textBody: tpl.textBody,
+      senderName: brandName,
+      gmailAccessToken: params.gmailAccessToken,
+      gmailFromEmail: params.gmailFromEmail,
+    });
+    const note = sendRes.error || (sendRes.deliveredLive ? `Delivered via ${sendRes.provider}` : 'Outbox');
+    this.dispatchAccessEmail({
+      toEmail: target.email,
+      recipientName: target.requesterName || target.schoolName || 'Demo User',
+      recipientRole: 'admin',
+      schoolName: target.schoolName || brandName,
+      schoolCode: 'DEMO',
+      subject: tpl.subject,
+      bodySnippet: `Resent Demo Verification OTP: ${otpCode}`,
+      loginUrl: '/demo',
+      credentials: { loginIdOrEmail: target.email, otpCode },
+      provider: sendRes.provider,
+      deliveredLive: sendRes.deliveredLive,
+      deliveryNote: note,
+    });
+    this.saveRegistry();
+    return { ok: true, deliveredLive: sendRes.deliveredLive, provider: sendRes.provider, channel: 'email', deliveryNote: note };
+  }
+
+  public verifyDemoLogin(params: {
+    email: string;
+    password?: string;
+    otp?: string;
+  }):
+    | { ok: true; request: DemoAccessRequest }
+    | { requiresOtp: true; request: DemoAccessRequest; error: string }
+    | { expired: true; request: DemoAccessRequest; error: string }
+    | { error: string } {
+    const cleanEmail = params.email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { error: 'Enter a valid Gmail / email address.' };
+    }
+    const target = (this.registry.demoRequests || []).find((r) => r.email.toLowerCase() === cleanEmail);
+    if (!target) {
+      return { error: 'No approved demo found for this email. Submit a demo request to Super Admin first.' };
+    }
+    if (target.status === 'pending') {
+      return { error: 'Your demo request is awaiting Super Admin approval. You will receive your OTP & credentials once approved.' };
+    }
+    if (target.status === 'rejected') {
+      return { error: 'Your demo request was declined by Super Admin.' };
+    }
+    const expMs = target.expiresAt ? Date.parse(target.expiresAt) : NaN;
+    if (Number.isFinite(expMs) && Date.now() > expMs) {
+      target.status = 'expired';
+      this.saveRegistry();
+      return {
+        expired: true,
+        request: this.sanitizeDemoRequest(target),
+        error: 'Your interactive demo access has expired. Submit an extension request to Super Admin below.',
+      };
+    }
+    const cleanPwd = (params.password || '').trim();
+    if (!cleanPwd || !target.passwordHash || !verifyPassword(cleanPwd, target.passwordHash)) {
+      return { error: 'Incorrect demo password. Check your approval email from Super Admin.' };
+    }
+
+    const otpBypass = this.getOtpBypassEnabled();
+    if (!otpBypass && !target.otpVerified) {
+      const cleanOtp = (params.otp || '').trim();
+      if (!cleanOtp) {
+        return {
+          requiresOtp: true,
+          request: this.sanitizeDemoRequest(target),
+          error: 'First-time demo login requires the 6-digit OTP sent to your email.',
+        };
+      }
+      if (!target.otpHash || !target.otpExpiresAtMs || Date.now() > target.otpExpiresAtMs) {
+        return { error: 'Demo OTP expired. Click Resend OTP to receive a fresh code.' };
+      }
+      if (!verifyPassword(cleanOtp, target.otpHash)) {
+        return { error: 'Incorrect 6-digit demo OTP code.' };
+      }
+      target.otpVerified = true;
+      target.otpRequired = false;
+      this.saveRegistry();
+    }
+
+    return { ok: true, request: this.sanitizeDemoRequest(target) };
   }
 
   public getCustomerRequests(): CustomerSubscriptionRequest[] {
@@ -1925,6 +2500,11 @@ export class MarkItMultiTenantManager {
       hxaiConfig: this.getHxAIConfig(),
       customerRequests: this.getCustomerRequests(),
       unseenCustomerCount: this.getCustomerRequests().filter((c) => !c.seenBySuperAdmin).length,
+      demoRequests: this.getDemoRequests(),
+      emailLogs: this.getEmailLogs().slice(0, 40),
+      whatsappLogs: this.getWhatsAppLogs().slice(0, 60),
+      otpBypassEnabled: this.getOtpBypassEnabled(),
+      brevoStatus: getBrevoStatus(),
       vouchers: this.getVouchers(),
       platformQuota: this.getPlatformQuotaOverview(),
       activeModuleLaunch: this.getActiveModuleLaunch(),
@@ -2669,16 +3249,18 @@ export class MarkItMultiTenantManager {
     toEmail: string;
     recipientName: string;
     schoolId?: string;
+    customSubject?: string;
     customMessage?: string;
     gmailAccessToken?: string;
     gmailFromEmail?: string;
   }): Promise<DispatchEmailLog> {
-    const targetSchool = params.schoolId ? this.getSchoolById(params.schoolId) : this.registry.schools[0];
-    const schoolName = targetSchool?.name || 'MarkIt Campus';
-    const schoolCode = targetSchool?.code || 'SCH-01';
+    const targetSchool = params.schoolId ? this.getSchoolById(params.schoolId) : undefined;
+    const brandName = this.getEmailBrandName();
+    const schoolName = targetSchool?.name || brandName;
+    const schoolCode = targetSchool?.code || 'CAMPUS';
     const cleanTo = params.toEmail.trim().toLowerCase();
-    const cleanName = params.recipientName.trim() || 'School Administrator';
-    const subject = `Portal Access Credentials — ${schoolName}`;
+    const cleanName = params.recipientName.trim() || 'Campus Member';
+    const subject = params.customSubject?.trim() || `${brandName} Notification`;
     const bodySnippet =
       params.customMessage?.trim() ||
       `Access credentials dispatched for ${schoolName}. Sign in using your email and password to manage your portal.`;
@@ -2694,9 +3276,11 @@ export class MarkItMultiTenantManager {
 
     const sendRes = await sendEmailViaProvider({
       toEmail: cleanTo,
+      toName: cleanName,
       subject: tpl.subject,
       htmlBody: tpl.htmlBody,
       textBody: tpl.textBody,
+      senderName: targetSchool ? schoolName : brandName,
       gmailAccessToken: params.gmailAccessToken,
       gmailFromEmail: params.gmailFromEmail,
     });
@@ -2720,8 +3304,180 @@ export class MarkItMultiTenantManager {
         sendRes.error ||
         (sendRes.deliveredLive
           ? `Delivered live via ${sendRes.provider}`
-          : 'Logged in Outbox (connect Gmail to deliver live)'),
+          : 'Logged in Outbox (configure Brevo API key in Brevo Config tab for live delivery)'),
     });
+  }
+
+  public updateBrevoConfig(params: {
+    apiKey?: string;
+    senderEmail?: string;
+    senderName?: string;
+    whatsappSenderNumber?: string;
+    whatsappTemplateId?: string;
+  }) {
+    const prev = this.registry.brevoConfig || {};
+    const nextApiKey =
+      typeof params.apiKey === 'string' && params.apiKey.trim() && !params.apiKey.includes('••••')
+        ? params.apiKey.trim()
+        : prev.apiKey || '';
+    this.registry.brevoConfig = {
+      apiKey: nextApiKey,
+      senderEmail:
+        typeof params.senderEmail === 'string' ? params.senderEmail.trim() : prev.senderEmail || '',
+      senderName:
+        typeof params.senderName === 'string' && params.senderName.trim()
+          ? params.senderName.trim()
+          : prev.senderName || 'MarkIt Campus',
+      whatsappSenderNumber:
+        typeof params.whatsappSenderNumber === 'string'
+          ? params.whatsappSenderNumber.trim()
+          : prev.whatsappSenderNumber || '',
+      whatsappTemplateId:
+        typeof params.whatsappTemplateId === 'string'
+          ? params.whatsappTemplateId.trim()
+          : prev.whatsappTemplateId || '',
+    };
+    this.saveRegistry();
+    return saveRootBrevoConfig(params);
+  }
+
+  public async sendTestBrevoOtpEmail(params: {
+    toEmail: string;
+    gmailAccessToken?: string;
+    gmailFromEmail?: string;
+  }): Promise<DispatchEmailLog> {
+    const otpCode = this.generateOtpCode();
+    const brandName = this.getEmailBrandName();
+    const tpl = buildDemoApprovalOtpEmailHtml({
+      brandName,
+      schoolName: `${brandName} Live OTP Test`,
+      email: params.toEmail.trim(),
+      temporaryPassword: '(Test Only — Not a real demo account)',
+      otpCode,
+      daysGranted: 3,
+      expiresAt: new Date(Date.now() + 3 * 86_400_000).toISOString(),
+    });
+    const sendRes = await sendEmailViaProvider({
+      toEmail: params.toEmail.trim(),
+      toName: 'OTP Test Recipient',
+      subject: `[Test] ${tpl.subject}`,
+      htmlBody: tpl.htmlBody,
+      textBody: tpl.textBody,
+      senderName: brandName,
+      gmailAccessToken: params.gmailAccessToken,
+      gmailFromEmail: params.gmailFromEmail,
+    });
+    const note =
+      sendRes.error ||
+      (sendRes.deliveredLive
+        ? `Live OTP test email delivered via ${sendRes.provider}`
+        : 'Logged in Outbox (configure Brevo key for live delivery)');
+    return this.dispatchAccessEmail({
+      toEmail: params.toEmail.trim(),
+      recipientName: 'OTP Test Recipient',
+      recipientRole: 'admin',
+      schoolName: `${brandName} OTP Test`,
+      schoolCode: 'TEST',
+      subject: `[Test] ${tpl.subject}`,
+      bodySnippet: `Brevo OTP Self-Test Code: ${otpCode}`,
+      loginUrl: '/demo',
+      credentials: { loginIdOrEmail: params.toEmail.trim(), otpCode },
+      provider: sendRes.provider,
+      deliveredLive: sendRes.deliveredLive,
+      deliveryNote: note,
+    });
+  }
+
+  public getWhatsAppLogs(): DispatchWhatsAppLog[] {
+    if (!Array.isArray(this.registry.whatsappLogs)) {
+      this.registry.whatsappLogs = [];
+    }
+    return this.registry.whatsappLogs;
+  }
+
+  public async sendAutomatedWhatsApp(params: {
+    toPhone: string;
+    recipientName?: string;
+    schoolName?: string;
+    messageText: string;
+    messageType?: DispatchWhatsAppLog['messageType'];
+    templateId?: string;
+  }): Promise<DispatchWhatsAppLog> {
+    const cleanText = params.messageText.trim();
+    const res = await sendWhatsAppViaBrevo({
+      toPhone: params.toPhone,
+      messageText: cleanText,
+      templateId: params.templateId,
+    });
+    const log: DispatchWhatsAppLog = {
+      id: `wa-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      toPhone: res.toPhone,
+      recipientName: params.recipientName?.trim() || 'Campus Member',
+      schoolName: params.schoolName?.trim() || undefined,
+      messageType: params.messageType || 'transactional',
+      messageText: cleanText,
+      provider: res.provider,
+      deliveredLive: res.deliveredLive,
+      deliveryNote:
+        res.error ||
+        (res.deliveredLive
+          ? `Delivered live via ${res.provider}`
+          : 'Saved in WhatsApp Outbox (configure Brevo key + WhatsApp Sender to deliver live)'),
+      sentAt: new Date().toISOString(),
+      status: res.deliveredLive ? 'Delivered' : 'Queued',
+    };
+    if (!Array.isArray(this.registry.whatsappLogs)) {
+      this.registry.whatsappLogs = [];
+    }
+    this.registry.whatsappLogs.unshift(log);
+    if (this.registry.whatsappLogs.length > 200) {
+      this.registry.whatsappLogs.length = 200;
+    }
+    this.saveRegistry();
+    return log;
+  }
+
+  public async broadcastAutomatedWhatsApp(params: {
+    target: 'all_schools' | 'all_customers' | 'all';
+    messageText: string;
+    messageType?: 'campaign' | 'update';
+  }): Promise<{ total: number; deliveredLiveCount: number; logs: DispatchWhatsAppLog[] }> {
+    const seenPhones = new Set<string>();
+    const recipients: Array<{ phone: string; name: string; schoolName?: string }> = [];
+
+    if (params.target === 'all_schools' || params.target === 'all') {
+      for (const s of this.registry.schools) {
+        const digits = normalizeWhatsAppPhone(s.adminPhone);
+        if (digits.length >= 10 && !seenPhones.has(digits)) {
+          seenPhones.add(digits);
+          recipients.push({ phone: digits, name: s.principalName, schoolName: s.name });
+        }
+      }
+    }
+    if (params.target === 'all_customers' || params.target === 'all') {
+      for (const c of this.getCustomerRequests()) {
+        const digits = normalizeWhatsAppPhone(c.phone);
+        if (digits.length >= 10 && !seenPhones.has(digits)) {
+          seenPhones.add(digits);
+          recipients.push({ phone: digits, name: c.principalName, schoolName: c.schoolName });
+        }
+      }
+    }
+
+    const logs: DispatchWhatsAppLog[] = [];
+    let deliveredLiveCount = 0;
+    for (const r of recipients) {
+      const log = await this.sendAutomatedWhatsApp({
+        toPhone: r.phone,
+        recipientName: r.name,
+        schoolName: r.schoolName,
+        messageText: params.messageText,
+        messageType: params.messageType || 'campaign',
+      });
+      if (log.deliveredLive) deliveredLiveCount++;
+      logs.push(log);
+    }
+    return { total: recipients.length, deliveredLiveCount, logs };
   }
 
   public getEmailLogs(): DispatchEmailLog[] {

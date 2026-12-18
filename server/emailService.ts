@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
 export interface EmailSendResult {
   deliveredLive: boolean;
   provider: string;
@@ -7,18 +10,188 @@ export interface EmailSendResult {
 }
 
 export interface EmailServiceConfig {
+  brevoApiKey?: string;
+  brevoSenderEmail?: string;
+  brevoSenderName?: string;
+  brevoWhatsappSender?: string;
+  brevoWhatsappTemplateId?: string;
   resendApiKey?: string;
   sendgridApiKey?: string;
   webhookUrl?: string;
   fromAddress?: string;
 }
 
-function getEmailConfig(): EmailServiceConfig {
+interface RootBrevoConfig {
+  apiKey?: string;
+  senderEmail?: string;
+  senderName?: string;
+  whatsappSenderNumber?: string;
+  whatsappTemplateId?: string;
+}
+
+let runtimeBrevoOverride: RootBrevoConfig | null = null;
+
+export function setRuntimeBrevoConfig(cfg?: RootBrevoConfig | null): void {
+  if (!cfg || typeof cfg !== 'object') {
+    runtimeBrevoOverride = null;
+    return;
+  }
+  runtimeBrevoOverride = {
+    ...(cfg.apiKey ? { apiKey: cfg.apiKey.trim() } : {}),
+    ...(cfg.senderEmail ? { senderEmail: cfg.senderEmail.trim() } : {}),
+    ...(cfg.senderName ? { senderName: cfg.senderName.trim() } : {}),
+    ...(cfg.whatsappSenderNumber ? { whatsappSenderNumber: cfg.whatsappSenderNumber.trim() } : {}),
+    ...(cfg.whatsappTemplateId ? { whatsappTemplateId: cfg.whatsappTemplateId.trim() } : {}),
+  };
+}
+
+function getRootBrevoConfigPath(): string {
+  try {
+    return path.resolve(typeof process !== 'undefined' && typeof process.cwd === 'function' ? process.cwd() : '.', 'brevo.config.json');
+  } catch {
+    return 'brevo.config.json';
+  }
+}
+
+function readRootBrevoConfig(): RootBrevoConfig {
+  try {
+    const cfgPath = getRootBrevoConfigPath();
+    if (!fs.existsSync(cfgPath)) return {};
+    const raw = fs.readFileSync(cfgPath, 'utf8');
+    const parsed = JSON.parse(raw) as RootBrevoConfig;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function maskSecret(secret?: string): string | undefined {
+  const s = String(secret || '').trim();
+  if (!s) return undefined;
+  if (s.length <= 8) return '••••••••';
+  return `${s.slice(0, 6)}••••${s.slice(-4)}`;
+}
+
+export function normalizeWhatsAppPhone(phone?: string): string {
+  const raw = String(phone || '').trim();
+  if (!raw) return '';
+  let digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  } else if (digits.startsWith('03') && digits.length === 11) {
+    digits = `92${digits.slice(1)}`;
+  } else if (digits.startsWith('0') && digits.length >= 10 && digits.length <= 12) {
+    digits = `92${digits.slice(1)}`;
+  }
+  return digits;
+}
+
+export function saveRootBrevoConfig(params: {
+  apiKey?: string;
+  senderEmail?: string;
+  senderName?: string;
+  whatsappSenderNumber?: string;
+  whatsappTemplateId?: string;
+}): {
+  configured: boolean;
+  maskedApiKey?: string;
+  senderEmail: string;
+  senderName: string;
+  whatsappConfigured: boolean;
+  whatsappSenderNumber: string;
+  whatsappTemplateId: string;
+} {
+  const current = { ...readRootBrevoConfig(), ...(runtimeBrevoOverride || {}) };
+  const nextApiKey =
+    typeof params.apiKey === 'string' && params.apiKey.trim() && !params.apiKey.includes('••••')
+      ? params.apiKey.trim()
+      : current.apiKey || '';
+  const nextConfig: RootBrevoConfig = {
+    apiKey: nextApiKey,
+    senderEmail:
+      typeof params.senderEmail === 'string' ? params.senderEmail.trim() : current.senderEmail || '',
+    senderName:
+      typeof params.senderName === 'string' && params.senderName.trim()
+        ? params.senderName.trim()
+        : current.senderName || 'MarkIt Campus',
+    whatsappSenderNumber:
+      typeof params.whatsappSenderNumber === 'string'
+        ? normalizeWhatsAppPhone(params.whatsappSenderNumber) || params.whatsappSenderNumber.trim()
+        : current.whatsappSenderNumber || '',
+    whatsappTemplateId:
+      typeof params.whatsappTemplateId === 'string'
+        ? params.whatsappTemplateId.trim()
+        : current.whatsappTemplateId || '',
+  };
+  runtimeBrevoOverride = nextConfig;
+  try {
+    fs.writeFileSync(getRootBrevoConfigPath(), `${JSON.stringify(nextConfig, null, 2)}\n`, 'utf8');
+  } catch {
+    // Cloudflare Workers / read-only FS: persisted in registry/Durable Object instead
+  }
+  return getBrevoStatus();
+}
+
+export function getBrevoStatus(): {
+  configured: boolean;
+  maskedApiKey?: string;
+  senderEmail: string;
+  senderName: string;
+  whatsappConfigured: boolean;
+  whatsappSenderNumber: string;
+  whatsappTemplateId: string;
+} {
+  const cfg = getEmailConfig();
+  const waNum = cfg.brevoWhatsappSender || '';
   return {
+    configured: Boolean(cfg.brevoApiKey),
+    maskedApiKey: maskSecret(cfg.brevoApiKey),
+    senderEmail: cfg.brevoSenderEmail || cfg.fromAddress?.match(/<([^>]+)>/)?.[1] || 'no-reply@markitcampus.com',
+    senderName: cfg.brevoSenderName || 'MarkIt Campus',
+    whatsappConfigured: Boolean(cfg.brevoApiKey && waNum),
+    whatsappSenderNumber: waNum,
+    whatsappTemplateId: cfg.brevoWhatsappTemplateId || '',
+  };
+}
+
+function getEmailConfig(): EmailServiceConfig {
+  const rootBrevo = { ...readRootBrevoConfig(), ...(runtimeBrevoOverride || {}) };
+  const brevoApiKey =
+    process.env.BREVO_API_KEY?.trim() || runtimeBrevoOverride?.apiKey?.trim() || rootBrevo.apiKey?.trim() || undefined;
+  const brevoSenderEmail =
+    process.env.BREVO_SENDER_EMAIL?.trim() ||
+    runtimeBrevoOverride?.senderEmail?.trim() ||
+    rootBrevo.senderEmail?.trim() ||
+    undefined;
+  const brevoSenderName =
+    process.env.BREVO_SENDER_NAME?.trim() ||
+    runtimeBrevoOverride?.senderName?.trim() ||
+    rootBrevo.senderName?.trim() ||
+    'MarkIt Campus';
+  const brevoWhatsappSender =
+    normalizeWhatsAppPhone(
+      process.env.BREVO_WHATSAPP_SENDER?.trim() ||
+        runtimeBrevoOverride?.whatsappSenderNumber?.trim() ||
+        rootBrevo.whatsappSenderNumber?.trim()
+    ) || undefined;
+  const brevoWhatsappTemplateId =
+    process.env.BREVO_WHATSAPP_TEMPLATE_ID?.trim() ||
+    runtimeBrevoOverride?.whatsappTemplateId?.trim() ||
+    rootBrevo.whatsappTemplateId?.trim() ||
+    undefined;
+  return {
+    brevoApiKey,
+    brevoSenderEmail,
+    brevoSenderName,
+    brevoWhatsappSender,
+    brevoWhatsappTemplateId,
     resendApiKey: process.env.RESEND_API_KEY?.trim() || undefined,
     sendgridApiKey: process.env.SENDGRID_API_KEY?.trim() || undefined,
     webhookUrl: process.env.SMTP_WEBHOOK_URL?.trim() || undefined,
-    fromAddress: process.env.MAIL_FROM?.trim() || 'MarkIt Campus <onboarding@resend.dev>',
+    fromAddress:
+      process.env.MAIL_FROM?.trim() ||
+      (brevoSenderEmail ? `${brevoSenderName} <${brevoSenderEmail}>` : 'MarkIt Campus <onboarding@resend.dev>'),
   };
 }
 
@@ -104,6 +277,44 @@ export function buildAdminOtpEmailHtml(params: {
   return { subject, htmlBody, textBody };
 }
 
+export function buildDemoApprovalOtpEmailHtml(params: {
+  brandName: string;
+  schoolName: string;
+  email: string;
+  temporaryPassword: string;
+  otpCode: string;
+  daysGranted: number;
+  expiresAt: string;
+}): { subject: string; htmlBody: string; textBody: string } {
+  const subject = `${params.brandName} Demo Approved (${params.daysGranted} Day Trial) — OTP: ${params.otpCode}`;
+  const htmlBody = `
+  <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
+    <div style="background: linear-gradient(135deg, #091d4a 0%, #14367a 100%); color: #ffffff; padding: 22px 24px; border-radius: 12px;">
+      <p style="margin: 0; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.85;">${escapeHtml(params.brandName)} Interactive Demo</p>
+      <h1 style="margin: 6px 0 0; font-size: 20px; font-weight: 700;">${escapeHtml(params.schoolName)}</h1>
+      <p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">Approved Access: <strong>${params.daysGranted} Day(s)</strong> · Valid until ${escapeHtml(params.expiresAt.slice(0, 10))}</p>
+    </div>
+    <div style="background: #ffffff; padding: 22px 24px; border-radius: 12px; margin-top: 16px; border: 1px solid #e2e8f0; color: #0f172a;">
+      <p style="margin: 0 0 12px; font-size: 14px;">Your interactive sandbox demo request has been approved by Super Admin.</p>
+      <div style="background: #f1f5f9; padding: 14px 16px; border-radius: 10px; margin-bottom: 16px;">
+        <div style="font-size: 12px; color: #475569; margin-bottom: 4px;">Demo Email: <strong style="color: #091d4a;">${escapeHtml(params.email)}</strong></div>
+        <div style="font-size: 12px; color: #475569;">Demo Password: <strong style="color: #091d4a; font-family: monospace;">${escapeHtml(params.temporaryPassword)}</strong></div>
+      </div>
+      <div style="background: #eff6ff; border: 1px solid #bfdbfe; padding: 16px; border-radius: 10px; text-align: center;">
+        <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.1em; color: #1d4ed8; font-weight: 700;">First-Login Verification OTP</div>
+        <div style="font-size: 30px; letter-spacing: 0.25em; font-weight: 800; color: #091d4a; font-family: monospace; margin-top: 6px;">${escapeHtml(params.otpCode)}</div>
+      </div>
+    </div>
+  </div>`;
+  const textBody = [
+    `${params.brandName} Demo Approved (${params.daysGranted} Day(s), expires ${params.expiresAt.slice(0, 10)})`,
+    `Demo Email: ${params.email}`,
+    `Password: ${params.temporaryPassword}`,
+    `First-Login OTP: ${params.otpCode}`,
+  ].join('\n');
+  return { subject, htmlBody, textBody };
+}
+
 export function buildManualDispatchEmailHtml(params: {
   schoolName: string;
   schoolCode: string;
@@ -113,28 +324,33 @@ export function buildManualDispatchEmailHtml(params: {
   bodyText: string;
   temporaryPassword?: string;
 }): { subject: string; htmlBody: string; textBody: string } {
+  const isPortalCredEmail = Boolean(params.temporaryPassword) || (Boolean(params.schoolCode) && params.schoolCode !== 'CAMPUS');
   const htmlBody = `
-  <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #f8fafc; padding: 24px; border-radius: 16px; border: 1px solid #e2e8f0;">
-    <div style="background: linear-gradient(135deg, #091d4a 0%, #14367a 100%); color: #ffffff; padding: 22px 24px; border-radius: 12px;">
-      <p style="margin: 0; font-size: 11px; letter-spacing: 0.12em; text-transform: uppercase; opacity: 0.8;">MarkIt Portal Access</p>
-      <h1 style="margin: 6px 0 0; font-size: 20px; font-weight: 700;">${escapeHtml(params.schoolName)}</h1>
-      <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.9;">School Code: <strong>${escapeHtml(params.schoolCode)}</strong></p>
+  <div style="font-family: 'Segoe UI', Arial, sans-serif; max-width: 560px; margin: 0 auto; background: #f8fafc; padding: 20px; border-radius: 14px; border: 1px solid #e2e8f0;">
+    <div style="background: linear-gradient(135deg, #091d4a 0%, #14367a 100%); color: #ffffff; padding: 16px 20px; border-radius: 10px;">
+      <p style="margin: 0; font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.85;">${escapeHtml(params.schoolName)}</p>
+      <h2 style="margin: 4px 0 0; font-size: 17px; font-weight: 700;">${escapeHtml(params.subject)}</h2>
+      ${isPortalCredEmail ? `<p style="margin: 4px 0 0; font-size: 12px; opacity: 0.9;">School Code: <strong>${escapeHtml(params.schoolCode)}</strong></p>` : ''}
     </div>
-    <div style="background: #ffffff; padding: 22px 24px; border-radius: 12px; margin-top: 16px; border: 1px solid #e2e8f0; color: #0f172a;">
-      <p style="margin: 0 0 12px; font-size: 14px;">Hello <strong>${escapeHtml(params.recipientName)}</strong>,</p>
-      <p style="margin: 0 0 16px; font-size: 14px; line-height: 1.55; color: #334155;">${escapeHtml(params.bodyText)}</p>
-      <div style="background: #f1f5f9; padding: 14px 16px; border-radius: 10px;">
-        <div style="font-size: 12px; color: #475569; margin-bottom: 4px;">Login Email / ID: <strong style="color: #091d4a;">${escapeHtml(params.toEmail)}</strong></div>
-        ${params.temporaryPassword ? `<div style="font-size: 12px; color: #475569;">Temporary Password: <strong style="color: #091d4a; font-family: monospace;">${escapeHtml(params.temporaryPassword)}</strong></div>` : ''}
-      </div>
+    <div style="background: #ffffff; padding: 20px; border-radius: 10px; margin-top: 12px; border: 1px solid #e2e8f0; color: #0f172a;">
+      <p style="margin: 0 0 10px; font-size: 14px;">Hello <strong>${escapeHtml(params.recipientName)}</strong>,</p>
+      <p style="margin: 0; font-size: 14px; line-height: 1.6; color: #334155; white-space: pre-line;">${escapeHtml(params.bodyText)}</p>
+      ${
+        isPortalCredEmail
+          ? `<div style="background: #f1f5f9; padding: 12px 14px; border-radius: 8px; margin-top: 14px;">
+              <div style="font-size: 12px; color: #475569; margin-bottom: 4px;">Login Email / ID: <strong style="color: #091d4a;">${escapeHtml(params.toEmail)}</strong></div>
+              ${params.temporaryPassword ? `<div style="font-size: 12px; color: #475569;">Temporary Password: <strong style="color: #091d4a; font-family: monospace;">${escapeHtml(params.temporaryPassword)}</strong></div>` : ''}
+            </div>`
+          : ''
+      }
     </div>
   </div>`;
 
   const textBody = [
-    `${params.schoolName} (${params.schoolCode})`,
+    `${params.schoolName}${isPortalCredEmail ? ` (${params.schoolCode})` : ''}`,
     `Hello ${params.recipientName},`,
     params.bodyText,
-    `Login Email: ${params.toEmail}`,
+    isPortalCredEmail ? `Login Email: ${params.toEmail}` : '',
     params.temporaryPassword ? `Temporary Password: ${params.temporaryPassword}` : '',
   ]
     .filter(Boolean)
@@ -206,9 +422,11 @@ function buildRawMimeMessage(params: {
 
 export async function sendEmailViaProvider(params: {
   toEmail: string;
+  toName?: string;
   subject: string;
   htmlBody: string;
   textBody: string;
+  senderName?: string;
   gmailAccessToken?: string;
   gmailFromEmail?: string;
 }): Promise<EmailSendResult> {
@@ -263,6 +481,62 @@ export async function sendEmailViaProvider(params: {
         deliveredLive: false,
         provider: 'gmail',
         error: err instanceof Error ? err.message : 'Gmail network error',
+        htmlBody: params.htmlBody,
+        textBody: params.textBody,
+      };
+    }
+  }
+
+  if (cfg.brevoApiKey) {
+    const senderEmail =
+      cfg.brevoSenderEmail ||
+      cfg.fromAddress?.match(/<([^>]+)>/)?.[1] ||
+      'no-reply@markitcampus.com';
+    const senderName = params.senderName?.trim() || cfg.brevoSenderName || 'MarkIt Campus';
+    try {
+      const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': cfg.brevoApiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: senderName, email: senderEmail },
+          to: [{ email: to, ...(params.toName?.trim() ? { name: params.toName.trim() } : {}) }],
+          subject: params.subject,
+          htmlContent: params.htmlBody,
+          textContent: params.textBody,
+        }),
+      });
+      if (resp.ok) {
+        return {
+          deliveredLive: true,
+          provider: `brevo (${senderEmail})`,
+          htmlBody: params.htmlBody,
+          textBody: params.textBody,
+        };
+      }
+      const errText = await resp.text().catch(() => `HTTP ${resp.status}`);
+      let parsedMsg = errText;
+      try {
+        const parsed = JSON.parse(errText) as { message?: string };
+        if (parsed?.message) parsedMsg = parsed.message;
+      } catch {
+        // keep raw text
+      }
+      return {
+        deliveredLive: false,
+        provider: 'brevo',
+        error: `Brevo (${resp.status}): ${parsedMsg.slice(0, 220)}`,
+        htmlBody: params.htmlBody,
+        textBody: params.textBody,
+      };
+    } catch (err) {
+      return {
+        deliveredLive: false,
+        provider: 'brevo',
+        error: err instanceof Error ? err.message : 'Brevo network error',
         htmlBody: params.htmlBody,
         textBody: params.textBody,
       };
@@ -387,4 +661,96 @@ export async function sendEmailViaProvider(params: {
     htmlBody: params.htmlBody,
     textBody: params.textBody,
   };
+}
+
+export interface WhatsAppSendResult {
+  deliveredLive: boolean;
+  provider: string;
+  toPhone: string;
+  error?: string;
+}
+
+export async function sendWhatsAppViaBrevo(params: {
+  toPhone: string;
+  messageText: string;
+  templateId?: string | number;
+  templateParams?: Record<string, string>;
+}): Promise<WhatsAppSendResult> {
+  const cfg = getEmailConfig();
+  const toDigits = normalizeWhatsAppPhone(params.toPhone);
+  if (!toDigits || toDigits.length < 10) {
+    return {
+      deliveredLive: false,
+      provider: 'brevo-whatsapp',
+      toPhone: toDigits || params.toPhone,
+      error: 'Valid WhatsApp number (with country code, e.g. 923001234567) is required.',
+    };
+  }
+  if (!cfg.brevoApiKey) {
+    return {
+      deliveredLive: false,
+      provider: 'brevo-whatsapp-outbox',
+      toPhone: toDigits,
+      error: 'Brevo API key not saved yet (logged in WhatsApp Outbox).',
+    };
+  }
+  const senderNumber = cfg.brevoWhatsappSender;
+  if (!senderNumber) {
+    return {
+      deliveredLive: false,
+      provider: 'brevo-whatsapp-outbox',
+      toPhone: toDigits,
+      error: 'Brevo WhatsApp Sender Number not set yet (logged in WhatsApp Outbox).',
+    };
+  }
+
+  const effectiveTpl = params.templateId ?? cfg.brevoWhatsappTemplateId;
+  const numericTpl = effectiveTpl && /^\d+$/.test(String(effectiveTpl).trim()) ? Number(effectiveTpl) : undefined;
+  const payload: Record<string, unknown> = {
+    senderNumber,
+    contactNumbers: [toDigits],
+    ...(numericTpl
+      ? { templateId: numericTpl, ...(params.templateParams ? { params: params.templateParams } : {}) }
+      : { text: params.messageText }),
+  };
+
+  try {
+    const resp = await fetch('https://api.brevo.com/v3/whatsapp/sendMessage', {
+      method: 'POST',
+      headers: {
+        'api-key': cfg.brevoApiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (resp.ok) {
+      return {
+        deliveredLive: true,
+        provider: `brevo-whatsapp (${senderNumber})`,
+        toPhone: toDigits,
+      };
+    }
+    const errText = await resp.text().catch(() => `HTTP ${resp.status}`);
+    let parsedMsg = errText;
+    try {
+      const parsed = JSON.parse(errText) as { message?: string };
+      if (parsed?.message) parsedMsg = parsed.message;
+    } catch {
+      // keep raw
+    }
+    return {
+      deliveredLive: false,
+      provider: 'brevo-whatsapp',
+      toPhone: toDigits,
+      error: `Brevo WhatsApp (${resp.status}): ${parsedMsg.slice(0, 220)}`,
+    };
+  } catch (err) {
+    return {
+      deliveredLive: false,
+      provider: 'brevo-whatsapp',
+      toPhone: toDigits,
+      error: err instanceof Error ? err.message : 'Brevo WhatsApp network error',
+    };
+  }
 }

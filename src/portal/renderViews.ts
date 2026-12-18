@@ -109,7 +109,7 @@ export type AdminTab =
   | 'profile';
 export type TeacherTab = 'today' | 'courses' | 'exams' | 'leaves' | 'subjects' | 'alerts' | 'hxai' | 'modules' | 'profile';
 export type StudentTab = 'today' | 'courses' | 'exams' | 'classes' | 'fees' | 'leave' | 'hxai' | 'modules' | 'profile';
-export type SuperAdminTab = 'schools' | 'customers' | 'firebase' | 'create' | 'saas' | 'hxai' | 'account';
+export type SuperAdminTab = 'schools' | 'customers' | 'brevo' | 'messaging' | 'firebase' | 'create' | 'saas' | 'hxai' | 'account';
 
 export interface OfflineQueuedAction {
   id: string;
@@ -230,8 +230,15 @@ export interface PortalState {
   adminLaunchPopupOpen: boolean;
   schoolMarkazDemoModalOpen: boolean;
   demoAccessEmail: string;
+  demoAccessWhatsapp?: string;
+  demoOtpChannel?: 'email' | 'whatsapp';
   demoAccessSchoolName: string;
   demoAccessUnlocked: boolean;
+  demoGateTab?: 'request' | 'login';
+  demoLoginOtpRequired?: boolean;
+  demoLoginExpired?: boolean;
+  demoStatusBanner?: string | null;
+  hxaiDirectPhotoUrl?: string;
   subPlanType: 'monthly' | 'yearly';
   subSchoolName: string;
   subPrincipalName: string;
@@ -2441,24 +2448,93 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
 
         ${
           emailGateActive
-            ? `<form id="demo-email-gate-form" class="p-4 rounded-2xl bg-slate-50 dark:bg-white/10 border border-slate-200 dark:border-white/15 space-y-3.5 text-xs">
-                <div class="space-y-1">
-                  <p class="font-display font-bold text-sm text-slate-900 dark:text-white">Enter Your Email for Unlimited Demo Access</p>
-                  <p class="text-[11px] text-slate-600 dark:text-slate-300">Verify with your email to instantly unlock Principal, Teacher, and Student portals with unlimited testing time.</p>
+            ? `<div class="p-4 rounded-2xl bg-slate-50 dark:bg-white/10 border border-slate-200 dark:border-white/15 space-y-3 text-xs">
+                <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                  <button type="button" data-demo-gate-tab="request" class="h-8 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    (state.demoGateTab || 'request') === 'request'
+                      ? 'bg-[#0a2463] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }">Request Demo (Max 3d)</button>
+                  <button type="button" data-demo-gate-tab="login" class="h-8 rounded-lg text-[11px] font-bold cursor-pointer ${
+                    state.demoGateTab === 'login'
+                      ? 'bg-[#0a2463] text-white'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }">Approved Login &amp; OTP</button>
                 </div>
-                <div class="space-y-1">
-                  <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Official or Personal Email Address *</label>
-                  <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="e.g. principal@yourschool.com" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
-                </div>
-                <div class="space-y-1">
-                  <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">School / Academy Name (Optional)</label>
-                  <input type="text" name="schoolName" value="${esc(state.demoAccessSchoolName)}" placeholder="e.g. Al-Madina Public School" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
-                </div>
-                <button type="submit" ${state.busyAction === 'demo-access' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] dark:bg-amber-400 hover:bg-[#13368a] dark:hover:bg-amber-300 text-white dark:text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
-                  <span>${state.busyAction === 'demo-access' ? 'Unlocking Demo...' : 'Unlock Unlimited Demo Access'}</span>
-                  ${icon('chevron-right', 'w-4 h-4')}
-                </button>
-              </form>`
+                ${
+                  state.demoStatusBanner
+                    ? `<div class="p-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-[11px] text-blue-900 dark:text-blue-200 font-medium">${esc(state.demoStatusBanner)}</div>`
+                    : ''
+                }
+                ${
+                  (state.demoGateTab || 'request') === 'request'
+                    ? `<form id="demo-email-gate-form" class="space-y-3 text-xs">
+                        <div class="space-y-1">
+                          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Valid Gmail / Email Address *</label>
+                          <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="e.g. principal@gmail.com" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div class="space-y-1">
+                            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">WhatsApp Number (Optional)</label>
+                            <input type="tel" name="whatsappNumber" value="${esc(state.demoAccessWhatsapp || '')}" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                          </div>
+                          <div class="space-y-1">
+                            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Deliver OTP Via</label>
+                            <select name="otpChannel" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold">
+                              <option value="email" ${(state.demoOtpChannel || 'email') === 'email' ? 'selected' : ''}>Email / Gmail</option>
+                              <option value="whatsapp" ${state.demoOtpChannel === 'whatsapp' ? 'selected' : ''}>WhatsApp</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div class="space-y-1">
+                          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">School / Academy Name</label>
+                          <input type="text" name="schoolName" value="${esc(state.demoAccessSchoolName)}" placeholder="e.g. Al-Madina Public School" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                        </div>
+                        <div class="space-y-1">
+                          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Preferred Password (Optional)</label>
+                          <input type="password" name="password" minlength="4" placeholder="Set your demo login password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                        </div>
+                        <button type="submit" ${state.busyAction === 'demo-access' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] dark:bg-amber-400 hover:bg-[#13368a] dark:hover:bg-amber-300 text-white dark:text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
+                          <span>${state.busyAction === 'demo-access' ? 'Sending Request...' : 'Request Demo Approval (Max 3 Days)'}</span>
+                          ${icon('chevron-right', 'w-4 h-4')}
+                        </button>
+                      </form>`
+                    : `<form id="demo-approved-login-form" class="space-y-2.5 text-xs">
+                        <div class="space-y-1">
+                          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Approved Demo Email *</label>
+                          <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="principal@gmail.com" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <input type="password" name="password" required placeholder="Demo Password *" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                          <input type="text" name="otp" maxlength="6" placeholder="6-Digit OTP" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tracking-widest" />
+                        </div>
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <select id="demo-resend-channel" class="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-semibold">
+                            <option value="email" ${(state.demoOtpChannel || 'email') === 'email' ? 'selected' : ''}>OTP via Email / Gmail</option>
+                            <option value="whatsapp" ${state.demoOtpChannel === 'whatsapp' ? 'selected' : ''}>OTP via WhatsApp</option>
+                          </select>
+                          <input id="demo-resend-whatsapp" type="tel" value="${esc(state.demoAccessWhatsapp || '')}" placeholder="WhatsApp # (if WhatsApp OTP)" class="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <button type="submit" ${state.busyAction === 'demo-login' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs cursor-pointer">
+                            ${state.busyAction === 'demo-login' ? 'Verifying...' : 'Verify OTP & Open Demo'}
+                          </button>
+                          <button type="button" data-action="demo-resend-otp" class="h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-[11px] font-bold cursor-pointer">Resend OTP</button>
+                        </div>
+                        ${
+                          state.demoLoginExpired
+                            ? `<div class="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                                <p class="text-[11px] font-bold text-red-600 dark:text-red-400">Demo Expired? Request Extra Days:</p>
+                                <div class="flex items-center gap-2">
+                                  <input type="number" id="demo-extend-days-req" min="1" max="30" value="3" class="w-16 h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                                  <button type="button" data-action="request-demo-extension" class="flex-1 h-9 rounded-lg bg-amber-400 text-[#071947] text-[11px] font-extrabold cursor-pointer">Request Extension</button>
+                                </div>
+                              </div>`
+                            : ''
+                        }
+                      </form>`
+                }
+              </div>`
             : `<div class="p-3.5 sm:p-4 rounded-2xl bg-slate-50 dark:bg-white/10 border border-slate-200 dark:border-white/15 space-y-3 text-xs">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <p class="font-semibold text-[#0a2463] dark:text-amber-300">Choose a portal role to test right now:</p>
@@ -4181,11 +4257,13 @@ function getNavItems(
     return [
       { id: 'schools', label: 'All Schools', shortLabel: 'Schools', iconName: 'overview' },
       { id: 'customers', label: 'Customers', shortLabel: 'Customers', iconName: 'roster' },
+      { id: 'brevo', label: 'Brevo Config', shortLabel: 'Config', iconName: 'key' },
+      { id: 'messaging', label: 'Email & OTP', shortLabel: 'Email/OTP', iconName: 'send' },
       { id: 'firebase', label: 'Cloud DBs (4 Providers)', shortLabel: 'Cloud DB', iconName: 'shield' },
       { id: 'create', label: 'Add School', shortLabel: 'Add', iconName: 'user-plus' },
       { id: 'saas', label: 'SaaS', shortLabel: 'SaaS', iconName: 'grid' },
       { id: 'hxai', label: 'HxAI Control', shortLabel: 'HxAI', iconName: 'hxai' },
-      { id: 'account', label: 'ID, Password & Recharge #', shortLabel: 'Account', iconName: 'key' },
+      { id: 'account', label: 'ID, Password & Recharge #', shortLabel: 'Account', iconName: 'profile' },
     ];
   }
   if (role === 'admin') {
@@ -9055,13 +9133,21 @@ function renderStudentContent(state: PortalState): string {
 
                             ${
                               mySub?.status === 'Graded'
-                                ? `<div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 space-y-1">
+                                ? `<div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 space-y-1.5">
                                     <div class="flex items-center justify-between">
                                       <span class="font-bold text-xs text-emerald-900 dark:text-emerald-200">Graded by Teacher</span>
                                       <span class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-display text-xs font-bold">${mySub.marksObtained} / ${mySub.totalMarks || m.maxMarks || 10} Marks</span>
                                     </div>
                                     ${mySub.teacherFeedback ? `<p class="text-[11px] text-emerald-800 dark:text-emerald-300 font-medium">Feedback: ${esc(mySub.teacherFeedback)}</p>` : ''}
                                     ${mySub.isLate ? `<p class="text-[10px] text-red-600 dark:text-red-400 font-semibold">Late penalty of ${mySub.penaltyApplied}% applied.</p>` : ''}
+                                    ${
+                                      mySub.annotatedFileUrl
+                                        ? `<div class="pt-1 space-y-1">
+                                            <span class="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 block">Teacher Checked Photo:</span>
+                                            <img src="${esc(mySub.annotatedFileUrl)}" alt="Teacher Checked Homework" class="max-h-44 rounded-lg border border-emerald-300 object-contain bg-white" />
+                                          </div>`
+                                        : ''
+                                    }
                                   </div>`
                                 : mySub?.status === 'Submitted'
                                 ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex items-center justify-between gap-2">
@@ -10136,7 +10222,6 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             ${(
               [
                 { id: 'assignment_check', label: 'AI Assignment Checker' },
-                { id: 'plagiarism_check', label: 'AI Plagiarism Checker' },
                 { id: 'ai_detection', label: 'AI Content Detection' },
                 { id: 'quiz_builder', label: 'Quiz & Outline Builder' },
               ] as const
@@ -10299,9 +10384,22 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                     </div>
                   </div>
 
+                  <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
+                    <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300">Or Upload Handwritten / Printed Work Photo Directly</label>
+                    <input type="file" id="hxai-direct-photo-input" accept="image/*" class="block w-full text-xs cursor-pointer" />
+                    ${
+                      state.hxaiDirectPhotoUrl
+                        ? `<div class="flex items-center gap-2 pt-1">
+                            <img src="${esc(state.hxaiDirectPhotoUrl)}" alt="Photo Preview" class="h-14 w-14 object-cover rounded-lg border border-slate-300" />
+                            <button type="button" data-action="hxai-clear-photo" class="h-8 px-2.5 rounded-lg border border-red-200 text-red-600 text-[11px] font-bold cursor-pointer">Remove Photo</button>
+                          </div>`
+                        : ''
+                    }
+                  </div>
+
                   <div>
                     <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Optional Submission Text Override / Paste Draft</label>
-                    <textarea name="customText" rows="3" placeholder="Leave blank to review the selected student submission above, or paste essay/assignment text directly..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.hxaiCustomText || '')}</textarea>
+                    <textarea name="customText" rows="3" placeholder="Leave blank to review the selected student submission or uploaded photo above, or paste text directly..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs leading-relaxed">${esc(state.hxaiCustomText || '')}</textarea>
                   </div>
 
                   <button type="submit" ${state.busyAction === 'hxai-analyze' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
@@ -10309,11 +10407,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                       state,
                       'hxai-analyze',
                       `${icon('hxai', 'w-4 h-4 text-amber-300')} Run ${
-                        mode === 'assignment_check'
-                          ? 'Assignment Check'
-                          : mode === 'plagiarism_check'
-                          ? 'Plagiarism Similarity Check'
-                          : 'AI Pattern Detection'
+                        mode === 'assignment_check' ? 'Assignment Check' : 'AI Pattern Detection'
                       }`
                     )}
                   </button>
@@ -11406,12 +11500,7 @@ function renderSuperAdminCustomers(state: PortalState): string {
               ${filtered
                 .map((c) => {
                   const isExpanded = state.expandedCustomerId === c.id;
-                  const cleanDigits = c.phone.replace(/\D/g, '');
-                  const waHref = cleanDigits
-                    ? `https://api.whatsapp.com/send?phone=${encodeURIComponent(cleanDigits)}&text=${encodeURIComponent(
-                        `Assalam-o-Alaikum ${c.principalName}, thank you for submitting your ${c.schoolName} subscription request on School Markaz (${c.planType.toUpperCase()} - Rs. ${c.calculatedPrice.toLocaleString()}).`
-                      )}`
-                    : '';
+                  const hasPhone = Boolean(c.phone && c.phone.trim());
                   const dateShort = c.createdAt.slice(0, 10);
                   const payMethodLabel =
                     c.paymentMethod === 'bank_raast'
@@ -11491,17 +11580,7 @@ function renderSuperAdminCustomers(state: PortalState): string {
                                     <tr>
                                       <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">WhatsApp / Phone Number</td>
                                       <td class="px-3.5 py-2.5">
-                                        <div class="flex flex-wrap items-center gap-2">
-                                          <span class="font-mono font-bold text-slate-900 dark:text-white">${esc(c.phone)}</span>
-                                          ${
-                                            waHref
-                                              ? `<a href="${waHref}" target="_blank" rel="noopener noreferrer" class="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer">
-                                                  ${whatsappAppLogoSvg('w-3.5 h-3.5 shrink-0')}
-                                                  <span>Open WhatsApp Chat</span>
-                                                </a>`
-                                              : ''
-                                          }
-                                        </div>
+                                        <span class="font-mono font-bold text-slate-900 dark:text-white">${esc(c.phone)}</span>
                                       </td>
                                     </tr>
                                     <tr>
@@ -11831,6 +11910,230 @@ function renderSuperAdminFirebaseControl(state: PortalState, schools: SchoolTena
   `;
 }
 
+function renderSuperAdminBrevoControl(state: PortalState): string {
+  const overview = state.superAdminOverview;
+  const otpBypass = Boolean(overview?.otpBypassEnabled);
+  const brevo = overview?.brevoStatus;
+
+  return `
+    <div class="max-w-3xl space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Brevo Configuration &amp; API Settings</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Configure your Brevo API Key and verified Sender Email for live transactional Emails &amp; 6-digit OTPs.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" data-nav-tab="messaging" class="h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('send', 'w-3.5 h-3.5')}
+            <span>Go to Email &amp; OTP</span>
+          </button>
+          <button type="button" data-nav-tab="schools" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('arrow-left', 'w-4 h-4')}
+            <span>All Schools</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div class="card-surface p-4 border-l-4 ${brevo?.configured ? 'border-l-emerald-500' : 'border-l-amber-500'}">
+          <span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Transactional Email &amp; OTP</span>
+          <p class="font-display text-sm font-bold mt-1 ${brevo?.configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}">
+            ${brevo?.configured ? 'Live Connected' : 'API Key Needed'}
+          </p>
+          <p class="text-[11px] font-mono text-slate-600 dark:text-slate-300 truncate mt-0.5">${esc(brevo?.senderEmail || 'No sender set')}</p>
+        </div>
+        <div class="card-surface p-4 border-l-4 border-l-indigo-500">
+          <span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Active Brevo API Key</span>
+          <p class="font-mono text-sm font-bold text-slate-900 dark:text-white mt-1">${esc(brevo?.maskedApiKey || 'Not configured')}</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Sender Name: ${esc(brevo?.senderName || 'MarkIt Campus')}</p>
+        </div>
+      </div>
+
+      <form id="superadmin-brevo-config-form" class="card-surface p-5 space-y-3.5 border-l-4 border-l-[#0a2463] text-xs">
+        <div>
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Brevo API Key &amp; Sender Details</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Saves directly to <code class="font-mono">/brevo.config.json</code> &amp; persistent storage immediately.</p>
+        </div>
+        <div class="space-y-2.5">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Brevo API Key (leave blank to keep existing key)</label>
+            <input name="apiKey" type="password" autocomplete="off" placeholder="${brevo?.maskedApiKey ? `Saved (${esc(brevo.maskedApiKey)}) — enter new only to replace` : 'Paste Brevo xkeysib-... API Key'}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Verified Sender Email *</label>
+              <input name="senderEmail" type="email" value="${esc(brevo?.senderEmail || '')}" placeholder="verified@gmail.com" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Sender Display Name</label>
+              <input name="senderName" value="${esc(brevo?.senderName || 'MarkIt Campus')}" placeholder="MarkIt Campus" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+            </div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button type="submit" ${state.busyAction === 'brevo-config' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
+            ${busyBtnContent(state, 'brevo-config', 'Save Brevo Configuration')}
+          </button>
+          <button type="button" data-action="toggle-otp-bypass" data-next-bypass="${otpBypass ? 'false' : 'true'}" class="h-10 px-4 rounded-xl text-xs font-bold cursor-pointer ${
+            otpBypass ? 'bg-amber-400 text-[#071947]' : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+          }">
+            ${otpBypass ? 'OTP Bypass: ON (Click to Require OTP)' : 'OTP Verification: ON (Click to Bypass)'}
+          </button>
+        </div>
+      </form>
+    </div>
+  `;
+}
+
+function renderSuperAdminEmailOtpControl(state: PortalState): string {
+  const overview = state.superAdminOverview;
+  const otpBypass = Boolean(overview?.otpBypassEnabled);
+  const brevo = overview?.brevoStatus;
+  const emailLogs = overview?.emailLogs || [];
+  const demoReqs = overview?.demoRequests || [];
+
+  return `
+    <div class="space-y-5">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Email Dispatch &amp; Live OTP Control</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Send emails to any recipient via Brevo, test live 6-digit OTP delivery, and approve Demo OTP requests.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" data-action="toggle-otp-bypass" data-next-bypass="${otpBypass ? 'false' : 'true'}" class="h-9 px-3.5 rounded-xl text-xs font-bold cursor-pointer ${
+            otpBypass ? 'bg-amber-400 text-[#071947]' : 'bg-[#0a2463] text-white'
+          }">
+            ${otpBypass ? 'OTP Bypass: ON (Click to Require OTP)' : 'OTP Required: ON (Click to Bypass)'}
+          </button>
+          <button type="button" data-nav-tab="brevo" class="h-9 px-3.5 rounded-xl border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('key', 'w-3.5 h-3.5')}
+            <span>Brevo Config</span>
+          </button>
+          <button type="button" data-nav-tab="schools" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('arrow-left', 'w-4 h-4')}
+            <span>All Schools</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <!-- Section 1: Live Email Dispatch & Log -->
+        <div class="card-surface p-5 space-y-3 border-l-4 border-l-indigo-600 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Send Email (Live Brevo)</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                Sender: <strong class="font-mono">${esc(brevo?.senderEmail || 'Not configured')}</strong>
+              </p>
+            </div>
+            <span class="px-2 py-0.5 rounded text-[10px] font-bold ${brevo?.configured ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-900'}">${brevo?.configured ? 'Brevo Live' : 'Key Needed'}</span>
+          </div>
+          <form id="superadmin-custom-email-form" class="space-y-2.5">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input name="toEmail" type="email" required placeholder="Recipient email (any email)..." class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <input name="recipientName" placeholder="Recipient name (optional)" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <input name="customSubject" placeholder="Email Subject (optional)" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            <textarea name="customMessage" rows="3" required placeholder="Write message to send via Brevo..." class="w-full p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"></textarea>
+            <button type="submit" ${state.busyAction === 'custom-email' ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer">
+              ${busyBtnContent(state, 'custom-email', 'Send Email Now (Brevo)')}
+            </button>
+          </form>
+          ${
+            emailLogs.length > 0
+              ? `<div class="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-1.5 max-h-48 overflow-y-auto">
+                  <div class="flex items-center justify-between">
+                    <span class="block text-[10px] font-bold uppercase tracking-wider text-slate-400">Sent Email Log (${emailLogs.length})</span>
+                  </div>
+                  ${emailLogs
+                    .slice(0, 8)
+                    .map(
+                      (el) => `
+                    <div class="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900">
+                      <div class="min-w-0 flex-1">
+                        <span class="font-mono font-semibold truncate block">${esc(el.toEmail)}</span>
+                        <span class="text-[10px] text-slate-500 truncate block">${esc(el.subject)}${el.deliveryNote ? ` · ${esc(el.deliveryNote)}` : ''}</span>
+                      </div>
+                      <div class="flex items-center gap-1.5 shrink-0">
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${el.deliveredLive ? 'bg-emerald-600 text-white' : 'bg-amber-200 text-amber-950'}">${el.deliveredLive ? 'Live Sent' : 'Outbox'}</span>
+                        <button type="button" data-delete-email-id="${esc(el.id)}" class="w-6 h-6 rounded-md border border-slate-300 dark:border-slate-700 hover:border-red-500 text-slate-500 hover:text-red-600 flex items-center justify-center cursor-pointer" title="Delete Email Log">&times;</button>
+                      </div>
+                    </div>`
+                    )
+                    .join('')}
+                </div>`
+              : `<p class="text-[11px] text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">No emails dispatched yet in this session.</p>`
+          }
+        </div>
+
+        <!-- Section 2: OTP Testing & Demo OTP Approvals -->
+        <div class="space-y-4">
+          <form id="superadmin-brevo-test-otp-form" class="card-surface p-5 space-y-3 border-l-4 border-l-amber-500 text-xs">
+            <div>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Live OTP Verification Tester</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Send a test 6-digit OTP email via Brevo to verify inbox delivery right away.</p>
+            </div>
+            <div class="flex flex-col sm:flex-row gap-2">
+              <input name="toEmail" type="email" required value="${esc(brevo?.senderEmail || '')}" placeholder="Enter email to receive 6-digit OTP..." class="flex-1 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+              <button type="submit" ${state.busyAction === 'brevo-test' ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-[#071947] text-xs font-extrabold cursor-pointer shrink-0">
+                ${busyBtnContent(state, 'brevo-test', 'Send Test OTP Email')}
+              </button>
+            </div>
+          </form>
+
+          <div class="card-surface p-5 space-y-3 border-l-4 border-l-[#0a2463] text-xs">
+            <div>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Demo OTP Requests &amp; Approvals (${demoReqs.length})</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Approve requests to automatically email Password + 6-digit Verification OTP via Brevo.</p>
+            </div>
+            ${
+              demoReqs.length === 0
+                ? `<p class="text-xs text-slate-500 p-3 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">No pending demo OTP requests. Requests submitted from /demo appear here.</p>`
+                : `<div class="space-y-2 max-h-52 overflow-y-auto pr-1">
+                    ${demoReqs
+                      .map(
+                        (dr) => `
+                      <div class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 text-xs space-y-2">
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
+                          <div class="min-w-0">
+                            <strong class="block text-slate-900 dark:text-white truncate">${esc(dr.email)}</strong>
+                            <span class="text-[10px] text-slate-500">${esc(dr.schoolName || 'Interactive Demo')} · OTP via Email</span>
+                          </div>
+                          <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            dr.status === 'approved'
+                              ? 'bg-emerald-600 text-white'
+                              : dr.status === 'rejected' || dr.status === 'expired'
+                              ? 'bg-red-600 text-white'
+                              : 'bg-amber-400 text-[#071947]'
+                          }">${esc(dr.status)}</span>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-1.5">
+                          ${
+                            dr.status === 'pending' || dr.status === 'rejected'
+                              ? `<select data-demo-approve-days="${esc(dr.id)}" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]">
+                                  <option value="1">1 Day</option>
+                                  <option value="2">2 Days</option>
+                                  <option value="3" selected>3 Days</option>
+                                </select>
+                                <button type="button" data-demo-action="approve" data-demo-id="${esc(dr.id)}" class="h-7 px-2.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer">✓ Approve &amp; Send OTP</button>
+                                <button type="button" data-demo-action="reject" data-demo-id="${esc(dr.id)}" class="h-7 px-2 rounded-lg border border-red-300 text-red-600 text-[11px] font-bold cursor-pointer">Reject</button>`
+                              : `<input type="number" min="1" max="90" value="${dr.extensionRequestedDays || 3}" data-demo-extend-days="${esc(dr.id)}" class="w-16 h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+                                <button type="button" data-demo-action="extend" data-demo-id="${esc(dr.id)}" class="h-7 px-2.5 rounded-lg bg-[#0a2463] text-white text-[11px] font-bold cursor-pointer">+ Extend &amp; Send OTP</button>`
+                          }
+                          <button type="button" data-demo-delete="${esc(dr.id)}" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-500 text-[11px] cursor-pointer ml-auto">Remove</button>
+                        </div>
+                      </div>`
+                      )
+                      .join('')}
+                  </div>`
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderSuperAdminContent(state: PortalState): string {
   const overview = state.superAdminOverview;
   const schools = overview?.schools || [];
@@ -11845,6 +12148,14 @@ function renderSuperAdminContent(state: PortalState): string {
 
   if (state.superAdminTab === 'customers') {
     return renderSuperAdminCustomers(state);
+  }
+
+  if (state.superAdminTab === 'brevo') {
+    return renderSuperAdminBrevoControl(state);
+  }
+
+  if (state.superAdminTab === 'messaging') {
+    return renderSuperAdminEmailOtpControl(state);
   }
 
   if (state.superAdminTab === 'firebase') {
@@ -12221,6 +12532,100 @@ function renderSuperAdminContent(state: PortalState): string {
       </form>`;
     })()}
 
+    ${(() => {
+      const demoReqs = overview?.demoRequests || [];
+      const otpBypass = Boolean(overview?.otpBypassEnabled);
+      const brevo = overview?.brevoStatus;
+      return `
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="card-surface p-4 flex flex-col justify-between gap-3 border-l-4 border-l-indigo-600">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div class="space-y-1">
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Brevo Live Email &amp; OTP Control</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                Email &amp; OTP: ${
+                  brevo?.configured
+                    ? `<strong class="text-emerald-600">Live (${esc(brevo.senderEmail)})</strong>`
+                    : `<strong class="text-amber-600">Pending API Key</strong>`
+                }
+              </p>
+            </div>
+            <button type="button" data-action="toggle-otp-bypass" data-next-bypass="${otpBypass ? 'false' : 'true'}" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${
+              otpBypass ? 'bg-amber-400 text-[#071947]' : 'bg-[#0a2463] text-white'
+            }">
+              ${otpBypass ? 'OTP Bypass: ON' : 'OTP Required: ON'}
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <span class="text-[11px] text-slate-500 dark:text-slate-400">Config is separated from Email/OTP sending for clean management.</span>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" data-nav-tab="brevo" class="h-9 px-3.5 rounded-xl border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                ${icon('key', 'w-3.5 h-3.5')}
+                <span>Brevo Config</span>
+              </button>
+              <button type="button" data-nav-tab="messaging" class="h-9 px-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
+                ${icon('send', 'w-3.5 h-3.5')}
+                <span>Send Email &amp; OTP</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-surface p-4 space-y-3 border-l-4 border-l-amber-500">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Demo Access &amp; Extension Requests (${demoReqs.length})</h3>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">Approve max 3 days initially (sends OTP + Password), or extend dynamically.</p>
+            </div>
+          </div>
+          ${
+            demoReqs.length === 0
+              ? `<p class="text-xs text-slate-500 p-3 rounded-xl border border-dashed border-slate-200 dark:border-slate-700">No demo requests yet. Users requesting /demo appear here for approval.</p>`
+              : `<div class="space-y-2 max-h-52 overflow-y-auto pr-1">
+                  ${demoReqs
+                    .map(
+                      (dr) => `
+                    <div class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900 text-xs space-y-2">
+                      <div class="flex flex-wrap items-center justify-between gap-1.5">
+                        <div class="min-w-0">
+                          <strong class="block text-slate-900 dark:text-white truncate">${esc(dr.email)}</strong>
+                          <span class="text-[10px] text-slate-500">${esc(dr.schoolName || 'Interactive Demo')}${dr.whatsappNumber ? ` · WA: ${esc(dr.whatsappNumber)}` : ''} · OTP: ${esc((dr.otpChannel || 'email').toUpperCase())}${dr.expiresAt ? ` · Exp: ${esc(dr.expiresAt.slice(0, 10))}` : ''}</span>
+                        </div>
+                        <div class="flex items-center gap-1">
+                          ${dr.extensionRequested ? `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold">Ext Req: +${dr.extensionRequestedDays || 3}d</span>` : ''}
+                          <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            dr.status === 'approved'
+                              ? 'bg-emerald-600 text-white'
+                              : dr.status === 'rejected' || dr.status === 'expired'
+                              ? 'bg-red-600 text-white'
+                              : 'bg-amber-400 text-[#071947]'
+                          }">${esc(dr.status)}</span>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        ${
+                          dr.status === 'pending' || dr.status === 'rejected'
+                            ? `<select data-demo-approve-days="${esc(dr.id)}" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px]">
+                                <option value="1">1 Day</option>
+                                <option value="2">2 Days</option>
+                                <option value="3" selected>3 Days (Max)</option>
+                              </select>
+                              <button type="button" data-demo-action="approve" data-demo-id="${esc(dr.id)}" class="h-7 px-2.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer">✓ Approve &amp; Send OTP</button>
+                              <button type="button" data-demo-action="reject" data-demo-id="${esc(dr.id)}" class="h-7 px-2 rounded-lg border border-red-300 text-red-600 text-[11px] font-bold cursor-pointer">Reject</button>`
+                            : `<input type="number" min="1" max="90" value="${dr.extensionRequestedDays || 3}" data-demo-extend-days="${esc(dr.id)}" class="w-16 h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+                              <button type="button" data-demo-action="extend" data-demo-id="${esc(dr.id)}" class="h-7 px-2.5 rounded-lg bg-[#0a2463] text-white text-[11px] font-bold cursor-pointer">+ Extend Days</button>`
+                        }
+                        <button type="button" data-demo-delete="${esc(dr.id)}" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-500 text-[11px] cursor-pointer ml-auto">Remove</button>
+                      </div>
+                    </div>`
+                    )
+                    .join('')}
+                </div>`
+          }
+        </div>
+      </div>`;
+    })()}
+
     <div class="space-y-3">
       ${schools.length === 0
         ? `
@@ -12239,20 +12644,12 @@ function renderSuperAdminContent(state: PortalState): string {
         : schools
             .map((school) => {
               const status = formatSchoolExpiryLabel(school);
-              const saPhone = overview?.superAdminAccount?.rechargePhone || '+92 300 0000000';
-              const saMsg =
-                overview?.superAdminAccount?.rechargeMessage ||
-                'Please contact Super Admin on WhatsApp/Call to recharge and reactivate your school portal subscription.';
               const statusClass =
                 status.tone === 'active'
                   ? 'text-emerald-700 dark:text-emerald-400'
                   : status.tone === 'locked'
                   ? 'text-red-700 dark:text-red-400'
                   : 'text-amber-700 dark:text-amber-400';
-              const waText =
-                school.isLocked || status.tone !== 'active'
-                  ? `Hello ${school.name} Admin (${school.adminId}), your MarkIt portal needs renewal/recharge. ${school.lockReason || saMsg} Contact Super Admin for Recharge: ${saPhone}`
-                  : `Hello ${school.name} Admin (${school.adminId}), this is MarkIt Platform Support regarding your school portal. Official Support / Recharge Contact: ${saPhone}`;
 
               return `
             <div class="card-surface p-5 space-y-4">
@@ -12290,20 +12687,6 @@ function renderSuperAdminContent(state: PortalState): string {
                 </div>
 
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
-                  ${
-                    school.adminPhone
-                      ? `<a
-                          href="https://api.whatsapp.com/send?phone=${encodeURIComponent(school.adminPhone.replace(/[^0-9+]/g, ''))}&text=${encodeURIComponent(waText)}"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                          title="WhatsApp Admin / Principal with Super Admin Recharge Contact"
-                        >
-                          <svg class="w-3.5 h-3.5 fill-current shrink-0" viewBox="0 0 24 24"><path d="M12.04 2c-5.46 0-9.91 4.45-9.91 9.91 0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38c1.45.79 3.08 1.21 4.74 1.21 5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01-1.87-1.87-4.36-2.9-7.01-2.9zm0 1.67c2.21 0 4.29.86 5.85 2.42 1.56 1.56 2.42 3.64 2.42 5.85 0 4.56-3.71 8.27-8.27 8.27-1.46 0-2.89-.39-4.14-1.13l-.3-.18-3.11.82.83-3.03-.19-.31c-.81-1.28-1.24-2.78-1.24-4.33 0-4.56 3.71-8.27 8.27-8.27zm4.52 6.16c-.19-.1-1.1-.54-1.27-.6-.17-.06-.3-.1-.43.1-.13.19-.5.6-.62.73-.12.13-.24.15-.43.05-.19-.1-.8-.29-1.53-.94-.57-.51-.95-1.14-1.06-1.33-.11-.19-.01-.29.08-.38.08-.08.19-.21.28-.32.1-.11.13-.19.2-.32.07-.13.03-.24-.02-.34-.05-.1-.43-1.04-.59-1.43-.15-.37-.3-.32-.43-.32h-.37c-.13 0-.34.05-.52.24-.18.19-.69.67-.69 1.64s.71 1.91.81 2.04c.1.13 1.39 2.12 3.37 2.97.47.2.84.32 1.13.41.48.15.92.13 1.26.08.39-.06 1.1-.45 1.26-.89.16-.44.16-.82.11-.89-.05-.07-.18-.11-.37-.21z"/></svg>
-                          <span>WhatsApp</span>
-                        </a>`
-                      : ''
-                  }
                   ${
                     school.isLocked
                       ? `<button
@@ -13084,11 +13467,30 @@ function renderAssignmentReviewModal(state: PortalState): string {
                           : ''
                       }
 
-                      ${
-                        sub.fileUrl && sub.fileUrl.startsWith('data:image/')
-                          ? `<img src="${esc(sub.fileUrl)}" alt="Student Homework Photo" class="max-h-56 rounded-xl border border-slate-200 dark:border-slate-700 object-contain bg-white" />`
-                          : ''
-                      }
+                      ${(() => {
+                        const displayPhoto = sub.annotatedFileUrl || sub.fileUrl;
+                        if (displayPhoto && displayPhoto.startsWith('data:image/')) {
+                          return `
+                          <div class="space-y-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700" data-annotate-container="${esc(sub.id)}">
+                            <div class="flex flex-wrap items-center justify-between gap-1.5">
+                              <span class="text-[11px] font-bold text-slate-700 dark:text-slate-200">Checking Pen Tools (Draw Directly on Photo):</span>
+                              <div class="flex flex-wrap items-center gap-1" data-annotate-tools="${esc(sub.id)}">
+                                <button type="button" data-tool-sub="${esc(sub.id)}" data-pen-tool="red-pen" class="h-7 px-2 rounded-lg bg-red-600 text-white text-[10px] font-bold cursor-pointer ring-2 ring-offset-1 ring-red-400">Red Pen</button>
+                                <button type="button" data-tool-sub="${esc(sub.id)}" data-pen-tool="red-marker" class="h-7 px-2 rounded-lg bg-rose-400 text-white text-[10px] font-bold cursor-pointer">Red Marker</button>
+                                <button type="button" data-tool-sub="${esc(sub.id)}" data-pen-tool="green-pen" class="h-7 px-2 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer">Green Pen</button>
+                                <button type="button" data-tool-sub="${esc(sub.id)}" data-pen-tool="eraser" class="h-7 px-2 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-white text-[10px] font-bold cursor-pointer">Eraser</button>
+                                <button type="button" data-annotate-undo="${esc(sub.id)}" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-600 text-[10px] font-bold cursor-pointer">Undo</button>
+                                <button type="button" data-annotate-clear="${esc(sub.id)}" class="h-7 px-2 rounded-lg border border-red-200 text-red-600 text-[10px] font-bold cursor-pointer">Clear</button>
+                              </div>
+                            </div>
+                            <div class="relative inline-block max-w-full overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-white">
+                              <img src="${esc(displayPhoto)}" data-annotate-img="${esc(sub.id)}" alt="Student Homework Photo" class="block max-h-72 w-auto object-contain select-none pointer-events-none" />
+                              <canvas data-annotate-canvas="${esc(sub.id)}" class="absolute inset-0 w-full h-full cursor-crosshair touch-none"></canvas>
+                            </div>
+                          </div>`;
+                        }
+                        return '';
+                      })()}
 
                       <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
                         <div class="flex items-center gap-2">
@@ -13108,7 +13510,7 @@ function renderAssignmentReviewModal(state: PortalState): string {
                         </div>
 
                         <!-- Grade form -->
-                        ${state.hxaiAccess?.enabled?`<button type="button" class="text-xs bg-blue-900 text-white rounded-lg p-2 cursor-pointer" data-check-work="${esc(m.id)}" data-student="${esc(sub.studentId)}">Check work & similarity</button>`:""}
+                        ${state.hxaiAccess?.enabled?`<button type="button" class="text-xs bg-blue-900 text-white rounded-lg p-2 cursor-pointer" data-check-work="${esc(m.id)}" data-student="${esc(sub.studentId)}">AI Check Submission</button>`:""}
                         <form data-grade-assignment-form data-material-id="${esc(m.id)}" data-submission-id="${esc(sub.id)}" class="flex items-center gap-2">
                           <div class="flex items-center gap-1">
                             <span class="text-[11px] text-slate-500">Marks:</span>
@@ -13255,22 +13657,87 @@ export function renderDemoSandboxPage(state: PortalState): string {
 
           ${
             emailGateActive
-              ? `<form id="demo-email-gate-form" class="space-y-3.5 text-xs">
-                  <div class="space-y-1">
-                    <label class="block font-bold text-slate-700 dark:text-slate-200">Your Email Address *</label>
-                    <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="e.g. principal@school.com" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+              ? `<div class="space-y-3 text-xs">
+                  <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+                    <button type="button" data-demo-gate-tab="request" class="h-9 rounded-lg text-xs font-bold cursor-pointer ${
+                      (state.demoGateTab || 'request') === 'request'
+                        ? 'bg-[#0a2463] text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }">Request Demo (Max 3 Days)</button>
+                    <button type="button" data-demo-gate-tab="login" class="h-9 rounded-lg text-xs font-bold cursor-pointer ${
+                      state.demoGateTab === 'login'
+                        ? 'bg-[#0a2463] text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }">Approved Login &amp; OTP</button>
                   </div>
-                  <div class="space-y-1">
-                    <label class="block font-bold text-slate-700 dark:text-slate-200">School / Academy Name (Optional)</label>
-                    <input type="text" name="schoolName" value="${esc(state.demoAccessSchoolName)}" placeholder="e.g. Beacon Light Academy" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
-                  </div>
-                  <button type="submit" ${state.busyAction === 'demo-access' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
-                    <span>${state.busyAction === 'demo-access' ? 'Unlocking Demo...' : 'Unlock Unlimited Demo Access'}</span>
-                    ${icon('chevron-right', 'w-4 h-4')}
-                  </button>
-                </form>`
+                  ${
+                    state.demoStatusBanner
+                      ? `<div class="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 font-medium">${esc(state.demoStatusBanner)}</div>`
+                      : ''
+                  }
+                  ${
+                    (state.demoGateTab || 'request') === 'request'
+                      ? `<form id="demo-email-gate-form" class="space-y-3 text-xs">
+                          <div class="space-y-1">
+                            <label class="block font-bold text-slate-700 dark:text-slate-200">Valid Gmail / Email Address *</label>
+                            <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="e.g. principal@gmail.com" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                          </div>
+                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div class="space-y-1">
+                              <label class="block font-bold text-slate-700 dark:text-slate-200">Your Name (Optional)</label>
+                              <input type="text" name="requesterName" placeholder="e.g. Ahmed Khan" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                            </div>
+                            <div class="space-y-1">
+                              <label class="block font-bold text-slate-700 dark:text-slate-200">School / Academy Name</label>
+                              <input type="text" name="schoolName" value="${esc(state.demoAccessSchoolName)}" placeholder="e.g. Beacon Light Academy" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                            </div>
+                          </div>
+                          <div class="space-y-1">
+                            <label class="block font-bold text-slate-700 dark:text-slate-200">Preferred Password (Optional)</label>
+                            <input type="password" name="password" minlength="4" placeholder="Set your demo login password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                          </div>
+                          <button type="submit" ${state.busyAction === 'demo-access' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
+                            <span>${state.busyAction === 'demo-access' ? 'Sending Request...' : 'Request Super Admin Approval (Max 3 Days)'}</span>
+                            ${icon('chevron-right', 'w-4 h-4')}
+                          </button>
+                        </form>`
+                      : `<form id="demo-approved-login-form" class="space-y-3 text-xs">
+                          <div class="space-y-1">
+                            <label class="block font-bold text-slate-700 dark:text-slate-200">Approved Demo Email *</label>
+                            <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="principal@gmail.com" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                          </div>
+                          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <div class="space-y-1">
+                              <label class="block font-bold text-slate-700 dark:text-slate-200">Demo Password *</label>
+                              <input type="password" name="password" required placeholder="Password from email" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                            </div>
+                            <div class="space-y-1">
+                              <label class="block font-bold text-slate-700 dark:text-slate-200">6-Digit OTP (First Login)</label>
+                              <input type="text" name="otp" maxlength="6" placeholder="123456" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tracking-widest" />
+                            </div>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <button type="submit" ${state.busyAction === 'demo-login' ? 'disabled' : ''} class="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
+                              <span>${state.busyAction === 'demo-login' ? 'Verifying...' : 'Verify OTP & Open Demo'}</span>
+                            </button>
+                            <button type="button" data-action="demo-resend-otp" class="h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold cursor-pointer">Resend Email OTP</button>
+                          </div>
+                          ${
+                            state.demoLoginExpired
+                              ? `<div class="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-2">
+                                  <p class="text-[11px] font-bold text-red-600 dark:text-red-400">Demo Expired? Request Extra Days from Super Admin:</p>
+                                  <div class="flex items-center gap-2">
+                                    <input type="number" id="demo-extend-days-req" min="1" max="30" value="3" class="w-20 h-9 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                                    <button type="button" data-action="request-demo-extension" class="flex-1 h-9 rounded-lg bg-amber-400 text-[#071947] text-xs font-extrabold cursor-pointer">Request Demo Extension</button>
+                                  </div>
+                                </div>`
+                              : ''
+                          }
+                        </form>`
+                  }
+                </div>`
               : `<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <button type="button" data-demo-login="admin" class="h-14 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold flex flex-col items-center justify-center gap-1 transition-transform hover:scale-[1.02] cursor-pointer shadow-md">
+                  <button type="button" data-demo-login="admin" class="h-14 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white border border-amber-400/40 text-xs font-bold flex flex-col items-center justify-center gap-1 transition-transform hover:scale-[1.02] cursor-pointer shadow-md">
                     <div class="flex items-center gap-1.5">
                       ${icon('shield', 'w-4 h-4 text-amber-400 shrink-0')}
                       <span>Demo Principal</span>
@@ -13972,8 +14439,9 @@ function renderTeacherExamsView(state: PortalState): string {
           </div>
 
           <div class="quick-result assessment-panel">
-            <strong>One student</strong><div class="assessment-grid"><label>Student ID, name or nickname<input id="quick-student" autocomplete="off" placeholder="S003 or Hamza"></label>
+            <strong>One student</strong><div class="assessment-grid"><label>Student Login ID, name or nickname<input id="quick-student" autocomplete="off" placeholder="OS001 / 0S001 or Hamza"></label>
             <label>Marks<input id="quick-mark" type="number" min="0" step="0.5"></label></div>
+            <p id="quick-student-preview" class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hidden"></p>
             <button type="button" id="quick-send">Send to Admin for approval</button>
             <p>Uses the exam, class and subject above. Only approved results appear in the student portal.</p>
           </div>

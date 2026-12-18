@@ -3278,23 +3278,32 @@ export async function runTeacherAssignmentAnalysis(params: {
   studentId?: string;
   customText?: string;
   ocrText?: string;
+  imageBase64?: string;
+  mimeType?: string;
   engineMode?: HxAIEngineMode;
 }): Promise<HxAITeacherAnalysisResult> {
   const { store, teacher, mode } = params;
   const ws = store.getWorkspaceForUser(teacher, undefined, undefined, { includeYearAnalytics: false });
   const teacherMats = ws.courseMaterials || [];
 
-  let assignmentTitle = 'Custom Submission Draft';
+  let assignmentTitle = 'Photo / Custom Submission Review';
   let assignmentMaxMarks = 10;
   let submissionId: string | undefined;
-  let studentName = 'Manual Review Text';
+  let studentName = 'Uploaded Work';
   let studentId = '';
   let contentToAnalyze = [params.customText, params.ocrText]
     .map((v) => String(v || '').trim())
     .filter(Boolean)
     .join('\n')
     .trim();
-  let submissionImagePart: { mimeType: string; data: string; dataUrl: string } | null = null;
+  let submissionImagePart: { mimeType: string; data: string; dataUrl: string } | null =
+    params.imageBase64 && params.imageBase64.trim()
+      ? extractInlineImagePart(
+          params.imageBase64.startsWith('data:image/')
+            ? params.imageBase64
+            : `data:${params.mimeType || 'image/jpeg'};base64,${params.imageBase64}`
+        )
+      : null;
   const comparisonSources: Array<{ label: string; text: string }> = [];
   const cloud = shouldUseGemini(params.engineMode);
   let topic = '';
@@ -3352,7 +3361,9 @@ export async function runTeacherAssignmentAnalysis(params: {
       submissionId = sub.id;
       studentName = sub.studentName;
       studentId = sub.studentId;
-      submissionImagePart = extractInlineImagePart(sub.fileUrl);
+      if (!submissionImagePart) {
+        submissionImagePart = extractInlineImagePart(sub.fileUrl);
+      }
       const attachment = submissionImagePart ? '' : await readAttachment(sub.fileUrl, cloud);
       if (sub.fileUrl && !attachment && !sub.submissionText && !submissionImagePart) missing++;
       if(!params.customText?.trim())contentToAnalyze=Array.from(new Set([sub.submissionText,attachment,params.ocrText].map(t=>t?.trim()).filter(Boolean))).join('\n');
@@ -4679,15 +4690,28 @@ export async function extractMarksFromSheetImageOrText(params: {
   const maxMarks = Math.max(1, Number(params.maxMarks) || 100);
   const roster = params.rosterStudents || [];
 
-  const matchStudent=(idOrRoll:string,nameGuess:string)=>{
-    const id=idOrRoll.trim().toLowerCase(),name=nameGuess.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu,' ').replace(/\s+/g,' ').trim();
-    const exact=roster.filter(r=>r.id.toLowerCase()===id||!!id&&r.rollLabel?.toLowerCase()===id);
-    if(exact.length===1)return exact[0];
-    if(!name)return;
-    const full=roster.filter(r=>r.name.trim().toLowerCase()===name||r.nickname?.trim().toLowerCase()===name);
-    if(full.length)return full.length===1?full[0]:undefined;
-    const matches=roster.filter(r=>r.name.toLowerCase().split(/\s+/).includes(name));
-    return matches.length===1?matches[0]:undefined;
+  const normHomoglyph = (v: string) => v.trim().toLowerCase().replace(/0/g, 'o');
+
+  const matchStudent = (idOrRoll: string, nameGuess: string) => {
+    const id = idOrRoll.trim().toLowerCase();
+    const name = nameGuess.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+    const exact = roster.filter((r) => r.id.toLowerCase() === id || (!!id && r.rollLabel?.toLowerCase() === id));
+    if (exact.length === 1) return exact[0];
+    if (id) {
+      const homoMatches = roster.filter(
+        (r) =>
+          normHomoglyph(r.id) === normHomoglyph(id) ||
+          (r.rollLabel && normHomoglyph(r.rollLabel) === normHomoglyph(id))
+      );
+      if (homoMatches.length === 1) return homoMatches[0];
+    }
+    if (!name) return;
+    const full = roster.filter(
+      (r) => r.name.trim().toLowerCase() === name || r.nickname?.trim().toLowerCase() === name
+    );
+    if (full.length) return full.length === 1 ? full[0] : undefined;
+    const matches = roster.filter((r) => r.name.toLowerCase().split(/\s+/).includes(name));
+    return matches.length === 1 ? matches[0] : undefined;
   };
 
   const parseMarksTextLines = (rawInput: string): ExamMarkRow[] => {
@@ -4710,10 +4734,20 @@ export async function extractMarksFromSheetImageOrText(params: {
       const rowMax = numMatch[2] ? Math.max(1, Number(numMatch[2])) : maxMarks;
       const labelPart = line.slice(0, numMatch.index).replace(/[:\-–|,\t]+$/g, '').trim();
       if (!labelPart) continue;
-      const parts=labelPart.split(/[\s,|:–=]+/).filter(s=>s&&s!=='-');
-      const idGuess=parts.find(p=>roster.some(r=>r.id.toLowerCase()===p.toLowerCase()||r.rollLabel?.toLowerCase()===p.toLowerCase()))||'';
-      const nameGuess=parts.filter(p=>p!==idGuess).join(' ');
-      const matched=idGuess?matchStudent(idGuess,nameGuess):matchStudent('',labelPart)||matchStudent('',nameGuess);
+      const parts = labelPart.split(/[\s,|:–=]+/).filter((s) => s && s !== '-');
+      const idGuess =
+        parts.find((p) =>
+          roster.some(
+            (r) =>
+              r.id.toLowerCase() === p.toLowerCase() ||
+              r.rollLabel?.toLowerCase() === p.toLowerCase() ||
+              normHomoglyph(r.id) === normHomoglyph(p)
+          )
+        ) || '';
+      const nameGuess = parts.filter((p) => p !== idGuess).join(' ');
+      const matched = idGuess
+        ? matchStudent(idGuess, nameGuess)
+        : matchStudent(labelPart, labelPart) || matchStudent('', nameGuess);
       const clamped=obtained;
       parsedRows.push({
         studentId: matched?.id || `ROW-${i+1}`,

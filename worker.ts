@@ -65,6 +65,11 @@ export interface Env {
   AI?: {run(model:string,input:unknown):Promise<{response?:string}>};
   GEMINI_API_KEY?: string;
   HXAI_TEACHER_MODEL?: string;
+  BREVO_API_KEY?: string;
+  BREVO_SENDER_EMAIL?: string;
+  BREVO_SENDER_NAME?: string;
+  BREVO_WHATSAPP_SENDER?: string;
+  BREVO_WHATSAPP_TEMPLATE_ID?: string;
   MARKIT_DO: CfDurableObjectNamespace;
   ASSETS: CfFetcher;
   ADMIN_PASSCODE?: string;
@@ -89,6 +94,11 @@ export class MarkItDurableObject {
     // These bindings are only available inside the school backend.
     if (env.GEMINI_API_KEY) process.env.GEMINI_API_KEY = env.GEMINI_API_KEY;
     if (env.HXAI_TEACHER_MODEL) process.env.HXAI_TEACHER_MODEL = env.HXAI_TEACHER_MODEL;
+    if (env.BREVO_API_KEY) process.env.BREVO_API_KEY = env.BREVO_API_KEY;
+    if (env.BREVO_SENDER_EMAIL) process.env.BREVO_SENDER_EMAIL = env.BREVO_SENDER_EMAIL;
+    if (env.BREVO_SENDER_NAME) process.env.BREVO_SENDER_NAME = env.BREVO_SENDER_NAME;
+    if (env.BREVO_WHATSAPP_SENDER) process.env.BREVO_WHATSAPP_SENDER = env.BREVO_WHATSAPP_SENDER;
+    if (env.BREVO_WHATSAPP_TEMPLATE_ID) process.env.BREVO_WHATSAPP_TEMPLATE_ID = env.BREVO_WHATSAPP_TEMPLATE_ID;
     this.ctx = ctx;
     this.env = env;
 

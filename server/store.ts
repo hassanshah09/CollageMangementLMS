@@ -4406,6 +4406,7 @@ export class MarkItStore {
     submissionId: string;
     marksObtained: number;
     teacherFeedback?: string;
+    annotatedFileUrl?: string;
   }): { submission: AssignmentSubmission } | { error: string } {
     const list = this.state.courseMaterials || [];
     const m = list.find((c) => c.id === params.materialId);
@@ -4417,6 +4418,13 @@ export class MarkItStore {
     sub.status = 'Graded';
     if (typeof params.teacherFeedback === 'string' && params.teacherFeedback.trim()) {
       sub.teacherFeedback = params.teacherFeedback.trim();
+    }
+    if (
+      typeof params.annotatedFileUrl === 'string' &&
+      params.annotatedFileUrl.startsWith('data:image/') &&
+      params.annotatedFileUrl.length <= 1_400_000
+    ) {
+      sub.annotatedFileUrl = params.annotatedFileUrl;
     }
     if (sub.studentId) {
       this.state.notifications.unshift({
@@ -8117,6 +8125,58 @@ export class MarkItStore {
     this.state.examPapers.unshift(created);
     this.save();
     return created;
+  }
+
+  public teacherHasClassAccess(teacherId: string, className: string): boolean {
+    const tid = teacherId.trim().toLowerCase();
+    const cls = className.trim().toLowerCase();
+    if (!tid || !cls) return false;
+    if (
+      this.getSubjectClasses().some(
+        (s) =>
+          (s.teacherId.toLowerCase() === tid || s.substituteTeacherId?.toLowerCase() === tid) &&
+          s.className.trim().toLowerCase() === cls
+      )
+    ) {
+      return true;
+    }
+    if (
+      this.state.classes.some(
+        (c) =>
+          c.teacherId.toLowerCase() === tid &&
+          (c.gradeLabel.trim().toLowerCase() === cls ||
+            `${c.gradeLabel} ${c.sectionLabel}`.trim().toLowerCase() === cls ||
+            c.code.trim().toLowerCase() === cls)
+      )
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  public resolveStudentByLoginOrName(query: string, className?: string): StoredUserRecord | null {
+    const clean = query.trim();
+    if (!clean) return null;
+    const lower = clean.toLowerCase();
+    const normHomoglyph = lower.replace(/0/g, 'o');
+    const clsLower = className?.trim().toLowerCase();
+    const pool = this.state.users.filter(
+      (u) =>
+        u.role === 'student' &&
+        u.isActive !== false &&
+        (!clsLower || u.className.trim().toLowerCase() === clsLower)
+    );
+    const exactId = pool.find((u) => u.id.toLowerCase() === lower);
+    if (exactId) return exactId;
+    const homoIdMatches = pool.filter((u) => u.id.toLowerCase().replace(/0/g, 'o') === normHomoglyph);
+    if (homoIdMatches.length === 1) return homoIdMatches[0];
+    const nameMatches = pool.filter(
+      (u) =>
+        u.name.trim().toLowerCase() === lower ||
+        (u.nickname && u.nickname.trim().toLowerCase() === lower)
+    );
+    if (nameMatches.length === 1) return nameMatches[0];
+    return null;
   }
 
   public getExamResultSubmissions(): ExamResultSubmission[] {
