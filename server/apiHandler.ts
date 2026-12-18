@@ -1392,6 +1392,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
           engineMode?: HxAIEngineMode;
           allowAdminUrlAnalysis?: boolean;
         };
+        sendEmail?: boolean;
       }>(req);
 
       if (typeof body.rechargePhone === 'string' || typeof body.rechargeMessage === 'string') {
@@ -1437,10 +1438,20 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
           });
         }
       }
+      const reqOrigin = new URL(req.url).origin;
+      let emailSentResult: unknown = undefined;
+      if (body.sendEmail) {
+        emailSentResult = await manager.sendSchoolCredentialsEmail(schoolId, {
+          changesSummary: updated.changesSummary,
+          portalOrigin: reqOrigin,
+        });
+      }
+
       return jsonResponse(
         {
           school: updated.school,
           overview: manager.getSuperAdminOverview(),
+          emailSent: emailSentResult,
         },
         200,
         cors
@@ -1462,6 +1473,37 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         cors
       );
     }
+  }
+
+  const superSchoolCredEmailMatch = /^\/api\/superadmin\/schools\/([^/]+)\/send-credentials-email$/.exec(path);
+  if (method === 'POST' && superSchoolCredEmailMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const schoolId = decodeURIComponent(superSchoolCredEmailMatch[1]);
+    const body = await readJsonBody<{ changesSummary?: string[]; customNote?: string }>(req);
+    const reqOrigin = new URL(req.url).origin;
+    const emailRes = await manager.sendSchoolCredentialsEmail(schoolId, {
+      changesSummary: body.changesSummary,
+      customNote: body.customNote,
+      portalOrigin: reqOrigin,
+    });
+    if ('error' in emailRes) {
+      return jsonResponse({ error: emailRes.error }, 400, cors);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        deliveredLive: emailRes.deliveredLive,
+        provider: emailRes.provider,
+        toEmail: emailRes.toEmail,
+        emailLog: emailRes.emailLog,
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
   }
 
   const superSchoolFbSnapMatch = /^\/api\/superadmin\/schools\/([^/]+)\/firebase-snapshot$/.exec(path);

@@ -5759,6 +5759,7 @@ function bindEvents() {
       : null;
 
     const saRechargePhone = String(fd.get('rechargePhone') || '').trim();
+    const sendEmail = fd.get('sendEmail') === 'on';
     state.busyAction = 'edit-school';
     render();
     const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
@@ -5779,6 +5780,7 @@ function bindEvents() {
         ...(storageLimitMb !== undefined && !Number.isNaN(storageLimitMb) ? { storageLimitMb } : {}),
         customFirebaseConfig,
         hxaiOverride,
+        sendEmail,
       }),
     });
     state.busyAction = null;
@@ -5786,11 +5788,44 @@ function bindEvents() {
       state.superAdminOverview = res.data.overview;
       if (res.data.overview?.hxaiConfig) state.hxaiConfig = res.data.overview.hxaiConfig;
       state.editingSchool = null;
-      showToast('School settings, HxAI & Cloud DB updated!');
+      if (res.data.emailSent?.error) {
+        showToast(`Settings saved, but email skipped: ${res.data.emailSent.error}`);
+      } else if (res.data.emailSent?.deliveredLive) {
+        showToast(`Settings saved & emailed to Principal (${res.data.emailSent.toEmail || 'Live Inbox'})!`);
+      } else if (res.data.emailSent) {
+        showToast('Settings saved & logged in Outbox!');
+      } else {
+        showToast('School settings, HxAI & Cloud DB updated!');
+      }
     } else {
       showToast(res.data?.error || 'Failed to update school');
     }
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-send-school-cred-email]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.sendSchoolCredEmail;
+      if (!schoolId) return;
+      el.setAttribute('disabled', 'true');
+      showToast('Sending credentials email...');
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/send-credentials-email`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      el.removeAttribute('disabled');
+      if (res.ok && res.data) {
+        state.superAdminOverview = res.data.overview;
+        showToast(
+          res.data.deliveredLive
+            ? `Credentials & settings emailed to Principal (${res.data.toEmail || 'Live Inbox'})!`
+            : `Credentials email logged in Outbox for ${res.data.toEmail || 'Principal'}!`
+        );
+        render();
+      } else {
+        showToast(res.data?.error || 'Failed to send credentials email');
+      }
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-lock-suggestion]').forEach((el) => {

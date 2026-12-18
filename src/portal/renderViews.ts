@@ -12442,10 +12442,6 @@ function renderSuperAdminContent(state: PortalState): string {
         <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Manage schools, campus access and storage allocations.</p>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <button type="button" data-action="download-handover-guide-pdf" class="h-10 px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-          ${icon('download', 'w-4 h-4')}
-          <span>Setup &amp; Handover Guide (PDF)</span>
-        </button>
         <button type="button" data-action="superadmin-export-backup" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
           ${icon('download', 'w-4 h-4')}
           <span>Export Backup</span>
@@ -12732,6 +12728,19 @@ function renderSuperAdminContent(state: PortalState): string {
                   >
                     +1 Year
                   </button>
+                  ${
+                    school.adminEmail
+                      ? `<button
+                          type="button"
+                          data-send-school-cred-email="${esc(school.id)}"
+                          class="h-9 px-3 rounded-xl border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                          title="Email updated ID &amp; credentials to ${esc(school.adminEmail)}"
+                        >
+                          ${icon('send', 'w-3 h-3')}
+                          <span>Email ID &amp; Password</span>
+                        </button>`
+                      : ''
+                  }
                   <button
                     type="button"
                     data-edit-school="${esc(school.id)}"
@@ -12796,7 +12805,7 @@ function renderEditSchoolModal(state: PortalState): string {
             </div>
             <div>
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">School Code</label>
-              <input name="code" value="${esc(s.code)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <input name="code" value="${esc(s.code)}" required minlength="1" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -12958,9 +12967,24 @@ function renderEditSchoolModal(state: PortalState): string {
             </div>
           </div>
 
+          <div class="p-3.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input type="checkbox" name="sendEmail" checked class="w-4 h-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer" />
+              <span>Email updated settings, ID &amp; Password to Principal (<strong>${esc(s.adminEmail || 'admin email')}</strong>)</span>
+            </label>
+            ${
+              s.adminEmail
+                ? `<button type="button" data-send-school-cred-email="${esc(s.id)}" class="h-8 px-3 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+                    ${icon('send', 'w-3 h-3')}
+                    <span>Send Email Now</span>
+                  </button>`
+                : ''
+            }
+          </div>
+
           <div class="flex flex-wrap items-center gap-2 pt-2">
             <button type="submit" ${state.busyAction === 'edit-school' ? 'disabled' : ''} class="flex-1 min-w-[160px] h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
-              ${busyBtnContent(state, 'edit-school', 'Save School Changes')}
+              ${busyBtnContent(state, 'edit-school', 'Save Settings &amp; Send Email')}
             </button>
             <button type="button" data-expire-school="${esc(s.id)}" class="h-10 px-3 rounded-xl border border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-300 text-xs font-semibold cursor-pointer">
               Expire Trial Now

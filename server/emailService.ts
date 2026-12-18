@@ -359,6 +359,125 @@ export function buildManualDispatchEmailHtml(params: {
   return { subject: params.subject, htmlBody, textBody };
 }
 
+export function buildSchoolSettingsUpdatedEmailHtml(params: {
+  brandName: string;
+  schoolName: string;
+  schoolCode: string;
+  principalName: string;
+  adminEmail: string;
+  adminId: string;
+  adminPassword?: string;
+  planType?: string;
+  expiresAt?: string | null;
+  loginUrl?: string;
+  changesSummary?: string[];
+  rechargePhone?: string;
+}): { subject: string; htmlBody: string; textBody: string } {
+  const brand = params.brandName || 'MarkIt Campus';
+  const subject = `${brand} Settings & Credentials Updated — ${params.schoolName} (${params.schoolCode})`;
+  const portalUrl = params.loginUrl || '/';
+
+  const htmlBody = `
+  <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #f8fafc; padding: 24px; border-radius: 18px; border: 1px solid #e2e8f0; color: #0f172a;">
+    <div style="background: linear-gradient(135deg, #071947 0%, #1e3a8a 100%); color: #ffffff; padding: 24px; border-radius: 14px; text-align: left; box-shadow: 0 4px 14px rgba(7,25,71,0.25);">
+      <p style="margin: 0; font-size: 11px; letter-spacing: 0.15em; text-transform: uppercase; color: #71ebd4; font-weight: 700;">${escapeHtml(brand)} · Campus Administration</p>
+      <h1 style="margin: 6px 0 0; font-size: 20px; font-weight: 800; color: #ffffff;">${escapeHtml(params.schoolName)}</h1>
+      <p style="margin: 4px 0 0; font-size: 13px; opacity: 0.9; color: #e2e8f0;">School Code: <strong style="color: #facc15; font-family: monospace; font-size: 14px;">${escapeHtml(params.schoolCode)}</strong></p>
+    </div>
+
+    <div style="background: #ffffff; padding: 24px; border-radius: 14px; margin-top: 16px; border: 1px solid #e2e8f0;">
+      <p style="margin: 0 0 12px; font-size: 15px; font-weight: 600;">Respected <strong>${escapeHtml(params.principalName)}</strong>,</p>
+      <p style="margin: 0 0 18px; font-size: 13px; line-height: 1.6; color: #334155;">
+        Your school settings, account details, or access credentials have been updated by Super Admin on <strong>${escapeHtml(brand)}</strong>. Please find your active credentials and configuration summary below:
+      </p>
+
+      <!-- Credentials Box -->
+      <div style="background: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #071947; padding: 18px; border-radius: 12px; margin-bottom: 20px;">
+        <h3 style="margin: 0 0 12px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.08em; color: #071947; font-weight: 800;">Principal / Admin Access Credentials</h3>
+        <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+          <tr>
+            <td style="padding: 6px 0; color: #64748b; width: 140px;">School Code:</td>
+            <td style="padding: 6px 0; font-family: monospace; font-weight: 700; color: #071947;">${escapeHtml(params.schoolCode)}</td>
+          </tr>
+          <tr>
+            <td style="padding: 6px 0; color: #64748b;">Admin Login ID:</td>
+            <td style="padding: 6px 0; font-family: monospace; font-weight: 700; color: #071947;">${escapeHtml(params.adminId)}</td>
+          </tr>
+          ${
+            params.adminPassword
+              ? `<tr>
+                  <td style="padding: 6px 0; color: #64748b;">Password:</td>
+                  <td style="padding: 6px 0; font-family: monospace; font-weight: 700; color: #059669; font-size: 14px;">${escapeHtml(params.adminPassword)}</td>
+                </tr>`
+              : ''
+          }
+          <tr>
+            <td style="padding: 6px 0; color: #64748b;">Registered Email:</td>
+            <td style="padding: 6px 0; font-weight: 600; color: #334155;">${escapeHtml(params.adminEmail)}</td>
+          </tr>
+          ${
+            params.planType
+              ? `<tr>
+                  <td style="padding: 6px 0; color: #64748b;">Active Plan:</td>
+                  <td style="padding: 6px 0; font-weight: 700; text-transform: capitalize; color: #2563eb;">${escapeHtml(params.planType)}${params.expiresAt ? ` (Valid till ${escapeHtml(params.expiresAt.slice(0, 10))})` : ' (Active)'}</td>
+                </tr>`
+              : ''
+          }
+        </table>
+      </div>
+
+      ${
+        params.changesSummary && params.changesSummary.length > 0
+          ? `<div style="background: #f0fdf4; border: 1px solid #bbf7d0; padding: 14px 18px; border-radius: 12px; margin-bottom: 20px;">
+              <h4 style="margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #166534; font-weight: 700;">Recent Updates Applied:</h4>
+              <ul style="margin: 0; padding-left: 20px; font-size: 12px; color: #15803d; line-height: 1.6;">
+                ${params.changesSummary.map((c) => `<li>${escapeHtml(c)}</li>`).join('')}
+              </ul>
+            </div>`
+          : ''
+      }
+
+      <div style="text-align: center; margin: 24px 0 16px;">
+        <a href="${escapeHtml(portalUrl)}" style="background: #071947; color: #ffffff; padding: 12px 28px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 14px; box-shadow: 0 4px 12px rgba(7,25,71,0.2);">
+          Open Campus Portal
+        </a>
+      </div>
+
+      <!-- Quick Handover Guide -->
+      <div style="background: #f1f5f9; padding: 14px 16px; border-radius: 10px; font-size: 12px; color: #475569; line-height: 1.55;">
+        <strong style="color: #071947; display: block; margin-bottom: 4px;">Principal Quick Start Guide:</strong>
+        1. Open the portal link above.<br/>
+        2. Sign in with your <strong>School Code (${escapeHtml(params.schoolCode)})</strong> and <strong>Admin ID (${escapeHtml(params.adminId)})</strong>.<br/>
+        3. From the <strong>Directory</strong> tab, you can add teachers, classes, and students directly.
+      </div>
+
+      ${
+        params.rechargePhone
+          ? `<p style="margin: 16px 0 0; font-size: 11px; color: #64748b; text-align: center;">
+              Super Admin Support &amp; WhatsApp: <strong>${escapeHtml(params.rechargePhone)}</strong>
+            </p>`
+          : ''
+      }
+    </div>
+  </div>`;
+
+  const textBody = [
+    `${brand} — School Settings & Credentials Updated`,
+    `School: ${params.schoolName} (${params.schoolCode})`,
+    `Principal: ${params.principalName}`,
+    `Admin Login ID: ${params.adminId}`,
+    params.adminPassword ? `Password: ${params.adminPassword}` : '',
+    `Admin Email: ${params.adminEmail}`,
+    params.planType ? `Plan: ${params.planType}` : '',
+    params.changesSummary && params.changesSummary.length > 0 ? `Updates:\n- ${params.changesSummary.join('\n- ')}` : '',
+    `Portal Link: ${portalUrl}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { subject, htmlBody, textBody };
+}
+
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {

@@ -37,6 +37,7 @@ import {
   buildAdminOtpEmailHtml,
   buildDemoApprovalOtpEmailHtml,
   buildManualDispatchEmailHtml,
+  buildSchoolSettingsUpdatedEmailHtml,
   getBrevoStatus,
   normalizeWhatsAppPhone,
   saveRootBrevoConfig,
@@ -3560,8 +3561,9 @@ export class MarkItMultiTenantManager {
       storageLimitMb?: number;
       customFirebaseConfig?: SchoolFirebaseConfig | null;
       cloudDbConfig?: SchoolCloudDbConfig | null;
+      sendEmail?: boolean;
     }
-  ): { school: SchoolTenant; adminIdChanged?: { prev: string; next: string } } | { error: string } {
+  ): { school: SchoolTenant; adminIdChanged?: { prev: string; next: string }; changesSummary: string[] } | { error: string } {
     const tenant = this.getSchoolById(schoolId);
     if (!tenant) return { error: 'School not found.' };
 
@@ -3569,19 +3571,32 @@ export class MarkItMultiTenantManager {
     if (!store) return { error: 'School database not found.' };
 
     const prevAdminId = tenant.adminId;
+    const changesSummary: string[] = [];
+
     if (updates.name && updates.name.trim().length >= 2) {
-      tenant.name = updates.name.trim();
+      const nextName = updates.name.trim();
+      if (nextName !== tenant.name) {
+        changesSummary.push(`School Name: ${nextName}`);
+        tenant.name = nextName;
+      }
     }
-    if (updates.code && updates.code.trim().length >= 2) {
+    if (updates.code && updates.code.trim().length >= 1) {
       const nextCode = updates.code.trim().toUpperCase().slice(0, 16);
       const duplicate = this.registry.schools.find(
         (s) => s.id !== schoolId && s.code.toLowerCase() === nextCode.toLowerCase()
       );
       if (duplicate) return { error: `School code "${nextCode}" is already in use.` };
-      tenant.code = nextCode;
+      if (nextCode !== tenant.code) {
+        changesSummary.push(`School Code: ${nextCode}`);
+        tenant.code = nextCode;
+      }
     }
     if (updates.principalName && updates.principalName.trim().length >= 2) {
-      tenant.principalName = updates.principalName.trim();
+      const nextPrin = updates.principalName.trim();
+      if (nextPrin !== tenant.principalName) {
+        changesSummary.push(`Principal: ${nextPrin}`);
+        tenant.principalName = nextPrin;
+      }
     }
     if (updates.adminId && updates.adminId.trim().length >= 2) {
       const nextAdminId = updates.adminId.trim();
@@ -3591,16 +3606,27 @@ export class MarkItMultiTenantManager {
       if (store.isUserIdTaken(nextAdminId, prevAdminId)) {
         return { error: `ID "${nextAdminId}" is already used by another user in this school.` };
       }
-      tenant.adminId = nextAdminId;
+      if (nextAdminId !== tenant.adminId) {
+        changesSummary.push(`Admin Login ID: ${nextAdminId}`);
+        tenant.adminId = nextAdminId;
+      }
     }
     if (updates.adminPhone !== undefined) {
-      tenant.adminPhone = updates.adminPhone.trim() || undefined;
+      const nextPhone = updates.adminPhone.trim() || undefined;
+      if (nextPhone !== tenant.adminPhone) {
+        tenant.adminPhone = nextPhone;
+        changesSummary.push(`Admin Phone: ${nextPhone || 'Cleared'}`);
+      }
     }
     if (updates.adminEmail !== undefined) {
-      tenant.adminEmail = updates.adminEmail?.trim().toLowerCase() || undefined;
-      const adminUser = store.getUsers().find((u) => u.role === 'admin');
-      if (adminUser) {
-        adminUser.email = tenant.adminEmail;
+      const nextEmail = updates.adminEmail?.trim().toLowerCase() || undefined;
+      if (nextEmail !== tenant.adminEmail) {
+        tenant.adminEmail = nextEmail;
+        changesSummary.push(`Admin Email: ${nextEmail || 'Cleared'}`);
+        const adminUser = store.getUsers().find((u) => u.role === 'admin');
+        if (adminUser) {
+          adminUser.email = tenant.adminEmail;
+        }
       }
     }
     if (updates.logoUrl !== undefined) {
@@ -3627,6 +3653,7 @@ export class MarkItMultiTenantManager {
         tenant.principalName = updatedAdmin.name;
         if (updates.adminPassword && updates.adminPassword.trim().length >= 4) {
           tenant.adminPasswordVisible = updates.adminPassword.trim();
+          changesSummary.push(`Admin Password updated: ${updates.adminPassword.trim()}`);
         }
         if (prevAdminId.toLowerCase() !== updatedAdmin.id.toLowerCase()) {
           this.redirectSchoolSessionUserIds(
@@ -3643,11 +3670,13 @@ export class MarkItMultiTenantManager {
       if ('error' in dbRes) {
         return { error: dbRes.error };
       }
+      changesSummary.push(`Database Provider: ${updates.cloudDbConfig?.provider || 'Platform'}`);
     } else if (updates.customFirebaseConfig !== undefined) {
       const fbRes = this.updateSchoolFirebaseConfig(schoolId, updates.customFirebaseConfig);
       if ('error' in fbRes) {
         return { error: fbRes.error };
       }
+      changesSummary.push(`Firebase Integration updated`);
     }
 
     if (typeof updates.isLocked === 'boolean') {
@@ -3655,6 +3684,7 @@ export class MarkItMultiTenantManager {
       tenant.lockReason = updates.isLocked
         ? updates.lockReason?.trim() || `Portal locked by Super Admin`
         : undefined;
+      changesSummary.push(updates.isLocked ? `Portal Access: Locked` : `Portal Access: Active / Unlocked`);
       if (updates.isLocked) {
         this.evictAllSchoolSessions(schoolId);
       }
@@ -3664,12 +3694,15 @@ export class MarkItMultiTenantManager {
 
     if (typeof updates.maxStudents === 'number' && Number.isFinite(updates.maxStudents) && updates.maxStudents >= 0) {
       tenant.maxStudents = Math.round(updates.maxStudents);
+      changesSummary.push(`Max Students: ${tenant.maxStudents}`);
     }
     if (typeof updates.maxTeachers === 'number' && Number.isFinite(updates.maxTeachers) && updates.maxTeachers >= 0) {
       tenant.maxTeachers = Math.round(updates.maxTeachers);
+      changesSummary.push(`Max Teachers: ${tenant.maxTeachers}`);
     }
     if (typeof updates.storageLimitMb === 'number' && Number.isFinite(updates.storageLimitMb) && updates.storageLimitMb >= 10) {
       tenant.storageLimitMb = Math.round(updates.storageLimitMb);
+      changesSummary.push(`Campus Storage Limit: ${tenant.storageLimitMb} MB`);
     }
 
     if (updates.expireNow) {
@@ -3678,11 +3711,13 @@ export class MarkItMultiTenantManager {
       if (updates.lockReason?.trim()) {
         tenant.lockReason = updates.lockReason.trim();
       }
+      changesSummary.push(`Subscription Expired by Super Admin`);
       this.evictAllSchoolSessions(schoolId);
     } else if (updates.planType) {
       tenant.planType = updates.planType;
       tenant.startsAt = new Date().toISOString();
       tenant.expiresAt = computePlanExpiresAt(updates.planType, updates.customDays);
+      changesSummary.push(`Plan Type: ${updates.planType}`);
     } else if (typeof updates.extendDays === 'number' && Number.isFinite(updates.extendDays) && updates.extendDays > 0) {
       const baseMs =
         tenant.expiresAt && Date.parse(tenant.expiresAt) > Date.now()
@@ -3690,10 +3725,98 @@ export class MarkItMultiTenantManager {
           : Date.now();
       tenant.expiresAt = new Date(baseMs + Math.round(updates.extendDays) * 86_400_000).toISOString();
       if (tenant.planType === 'lifetime') tenant.planType = 'custom';
+      changesSummary.push(`Plan Extended by ${Math.round(updates.extendDays)} days`);
     }
 
     this.saveRegistry();
-    return { school: tenant, adminIdChanged };
+    return { school: tenant, adminIdChanged, changesSummary };
+  }
+
+  public async sendSchoolCredentialsEmail(
+    schoolId: string,
+    options?: {
+      changesSummary?: string[];
+      customNote?: string;
+      portalOrigin?: string;
+    }
+  ): Promise<
+    | {
+        ok: true;
+        deliveredLive: boolean;
+        provider: string;
+        emailLog: DispatchEmailLog;
+        toEmail: string;
+      }
+    | { error: string }
+  > {
+    const tenant = this.getSchoolById(schoolId);
+    if (!tenant) return { error: 'School not found.' };
+
+    const toEmail = (tenant.adminEmail || '').trim().toLowerCase();
+    if (!toEmail || !toEmail.includes('@')) {
+      return { error: `School "${tenant.name}" does not have an Admin Email address configured.` };
+    }
+
+    const brandName = this.getEmailBrandName();
+    const rechargePhone = this.getRechargePhone();
+    const adminPassword = tenant.adminPasswordVisible || undefined;
+    const baseOrigin = (options?.portalOrigin || '').trim().replace(/\/+$/, '');
+    const loginUrl = /^https?:\/\//i.test(baseOrigin)
+      ? `${baseOrigin}/?school=${encodeURIComponent(tenant.id)}`
+      : `/?school=${encodeURIComponent(tenant.id)}`;
+
+    const tpl = buildSchoolSettingsUpdatedEmailHtml({
+      brandName,
+      schoolName: tenant.name,
+      schoolCode: tenant.code,
+      principalName: tenant.principalName,
+      adminEmail: toEmail,
+      adminId: tenant.adminId,
+      adminPassword,
+      planType: tenant.planType,
+      expiresAt: tenant.expiresAt,
+      loginUrl,
+      changesSummary: options?.changesSummary,
+      rechargePhone,
+    });
+
+    const sendRes = await sendEmailViaProvider({
+      toEmail,
+      subject: tpl.subject,
+      htmlBody: tpl.htmlBody,
+      textBody: tpl.textBody,
+    });
+
+    const emailLog = this.dispatchAccessEmail({
+      toEmail,
+      recipientName: tenant.principalName,
+      recipientRole: 'admin',
+      schoolName: tenant.name,
+      schoolCode: tenant.code,
+      subject: tpl.subject,
+      bodySnippet: `School settings & credentials updated for ${tenant.name} (${tenant.code}). Login ID: ${tenant.adminId}.`,
+      loginUrl: `/?school=${tenant.id}`,
+      credentials: {
+        loginIdOrEmail: tenant.adminId,
+        schoolCode: tenant.code,
+        temporaryPassword: adminPassword,
+      },
+      provider: sendRes.provider,
+      deliveredLive: sendRes.deliveredLive,
+      deliveryNote:
+        sendRes.error ||
+        (sendRes.deliveredLive
+          ? `Delivered live via ${sendRes.provider}`
+          : 'Logged in Super Admin Outbox'),
+    });
+
+    return {
+      ok: true,
+      deliveredLive: sendRes.deliveredLive,
+      provider: sendRes.provider,
+      emailLog,
+      toEmail,
+    };
   }
 
   public deleteSchool(schoolId: string): { ok: true } | { error: string } {
