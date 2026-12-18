@@ -46,7 +46,7 @@ public class MainActivity extends Activity {
             try{startActivity(new Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE));}
             catch(ActivityNotFoundException e){note("No app available to open link");}
     }
-    protected void onResume(){super.onResume();web.postDelayed(()->{if(hasWindowFocus())AppUpdate.check(this);},6000);}
+    protected void onResume(){super.onResume();}
     public void onCreate(Bundle b){
         super.onCreate(b);
         web=new WebView(this);
@@ -152,7 +152,7 @@ public class MainActivity extends Activity {
                 w.destroy();
                 rendered=true;
                 new AlertDialog.Builder(MainActivity.this).setTitle("MarkIt stopped loading")
-                    .setMessage("Restart the portal or open School Markaz in your browser.")
+                    .setMessage("Restart the portal or open MarkIt Campus in your browser.")
                     .setPositiveButton("Retry",(d,i)->recreate())
                     .setNegativeButton("Open website",(d,i)->external(Uri.parse(BASE+"/"))).show();
                 return true;

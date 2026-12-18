@@ -12,7 +12,6 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   const KEY_OTA_SEEN = 'markit_ota_seen_src';
   const KEY_OTA_APPLIED = 'markit_ota_applied_src';
-  const KEY_APK_SEEN = 'markit_seen_apk_version';
   const KEY_EXE_SEEN = 'markit_seen_exe_version';
 
   function readStore(key: string): string {
@@ -156,57 +155,10 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', checkWebAssetUpdates);
   window.addEventListener('online', checkWebAssetUpdates);
 
-  // --- 2. ANDROID ONLY: Native APK Binary Update (Strictly once per versionCode) ---
-  if (isAndroidApp) {
-    const androidMatch = ua.match(/MarkItAndroid\/(\d+)/);
-    const installedVersionCode = Number(androidMatch?.[1] || 0);
-
-    async function checkAndroidApkUpdate() {
-      if (document.hidden || document.querySelector('#android-apk-update-prompt')) return;
-      try {
-        const r = await fetch('/downloads/version.json', { cache: 'no-store' });
-        if (!r.ok) return;
-        const m = await r.json();
-        if (m.applicationId !== 'com.markit.campus') return;
-
-        const serverCode = Number(m.versionCode || 0);
-        if (!serverCode) return;
-        if (installedVersionCode > 0 && serverCode <= installedVersionCode) return;
-        if (Number(readStore(KEY_APK_SEEN) || 0) >= serverCode) return;
-
-        const versionLabel = String(m.versionName || serverCode);
-        const modal = document.createElement('aside');
-        modal.id = 'android-apk-update-prompt';
-        modal.role = 'status';
-        modal.style.cssText =
-          'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:14px 18px;border-radius:16px;background:linear-gradient(135deg,#071947,#14367a);color:white;width:min(94vw,400px);box-shadow:0 12px 40px rgba(7,25,71,0.52);border:1px solid #71ebd4;font:14px system-ui,-apple-system,sans-serif';
-        modal.innerHTML = `
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-            <div style="min-width:0;flex:1">
-              <b style="font-size:13px;color:#71ebd4;display:block">APK Update Ready (v${versionLabel})</b>
-              <p style="margin:3px 0 0;font-size:11px;opacity:0.9">Tap once to install the latest Android update.</p>
-            </div>
-            <a id="btn-apk-update" href="/downloads/MarkIt.apk" download="MarkIt.apk" style="background:#71ebd4;color:#071947;padding:7px 14px;border-radius:10px;font-weight:700;text-decoration:none;white-space:nowrap;font-size:12px">Update APK</a>
-            <button id="btn-apk-close" aria-label="Dismiss" style="background:transparent;border:none;color:white;cursor:pointer;font-size:18px;opacity:0.75;padding:0 4px">&times;</button>
-          </div>
-        `;
-        const markSeen = () => {
-          writeStore(KEY_APK_SEEN, String(serverCode));
-          modal.remove();
-        };
-        modal.querySelector<HTMLAnchorElement>('#btn-apk-update')?.addEventListener('click', () => {
-          writeStore(KEY_APK_SEEN, String(serverCode));
-          setTimeout(() => modal.remove(), 400);
-        });
-        modal.querySelector<HTMLButtonElement>('#btn-apk-close')?.addEventListener('click', markSeen);
-        document.body.append(modal);
-      } catch {
-        /* Ignore */
-      }
-    }
-
-    setTimeout(checkAndroidApkUpdate, 30000);
-  }
+  // --- 2. ANDROID APK ---
+  // Live web/asset updates load automatically inside the Android WebView;
+  // native APK self-download prompts are intentionally removed so Play Protect
+  // is not triggered by sideloaded self-install behavior.
 
   // --- 3. DESKTOP WINDOWS ONLY: Native EXE Binary Update (Strictly once per desktopVersion) ---
   if (isDesktopApp) {
