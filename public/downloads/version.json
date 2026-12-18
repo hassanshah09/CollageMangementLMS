@@ -1,8 +1,8 @@
 {
   "applicationId": "com.markit.campus",
   "name": "MarkIt",
-  "versionName": "1.2.1",
-  "versionCode": 4,
+  "versionName": "1.2.0",
+  "versionCode": 3,
   "filename": "MarkIt.apk",
   "downloadUrl": "/downloads/MarkIt.apk",
   "sizeBytes": 2578281,
