@@ -537,9 +537,10 @@ const state: PortalState = {
     loading: false,
     checked: false,
     available: true,
-    versionName: '1.1',
-    versionCode: 2,
-    sizeBytes: 2574186,
+    versionName: '1.1.0',
+    versionCode: 3,
+    sizeBytes: 2578281,
+    sha256: 'e3a36759e11b34b386a65e2ee5a56ad724fe0b65f6684c069a9827310b824483',
     downloadUrl: '/downloads/MarkIt.apk',
     releasePageUrl: '',
   },
@@ -550,8 +551,19 @@ const state: PortalState = {
     animateOpenOnce: true,
     desktopAvailable: true,
     desktopFilename: 'MarkIt-Setup-x64.exe',
-    desktopSizeBytes: 843292,
-    desktopSha256: 'c45dc7b830a3086d30dd042fb8fbd97389a29a6d0a7838382903ebddf539f44d',
+    desktopSizeBytes: 515241,
+    desktopSha256: 'a1cb32d8f9b9f1508231d4508e54a76c1d91bf502907653b6e0973f7a6484f39',
+    wizardStep: 1,
+    wizardPlatform: 'windows',
+    installPath: 'C:\\Users\\Student\\AppData\\Local\\Programs\\MarkIt Campus',
+    createDesktopShortcut: true,
+    createStartMenu: true,
+    launchAfterInstall: true,
+    bytesLoaded: 0,
+    bytesTotal: 515241,
+    downloadDone: false,
+    downloadError: undefined,
+    backendCheckStatus: 'idle',
   },
 };
 
@@ -3800,9 +3812,9 @@ function bindEvents() {
         state.sectionGradeFilter = (el as HTMLSelectElement).value || 'Nursery';
         render();
       };
-    } else if (act === 'open-voice-command') {
+    } else if (act === 'open-hxai-popup' || act === 'open-voice-command') {
       el.onclick = () => {
-        openVoiceCommandModal();
+        openHxAIQuickChatPopup();
       };
     } else if (act === 'goto-login') {
       el.onclick = () => {
@@ -4062,6 +4074,7 @@ function bindEvents() {
     } else if (act === 'open-install-apk-modal') {
       el.onclick = async () => {
         if (isMobileOrAndroidClient()) return;
+        const isWinDefault = !/Android/i.test(navigator.userAgent || '');
         state.installApkModalOpen = true;
         state.installDownloadState = {
           ...state.installDownloadState,
@@ -4070,6 +4083,13 @@ function bindEvents() {
           statusText: '',
           animateOpenOnce: true,
           desktopNotice: undefined,
+          wizardStep: 1,
+          wizardPlatform: isWinDefault ? 'windows' : 'android',
+          bytesLoaded: 0,
+          bytesTotal: isWinDefault ? state.installDownloadState.desktopSizeBytes || 467080 : state.apkReleaseInfo.sizeBytes || 2578281,
+          downloadDone: false,
+          downloadError: undefined,
+          backendCheckStatus: state.isOnline ? 'ok' : 'offline',
         };
         render();
         requestAnimationFrame(() => {
@@ -4110,6 +4130,7 @@ function bindEvents() {
               desktopFilename: meta.desktopFilename || 'MarkIt-Setup-x64.exe',
               desktopSizeBytes: meta.desktopSizeBytes || state.installDownloadState.desktopSizeBytes,
               desktopSha256: meta.desktopSha256 || state.installDownloadState.desktopSha256,
+              backendCheckStatus: 'ok',
             };
             if (state.installApkModalOpen && !state.installDownloadState.activeTarget) {
               render();
@@ -4128,6 +4149,7 @@ function bindEvents() {
           progress: 0,
           statusText: '',
           animateOpenOnce: true,
+          downloadError: undefined,
         };
         render();
       };
@@ -9057,102 +9079,6 @@ function bindEvents() {
     await submitHxAIChatPrompt(message);
   });
 
-  document.querySelectorAll<HTMLElement>('[data-hxai-speak]').forEach((el) => {
-    el.onclick = () => {
-      const txt = el.dataset.hxaiSpeak || '';
-      if (!txt) return;
-      speakVoiceReply(txt, /[\u0600-\u06FF]/.test(txt) ? 'ur-PK' : 'en-US');
-      showToast('Reading HxAI reply aloud...');
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-action="hxai-voice-input"]').forEach((el) => {
-    el.onclick = () => {
-      let autoFinalizeTimer: number | undefined;
-      let latestText = '';
-      let done = false;
-      const inputEl = document.querySelector<HTMLInputElement>('#hxai-chat-form input[name="message"]');
-      const finish = (transcript: string) => {
-        if (done) return;
-        done = true;
-        if (autoFinalizeTimer) window.clearTimeout(autoFinalizeTimer);
-        el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
-        const clean = transcript.trim();
-        if (!clean) {
-          showToast('No speech detected. Please speak again or type.');
-          return;
-        }
-        if (inputEl) inputEl.value = clean;
-        showToast(`Voice captured: "${clean}"`);
-        const handled = trySmartCommandInline(clean);
-        if (!handled) {
-          void submitHxAIChatPrompt(clean);
-        }
-      };
-
-      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (!SpeechRecognition) {
-        if (startAndroidVoice(navigator.language && /^ur/i.test(navigator.language) ? 'ur-PK' : 'en-PK', finish)) {
-          el.classList.add('animate-pulse', 'ring-2', 'ring-amber-400');
-          showToast('Listening via Android mic... Speak clearly.');
-          window.setTimeout(() => {
-            if (!done) {
-              cancelAndroidVoice();
-              finish(latestText);
-            }
-          }, 12000);
-          return;
-        }
-        openVoiceCommandModal();
-        return;
-      }
-
-      const recognition = new SpeechRecognition();
-      recognition.lang = navigator.language && /^(ur|en)/i.test(navigator.language) ? navigator.language : 'en-PK';
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
-      el.classList.add('animate-pulse', 'ring-2', 'ring-amber-400');
-      showToast('Listening... Speak in Urdu or English!');
-      recognition.onresult = (event: any) => {
-        let combined = '';
-        for (let i = 0; i < (event?.results?.length || 0); i++) {
-          combined += event.results[i]?.[0]?.transcript || '';
-        }
-        latestText = combined.trim();
-        if (inputEl && latestText) inputEl.value = latestText;
-        const lastRes = event?.results?.[event.results.length - 1];
-        if (lastRes?.isFinal) {
-          try { recognition.stop(); } catch {}
-          finish(latestText);
-          return;
-        }
-        if (autoFinalizeTimer) window.clearTimeout(autoFinalizeTimer);
-        autoFinalizeTimer = window.setTimeout(() => {
-          try { recognition.stop(); } catch {}
-          finish(latestText);
-        }, 1600);
-      };
-      recognition.onerror = (err: any) => {
-        if (done) return;
-        if (err?.error === 'no-speech') {
-          finish('');
-        } else {
-          done = true;
-          el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
-          showToast(`Voice error: ${err?.error || 'Try again or type below.'}`);
-        }
-      };
-      recognition.onend = () => {
-        if (!done) finish(latestText);
-      };
-      try {
-        recognition.start();
-      } catch {
-        finish('');
-      }
-    };
-  });
-
   document.querySelectorAll<HTMLElement>('[data-hxai-prompt]').forEach((el) => {
     el.onclick = () => {
       const prompt = el.dataset.hxaiPrompt || '';
@@ -10965,50 +10891,93 @@ async function bootstrap() {
   render();
 }
 
+let pendingSuggestedAction: { label: string; run: () => void } | null = null;
+
 function findClassMention(q: string) {
-  const classes = state.classes || [];
-  if (!classes.length) return null;
-  const aliases: Array<{ match: RegExp; key: string }> = [
-    { match: /(play\s*group|\bpg\b|پلے\s*گروپ|پی\s*جی)/i, key: 'pg' },
-    { match: /(nursery|nursary|نرسری)/i, key: 'nursery' },
-    { match: /(prep|pre-?primary|\bkg\b|پریپ|کے\s*جی)/i, key: 'prep' },
-    { match: /(class\s*10|grade\s*10|\b10th\b|tenth|دسویں|جماعت\s*دہم|میٹرک)/i, key: '10' },
-    { match: /(class\s*9|grade\s*9|\b9th\b|ninth|نویں|جماعت\s*نہم)/i, key: '9' },
-    { match: /(class\s*8|grade\s*8|\b8th\b|eighth|آٹھویں|جماعت\s*ہشتم)/i, key: '8' },
-    { match: /(class\s*7|grade\s*7|\b7th\b|seventh|ساتویں|جماعت\s*ہفتم)/i, key: '7' },
-    { match: /(class\s*6|grade\s*6|\b6th\b|sixth|چھٹی\s*کلاس|جماعت\s*ششم)/i, key: '6' },
-    { match: /(class\s*5|grade\s*5|\b5th\b|fifth|پانچویں|جماعت\s*پنجم)/i, key: '5' },
-    { match: /(class\s*4|grade\s*4|\b4th\b|fourth|چوتھی|جماعت\s*چہارم)/i, key: '4' },
-    { match: /(class\s*3|grade\s*3|\b3rd\b|third|تیسری|جماعت\s*سوم)/i, key: '3' },
-    { match: /(class\s*2|grade\s*2|\b2nd\b|second|دوسری|جماعت\s*دوم)/i, key: '2' },
-    { match: /(class\s*1\b|grade\s*1\b|\b1st\b|first|پہلی|جماعت\s*اول)/i, key: '1' },
+  const aliases: Array<{ pat: RegExp; key: string }> = [
+    { pat: /(play\s*group|\bpg\b|پلے\s*گروپ)/i, key: 'pg' },
+    { pat: /(nursery|nursry|نرسری)/i, key: 'nursery' },
+    { pat: /(prep|kg|k\.g|پریپ|کے\s*جی)/i, key: 'prep' },
+    { pat: /(\bclass\s*1\b|\bgrade\s*1\b|\b1st\b|\bone\b|پہلی|جماعت\s*1|کلاس\s*1)/i, key: '1' },
+    { pat: /(\bclass\s*2\b|\bgrade\s*2\b|\b2nd\b|\btwo\b|دوسری|جماعت\s*2|کلاس\s*2)/i, key: '2' },
+    { pat: /(\bclass\s*3\b|\bgrade\s*3\b|\b3rd\b|\bthree\b|تیسری|جماعت\s*3|کلاس\s*3)/i, key: '3' },
+    { pat: /(\bclass\s*4\b|\bgrade\s*4\b|\b4th\b|\bfour\b|چوتھی|جماعت\s*4|کلاس\s*4)/i, key: '4' },
+    { pat: /(\bclass\s*5\b|\bgrade\s*5\b|\b5th\b|\bfive\b|پانچویں|جماعت\s*5|کلاس\s*5)/i, key: '5' },
+    { pat: /(\bclass\s*6\b|\bgrade\s*6\b|\b6th\b|\bsix\b|چھٹی|جماعت\s*6|کلاس\s*6)/i, key: '6' },
+    { pat: /(\bclass\s*7\b|\bgrade\s*7\b|\b7th\b|\bseven\b|ساتویں|جماعت\s*7|کلاس\s*7)/i, key: '7' },
+    { pat: /(\bclass\s*8\b|\bgrade\s*8\b|\b8th\b|\beight\b|آٹھویں|جماعت\s*8|کلاس\s*8)/i, key: '8' },
+    { pat: /(\bclass\s*9\b|\bgrade\s*9\b|\b9th\b|\bnine\b|نویں|جماعت\s*9|کلاس\s*9)/i, key: '9' },
+    { pat: /(\bclass\s*10\b|\bgrade\s*10\b|\b10th\b|\bten\b|matric|دسویں|میٹرک|جماعت\s*10|کلاس\s*10)/i, key: '10' },
   ];
-  for (const a of aliases) {
-    if (a.match.test(q)) {
-      const hit = classes.find((c) => {
-        const hay = `${c.gradeLabel || ''} ${c.code || ''} ${c.sectionLabel || ''}`.toLowerCase();
-        if (a.key === 'pg') return /\bpg\b|play\s*group/.test(hay);
-        if (a.key === 'nursery') return /nursery/.test(hay);
-        if (a.key === 'prep') return /prep|kg/.test(hay);
-        return new RegExp(`(^|\\D)${a.key}(\\D|$)`).test(hay);
-      });
-      if (hit) return hit;
-    }
+  const matched = aliases.find((a) => a.pat.test(q));
+  if (!matched) {
+    return state.classes.find((c) => {
+      const hay = `${c.code} ${c.gradeLabel} ${c.sectionLabel}`.toLowerCase();
+      return q.includes(c.code.toLowerCase()) || (c.gradeLabel && q.includes(c.gradeLabel.toLowerCase()));
+    }) || null;
   }
-  return classes.find((c) => c.gradeLabel && q.includes(c.gradeLabel.toLowerCase())) || null;
+  const key = matched.key;
+  return (
+    state.classes.find((c) => {
+      const hay = `${c.code} ${c.gradeCode || ''} ${c.gradeLabel} ${c.sectionLabel}`.toLowerCase();
+      if (key === 'pg') return /\bpg\b|play\s*group/.test(hay);
+      if (key === 'nursery') return /nursery|nur/.test(hay);
+      if (key === 'prep') return /prep|\bkg\b/.test(hay);
+      return new RegExp(`(^|[^0-9])${key}([^0-9]|$)`).test(`${c.gradeCode || ''} ${c.gradeLabel} ${c.code}`.toLowerCase());
+    }) || null
+  );
 }
 
-function interpretVoiceCommand(raw: string): {
+function findRelatedSuggestion(q: string, isUrdu: boolean, makeNav: (a: AdminTab, t: TeacherTab, s: StudentTab) => () => void) {
+  if (/(salary|payroll|expense|budget|income|profit|تنخواہ|بجٹ|خرچہ|اکاؤنٹ)/i.test(q)) {
+    return {
+      label: isUrdu ? 'فیس اور چالان سیکشن' : 'Fees & Challans',
+      action: makeNav('fees', 'today', 'fees'),
+    };
+  }
+  if (/(grade|gpa|report\s*card|certificate|transcript|رپورٹ\s*کارڈ|سرٹیفکیٹ|گریڈ)/i.test(q)) {
+    return {
+      label: isUrdu ? 'امتحانات اور رزلٹ' : 'Exams & Results',
+      action: makeNav('exams', 'exams', 'exams'),
+    };
+  }
+  if (/(bus|transport|van|route|hostel|library|بس|ٹرانسپورٹ|لائبریری)/i.test(q)) {
+    return {
+      label: isUrdu ? 'سٹاف اور کوآرڈینیشن ہب' : 'Staff & Coordination Hub',
+      action: makeNav('coordination', 'today', 'today'),
+    };
+  }
+  if (/(parent|guardian|phone|contact|number|والدین|رابطہ|نمبر)/i.test(q)) {
+    return {
+      label: isUrdu ? 'یوزرز اور ڈائریکٹری' : 'Users & Directory',
+      action: makeNav('directory', 'profile', 'profile'),
+    };
+  }
+  if (/(holiday|vacation|event|notice|circular|چھٹیاں|اعلان|نوٹس)/i.test(q)) {
+    return {
+      label: isUrdu ? 'لیوز اور اسکول سیٹنگز' : 'Leaves & Announcements',
+      action: makeNav('announcements', 'alerts', 'today'),
+    };
+  }
+  if (/(graph|chart|stat|summary|progress|گراف|رپورٹ|تجزیہ)/i.test(q)) {
+    return {
+      label: isUrdu ? 'ڈیش بورڈ / اٹینڈنس انالیٹکس' : 'Dashboard Overview',
+      action: makeNav('overview', 'today', 'today'),
+    };
+  }
+  return null;
+}
+
+function interpretAppQuery(raw: string): {
   reply: string;
-  lang: 'ur-PK' | 'en-US';
   action?: () => void;
   fallbackToHxAI?: boolean;
   label?: string;
+  isSuggestion?: boolean;
 } {
   const text = raw.trim();
   const q = text.toLowerCase();
-  const isUrdu = /[\u0600-\u06FF]/.test(text) || /(salam|kaise|kya|dikhao|kholo|dekhni|mujhe|yaar|hazri|chutti|kitne|batao)/i.test(text);
-  const lang: 'ur-PK' | 'en-US' = isUrdu ? 'ur-PK' : 'en-US';
+  const isUrdu = /[\u0600-\u06FF]/.test(text) || /(salam|kaise|kya|dikhao|kholo|dekhni|mujhe|yaar|hazri|chutti|kitne|batao|haan|ji)/i.test(text);
   const role = state.currentUser.role;
   const isStaff = role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal';
 
@@ -11021,27 +10990,47 @@ function interpretVoiceCommand(raw: string): {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // 1. Friendly Greetings (Testing / Hello / Hi / Salam)
-  if (/^(\s*(hi+|hello+|hey+|salam|salaam|assalam[- ]?o?[- ]?alaikum|aoa|ہیلو|ہائے|سلام|السلام\s*علیکم)\b|.*(kaise\s*ho|kya\s*haal|how\s*are\s*you|کیسے\s*ہو|کیا\s*حال))/i.test(q) && q.length < 48) {
-    const reply = isUrdu
-      ? `وعلیکم السلام ${state.currentUser.name || ''}! میں بالکل ٹھیک ہوں۔ آپ مجھ سے اردو یا انگلش میں کچھ بھی کہہ سکتے ہیں، جیسے "نرسری کی اٹینڈنس دکھاؤ"، "غیر حاضر طلباء"، یا "فیس چالان کھولو"۔`
-      : `Hello ${state.currentUser.name || ''}! I'm doing great and ready to help. You can say things like "Show Nursery attendance", "Absent students", "Open Fees", or ask any school question.`;
-    return { reply, lang };
+  // Confirm previous related suggestion ("yes", "haan", "ji", "open it", "دکھا دو", "کھول دو")
+  if (pendingSuggestedAction && /^(yes|yeah|yep|ok|okay|sure|haan|han|ji|g|open|show|ہاں|جی|کھول\s*دو|دکھا\s*دو|ٹھیک\s*ہے)\b/i.test(q)) {
+    const chosen = pendingSuggestedAction;
+    pendingSuggestedAction = null;
+    return {
+      reply: isUrdu ? `جی بالکل! ${chosen.label} کھول رہا ہوں۔` : `Great! Opening ${chosen.label} for you.`,
+      label: chosen.label,
+      action: chosen.run,
+    };
   }
 
-  // 2. Class-specific Attendance (e.g. "نرسری کی اٹینڈنس دیکھنی ہے")
+  // Clear pending suggestion if user moves on to a new topic
+  if (!/^(no|nahi|نہیں)/i.test(q)) pendingSuggestedAction = null;
+
+  if (/^(no|nahi|cancel|نہیں)\b/i.test(q)) {
+    pendingSuggestedAction = null;
+    return {
+      reply: isUrdu ? 'کوئی بات نہیں! آپ کچھ اور پوچھ سکتے ہیں۔' : 'No problem! Let me know what else you need.',
+    };
+  }
+
+  // 1. Friendly Greetings
+  if (/^(\s*(hi+|hello+|hey+|salam|salaam|assalam[- ]?o?[- ]?alaikum|aoa|ہیلو|ہائے|سلام|السلام\s*علیکم)\b|.*(kaise\s*ho|kya\s*haal|how\s*are\s*you|کیسے\s*ہو|کیا\s*حال))/i.test(q) && q.length < 48) {
+    return {
+      reply: isUrdu
+        ? `وعلیکم السلام ${state.currentUser.name || ''}! میں ٹھیک ہوں، آپ کیسے ہیں؟ آپ مجھ سے ایپ میں کوئی بھی چیز تلاش کروا سکتے ہیں — جیسے "نرسری کی اٹینڈنس"، "غیر حاضر طلباء"، یا "فیس چالان"۔`
+        : `Hello ${state.currentUser.name || ''}! I'm doing well and ready to help. You can ask me to find anything in the app — like "Nursery attendance", "Absent students", "Pending fees", or "Exams".`,
+    };
+  }
+
+  // 2. Class-specific Attendance
   const matchedClass = findClassMention(q);
   if (matchedClass && /(attendance|hazri|حاضری|اٹینڈنس|absent|present|غیر\s*حاضر|دیکھنی|دکھاؤ|open|show|check)/i.test(q)) {
     const p = matchedClass.students.filter((s) => s.status === 'P').length;
     const a = matchedClass.students.filter((s) => s.status === 'A').length;
     const l = matchedClass.students.filter((s) => s.status === 'L').length;
     const name = `${matchedClass.gradeLabel || matchedClass.code} ${matchedClass.sectionLabel || ''}`.trim();
-    const reply = isUrdu
-      ? `${name} کی حاضری کھول رہا ہوں۔ اس وقت ${p} حاضر، ${a} غیر حاضر، اور ${l} چھٹی پر ہیں۔`
-      : `Opening ${name} attendance. Currently ${p} Present, ${a} Absent, and ${l} on Leave.`;
     return {
-      reply,
-      lang,
+      reply: isUrdu
+        ? `${name} کی حاضری مل گئی ہے: ${p} حاضر، ${a} غیر حاضر، اور ${l} چھٹی پر ہیں۔`
+        : `Found ${name} attendance: ${p} Present, ${a} Absent, and ${l} on Leave.`,
       label: `Open ${name}`,
       action: makeNav('registry', 'today', 'today', () => {
         state.activeClassId = matchedClass.id;
@@ -11053,8 +11042,7 @@ function interpretVoiceCommand(raw: string): {
   if (/(notif|alert|نوٹیفکیشن|الرٹ|پیغام)/i.test(q)) {
     const unread = (state.notifications || []).filter((n) => !n.read).length;
     return {
-      reply: isUrdu ? `نوٹیفکیشنز کھول رہا ہوں۔ آپ کے ${unread} ان پڑھے الرٹس ہیں۔` : `Opening notifications. You have ${unread} unread alerts.`,
-      lang,
+      reply: isUrdu ? `آپ کے ${unread} ان پڑھے نوٹیفکیشنز ہیں۔` : `You have ${unread} unread notifications.`,
       label: 'Open Notifications',
       action: () => {
         state.notifPanelOpen = true;
@@ -11075,9 +11063,8 @@ function interpretVoiceCommand(raw: string): {
     }
     return {
       reply: isUrdu
-        ? `آج کل ${absent} طلباء غیر حاضر اور ${present} حاضر ہیں۔ میں اٹینڈنس پیج کھول رہا ہوں۔`
-        : `Today there are ${absent} absent and ${present} present students. Opening Attendance.`,
-      lang,
+        ? `آج کل ${absent} طلباء غیر حاضر اور ${present} حاضر ہیں۔`
+        : `Today there are ${absent} absent and ${present} present students.`,
       label: 'Open Attendance',
       action: makeNav('registry', 'today', 'today'),
     };
@@ -11086,8 +11073,7 @@ function interpretVoiceCommand(raw: string): {
   // 5. General Attendance
   if (/(attendance|hazri|حاضری|اٹینڈنس|roll\s*call)/i.test(q)) {
     return {
-      reply: isUrdu ? 'جی بالکل، میں آپ کے لیے ڈیلی اٹینڈنس کھول رہا ہوں۔' : 'Sure, opening Daily Attendance for you.',
-      lang,
+      reply: isUrdu ? 'جی بالکل، ڈیلی اٹینڈنس ماڈیول دستیاب ہے۔' : 'Daily Attendance module is ready to open.',
       label: 'Open Attendance',
       action: makeNav('registry', 'today', 'today'),
     };
@@ -11097,9 +11083,8 @@ function interpretVoiceCommand(raw: string): {
   if (/(fee|challan|voucher|فیس|چالان|وؤچر|payment|پیمنٹ)/i.test(q)) {
     const pendingCount = (state.feeChallans || []).filter((c) => c.status !== 'Paid').length;
     return {
-      reply: isUrdu ? `فیس اور چالان سیکشن کھول رہا ہوں۔ اس وقت ${pendingCount} چالان پینڈنگ ہیں۔` : `Opening Fees & Challans. There are ${pendingCount} unpaid challans.`,
-      lang,
-      label: 'Open Fees',
+      reply: isUrdu ? `اس وقت ${pendingCount} فیس چالان پینڈنگ ہیں۔` : `There are currently ${pendingCount} unpaid fee challans.`,
+      label: 'Open Fees & Challans',
       action: makeNav('fees', 'today', 'fees'),
     };
   }
@@ -11107,8 +11092,7 @@ function interpretVoiceCommand(raw: string): {
   // 7. Exams & Results
   if (/(exam|result|marks|paper|امتحان|نتیجہ|رزلٹ|پیپر)/i.test(q)) {
     return {
-      reply: isUrdu ? 'امتحانات اور رزلٹ ماڈیول کھول رہا ہوں۔' : 'Opening Exams & Results.',
-      lang,
+      reply: isUrdu ? 'امتحانات اور رزلٹ ماڈیول دستیاب ہے۔' : 'Exams & Results module is ready.',
       label: 'Open Exams',
       action: makeNav('exams', 'exams', 'exams'),
     };
@@ -11117,8 +11101,7 @@ function interpretVoiceCommand(raw: string): {
   // 8. Timetable & Teachers
   if (/(timetable|schedule|period|teacher|ٹائم\s*ٹیبل|کلاس|ٹیچر|اساتذہ)/i.test(q)) {
     return {
-      reply: isUrdu ? 'ٹائم ٹیبل اور اساتذہ کا سیکشن کھول رہا ہوں۔' : 'Opening Timetable & Faculty Schedule.',
-      lang,
+      reply: isUrdu ? 'ٹائم ٹیبل اور اساتذہ کا سیکشن دستیاب ہے۔' : 'Timetable & Faculty Schedule is ready.',
       label: 'Open Timetable',
       action: makeNav('incharges', 'subjects', 'classes'),
     };
@@ -11127,8 +11110,7 @@ function interpretVoiceCommand(raw: string): {
   // 9. Leaves
   if (/(leave|chutti|چھٹی|لیو)/i.test(q)) {
     return {
-      reply: isUrdu ? 'چھٹیوں کی درخواستیں کھول رہا ہوں۔' : 'Opening Leave Requests.',
-      lang,
+      reply: isUrdu ? 'چھٹیوں کی درخواستیں دستیاب ہیں۔' : 'Leave Requests section is ready.',
       label: 'Open Leaves',
       action: makeNav('reports', 'leaves', 'leave'),
     };
@@ -11137,8 +11119,7 @@ function interpretVoiceCommand(raw: string): {
   // 10. Staff / Coordination / VP Tasks
   if (/(staff|coordinator|vice\s*principal|task|سٹاف|ٹاسک|وائس\s*پرنسپل|کوآرڈینیٹر)/i.test(q)) {
     return {
-      reply: isUrdu ? 'سٹاف اور کوآرڈینیشن ہب کھول رہا ہوں۔' : 'Opening Staff & Coordination Hub.',
-      lang,
+      reply: isUrdu ? 'سٹاف اور کوآرڈینیشن ہب (VP ٹاسکس سمیت) دستیاب ہے۔' : 'Staff & Coordination Hub (including VP tasks) is ready.',
       label: 'Open Coordination Hub',
       action: makeNav('coordination', 'today', 'today'),
     };
@@ -11147,8 +11128,7 @@ function interpretVoiceCommand(raw: string): {
   // 11. Courses & Homework
   if (/(course|homework|diary|ہوم\s*ورک|ڈائری|کورس|سلیبس)/i.test(q)) {
     return {
-      reply: isUrdu ? 'کورسز اور ڈائری سیکشن کھول رہا ہوں۔' : 'Opening Courses & Diary.',
-      lang,
+      reply: isUrdu ? 'کورسز اور ڈائری سیکشن دستیاب ہے۔' : 'Courses & Diary section is ready.',
       label: 'Open Courses',
       action: makeNav('courses', 'courses', 'courses'),
     };
@@ -11157,17 +11137,32 @@ function interpretVoiceCommand(raw: string): {
   // 12. Users / Passwords / Directory
   if (/(user|password|login|directory|یوزر|پاسورڈ|آئی\s*ڈی)/i.test(q)) {
     return {
-      reply: isUrdu ? 'یوزرز اور پاسورڈ ڈائریکٹری کھول رہا ہوں۔' : 'Opening Users & Passwords Directory.',
-      lang,
+      reply: isUrdu ? 'یوزرز اور پاسورڈ ڈائریکٹری دستیاب ہے۔' : 'Users & Passwords Directory is ready.',
       label: 'Open Users',
       action: makeNav('directory', 'profile', 'profile'),
     };
   }
 
-  // Fallback: send to full HxAI Assistant
+  // 13. Not found directly -> offer closest related feature!
+  const related = findRelatedSuggestion(q, isUrdu, makeNav);
+  if (related) {
+    pendingSuggestedAction = { label: related.label, run: related.action };
+    return {
+      reply: isUrdu
+        ? `معذرت، میں "${text}" براہِ راست نہیں دکھا سکتا، لیکن اس سے متعلقہ چیز **${related.label}** ہے۔ اگر آپ کہیں تو میں کھول دوں؟`
+        : `Sorry, I can't show "${text}" directly, but the closest related feature in the app is **${related.label}**. Would you like me to open it for you?`,
+      label: `Yes, Open ${related.label}`,
+      action: related.action,
+      isSuggestion: true,
+    };
+  }
+
+  // 14. General polite not-found / send to Full HxAI Assistant
   return {
-    reply: isUrdu ? 'میں یہ سوال HxAI اسسٹنٹ کو بھیج رہا ہوں تاکہ آپ کو مکمل جواب مل سکے۔' : 'Sending your request to HxAI Assistant for a detailed answer.',
-    lang,
+    reply: isUrdu
+      ? `مجھے ایپ میں "${text}" کا براہِ راست رزلٹ نہیں ملا۔ اگر آپ چاہیں تو میں یہ سوال مکمل HxAI اسسٹنٹ کو بھیج دوں تاکہ وہ تفصیلی جواب دے سکے؟`
+      : `I couldn't find a direct app screen for "${text}". Would you like me to ask the full HxAI Assistant for a detailed answer?`,
+    label: 'Ask Full HxAI',
     fallbackToHxAI: true,
     action: () => {
       if (isStaff) state.adminTab = 'hxai';
@@ -11188,121 +11183,79 @@ function interpretVoiceCommand(raw: string): {
 }
 
 function trySmartCommandInline(raw: string): boolean {
-  const res = interpretVoiceCommand(raw);
-  if (res.fallbackToHxAI) return false;
-  // Push conversational exchange into HxAI messages thread
+  const res = interpretAppQuery(raw);
+  if (res.fallbackToHxAI || res.isSuggestion) return false;
   const nowIso = new Date().toISOString();
   state.hxaiMessages = [
     ...state.hxaiMessages,
     { id: `u-${Date.now()}`, role: 'user', text: raw.trim(), createdAt: nowIso },
-    { id: `a-${Date.now() + 1}`, role: 'assistant', text: res.reply, createdAt: nowIso },
+    { id: `a-${Date.now() + 1}`, role: 'assistant', text: res.reply.replace(/\*\*/g, ''), createdAt: nowIso },
   ];
-  speakVoiceReply(res.reply, res.lang);
   if (res.action) {
-    showToast(res.reply);
-    window.setTimeout(() => res.action?.(), 600);
+    showToast(res.reply.replace(/\*\*/g, ''));
+    window.setTimeout(() => res.action?.(), 450);
   } else {
     render();
   }
   return true;
 }
 
-function speakVoiceReply(text: string, lang: 'ur-PK' | 'en-US' = 'en-US') {
-  try {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = lang;
-    utter.rate = 1.0;
-    window.speechSynthesis.speak(utter);
-  } catch {
-    // ignore speech synthesis issues
-  }
-}
+const quickPopupHistory: Array<{
+  role: 'user' | 'assistant';
+  text: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}> = [];
 
-function openVoiceCommandModal() {
-  const existing = document.getElementById('markit-voice-modal');
+function openHxAIQuickChatPopup() {
+  const existing = document.getElementById('markit-hxai-popup');
   if (existing) existing.remove();
 
-  let listening = false;
-  let activeLang: 'ur-PK' | 'en-US' = 'ur-PK';
-  let recognition: any = null;
-  let silenceTimer: number | undefined;
-  let safetyTimer: number | undefined;
-  let latestTranscript = '';
-
   const overlay = document.createElement('div');
-  overlay.id = 'markit-voice-modal';
-  overlay.className = 'fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4';
+  overlay.id = 'markit-hxai-popup';
+  overlay.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4';
 
-  const stopListening = () => {
-    listening = false;
-    if (silenceTimer) window.clearTimeout(silenceTimer);
-    if (safetyTimer) window.clearTimeout(safetyTimer);
-    try { recognition?.stop?.(); } catch {}
-    try { cancelAndroidVoice(); } catch {}
-    const micBtn = overlay.querySelector<HTMLButtonElement>('#vc-mic-btn');
-    micBtn?.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
-  };
-
-  const closeModal = () => {
-    stopListening();
-    overlay.remove();
-  };
+  const closePopup = () => overlay.remove();
 
   overlay.innerHTML = `
-    <div class="w-full max-w-md rounded-3xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden animate-enter">
-      <div class="h-1.5 bg-gradient-to-r from-[#081A42] via-[#2563eb] to-[#FFBA05]"></div>
-      <div class="p-5 space-y-4">
-        <div class="flex items-center justify-between gap-2">
-          <div>
-            <h3 class="font-display font-bold text-base text-[#081A42] dark:text-white">Voice Command &amp; HxAI</h3>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400">Speak naturally or type in Urdu, Roman Urdu &amp; English</p>
+    <div class="w-full max-w-md h-[80vh] sm:h-[560px] rounded-3xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden flex flex-col animate-enter">
+      <div class="bg-gradient-to-r from-[#081A42] via-[#102c70] to-[#173f9a] px-4 py-3.5 text-white flex items-center justify-between gap-2 shrink-0 border-b border-amber-400/30">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
+            <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/></svg>
           </div>
-          <button type="button" id="vc-close" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">✕</button>
+          <div class="min-w-0">
+            <h3 class="font-display font-bold text-sm leading-tight truncate">HxAI Assistant</h3>
+            <p class="text-[11px] text-slate-200/85 truncate">Ask formally in Urdu, Roman Urdu, or English</p>
+          </div>
         </div>
+        <button type="button" id="hxq-close" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm cursor-pointer shrink-0">✕</button>
+      </div>
 
-        <div class="flex items-center justify-center gap-2">
-          <button type="button" id="vc-lang-ur" class="px-3 py-1 rounded-lg text-xs font-bold bg-[#081A42] text-[#FFBA05] cursor-pointer">اردو / Roman</button>
-          <button type="button" id="vc-lang-en" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer">English</button>
-        </div>
+      <div id="hxq-messages" class="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50 dark:bg-[#0b1326]"></div>
 
-        <div class="flex flex-col items-center gap-2.5">
-          <button type="button" id="vc-mic-btn" class="w-16 h-16 rounded-full bg-gradient-to-tr from-[#081A42] to-[#1d4ed8] text-[#FFBA05] border-4 border-[#FFBA05]/40 shadow-xl flex items-center justify-center cursor-pointer transition-transform active:scale-95">
-            <svg viewBox="0 0 24 24" class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
-          </button>
-          <p id="vc-status" class="text-xs font-semibold text-slate-600 dark:text-slate-300 text-center">Tap mic to speak — or type your command below</p>
-        </div>
+      <div class="px-3 pt-2.5 pb-1.5 bg-white dark:bg-[#0f172a] border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-1.5 shrink-0">
+        ${[
+          ['Hello', 'Hello'],
+          ['نرسری حاضری', 'نرسری کی اٹینڈنس دکھاؤ'],
+          ['Absent', 'Absent students'],
+          ['Fees', 'Pending fees'],
+          ['Exams', 'Exams & results'],
+          ['Timetable', 'Timetable'],
+        ]
+          .map(
+            ([label, cmd]) =>
+              `<button type="button" data-hxq-chip="${esc(cmd)}" class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-400/25 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">${esc(label)}</button>`
+          )
+          .join('')}
+      </div>
 
-        <form id="vc-form" class="flex gap-2">
-          <input id="vc-input" dir="auto" autocomplete="off" placeholder='e.g. "Hello" or "نرسری کی اٹینڈنس دکھاؤ"' class="flex-1 h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400" />
+      <div class="p-3 bg-white dark:bg-[#0f172a] space-y-2 shrink-0">
+        <form id="hxq-form" class="flex gap-2">
+          <input id="hxq-input" dir="auto" autocomplete="off" placeholder='e.g. "مجھے نرسری کی اٹینڈنس دیکھنی ہے"' class="flex-1 h-10 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400" />
           <button type="submit" class="h-10 px-4 rounded-xl bg-[#081A42] hover:bg-[#13368a] text-[#FFBA05] text-xs font-bold cursor-pointer shrink-0">Send</button>
         </form>
-
-        <div id="vc-reply-box" class="hidden p-3.5 rounded-xl bg-blue-50/90 dark:bg-slate-800 border border-blue-200 dark:border-amber-400/30 text-xs text-slate-800 dark:text-slate-100 space-y-2">
-          <p id="vc-reply-text" dir="auto" class="leading-relaxed font-medium"></p>
-          <button type="button" id="vc-reply-go" class="hidden h-8 px-3 rounded-lg bg-[#081A42] text-[#FFBA05] text-[11px] font-bold cursor-pointer"></button>
-        </div>
-
-        <div class="flex flex-wrap gap-1.5 justify-center">
-          ${[
-            ['ہیلو / Hello', 'Hello'],
-            ['نرسری حاضری', 'نرسری کی اٹینڈنس دکھاؤ'],
-            ['Attendance', 'Open Attendance'],
-            ['Absent', 'Absent students'],
-            ['Fees', 'Open Fees'],
-            ['Exams', 'Open Exams'],
-            ['Timetable', 'Open Timetable'],
-            ['Alerts', 'Open Notifications'],
-          ]
-            .map(
-              ([label, cmd]) =>
-                `<button type="button" data-vc-chip="${esc(cmd)}" class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-[#FFBA05]/25 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">${esc(label)}</button>`
-            )
-            .join('')}
-        </div>
-
-        <button type="button" id="vc-open-hxai" class="w-full h-10 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] text-[#FFBA05] text-xs font-bold cursor-pointer">
+        <button type="button" id="hxq-open-full" class="w-full h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-amber-400 text-[#081A42] dark:text-amber-300 text-[11px] font-bold cursor-pointer">
           Open Full HxAI Assistant →
         </button>
       </div>
@@ -11311,74 +11264,74 @@ function openVoiceCommandModal() {
 
   document.body.appendChild(overlay);
   overlay.onclick = (e) => {
-    if (e.target === overlay) closeModal();
+    if (e.target === overlay) closePopup();
   };
 
-  const statusEl = overlay.querySelector<HTMLElement>('#vc-status')!;
-  const inputEl = overlay.querySelector<HTMLInputElement>('#vc-input')!;
-  const formEl = overlay.querySelector<HTMLFormElement>('#vc-form')!;
-  const replyBox = overlay.querySelector<HTMLElement>('#vc-reply-box')!;
-  const replyText = overlay.querySelector<HTMLElement>('#vc-reply-text')!;
-  const replyGoBtn = overlay.querySelector<HTMLButtonElement>('#vc-reply-go')!;
-  const micBtn = overlay.querySelector<HTMLButtonElement>('#vc-mic-btn')!;
-  const urBtn = overlay.querySelector<HTMLButtonElement>('#vc-lang-ur')!;
-  const enBtn = overlay.querySelector<HTMLButtonElement>('#vc-lang-en')!;
+  const messagesEl = overlay.querySelector<HTMLElement>('#hxq-messages')!;
+  const formEl = overlay.querySelector<HTMLFormElement>('#hxq-form')!;
+  const inputEl = overlay.querySelector<HTMLInputElement>('#hxq-input')!;
 
-  const runCommand = (raw: string) => {
-    const clean = raw.trim();
-    if (!clean) return;
-    stopListening();
-    inputEl.value = clean;
-    const res = interpretVoiceCommand(clean);
-    replyBox.classList.remove('hidden');
-    replyText.textContent = res.reply;
-    statusEl.textContent = 'Command processed!';
-    speakVoiceReply(res.reply, res.lang);
-
-    if (res.fallbackToHxAI) {
-      replyGoBtn.classList.add('hidden');
-      window.setTimeout(() => {
-        closeModal();
-        res.action?.();
-      }, 650);
+  const renderMessages = () => {
+    if (quickPopupHistory.length === 0) {
+      messagesEl.innerHTML = `
+        <div class="p-5 text-center space-y-2">
+          <div class="w-11 h-11 rounded-2xl bg-[#081A42]/10 dark:bg-amber-400/15 text-[#081A42] dark:text-amber-300 mx-auto flex items-center justify-center font-bold">AI</div>
+          <p class="text-xs font-bold text-slate-800 dark:text-white">How can I help you today?</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            Ask for any app record or section. If an exact item isn't available, I'll show the closest related feature and ask before opening it.
+          </p>
+        </div>
+      `;
       return;
     }
-
-    if (res.action) {
-      replyGoBtn.classList.remove('hidden');
-      replyGoBtn.textContent = `${res.label || 'Open'} →`;
-      const doGo = () => {
-        closeModal();
-        res.action?.();
+    messagesEl.innerHTML = quickPopupHistory
+      .map((m, idx) => {
+        if (m.role === 'user') {
+          return `<div class="flex justify-end"><div dir="auto" class="max-w-[85%] px-3.5 py-2 rounded-2xl rounded-br-sm bg-[#081A42] text-white text-xs leading-relaxed">${esc(m.text)}</div></div>`;
+        }
+        return `<div class="flex justify-start"><div class="max-w-[90%] px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 space-y-2 shadow-xs">
+          <p dir="auto" class="leading-relaxed whitespace-pre-wrap">${esc(m.text.replace(/\*\*/g, ''))}</p>
+          ${
+            m.actionLabel && m.onAction
+              ? `<button type="button" data-hxq-act="${idx}" class="h-8 px-3 rounded-lg bg-[#081A42] hover:bg-[#13368a] text-[#FFBA05] text-[11px] font-bold cursor-pointer">${esc(m.actionLabel)} →</button>`
+              : ''
+          }
+        </div></div>`;
+      })
+      .join('');
+    messagesEl.querySelectorAll<HTMLButtonElement>('[data-hxq-act]').forEach((b) => {
+      b.onclick = () => {
+        const entry = quickPopupHistory[Number(b.dataset.hxqAct)];
+        if (entry?.onAction) {
+          closePopup();
+          entry.onAction();
+        }
       };
-      replyGoBtn.onclick = doGo;
-      window.setTimeout(doGo, 1100);
-    } else {
-      replyGoBtn.classList.add('hidden');
-    }
+    });
+    messagesEl.scrollTop = messagesEl.scrollHeight;
   };
 
-  const updateLangUi = () => {
-    urBtn.className = `px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${activeLang === 'ur-PK' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`;
-    enBtn.className = `px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${activeLang === 'en-US' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`;
-  };
-  urBtn.onclick = () => {
-    activeLang = 'ur-PK';
-    updateLangUi();
-  };
-  enBtn.onclick = () => {
-    activeLang = 'en-US';
-    updateLangUi();
-  };
-
-  formEl.onsubmit = (e) => {
-    e.preventDefault();
-    runCommand(inputEl.value);
+  const handleSend = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    quickPopupHistory.push({ role: 'user', text: clean });
+    const res = interpretAppQuery(clean);
+    quickPopupHistory.push({
+      role: 'assistant',
+      text: res.reply,
+      actionLabel: res.label,
+      onAction: res.action,
+    });
+    inputEl.value = '';
+    renderMessages();
   };
 
-  overlay.querySelector('#vc-close')?.addEventListener('click', closeModal);
-  overlay.querySelector('#vc-open-hxai')?.addEventListener('click', () => {
-    closeModal();
+  renderMessages();
+  inputEl.focus();
+
+  overlay.querySelector('#hxq-close')?.addEventListener('click', closePopup);
+  overlay.querySelector('#hxq-open-full')?.addEventListener('click', () => {
+    closePopup();
     const role = state.currentUser.role;
     if (role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal') {
       state.adminTab = 'hxai';
@@ -11390,101 +11343,14 @@ function openVoiceCommandModal() {
     render();
   });
 
-  overlay.querySelectorAll<HTMLButtonElement>('[data-vc-chip]').forEach((chip) => {
-    chip.onclick = () => runCommand(chip.dataset.vcChip || '');
-  });
-
-  micBtn.onclick = () => {
-    if (listening) {
-      const captured = latestTranscript || inputEl.value;
-      stopListening();
-      if (captured.trim()) {
-        runCommand(captured);
-      } else {
-        statusEl.textContent = 'Stopped. Tap mic or type a command.';
-      }
-      return;
-    }
-
-    listening = true;
-    latestTranscript = '';
-    inputEl.value = '';
-    micBtn.classList.add('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
-    statusEl.textContent = activeLang === 'ur-PK' ? 'سن رہا ہوں… بولیں!' : 'Listening… Speak now!';
-
-    // Safety timeout so it never hangs forever
-    safetyTimer = window.setTimeout(() => {
-      if (!listening) return;
-      const captured = latestTranscript || inputEl.value;
-      stopListening();
-      if (captured.trim()) {
-        runCommand(captured);
-      } else {
-        statusEl.textContent = 'No voice detected. Tap mic again or type your command below.';
-      }
-    }, 12000);
-
-    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SR) {
-      const usedAndroid = startAndroidVoice(activeLang, (spoken) => {
-        if (!listening) return;
-        stopListening();
-        if (spoken && spoken.trim()) {
-          runCommand(spoken);
-        } else {
-          statusEl.textContent = 'No voice detected. Tap mic again or type below.';
-        }
-      });
-      if (!usedAndroid) {
-        stopListening();
-        statusEl.textContent = 'Mic unavailable in this browser. Type your command or tap a chip below.';
-        inputEl.focus();
-      }
-      return;
-    }
-
-    try {
-      recognition = new SR();
-      recognition.lang = activeLang;
-      recognition.interimResults = true;
-      recognition.maxAlternatives = 1;
-      recognition.onresult = (event: any) => {
-        let combined = '';
-        for (let i = 0; i < (event?.results?.length || 0); i++) {
-          combined += event.results[i]?.[0]?.transcript || '';
-        }
-        latestTranscript = combined.trim();
-        inputEl.value = latestTranscript;
-        const last = event?.results?.[event.results.length - 1];
-        if (last?.isFinal && latestTranscript) {
-          runCommand(latestTranscript);
-          return;
-        }
-        if (silenceTimer) window.clearTimeout(silenceTimer);
-        silenceTimer = window.setTimeout(() => {
-          if (listening && latestTranscript) runCommand(latestTranscript);
-        }, 1500);
-      };
-      recognition.onerror = () => {
-        if (!listening) return;
-        const captured = latestTranscript || inputEl.value;
-        stopListening();
-        if (captured.trim()) runCommand(captured);
-        else statusEl.textContent = 'Could not hear clearly. Try again or type below.';
-      };
-      recognition.onend = () => {
-        if (!listening) return;
-        const captured = latestTranscript || inputEl.value;
-        stopListening();
-        if (captured.trim()) runCommand(captured);
-      };
-      recognition.start();
-    } catch {
-      stopListening();
-      statusEl.textContent = 'Microphone blocked. Type your command or tap a chip below.';
-      inputEl.focus();
-    }
+  formEl.onsubmit = (e) => {
+    e.preventDefault();
+    handleSend(inputEl.value);
   };
+
+  overlay.querySelectorAll<HTMLButtonElement>('[data-hxq-chip]').forEach((chip) => {
+    chip.onclick = () => handleSend(chip.dataset.hxqChip || '');
+  });
 }
 
 void bootstrap();

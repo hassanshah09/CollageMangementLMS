@@ -13,9 +13,9 @@
   "desktopFilename": "MarkIt-Setup-x64.exe",
   "desktopUrl": "/downloads/MarkIt-Setup-x64.exe",
   "desktopAvailable": true,
-  "desktopVersion": "1.0.0",
+  "desktopVersion": "1.1.0",
   "desktopExeUrl": "/downloads/MarkIt-Setup-x64.exe",
-  "desktopSizeBytes": 467080,
-  "desktopSha256": "47b7d91817000aa4ab23f4dedf6d5f5ceb6d38bfa16963a788ce53963b15faa0",
-  "desktopSignature": "C2xKfdW1jD6OdaqllDY9xnNGiL1PbqQIe22jUBpFTUW1HLyNQEkOpQE+/T0oMJYkv47HepyYD2KaqrbYquR22OAqrEVHbObZZJLdFJ8QoKvGH4xH4lROKCvosWla0MlxrRJzraaXWGEPCgpnmtuNjLGp/2Rxxq3oWWTdbdoRhsKSjy8WrluMPfm8efy/xWOZ3q3o6FHokA9mKRs/RmMvcnfEms7vTij8TlyPE8v53tCTn6oRLIX2mNvc3SJttxjyxovxCzfIbV3Kr08W0SANM7fRrEj7ZpyZWDSbpKA6RsqbY4eWZ2ShTDx2Xo+2nh/WYFKktYpt4VJ+1dgCOsRzVJQzhIQCLJXx5GoDNiiXlHXlQKIBK3JvPNlyZVv+km/e0Bifb4h+OhyQrdHIkd80HDLsygTfz7T4g6vjoW/+HQ2neCXSvtfuxyWigRQPpCYmugUJK+SFHpRxk0wjU1LtCzZ4rGAGoApstgKlBhXG8HEkBhnIA/UB+GQLOAa7yexP"
+  "desktopSizeBytes": 515241,
+  "desktopSha256": "a1cb32d8f9b9f1508231d4508e54a76c1d91bf502907653b6e0973f7a6484f39",
+  "desktopWizardTheme": "dark-gui-wpf-noconsole"
 }

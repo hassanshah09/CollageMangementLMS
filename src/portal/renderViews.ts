@@ -486,6 +486,17 @@ export interface PortalState {
     desktopSizeBytes?: number;
     desktopSha256?: string;
     desktopNotice?: string;
+    wizardStep?: 1 | 2 | 3 | 4 | 5;
+    wizardPlatform?: 'windows' | 'android' | 'macos' | 'linux' | 'ios';
+    installPath?: string;
+    createDesktopShortcut?: boolean;
+    createStartMenu?: boolean;
+    launchAfterInstall?: boolean;
+    bytesLoaded?: number;
+    bytesTotal?: number;
+    downloadDone?: boolean;
+    downloadError?: string;
+    backendCheckStatus?: 'idle' | 'ok' | 'offline';
   };
   appUpdateAvailable: boolean;
   appUpdating: boolean;
@@ -2697,8 +2708,38 @@ export function isMobileOrAndroidClient(): boolean {
   return false;
 }
 
-function renderFloatingInstallApkWidget(_state: PortalState): string {
-  return '';
+function renderFloatingInstallApkWidget(state: PortalState): string {
+  if (isMobileOrAndroidClient() || state.installApkModalOpen || state.appUpdateAvailable) return '';
+  const isElectron =
+    typeof window !== 'undefined' &&
+    (Boolean((window as unknown as Record<string, unknown>).markitDesktop) ||
+      /Electron\//i.test(typeof navigator !== 'undefined' ? navigator.userAgent || '' : ''));
+  if (isElectron) return '';
+
+  return `
+    <div class="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-40 no-print">
+      <button
+        type="button"
+        data-action="open-install-apk-modal"
+        aria-label="Download and Install MarkIt Campus App"
+        class="install-aura-btn animate-float-bob group flex items-center gap-2.5 pl-2 pr-3.5 py-2 rounded-2xl bg-gradient-to-r from-[#130b36]/95 via-[#25135e]/95 to-[#0b2a55]/95 hover:from-[#1e1252] hover:via-[#31197a] hover:to-[#0f3870] text-white border border-cyan-300/45 shadow-[0_14px_38px_rgba(79,70,229,0.45),0_0_24px_rgba(34,211,238,0.22)] backdrop-blur-md transition-transform hover:scale-[1.03] active:scale-[0.98] cursor-pointer"
+      >
+        <div class="w-9 h-9 rounded-xl bg-white p-0.5 border border-cyan-300/70 shadow-[0_0_14px_rgba(56,189,248,0.45)] shrink-0 overflow-hidden">
+          <img src="${ASSETS.logo}" alt="MarkIt" class="w-full h-full object-cover rounded-lg" />
+        </div>
+        <div class="text-left leading-tight">
+          <span class="block text-[11px] sm:text-xs font-display font-extrabold tracking-tight text-white">Install MarkIt App</span>
+          <span class="flex items-center gap-1.5 text-[10px] text-cyan-200/95 font-medium">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span>Windows EXE &middot; Android APK</span>
+          </span>
+        </div>
+        <span class="ml-0.5 w-7 h-7 rounded-xl bg-white/10 group-hover:bg-cyan-400/20 border border-white/15 flex items-center justify-center text-cyan-200 shrink-0">
+          ${icon('download', 'w-3.5 h-3.5')}
+        </span>
+      </button>
+    </div>
+  `;
 }
 
 function renderDesktopApkBannerCard(): string {
@@ -2722,7 +2763,7 @@ function renderDesktopApkBannerCard(): string {
               </div>
               <h3 class="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight">Install MarkIt on Mobile &amp; Windows Desktop</h3>
               <p class="text-xs text-indigo-100/90 max-w-2xl leading-relaxed">
-                Download the verified Android APK (<span class="font-mono text-cyan-300 font-bold">2.45 MB</span>) or Windows Setup Wizard (<span class="font-mono text-cyan-300 font-bold">793 KB</span>). All devices stay synchronized in real time with offline attendance queuing and zero-redownload auto updates.
+                Download the verified Android APK (<span class="font-mono text-cyan-300 font-bold">2.46 MB</span>) or Windows Setup Wizard (<span class="font-mono text-cyan-300 font-bold">503.2 KB</span>). All devices stay synchronized in real time with offline attendance queuing and zero-redownload auto updates.
               </p>
             </div>
           </div>
@@ -2896,31 +2937,31 @@ function renderInstallApkModal(state: PortalState): string {
   if (updateModal) return updateModal;
   if (!state.installApkModalOpen || isMobileOrAndroidClient()) return '';
   const dl = state.installDownloadState;
-  const logo=`<img src="${esc(ASSETS.logo)}" alt="" class="install-logo">`;
-  const platform=(desktop:boolean)=>{
-    const file=desktop?'MarkIt-Setup-x64.exe':'MarkIt.apk';
-    const size=formatCourseBytes(desktop?dl.desktopSizeBytes||793944:state.apkReleaseInfo.sizeBytes||2574186);
-    return `<article class="platform ${desktop?'windows':'android'}">
-      <header><span>${desktop?'Windows':'Android'}</span><small>${esc(size)}</small></header>
+  const logo = `<img src="${esc(ASSETS.logo)}" alt="" class="install-logo">`;
+  const platform = (desktop: boolean) => {
+    const file = desktop ? 'MarkIt-Setup-x64.exe' : 'MarkIt.apk';
+    const size = formatCourseBytes(desktop ? dl.desktopSizeBytes || 515241 : state.apkReleaseInfo.sizeBytes || 2578281);
+    return `<article class="platform ${desktop ? 'windows' : 'android'}">
+      <header><span>${desktop ? 'Windows' : 'Android'}</span><small>${esc(size)}</small></header>
       <div class="showcase" aria-hidden="true">
         <div class="mock-device"><div class="mock-screen">
           <div class="mock-brand">${logo} MarkIt</div>
-          <div class="mock-report"><b>Attendance</b><i></i><div>${[45,70,60,80,68,96,85].map(n=>`<u style="height:${n}%"></u>`).join('')}</div></div>
+          <div class="mock-report"><b>Attendance</b><i></i><div>${[45, 70, 60, 80, 68, 96, 85].map((n) => `<u style="height:${n}%"></u>`).join('')}</div></div>
         </div></div>
       </div>
-      <h3>${desktop?'MarkIt Desktop':'MarkIt Mobile'}</h3>
-      <p>${desktop?'Windows 10 or 11 · 64-bit':'Android 8.0 or later'}</p>
-      <div class="install-note">${desktop?'Open the online installer and follow Setup. This installer is unsigned.':'Open the APK on your phone, choose Install and sign in with your school ID.'}</div>
-      <a href="/downloads/${file}" download="${file}">${icon('download','w-4 h-4')} Download ${desktop?'Setup EXE':'Android APK'}</a>
+      <h3>${desktop ? 'MarkIt Desktop' : 'MarkIt Mobile'}</h3>
+      <p>${desktop ? 'Windows 10 or 11 · 64-bit' : 'Android 8.0 or later'}</p>
+      <div class="install-note">${desktop ? 'Open the online installer and follow Setup. This installer is unsigned.' : 'Open the APK on your phone, choose Install and sign in with your school ID.'}</div>
+      <a href="/downloads/${file}" download="${file}">${icon('download', 'w-4 h-4')} Download ${desktop ? 'Setup EXE' : 'Android APK'}</a>
       <small>${file}</small>
     </article>`;
   };
   return `<div class="campus-overlay fixed inset-0 z-[100] flex items-center justify-center p-3">
     <section role="dialog" aria-modal="true" aria-label="Install MarkIt" class="install-picker">
       <header>${logo}<div><h2>Install MarkIt</h2><p>Choose the device you want to use.</p></div>
-      <button type="button" data-action="close-install-apk-modal" aria-label="Close">${icon('close','w-5 h-5')}</button></header>
+      <button type="button" data-action="close-install-apk-modal" aria-label="Close">${icon('close', 'w-5 h-5')}</button></header>
       <div class="platforms">${platform(false)}${platform(true)}</div>
-      <footer>${icon('shield','w-4 h-4')} Both apps connect to your school online. Internet required.</footer>
+      <footer>${icon('shield', 'w-4 h-4')} Both apps connect to your school online. Internet required.</footer>
     </section></div>`;
 }
 
@@ -5213,9 +5254,9 @@ export function renderAppShell(state: PortalState): string {
         (role === 'admin' || (role !== 'superadmin' && hxaiEnabled)) && activeTab !== 'hxai'
           ? `<button
               type="button"
-              data-action="open-voice-command"
-              title="Voice Command &amp; HxAI Assistant"
-              aria-label="Voice Command & HxAI Assistant"
+              data-action="open-hxai-popup"
+              title="HxAI Quick Chat"
+              aria-label="Open HxAI Quick Chat"
               class="hxai-floating-orb fixed bottom-20 right-4 md:bottom-6 md:right-6 z-40 w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center cursor-pointer no-print shadow-lg"
             >
               ${icon('hxai', 'w-5 h-5 drop-shadow')}
@@ -10335,12 +10376,7 @@ function renderHxAIChatThread(state: PortalState): string {
                   </span>
                   <span class="font-display text-xs font-bold text-[#081A42] dark:text-white">HxAI Assistant</span>
                 </div>
-                <div class="flex items-center gap-2">
-                  <button type="button" data-hxai-speak="${esc(msg.text.slice(0, 600))}" title="Listen aloud" class="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-amber-400/20 text-[10px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer">
-                    <span>🔊</span><span class="hidden sm:inline">Listen</span>
-                  </button>
-                  <span class="text-[10px] font-mono text-slate-400 tabular-nums">${esc(msg.createdAt.slice(11, 16))}</span>
-                </div>
+                <span class="text-[10px] font-mono text-slate-400 tabular-nums">${esc(msg.createdAt.slice(11, 16))}</span>
               </div>
 
               <div dir="auto" class="text-xs sm:text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap leading-relaxed break-words">${esc(msg.text)}</div>
@@ -10980,10 +11016,6 @@ function renderHxAIAssistantScreen(state: PortalState): string {
               <input type="file" id="hxai-chat-file-input" accept=".pdf,.docx,.txt,image/*" class="hidden" />
             </label>
             <input name="message" required placeholder="e.g. Analyze this file and build a quiz, or ask about Class 5 outlines..." class="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm" />
-            <button type="button" data-action="hxai-voice-input" title="Voice Command / Speak to HxAI" class="h-11 px-4 rounded-xl border border-amber-400 bg-amber-400/10 hover:bg-amber-400/20 text-[#0a2463] dark:text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0">
-              ${icon('mic', 'w-4 h-4 text-amber-500')}
-              <span class="hidden sm:inline">Voice</span>
-            </button>
             <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
               ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Ask HxAI`)}
             </button>
@@ -11055,26 +11087,22 @@ function renderHxAIAssistantScreen(state: PortalState): string {
           </div>
           <div class="min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
-              <h2 class="font-display text-lg sm:text-xl font-bold text-white">HxAI · Voice &amp; Smart Campus Assistant</h2>
+              <h2 class="font-display text-lg sm:text-xl font-bold text-white">HxAI · Smart Campus Assistant</h2>
               <span class="px-2 py-0.5 rounded-md bg-emerald-400/20 text-emerald-200 border border-emerald-400/30 text-[10px] font-bold">Urdu · Roman · English</span>
             </div>
             <p class="text-xs text-slate-200/90 mt-0.5">
               ${
                 role === 'admin'
-                  ? `Speak or type naturally — e.g. "مجھے نرسری کی اٹینڈنس دیکھنی ہے", open any module, or generate PDF / Word / Excel reports.`
+                  ? `Type naturally in Urdu or English — e.g. "مجھے نرسری کی اٹینڈنس دیکھنی ہے", open any module, or generate PDF / Word / Excel reports.`
                   : 'Ask naturally in Urdu or English about your classes, attendance, and deadlines.'
               }
             </p>
           </div>
         </div>
         <div class="flex items-center gap-2 shrink-0">
-          <button type="button" data-action="open-voice-command" class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#081A42] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
-            ${icon('mic', 'w-4 h-4')}
-            <span>Voice Hub</span>
-          </button>
           ${
             state.hxaiMessages.length > 0
-              ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white cursor-pointer">New Chat</button>`
+              ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white cursor-pointer">New Chat</button>`
               : ''
           }
         </div>
@@ -11105,20 +11133,14 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             autocomplete="off"
             placeholder="${
               role === 'admin'
-                ? 'Write or speak in Urdu/English: e.g. "نرسری کی اٹینڈنس دکھاؤ" or "Hello"'
-                : 'Speak or type your question in Urdu or English...'
+                ? 'Type in Urdu or English: e.g. "نرسری کی اٹینڈنس دکھاؤ" or "Hello"'
+                : 'Type your question in Urdu or English...'
             }"
             class="flex-1 h-11 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-amber-400/50 focus:border-amber-400"
           />
-          <div class="flex gap-2 shrink-0">
-            <button type="button" data-action="hxai-voice-input" title="Speak Urdu or English (auto-converts to text &amp; sends)" class="flex-1 sm:flex-none h-11 px-4 rounded-xl border-2 border-amber-400 bg-amber-400/20 hover:bg-amber-400/30 text-[#081A42] dark:text-amber-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95">
-              ${icon('mic', 'w-4 h-4 text-amber-600 dark:text-amber-400')}
-              <span>Speak</span>
-            </button>
-            <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="flex-1 sm:flex-none h-11 px-5 rounded-xl bg-[#081A42] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
-              ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Send`)}
-            </button>
-          </div>
+          <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#081A42] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
+            ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Send`)}
+          </button>
         </form>
       </div>
 
