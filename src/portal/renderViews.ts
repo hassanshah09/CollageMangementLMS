@@ -4337,7 +4337,7 @@ function getNavItems(
   if (role === 'admin') {
     const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
       { id: 'overview', label: 'Dashboard', shortLabel: 'Home', iconName: 'overview' },
-      {id:'coordination',label:'Finance & Coordination',shortLabel:'Coordinator',iconName:'directory'},
+      { id: 'coordination', label: 'Staff & Coordination', shortLabel: 'Staff', iconName: 'directory' },
       { id: 'registry', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' },
       { id: 'exams', label: 'Exams & Results', shortLabel: 'Exams', iconName: 'schedule' },
       { id: 'courses', label: 'Courses & Subjects', shortLabel: 'Courses', iconName: 'subjects' },
@@ -5053,6 +5053,15 @@ export function renderAppShell(state: PortalState): string {
                   ? `<span class="px-1.5 rounded-full bg-rose-600 text-white text-xs">${unreadCount>9?'9+':unreadCount}</span>`
                   : ''
               }
+            </button>
+            <button
+              type="button"
+              data-nav-tab="hxai"
+              title="Open HxAI Assistant"
+              class="h-9 sm:h-10 px-2 sm:px-3 rounded-xl border border-amber-400/40 bg-amber-400/10 hover:bg-amber-400/20 text-[#0a2463] dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              ${icon('hxai', 'w-4 h-4 text-amber-500')}
+              <span class="hidden md:inline">AI Assistant</span>
             </button>`
                 : ''
             }

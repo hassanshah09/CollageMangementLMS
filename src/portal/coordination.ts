@@ -48,10 +48,12 @@ function accountCard(roleType: 'coordinator' | 'finance' | 'vice_principal' = 'c
           <div class="grid gap-2 sm:grid-cols-2 text-xs">
             ${Object.entries(modules)
               .map(
-                ([k, v]) =>
-                  `<label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                    <input type="checkbox" name="grants" value="${k}" ${defaults.includes(k as Grant) ? 'checked' : ''} class="accent-[#081A42]"> ${e(v)}
-                  </label>`
+                ([k, v]) => {
+                  const checked = roleType === 'vice_principal' ? true : defaults.includes(k as Grant);
+                  return `<label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                    <input type="checkbox" name="grants" value="${k}" ${checked ? 'checked' : ''} class="accent-[#081A42]"> ${e(v)}
+                  </label>`;
+                }
               )
               .join('')}
           </div>
@@ -470,8 +472,8 @@ export function desk(s: PortalState, date: string, resets: string) {
     <div class="${box}">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 class="font-display font-bold text-xl text-[#081A42] dark:text-white">Finance &amp; Coordination Hub</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400">Monitor coordinators, 24-hour request escalations, separated records, and custom academic forms.</p>
+          <h2 class="font-display font-bold text-xl text-[#081A42] dark:text-white">Staff &amp; Coordination Hub</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Monitor staff accounts, 24-hour request escalations, separated records, and custom academic forms.</p>
         </div>
         <div class="flex flex-wrap gap-2">${links}</div>
       </div>
@@ -533,25 +535,29 @@ export function desk(s: PortalState, date: string, resets: string) {
 
     ${
       can('records')
-        ? `<div class="${box}">
-            <div class="flex flex-wrap items-center justify-between gap-3">
+        ? `<details class="${box}">
+            <summary class="cursor-pointer font-bold text-[#081A42] dark:text-white flex items-center justify-between gap-2">
               <div>
-                <h3 class="font-bold text-base text-[#081A42] dark:text-white">Records (Students &amp; Teachers)</h3>
-                <p class="text-xs text-slate-500 dark:text-slate-400">Separated directories with instant search by ID, Full Name, Nickname, or Class.</p>
+                <h3 class="font-bold text-base text-[#081A42] dark:text-white">Records (Students &amp; Teachers) — 500+ Students &amp; Faculty Directories</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Separated directories with instant search by ID, Full Name, Nickname, or Class (Click to expand/collapse).</p>
               </div>
-              <div class="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
-                <button type="button" data-records-subtab="students" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'students' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Students Record (${studentRows.length})</button>
-                <button type="button" data-records-subtab="teachers" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'teachers' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Teachers Record (${teacherRows.length})</button>
+            </summary>
+            <div class="pt-3 space-y-3">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+                  <button type="button" data-records-subtab="students" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'students' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Students Record (${studentRows.length})</button>
+                  <button type="button" data-records-subtab="teachers" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'teachers' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Teachers Record (${teacherRows.length})</button>
+                </div>
+              </div>
+              <input class="${field}" id="people-search" value="${e(recordsSearchText)}" placeholder="Search by Login ID, Full Name, Nickname, or Class…">
+              <div id="records-list-students" class="space-y-2.5 ${recordsSubTab === 'students' ? '' : 'hidden'}">
+                ${studentRows.length ? renderPersonList(studentRows, 'students') : '<p class="text-xs text-slate-500 py-4 text-center">No student records yet.</p>'}
+              </div>
+              <div id="records-list-teachers" class="space-y-2.5 ${recordsSubTab === 'teachers' ? '' : 'hidden'}">
+                ${teacherRows.length ? renderPersonList(teacherRows, 'teachers') : '<p class="text-xs text-slate-500 py-4 text-center">No teacher records yet.</p>'}
               </div>
             </div>
-            <input class="${field}" id="people-search" value="${e(recordsSearchText)}" placeholder="Search by Login ID, Full Name, Nickname, or Class…">
-            <div id="records-list-students" class="space-y-2.5 ${recordsSubTab === 'students' ? '' : 'hidden'}">
-              ${studentRows.length ? renderPersonList(studentRows, 'students') : '<p class="text-xs text-slate-500 py-4 text-center">No student records yet.</p>'}
-            </div>
-            <div id="records-list-teachers" class="space-y-2.5 ${recordsSubTab === 'teachers' ? '' : 'hidden'}">
-              ${teacherRows.length ? renderPersonList(teacherRows, 'teachers') : '<p class="text-xs text-slate-500 py-4 text-center">No teacher records yet.</p>'}
-            </div>
-          </div>`
+          </details>`
         : ''
     }
 
