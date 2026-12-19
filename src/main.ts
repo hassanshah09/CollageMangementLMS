@@ -349,6 +349,7 @@ const state: PortalState = {
   demoAdBlockGuardActive: false,
   demoAdBlockGuardChecking: false,
   demoAdBlockReason: null,
+  demoAdUnavailable: false,
   hxaiDirectPhotoUrl: '',
   subPlanType: 'monthly',
   subSchoolName: '',
@@ -675,38 +676,42 @@ function startDemoAdCountdown() {
 }
 
 interface AdBlockCheckResult {
+  status: 'ok' | 'blocked' | 'unavailable' | 'offline';
   blocked: boolean;
+  unavailable: boolean;
   reason: 'extension' | 'dns' | 'both' | null;
 }
 
 async function detectAdBlocker(scriptUrl?: string): Promise<AdBlockCheckResult> {
-  // Never falsely accuse a user who simply lost internet connection
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return { blocked: false, reason: null };
+    return { status: 'offline', blocked: false, unavailable: true, reason: null };
   }
 
-  // Signal 1: Cosmetic ad-bait element check (catches uBlock / AdBlock / Brave Shields)
+  // Signal 1: Reliable cosmetic ad-bait element check (after browser layout flush)
   let extensionBlocked = false;
   try {
     const bait = document.createElement('div');
-    bait.className = 'adsbox ad-banner ad-placement pub_300x250 banner_ad textads';
+    bait.className = 'adsbox ad-banner textads banner-ads';
     bait.setAttribute('aria-hidden', 'true');
     bait.style.position = 'fixed';
     bait.style.left = '-9999px';
-    bait.style.top = '-9999px';
-    bait.style.width = '300px';
-    bait.style.height = '250px';
+    bait.style.top = '0px';
+    bait.style.width = '16px';
+    bait.style.height = '16px';
+    bait.style.display = 'block';
+    bait.style.visibility = 'visible';
     bait.style.pointerEvents = 'none';
     bait.innerHTML = '&nbsp;';
     document.body.appendChild(bait);
-    await new Promise((r) => window.setTimeout(r, 90));
+    await new Promise((r) => window.requestAnimationFrame(() => window.setTimeout(r, 80)));
     const cs = window.getComputedStyle(bait);
+    const rect = bait.getBoundingClientRect();
     if (
-      bait.offsetHeight === 0 ||
-      bait.offsetWidth === 0 ||
+      !document.body.contains(bait) ||
       cs.display === 'none' ||
       cs.visibility === 'hidden' ||
-      cs.opacity === '0'
+      rect.height === 0 ||
+      rect.width === 0
     ) {
       extensionBlocked = true;
     }
@@ -715,11 +720,11 @@ async function detectAdBlocker(scriptUrl?: string): Promise<AdBlockCheckResult> 
     extensionBlocked = false;
   }
 
-  // Verify live backend reachability before running DNS-level ad probes
-  let backendReachable = true;
+  // Verify live backend reachability before blaming DNS or ad blockers
+  let backendReachable = false;
   try {
     const healthCtrl = new AbortController();
-    const healthTid = window.setTimeout(() => healthCtrl.abort(), 3500);
+    const healthTid = window.setTimeout(() => healthCtrl.abort(), 4000);
     const hr = await fetch('/api/health', { cache: 'no-store', signal: healthCtrl.signal });
     window.clearTimeout(healthTid);
     backendReachable = hr.ok;
@@ -727,54 +732,83 @@ async function detectAdBlocker(scriptUrl?: string): Promise<AdBlockCheckResult> 
     backendReachable = false;
   }
 
-  // Signal 2: Network/DNS probe against real Adsterra endpoints (catches Private DNS / AdGuard DNS / NextDNS / Pi-hole)
-  let dnsBlocked = false;
-  if (backendReachable) {
-    const probeSet = new Set<string>([...DEMO_ADSTERRA_UNITS.probeUrls]);
-    if (scriptUrl) {
-      try {
-        const parsed = new URL(scriptUrl);
-        if (parsed.protocol === 'https:') probeSet.add(parsed.toString());
-      } catch {
-        // ignore invalid URL
-      }
-    }
-    const probes = Array.from(probeSet);
-    let failedCount = 0;
-    let primaryFailed = false;
-    await Promise.all(
-      probes.map(async (target) => {
-        try {
-          const ctrl = new AbortController();
-          const tid = window.setTimeout(() => ctrl.abort(), 4000);
-          await fetch(target, {
-            method: 'GET',
-            mode: 'no-cors',
-            cache: 'no-store',
-            signal: ctrl.signal,
-          });
-          window.clearTimeout(tid);
-        } catch {
-          failedCount += 1;
-          if (scriptUrl && target === scriptUrl) primaryFailed = true;
-        }
-      })
-    );
-    if (primaryFailed || failedCount >= 2) {
-      dnsBlocked = true;
-    }
+  if (!backendReachable && !extensionBlocked) {
+    return { status: 'offline', blocked: false, unavailable: true, reason: null };
   }
 
-  const blocked = extensionBlocked || dnsBlocked;
-  const reason: AdBlockCheckResult['reason'] =
-    extensionBlocked && dnsBlocked
-      ? 'both'
-      : dnsBlocked
-        ? 'dns'
-        : extensionBlocked
-          ? 'extension'
-          : null;
-  return { blocked, reason };
+  // Signal 2: Probe real Adsterra domains and measure speed to distinguish
+  // instant DNS/blocker refusal (< 2.5s) from slow network / ad server timeout.
+  let okCount = 0;
+  let fastFailCount = 0;
+  let slowFailCount = 0;
+  const probeSet = new Set<string>([...DEMO_ADSTERRA_UNITS.probeUrls]);
+  if (scriptUrl) {
+    try {
+      const parsed = new URL(scriptUrl);
+      if (parsed.protocol === 'https:') probeSet.add(parsed.toString());
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const probes = Array.from(probeSet);
+  await Promise.all(
+    probes.map(async (target) => {
+      const t0 = performance.now();
+      try {
+        const ctrl = new AbortController();
+        const tid = window.setTimeout(() => ctrl.abort(), 6000);
+        await fetch(target, {
+          method: 'GET',
+          mode: 'no-cors',
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+        window.clearTimeout(tid);
+        okCount += 1;
+      } catch {
+        const dt = performance.now() - t0;
+        if (dt < 2500) {
+          fastFailCount += 1;
+        } else {
+          slowFailCount += 1;
+        }
+      }
+    })
+  );
+
+  // Confirmed browser ad blocker (cosmetic filter actually hid our bait element)
+  if (extensionBlocked) {
+    return {
+      status: 'blocked',
+      blocked: true,
+      unavailable: false,
+      reason: fastFailCount >= 2 ? 'both' : 'extension',
+    };
+  }
+
+  // Confirmed DNS-level ad block: backend is online, NO extension,
+  // yet EVERY ad endpoint was actively refused almost instantly (< 2.5s).
+  if (okCount === 0 && fastFailCount === probes.length && probes.length >= 2) {
+    return {
+      status: 'blocked',
+      blocked: true,
+      unavailable: false,
+      reason: 'dns',
+    };
+  }
+
+  // No ad blocker confirmed, but ad servers didn't respond right now.
+  // Do NOT falsely show "Ad Blocker / DNS Detected" — show calm Retry message instead!
+  if (okCount === 0 && (slowFailCount > 0 || fastFailCount > 0)) {
+    return {
+      status: 'unavailable',
+      blocked: false,
+      unavailable: true,
+      reason: null,
+    };
+  }
+
+  return { status: 'ok', blocked: false, unavailable: false, reason: null };
 }
 
 function stopDemoAdBlockMonitor() {
@@ -792,6 +826,7 @@ async function runDemoAdBlockGuard(showFeedback = false) {
   const cfg = state.adsterraConfig;
   if (cfg && (!cfg.enabled || !cfg.requireAdForDemo)) {
     state.demoAdBlockGuardActive = false;
+    state.demoAdUnavailable = false;
     state.demoAdBlockReason = null;
     return;
   }
@@ -803,8 +838,11 @@ async function runDemoAdBlockGuard(showFeedback = false) {
   if (!state.isDemoMode) return;
 
   const wasLocked = Boolean(state.demoAdBlockGuardActive);
+  const wasUnavailable = Boolean(state.demoAdUnavailable);
   state.demoAdBlockGuardActive = check.blocked;
+  state.demoAdUnavailable = check.unavailable;
   state.demoAdBlockReason = check.reason;
+
   if (check.blocked) {
     if (!wasLocked || showFeedback) {
       showToast(
@@ -814,12 +852,19 @@ async function runDemoAdBlockGuard(showFeedback = false) {
       );
     }
     render();
+  } else if (check.unavailable) {
+    if (showFeedback) {
+      showToast('Sponsor ad system not responding right now. Please tap Retry Ad.');
+    }
+    if (!wasUnavailable || wasLocked || showFeedback) {
+      render();
+    }
   } else {
-    if (wasLocked) {
-      showToast('Ads verified! Demo account unlocked.');
+    if (wasLocked || wasUnavailable) {
+      showToast('Sponsor ads verified! Demo account active.');
       render();
     } else if (showFeedback) {
-      showToast('No Ad Blocker / DNS block detected. Demo is active!');
+      showToast('Ads active — no blocker detected!');
       render();
     } else {
       mountDemoInlineBanner();
@@ -932,6 +977,7 @@ async function beginDemoAdWatchFlow() {
   if (check.blocked) {
     state.busyAction = null;
     state.demoAdBlockerDetected = true;
+    state.demoAdUnavailable = false;
     state.demoAdBlockReason = check.reason;
     state.demoAdModalOpen = true;
     state.demoAdStatusText = null;
@@ -943,6 +989,18 @@ async function beginDemoAdWatchFlow() {
     render();
     return;
   }
+  if (check.unavailable) {
+    state.busyAction = null;
+    state.demoAdBlockerDetected = false;
+    state.demoAdUnavailable = true;
+    state.demoAdBlockReason = null;
+    state.demoAdModalOpen = true;
+    state.demoAdStatusText = null;
+    showToast('Sponsor ad system not responding right now. Please tap Retry Ad.');
+    render();
+    return;
+  }
+  state.demoAdUnavailable = false;
 
   const startRes = await api('/api/public/demo-ad-start', { method: 'POST' });
   state.busyAction = null;
@@ -2148,6 +2206,7 @@ async function handleSignOut() {
   state.demoAdBlockGuardActive = false;
   state.demoAdBlockGuardChecking = false;
   state.demoAdBlockReason = null;
+  state.demoAdUnavailable = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.announcements = [];

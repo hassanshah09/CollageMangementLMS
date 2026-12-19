@@ -308,6 +308,7 @@ export interface PortalState {
   demoAdBlockGuardActive?: boolean;
   demoAdBlockGuardChecking?: boolean;
   demoAdBlockReason?: 'extension' | 'dns' | 'both' | null;
+  demoAdUnavailable?: boolean;
   hxaiDirectPhotoUrl?: string;
   subPlanType: 'monthly' | 'yearly';
   subSchoolName: string;
@@ -2756,11 +2757,21 @@ function renderDemoAdGateControls(state: PortalState, size: 'compact' | 'full'):
 
   const blockedBanner = state.demoAdBlockerDetected
     ? `<div class="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 text-[11px] text-rose-800 dark:text-rose-200 space-y-1.5">
-        <p class="font-bold">Ad Blocker Detected — Demo Request Locked</p>
-        <p class="leading-relaxed">You can browse the site normally, but to create a Demo Account please disable your ad blocker and try again.</p>
+        <p class="font-bold">${state.demoAdBlockReason === 'dns' ? 'Private DNS / Ad-Block DNS Detected' : 'Ad Blocker Detected — Demo Request Locked'}</p>
+        <p class="leading-relaxed">${
+          state.demoAdBlockReason === 'dns'
+            ? 'Your device DNS appears to be blocking all sponsor ad domains. Turn off Private DNS (e.g. AdGuard / NextDNS) and tap Retry.'
+            : 'Please disable your browser ad blocker or Brave Shields for this site to watch the sponsor ad and unlock your free demo request.'
+        }</p>
         <button type="button" data-action="demo-ad-retry-blocker" class="h-7 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer">Re-check Ad Blocker</button>
       </div>`
-    : '';
+    : state.demoAdUnavailable
+      ? `<div class="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 text-[11px] text-amber-900 dark:text-amber-200 space-y-1.5">
+          <p class="font-bold">Sponsor Ad Not Responding</p>
+          <p class="leading-relaxed">No ad blocker was found, but the sponsor ad server did not respond right now. Please tap Retry to load the ad and unlock your free demo request.</p>
+          <button type="button" data-action="demo-ad-retry-blocker" class="h-7 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-[#071947] text-[11px] font-extrabold cursor-pointer">Retry Ad</button>
+        </div>`
+      : '';
 
   return `
     ${blockedBanner}
@@ -2805,11 +2816,25 @@ function renderDemoAdModal(state: PortalState): string {
           ${
             state.demoAdBlockerDetected
               ? `<div class="p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-100 space-y-2">
-                  <p class="font-bold text-rose-300">Ad Blocker / Private DNS Detected</p>
-                  <p class="leading-relaxed">Please disable your <strong>Ad Blocker / Brave Shields</strong> and set phone/PC <strong>Private DNS</strong> (e.g. AdGuard / NextDNS) to <strong>Off / Automatic</strong>. Without ads running, Demo requests cannot be submitted.</p>
-                  <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer">Retry After Disabling Ad Blocker / DNS</button>
+                  <p class="font-bold text-rose-300">${state.demoAdBlockReason === 'dns' ? 'Private DNS / Ad-Block DNS Detected' : 'Ad Blocker Detected'}</p>
+                  <p class="leading-relaxed">${
+                    state.demoAdBlockReason === 'dns'
+                      ? 'Your device DNS is blocking sponsor ad domains. Set <strong>Private DNS</strong> (AdGuard / NextDNS) to <strong>Off / Automatic</strong>, then tap Retry.'
+                      : 'Please disable your <strong>Ad Blocker / Brave Shields</strong> for this site, then tap Retry. Free demo requests require watching the sponsor ad.'
+                  }</p>
+                  <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer">Retry After Disabling</button>
                 </div>`
-              : `
+              : state.demoAdUnavailable
+                ? `<div class="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-100 space-y-2">
+                    <p class="font-bold text-amber-300">Ad System Not Responding</p>
+                    <p class="leading-relaxed">No ad blocker was detected, but the sponsor ad server didn't respond right now. Please tap <strong>Retry Ad</strong> to load it.</p>
+                    <div class="flex flex-wrap items-center gap-2">
+                      <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-extrabold text-xs cursor-pointer">Retry Ad</button>
+                      <button type="button" data-action="close-demo-ad-modal" class="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs cursor-pointer">Close</button>
+                    </div>
+                    <p class="text-[10px] text-amber-200/80">Tip: If you have Private DNS (AdGuard/NextDNS) enabled on your phone/router, turning it Off also fixes unreachable ads.</p>
+                  </div>`
+                : `
                 <div class="p-4 rounded-xl bg-slate-950/70 border border-white/10 text-center space-y-3">
                   ${
                     directUrl
@@ -12607,6 +12632,14 @@ function renderDemoSponsorBanner(state: PortalState): string {
   if (!state.isDemoMode) return '';
   if (state.adsterraConfig && !state.adsterraConfig.enabled) return '';
   if (state.demoAdBlockGuardActive) return '';
+  if (state.demoAdUnavailable) {
+    return `
+      <div class="w-full bg-amber-950/70 border-b border-amber-500/30 px-3 py-1.5 flex flex-wrap items-center justify-center gap-2 text-[11px] text-amber-100 no-print">
+        <span>Sponsor ad not responding right now.</span>
+        <button type="button" data-action="recheck-demo-adblock" class="h-6 px-2.5 rounded-md bg-amber-400 hover:bg-amber-300 text-[#071947] font-bold text-[10px] cursor-pointer">Retry Ad</button>
+      </div>
+    `;
+  }
   return `
     <div class="w-full bg-slate-950/90 border-b border-indigo-500/20 px-2 py-1.5 flex flex-col items-center justify-center gap-1 no-print">
       <div class="w-full max-w-[760px] flex items-center justify-between text-[10px] text-slate-400 px-1">
