@@ -852,6 +852,21 @@ export interface DemoAccessRequest {
   lastDeliveryNote?: string;
 }
 
+export interface AdsterraConfig {
+  enabled: boolean;
+  requireAdForDemo: boolean;
+  blockAdultAds: boolean;
+  directLinkUrl: string;
+  scriptKey?: string;
+  scriptUrl?: string;
+  watchDurationSec: number;
+  updatedAt?: string;
+}
+
+export interface PublicAdsterraConfig extends AdsterraConfig {
+  activeGate: boolean;
+}
+
 export interface SuperAdminOverviewPayload {
   schools: SchoolTenant[];
   totals: {
@@ -877,6 +892,7 @@ export interface SuperAdminOverviewPayload {
     whatsappSenderNumber?: string;
     whatsappTemplateId?: string;
   };
+  adsterraConfig?: AdsterraConfig;
   hxaiConfig?: HxAIConfig;
   vouchers?: SaasDiscountVoucher[];
   platformQuota?: PlatformQuotaOverview;

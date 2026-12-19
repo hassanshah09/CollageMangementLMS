@@ -58,6 +58,7 @@ import {
   HxAITeacherUsageLog,
   isCoordinationStaffRole,
   isSchoolModuleEnabled,
+  PublicAdsterraConfig,
   LEAVE_ISSUE_REASONS,
   LOCKED_MODULES,
   LockedModuleItem,
@@ -286,11 +287,23 @@ export interface PortalState {
   demoAccessWhatsapp?: string;
   demoOtpChannel?: 'email' | 'whatsapp';
   demoAccessSchoolName: string;
+  demoAccessRequesterName?: string;
+  demoAccessPassword?: string;
   demoAccessUnlocked: boolean;
   demoGateTab?: 'request' | 'login';
   demoLoginOtpRequired?: boolean;
   demoLoginExpired?: boolean;
   demoStatusBanner?: string | null;
+  adsterraConfig?: PublicAdsterraConfig | null;
+  demoAdToken?: string | null;
+  demoAdVerified?: boolean;
+  demoAdBlockerDetected?: boolean;
+  demoAdModalOpen?: boolean;
+  demoAdCountdown?: number;
+  demoAdRequiredSec?: number;
+  demoAdSessionId?: string | null;
+  demoAdLinkOpened?: boolean;
+  demoAdStatusText?: string | null;
   hxaiDirectPhotoUrl?: string;
   subPlanType: 'monthly' | 'yearly';
   subSchoolName: string;
@@ -2610,12 +2623,9 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
                         </div>
                         <div class="space-y-1">
                           <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Preferred Password (Optional)</label>
-                          <input type="password" name="password" minlength="4" placeholder="Set your demo login password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                          <input type="password" name="password" minlength="4" value="${esc(state.demoAccessPassword || '')}" placeholder="Set your demo login password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                         </div>
-                        <button type="submit" ${state.busyAction === 'demo-access' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] dark:bg-amber-400 hover:bg-[#13368a] dark:hover:bg-amber-300 text-white dark:text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
-                          <span>${state.busyAction === 'demo-access' ? 'Sending Request...' : 'Request Demo Approval (Max 3 Days)'}</span>
-                          ${icon('chevron-right', 'w-4 h-4')}
-                        </button>
+                        ${renderDemoAdGateControls(state, 'compact')}
                       </form>`
                     : `<form id="demo-approved-login-form" class="space-y-2.5 text-xs">
                         <div class="space-y-1">
@@ -2695,6 +2705,155 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
         </div>
       </div>
     </div>
+    ${renderDemoAdModal(state)}
+  `;
+}
+
+function safeHttpsAdUrl(raw?: string): string {
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
+}
+
+function renderDemoAdGateControls(state: PortalState, size: 'compact' | 'full'): string {
+  const cfg = state.adsterraConfig;
+  const gateActive = Boolean(cfg?.activeGate);
+  const hClass = size === 'compact' ? 'h-10' : 'h-11';
+  const submitLabel =
+    size === 'compact'
+      ? 'Request Demo Approval (Max 3 Days)'
+      : 'Request Super Admin Approval (Max 3 Days)';
+
+  if (!gateActive) {
+    return `
+      <button type="submit" ${state.busyAction === 'demo-access' ? 'disabled' : ''} class="w-full ${hClass} rounded-xl bg-[#0a2463] dark:bg-amber-400 hover:bg-[#13368a] dark:hover:bg-amber-300 text-white dark:text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
+        <span>${state.busyAction === 'demo-access' ? 'Sending Request...' : submitLabel}</span>
+        ${icon('chevron-right', 'w-4 h-4')}
+      </button>
+    `;
+  }
+
+  if (state.demoAdVerified && state.demoAdToken) {
+    return `
+      <div class="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-300 dark:border-emerald-700 text-[11px] text-emerald-800 dark:text-emerald-200 font-semibold flex items-center gap-2">
+        ${icon('check-circle', 'w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0')}
+        <span>Sponsor ad verified. You can now submit your demo request for approval.</span>
+      </div>
+      <button type="submit" ${state.busyAction === 'demo-access' ? 'disabled' : ''} class="w-full ${hClass} rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
+        <span>${state.busyAction === 'demo-access' ? 'Submitting Request...' : '✓ Ad Verified — Submit Demo Request'}</span>
+        ${icon('chevron-right', 'w-4 h-4')}
+      </button>
+    `;
+  }
+
+  const blockedBanner = state.demoAdBlockerDetected
+    ? `<div class="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-700 text-[11px] text-rose-800 dark:text-rose-200 space-y-1.5">
+        <p class="font-bold">Ad Blocker Detected — Demo Request Locked</p>
+        <p class="leading-relaxed">You can browse the site normally, but to create a Demo Account please disable your ad blocker and try again.</p>
+        <button type="button" data-action="demo-ad-retry-blocker" class="h-7 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer">Re-check Ad Blocker</button>
+      </div>`
+    : '';
+
+  return `
+    ${blockedBanner}
+    <button type="button" data-action="start-demo-ad-watch" ${state.busyAction === 'demo-ad-start' ? 'disabled' : ''} class="w-full ${hClass} rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
+      ${icon('shield', 'w-4 h-4 shrink-0')}
+      <span>${state.busyAction === 'demo-ad-start' ? 'Checking Ad...' : `Watch Ad to Submit (${cfg?.watchDurationSec || 15}s)`}</span>
+    </button>
+    <p class="text-[10px] text-center text-slate-500 dark:text-slate-400 leading-snug">
+      Demo access is free and supported by family-safe educational ads only (18+ / Adult ads blocked).
+    </p>
+  `;
+}
+
+function renderDemoAdModal(state: PortalState): string {
+  if (!state.demoAdModalOpen) return '';
+  const cfg = state.adsterraConfig;
+  const directUrl = safeHttpsAdUrl(cfg?.directLinkUrl);
+  const scriptUrl = safeHttpsAdUrl(cfg?.scriptUrl);
+  const requiredSec = Math.max(5, state.demoAdRequiredSec || cfg?.watchDurationSec || 15);
+  const remaining = Math.max(0, state.demoAdCountdown ?? requiredSec);
+  const progressPct = Math.min(100, Math.round(((requiredSec - remaining) / requiredSec) * 100));
+  const needsLinkClick = Boolean(directUrl) && !state.demoAdLinkOpened;
+  const canVerify = !state.demoAdBlockerDetected && remaining <= 0 && !needsLinkClick;
+
+  return `
+    <div class="fixed inset-0 z-[120] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div role="dialog" aria-modal="true" aria-label="Educational Sponsor Ad" class="w-full max-w-md rounded-2xl bg-slate-900 text-white border border-indigo-400/30 shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 bg-gradient-to-r from-[#0a2463] to-indigo-900 border-b border-white/10 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <img src="${ASSETS.logo}" alt="MarkIt" class="w-8 h-8 rounded-lg object-cover border border-white/20 shrink-0" />
+            <div class="min-w-0">
+              <h3 class="font-display text-sm font-extrabold leading-tight">Watch Sponsor Ad to Unlock Demo</h3>
+              <p class="text-[11px] text-cyan-200">Educational Safe Mode · 18+ Ads Blocked</p>
+            </div>
+          </div>
+          <button type="button" data-action="close-demo-ad-modal" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center cursor-pointer" aria-label="Close sponsor ad modal">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <div class="p-5 space-y-4 text-xs">
+          ${
+            state.demoAdBlockerDetected
+              ? `<div class="p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-100 space-y-2">
+                  <p class="font-bold text-rose-300">Ad Blocker Detected</p>
+                  <p class="leading-relaxed">Please pause or disable your ad blocker extension/browser shield, then click Retry. Without viewing the sponsor ad, demo requests cannot be sent for approval.</p>
+                  <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer">Retry After Disabling Ad Blocker</button>
+                </div>`
+              : `
+                <div class="p-4 rounded-xl bg-slate-950/70 border border-white/10 text-center space-y-3">
+                  ${
+                    directUrl
+                      ? `<div class="space-y-2">
+                          <p class="text-[11px] text-slate-300 leading-relaxed">
+                            ${needsLinkClick ? 'Step 1: Open the family-safe sponsor ad page in a new tab to start the verification timer.' : 'Sponsor page opened! Keep this tab active until the timer reaches 0.'}
+                          </p>
+                          <a href="${esc(directUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-action="open-demo-ad-link" class="w-full h-11 px-4 rounded-xl ${needsLinkClick ? 'bg-amber-400 hover:bg-amber-300 text-[#071947]' : 'bg-white/10 hover:bg-white/20 text-cyan-200 border border-cyan-400/30'} font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-colors">
+                            ${icon('link', 'w-4 h-4')}
+                            <span>${needsLinkClick ? 'Open Sponsor Ad Page' : 'Re-open Sponsor Ad Page'}</span>
+                          </a>
+                        </div>`
+                      : ''
+                  }
+                  ${
+                    scriptUrl
+                      ? `<div id="markit-adsterra-slot" class="min-h-[90px] w-full rounded-xl border border-dashed border-white/15 bg-slate-900/60 flex items-center justify-center overflow-hidden p-2 text-[11px] text-slate-400">
+                          Loading family-safe sponsor banner...
+                        </div>`
+                      : ''
+                  }
+                </div>
+
+                <div class="space-y-2">
+                  <div class="flex items-center justify-between text-[11px] font-semibold">
+                    <span class="text-slate-300">${needsLinkClick ? 'Waiting to open sponsor ad...' : remaining > 0 ? `Please watch ad: ${remaining}s left` : '✓ Watch complete!'}</span>
+                    <span class="font-mono text-cyan-300">${progressPct}%</span>
+                  </div>
+                  <div class="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300" style="width:${progressPct}%"></div>
+                  </div>
+                  ${state.demoAdStatusText ? `<p class="text-[11px] text-amber-300">${esc(state.demoAdStatusText)}</p>` : ''}
+                </div>
+
+                <div class="flex items-center gap-2.5 pt-1">
+                  <button type="button" data-action="close-demo-ad-modal" class="h-10 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs cursor-pointer">Cancel</button>
+                  <button type="button" data-action="complete-demo-ad-watch" ${!canVerify || state.busyAction === 'demo-ad-complete' ? 'disabled' : ''} class="flex-1 h-10 px-4 rounded-xl ${canVerify ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950' : 'bg-slate-700 text-slate-400 cursor-not-allowed'} font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                    <span>${state.busyAction === 'demo-ad-complete' ? 'Verifying...' : canVerify ? '✓ Verify & Unlock Demo Submit' : needsLinkClick ? 'Open Ad First' : `Wait ${remaining}s...`}</span>
+                  </button>
+                </div>
+              `
+          }
+          <p class="text-[10px] text-slate-400 text-center leading-relaxed">
+            If you ever see an inappropriate or 18+ ad, close it immediately and report to the school administrator.
+          </p>
+        </div>
+      </div>
+    </div>
   `;
 }
 
@@ -2763,7 +2922,7 @@ function renderDesktopApkBannerCard(): string {
               </div>
               <h3 class="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight">Install MarkIt on Mobile &amp; Windows Desktop</h3>
               <p class="text-xs text-indigo-100/90 max-w-2xl leading-relaxed">
-                Download the verified Android APK (<span class="font-mono text-cyan-300 font-bold">2.46 MB</span>) or Windows Setup Wizard (<span class="font-mono text-cyan-300 font-bold">503.2 KB</span>). All devices stay synchronized in real time with offline attendance queuing and zero-redownload auto updates.
+                Download the verified Android APK (<span class="font-mono text-cyan-300 font-bold">2.46 MB</span>) or Windows Setup Wizard (<span class="font-mono text-cyan-300 font-bold">503.6 KB</span>). All devices stay synchronized in real time with offline attendance queuing and zero-redownload auto updates.
               </p>
             </div>
           </div>
@@ -2940,7 +3099,7 @@ function renderInstallApkModal(state: PortalState): string {
   const logo = `<img src="${esc(ASSETS.logo)}" alt="" class="install-logo">`;
   const platform = (desktop: boolean) => {
     const file = desktop ? 'MarkIt-Setup-x64.exe' : 'MarkIt.apk';
-    const size = formatCourseBytes(desktop ? dl.desktopSizeBytes || 515241 : state.apkReleaseInfo.sizeBytes || 2578281);
+    const size = formatCourseBytes(desktop ? dl.desktopSizeBytes || 515713 : state.apkReleaseInfo.sizeBytes || 2578281);
     return `<article class="platform ${desktop ? 'windows' : 'android'}">
       <header><span>${desktop ? 'Windows' : 'Android'}</span><small>${esc(size)}</small></header>
       <div class="showcase" aria-hidden="true">
@@ -12432,7 +12591,102 @@ function renderSuperAdminBrevoControl(state: PortalState): string {
           </button>
         </div>
       </form>
+
+      ${renderSuperAdminAdsterraCard(state)}
     </div>
+  `;
+}
+
+function renderSuperAdminAdsterraCard(state: PortalState): string {
+  const cfg = state.superAdminOverview?.adsterraConfig || {
+    enabled: false,
+    requireAdForDemo: true,
+    blockAdultAds: true,
+    directLinkUrl: '',
+    scriptKey: '',
+    scriptUrl: '',
+    watchDurationSec: 15,
+  };
+  const hasSource = Boolean(cfg.directLinkUrl || cfg.scriptUrl);
+  const gateLive = Boolean(cfg.enabled && cfg.requireAdForDemo && hasSource);
+
+  return `
+    <form id="superadmin-adsterra-config-form" class="card-surface p-5 space-y-4 border-l-4 border-l-amber-500 text-xs">
+      <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+        <div>
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Adsterra Ads &amp; Demo Request Ad-Gate</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+            Require users requesting a Demo Account to disable ad blockers and watch a family-safe sponsor ad before submitting.
+          </p>
+        </div>
+        <span class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wide shrink-0 ${
+          gateLive
+            ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
+            : cfg.enabled
+              ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
+              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+        }">
+          ${gateLive ? 'Demo Ad-Gate Live' : cfg.enabled ? 'Needs Ad URL' : 'Disabled'}
+        </span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <label class="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer">
+          <input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-[#0a2463]" />
+          <span>
+            <strong class="block text-[11px] text-slate-900 dark:text-white">Enable Adsterra</strong>
+            <span class="text-[10px] text-slate-500 dark:text-slate-400">Master on/off toggle</span>
+          </span>
+        </label>
+        <label class="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer">
+          <input type="checkbox" name="requireAdForDemo" ${cfg.requireAdForDemo ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-[#0a2463]" />
+          <span>
+            <strong class="block text-[11px] text-slate-900 dark:text-white">Gate Demo Signup</strong>
+            <span class="text-[10px] text-slate-500 dark:text-slate-400">Block ad-blocker &amp; unverified requests</span>
+          </span>
+        </label>
+        <label class="flex items-start gap-2.5 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 cursor-pointer">
+          <input type="checkbox" name="blockAdultAds" ${cfg.blockAdultAds !== false ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-emerald-600" />
+          <span>
+            <strong class="block text-[11px] text-emerald-900 dark:text-emerald-200">Block 18+ / Adult</strong>
+            <span class="text-[10px] text-emerald-700 dark:text-emerald-400">Educational safety filter</span>
+          </span>
+        </label>
+      </div>
+
+      <div class="space-y-2.5">
+        <div>
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Adsterra Direct Link URL (Recommended, https://)</label>
+          <input name="directLinkUrl" type="url" value="${esc(cfg.directLinkUrl || '')}" placeholder="https://www.profitablecpmrate.com/your-direct-link" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Adsterra Banner Script URL (Optional, https://)</label>
+            <input name="scriptUrl" type="url" value="${esc(cfg.scriptUrl || '')}" placeholder="https://.../invoke.js" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+          </div>
+          <div>
+            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Adsterra Zone / Script Key (Optional)</label>
+            <input name="scriptKey" type="text" value="${esc(cfg.scriptKey || '')}" placeholder="e.g. a1b2c3d4e5f6" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+          </div>
+        </div>
+        <div class="max-w-xs">
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Required Watch Duration (seconds, 5–60)</label>
+          <input name="watchDurationSec" type="number" min="5" max="60" value="${Number(cfg.watchDurationSec || 15)}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+        </div>
+      </div>
+
+      <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed space-y-1">
+        <p class="font-bold">Important — Keep Ads 100% Educational &amp; Family-Safe:</p>
+        <p>In your <strong>Adsterra Publisher Dashboard</strong>, select <strong>Mainstream</strong> traffic only and disable <strong>Adult / 18+, Erotic, Dating, and Gambling</strong> categories on this Direct Link / Banner unit. MarkIt automatically blocks unsafe links and verifies watch completion on the server before accepting any demo request.</p>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <button type="submit" ${state.busyAction === 'adsterra-config' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071947] text-xs font-extrabold cursor-pointer">
+          ${busyBtnContent(state, 'adsterra-config', 'Save Adsterra Settings')}
+        </button>
+        ${cfg.updatedAt ? `<span class="text-[10px] text-slate-400 font-mono">Saved ${esc(new Date(cfg.updatedAt).toLocaleString())}</span>` : ''}
+      </div>
+    </form>
   `;
 }
 
@@ -14215,7 +14469,7 @@ export function renderDemoSandboxPage(state: PortalState): string {
                           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                             <div class="space-y-1">
                               <label class="block font-bold text-slate-700 dark:text-slate-200">Your Name (Optional)</label>
-                              <input type="text" name="requesterName" placeholder="e.g. Ahmed Khan" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
+                              <input type="text" name="requesterName" value="${esc(state.demoAccessRequesterName || '')}" placeholder="e.g. Ahmed Khan" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
                             </div>
                             <div class="space-y-1">
                               <label class="block font-bold text-slate-700 dark:text-slate-200">School / Academy Name</label>
@@ -14224,12 +14478,9 @@ export function renderDemoSandboxPage(state: PortalState): string {
                           </div>
                           <div class="space-y-1">
                             <label class="block font-bold text-slate-700 dark:text-slate-200">Preferred Password (Optional)</label>
-                            <input type="password" name="password" minlength="4" placeholder="Set your demo login password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+                            <input type="password" name="password" minlength="4" value="${esc(state.demoAccessPassword || '')}" placeholder="Set your demo login password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                           </div>
-                          <button type="submit" ${state.busyAction === 'demo-access' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
-                            <span>${state.busyAction === 'demo-access' ? 'Sending Request...' : 'Request Super Admin Approval (Max 3 Days)'}</span>
-                            ${icon('chevron-right', 'w-4 h-4')}
-                          </button>
+                          ${renderDemoAdGateControls(state, 'full')}
                         </form>`
                       : `<form id="demo-approved-login-form" class="space-y-3 text-xs">
                           <div class="space-y-1">
@@ -14316,6 +14567,7 @@ export function renderDemoSandboxPage(state: PortalState): string {
           ${esc(pricing.saasConfig.brandName)} · Digital School Management System
         </p>
       </div>
+      ${renderDemoAdModal(state)}
     </div>
   `;
 }

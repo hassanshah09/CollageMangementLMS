@@ -9,6 +9,20 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms, System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.Drawing
+try {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class MarkItWin32 {
+  [DllImport("shell32.dll", SetLastError = true)]
+  public static extern int SetCurrentProcessExplicitAppUserModelID([MarshalAs(UnmanagedType.LPWStr)] string AppID);
+  [DllImport("user32.dll", CharSet = CharSet.Auto)]
+  public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+}
+"@
+  [void][MarkItWin32]::SetCurrentProcessExplicitAppUserModelID("MarkIt.Campus.Setup.Wizard.v1")
+} catch {}
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $EXPECTED_RUNTIME_SHA256 = '6225698ED98CD066B373A4C772F474F845123EEDCA0D759F31122644E72E4F83'
@@ -403,6 +417,16 @@ if (Test-Path -LiteralPath $IcoPath) {
     $window.Icon = $icoBmp
   } catch {}
 }
+$window.Add_SourceInitialized({
+  try {
+    if (Test-Path -LiteralPath $IcoPath) {
+      $hwnd = (New-Object System.Windows.Interop.WindowInteropHelper($window)).Handle
+      $ico = New-Object System.Drawing.Icon($IcoPath)
+      [void][MarkItWin32]::SendMessage($hwnd, 0x0080, [IntPtr]0, $ico.Handle)
+      [void][MarkItWin32]::SendMessage($hwnd, 0x0080, [IntPtr]1, $ico.Handle)
+    }
+  } catch {}
+})
 $window.Add_ContentRendered({
   try {
     $window.Topmost = $true

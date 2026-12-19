@@ -517,6 +517,28 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     );
   }
 
+  if (method === 'GET' && path === '/api/public/adsterra-config') {
+    return jsonResponse({ ok: true, config: manager.getPublicAdsterraConfig() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/public/demo-ad-start') {
+    const adCfg = manager.getPublicAdsterraConfig();
+    if (!adCfg.activeGate) {
+      return jsonResponse({ ok: true, required: false }, 200, cors);
+    }
+    const session = manager.startDemoAdWatch();
+    return jsonResponse({ ok: true, required: true, ...session }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/public/demo-ad-complete') {
+    const body = await readJsonBody<{ sessionId?: string }>(req);
+    const done = manager.completeDemoAdWatch(String(body.sessionId || ''));
+    if ('error' in done) {
+      return jsonResponse({ error: done.error, remainingSec: done.remainingSec }, 400, cors);
+    }
+    return jsonResponse(done, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/public/demo-access') {
     const body = await readJsonBody<{
       email?: string;
@@ -525,7 +547,23 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       schoolName?: string;
       requesterName?: string;
       password?: string;
+      adToken?: string;
     }>(req);
+    const adCfg = manager.getPublicAdsterraConfig();
+    if (adCfg.activeGate) {
+      const verified = manager.consumeDemoAdToken(typeof body.adToken === 'string' ? body.adToken : '');
+      if (!verified) {
+        return jsonResponse(
+          {
+            error:
+              'Please disable your ad blocker and watch the educational sponsor ad before submitting your demo request.',
+            adRequired: true,
+          },
+          400,
+          cors
+        );
+      }
+    }
     const res = manager.requestDemoAccess({
       email: String(body.email || ''),
       whatsappNumber: typeof body.whatsappNumber === 'string' ? body.whatsappNumber : undefined,
@@ -1887,6 +1925,40 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         typeof body.whatsappTemplateId === 'string' ? body.whatsappTemplateId : undefined,
     });
     return jsonResponse({ ok: true, brevoStatus, overview: manager.getSuperAdminOverview() }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/superadmin/adsterra-config') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      enabled?: boolean;
+      requireAdForDemo?: boolean;
+      blockAdultAds?: boolean;
+      directLinkUrl?: string;
+      scriptKey?: string;
+      scriptUrl?: string;
+      watchDurationSec?: number;
+    }>(req);
+    const result = manager.updateAdsterraConfig({
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      requireAdForDemo: typeof body.requireAdForDemo === 'boolean' ? body.requireAdForDemo : undefined,
+      blockAdultAds: typeof body.blockAdultAds === 'boolean' ? body.blockAdultAds : undefined,
+      directLinkUrl: typeof body.directLinkUrl === 'string' ? body.directLinkUrl : undefined,
+      scriptKey: typeof body.scriptKey === 'string' ? body.scriptKey : undefined,
+      scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+      watchDurationSec:
+        body.watchDurationSec !== undefined ? Number(body.watchDurationSec) : undefined,
+    });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    return jsonResponse(
+      { ok: true, adsterraConfig: result.config, overview: manager.getSuperAdminOverview() },
+      200,
+      cors
+    );
   }
 
   if (method === 'POST' && path === '/api/superadmin/brevo-test') {

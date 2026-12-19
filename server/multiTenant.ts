@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  type AdsterraConfig,
   ALL_SCHOOL_MODULE_KEYS,
   calculateSaasSubscriptionQuote,
   type CloudDbProvider,
@@ -7,6 +8,7 @@ import {
   type CustomerSubscriptionRequest,
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
+  type PublicAdsterraConfig,
   type DemoAccessRequest,
   type DispatchEmailLog,
   type DispatchWhatsAppLog,
@@ -119,6 +121,58 @@ interface TenantRegistryState {
     senderName?: string;
     whatsappSenderNumber?: string;
     whatsappTemplateId?: string;
+  };
+  adsterraConfig?: AdsterraConfig;
+}
+
+const ADULT_AD_BLOCK_REGEX =
+  /\b(porn|xxx|nsfw|adult|sex|sexy|nude|nudes|naked|hentai|escort|erotic|fetish|milf|camgirl|stripchat|onlyfans|chaturbate|xvideos|xnxx|pornhub|redtube|youporn|brazzers|bangbros|casino|betting|gambling|slots|poker|sportsbook|dating|hookup|18\+|18plus|mature-only)\b/i;
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h === '::1' || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h) || /^0\./.test(h)) return true;
+  const m172 = h.match(/^172\.(\d{1,3})\./);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true;
+  return false;
+}
+
+function validateAdsterraUrl(
+  raw: string,
+  label: string,
+  blockAdultAds: boolean
+): { ok: true; url: string } | { error: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, url: '' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { error: `${label} must be a valid https:// URL.` };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { error: `${label} must start with https:// for security.` };
+  }
+  if (isPrivateOrLocalHostname(parsed.hostname)) {
+    return { error: `${label} cannot point to a private or local address.` };
+  }
+  if (blockAdultAds && ADULT_AD_BLOCK_REGEX.test(trimmed)) {
+    return {
+      error: `${label} was blocked by the 18+/Educational Safety Filter. Use a family-safe Mainstream Adsterra link.`,
+    };
+  }
+  return { ok: true, url: parsed.toString() };
+}
+
+export function createDefaultAdsterraConfig(): AdsterraConfig {
+  return {
+    enabled: false,
+    requireAdForDemo: true,
+    blockAdultAds: true,
+    directLinkUrl: '',
+    scriptKey: '',
+    scriptUrl: '',
+    watchDurationSec: 15,
   };
 }
 
@@ -2555,6 +2609,7 @@ export class MarkItMultiTenantManager {
       whatsappLogs: this.getWhatsAppLogs().slice(0, 60),
       otpBypassEnabled: this.getOtpBypassEnabled(),
       brevoStatus: getBrevoStatus(),
+      adsterraConfig: this.getAdsterraConfig(),
       vouchers: this.getVouchers(),
       platformQuota: this.getPlatformQuotaOverview(),
       activeModuleLaunch: this.getActiveModuleLaunch(),
@@ -3420,6 +3475,145 @@ export class MarkItMultiTenantManager {
     };
     this.saveRegistry();
     return saveRootBrevoConfig(params);
+  }
+
+  private demoAdSessions = new Map<string, { startedAt: number; requiredSec: number; expiresAt: number }>();
+  private demoAdTokens = new Map<string, { expiresAt: number }>();
+
+  private pruneDemoAdStores() {
+    const now = Date.now();
+    for (const [k, v] of this.demoAdSessions.entries()) {
+      if (v.expiresAt <= now) this.demoAdSessions.delete(k);
+    }
+    for (const [k, v] of this.demoAdTokens.entries()) {
+      if (v.expiresAt <= now) this.demoAdTokens.delete(k);
+    }
+    if (this.demoAdSessions.size > 5000) {
+      const oldest = this.demoAdSessions.keys().next().value;
+      if (oldest) this.demoAdSessions.delete(oldest);
+    }
+    if (this.demoAdTokens.size > 5000) {
+      const oldest = this.demoAdTokens.keys().next().value;
+      if (oldest) this.demoAdTokens.delete(oldest);
+    }
+  }
+
+  public getAdsterraConfig(): AdsterraConfig {
+    const def = createDefaultAdsterraConfig();
+    const raw = this.registry.adsterraConfig;
+    if (!raw) return def;
+    const dur = Number(raw.watchDurationSec);
+    return {
+      enabled: Boolean(raw.enabled),
+      requireAdForDemo: raw.requireAdForDemo !== false,
+      blockAdultAds: raw.blockAdultAds !== false,
+      directLinkUrl: typeof raw.directLinkUrl === 'string' ? raw.directLinkUrl : '',
+      scriptKey: typeof raw.scriptKey === 'string' ? raw.scriptKey : '',
+      scriptUrl: typeof raw.scriptUrl === 'string' ? raw.scriptUrl : '',
+      watchDurationSec: Number.isFinite(dur) ? Math.min(60, Math.max(5, Math.round(dur))) : 15,
+      updatedAt: raw.updatedAt,
+    };
+  }
+
+  public getPublicAdsterraConfig(): PublicAdsterraConfig {
+    const cfg = this.getAdsterraConfig();
+    const hasSource = Boolean(cfg.directLinkUrl || cfg.scriptUrl);
+    return {
+      ...cfg,
+      activeGate: Boolean(cfg.enabled && cfg.requireAdForDemo && hasSource),
+    };
+  }
+
+  public updateAdsterraConfig(params: {
+    enabled?: boolean;
+    requireAdForDemo?: boolean;
+    blockAdultAds?: boolean;
+    directLinkUrl?: string;
+    scriptKey?: string;
+    scriptUrl?: string;
+    watchDurationSec?: number;
+  }): { ok: true; config: AdsterraConfig } | { error: string } {
+    const prev = this.getAdsterraConfig();
+    const blockAdultAds =
+      typeof params.blockAdultAds === 'boolean' ? params.blockAdultAds : prev.blockAdultAds;
+    const nextDirectRaw =
+      typeof params.directLinkUrl === 'string' ? params.directLinkUrl : prev.directLinkUrl;
+    const nextScriptRaw =
+      typeof params.scriptUrl === 'string' ? params.scriptUrl : prev.scriptUrl || '';
+    const directCheck = validateAdsterraUrl(nextDirectRaw, 'Adsterra Direct Link URL', blockAdultAds);
+    if ('error' in directCheck) return directCheck;
+    const scriptCheck = validateAdsterraUrl(nextScriptRaw, 'Adsterra Script URL', blockAdultAds);
+    if ('error' in scriptCheck) return scriptCheck;
+
+    const rawScriptKey =
+      typeof params.scriptKey === 'string' ? params.scriptKey.trim() : prev.scriptKey || '';
+    if (rawScriptKey && !/^[a-zA-Z0-9_-]{4,120}$/.test(rawScriptKey)) {
+      return { error: 'Adsterra Zone / Script Key can only contain letters, numbers, hyphens, and underscores.' };
+    }
+    const rawDur =
+      typeof params.watchDurationSec === 'number' && Number.isFinite(params.watchDurationSec)
+        ? params.watchDurationSec
+        : prev.watchDurationSec;
+    const next: AdsterraConfig = {
+      enabled: typeof params.enabled === 'boolean' ? params.enabled : prev.enabled,
+      requireAdForDemo:
+        typeof params.requireAdForDemo === 'boolean' ? params.requireAdForDemo : prev.requireAdForDemo,
+      blockAdultAds,
+      directLinkUrl: directCheck.url,
+      scriptKey: rawScriptKey,
+      scriptUrl: scriptCheck.url,
+      watchDurationSec: Math.min(60, Math.max(5, Math.round(rawDur || 15))),
+      updatedAt: new Date().toISOString(),
+    };
+    this.registry.adsterraConfig = next;
+    this.saveRegistry();
+    return { ok: true, config: next };
+  }
+
+  public startDemoAdWatch(): { sessionId: string; requiredSec: number; expiresAt: string } {
+    this.pruneDemoAdStores();
+    const cfg = this.getPublicAdsterraConfig();
+    const requiredSec = cfg.activeGate ? cfg.watchDurationSec : 5;
+    const sessionId = crypto.randomBytes(18).toString('hex');
+    const now = Date.now();
+    const expiresAt = now + 10 * 60_000;
+    this.demoAdSessions.set(sessionId, { startedAt: now, requiredSec, expiresAt });
+    return { sessionId, requiredSec, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  public completeDemoAdWatch(
+    sessionId: string
+  ): { ok: true; adToken: string; expiresAt: string } | { error: string; remainingSec?: number } {
+    this.pruneDemoAdStores();
+    const clean = sessionId.trim();
+    if (!clean) return { error: 'Ad session missing. Please click Watch Ad again.' };
+    const sess = this.demoAdSessions.get(clean);
+    if (!sess || sess.expiresAt <= Date.now()) {
+      return { error: 'Ad session expired. Please watch the sponsor ad again.' };
+    }
+    const elapsedSec = (Date.now() - sess.startedAt) / 1000;
+    const minRequired = Math.max(4, sess.requiredSec - 1);
+    if (elapsedSec < minRequired) {
+      return {
+        error: `Please finish watching the sponsor ad (${Math.ceil(minRequired - elapsedSec)}s remaining).`,
+        remainingSec: Math.ceil(minRequired - elapsedSec),
+      };
+    }
+    this.demoAdSessions.delete(clean);
+    const adToken = crypto.randomBytes(24).toString('hex');
+    const expiresAt = Date.now() + 15 * 60_000;
+    this.demoAdTokens.set(adToken, { expiresAt });
+    return { ok: true, adToken, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  public consumeDemoAdToken(token: string): boolean {
+    this.pruneDemoAdStores();
+    const clean = token.trim();
+    if (!clean) return false;
+    const entry = this.demoAdTokens.get(clean);
+    if (!entry || entry.expiresAt <= Date.now()) return false;
+    this.demoAdTokens.delete(clean);
+    return true;
   }
 
   public async sendTestBrevoOtpEmail(params: {

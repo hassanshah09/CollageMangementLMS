@@ -328,11 +328,23 @@ const state: PortalState = {
   demoAccessWhatsapp: '',
   demoOtpChannel: 'email',
   demoAccessSchoolName: '',
+  demoAccessRequesterName: '',
+  demoAccessPassword: '',
   demoAccessUnlocked: false,
   demoGateTab: 'request',
   demoLoginOtpRequired: false,
   demoLoginExpired: false,
   demoStatusBanner: null,
+  adsterraConfig: null,
+  demoAdToken: null,
+  demoAdVerified: false,
+  demoAdBlockerDetected: false,
+  demoAdModalOpen: false,
+  demoAdCountdown: 15,
+  demoAdRequiredSec: 15,
+  demoAdSessionId: null,
+  demoAdLinkOpened: false,
+  demoAdStatusText: null,
   hxaiDirectPhotoUrl: '',
   subPlanType: 'monthly',
   subSchoolName: '',
@@ -551,8 +563,8 @@ const state: PortalState = {
     animateOpenOnce: true,
     desktopAvailable: true,
     desktopFilename: 'MarkIt-Setup-x64.exe',
-    desktopSizeBytes: 515241,
-    desktopSha256: 'a1cb32d8f9b9f1508231d4508e54a76c1d91bf502907653b6e0973f7a6484f39',
+    desktopSizeBytes: 515713,
+    desktopSha256: 'ddf83db1f433c660ea7397e6abff212ff4182a0c4ccc56d91c0ebb8e9f69d046',
     wizardStep: 1,
     wizardPlatform: 'windows',
     installPath: 'C:\\Users\\Student\\AppData\\Local\\Programs\\MarkIt Campus',
@@ -560,7 +572,7 @@ const state: PortalState = {
     createStartMenu: true,
     launchAfterInstall: true,
     bytesLoaded: 0,
-    bytesTotal: 515241,
+    bytesTotal: 515713,
     downloadDone: false,
     downloadError: undefined,
     backendCheckStatus: 'idle',
@@ -590,7 +602,220 @@ let voiceRecognition: {
 } | null = null;
 let ws: WebSocket | null = null;
 let devicePollTimer: number | null = null;
+let demoAdTimerId: number | null = null;
 let lastRenderedAuth = false;
+
+async function fetchPublicAdsterraConfig() {
+  const res = await api('/api/public/adsterra-config');
+  if (res.ok && res.data?.config) {
+    state.adsterraConfig = res.data.config;
+    if (!state.adsterraConfig?.activeGate) {
+      state.demoAdBlockerDetected = false;
+    }
+    if (state.schoolMarkazDemoModalOpen || state.routePath === '/demo') {
+      render();
+    }
+  }
+}
+
+function syncDemoGateFormDraft() {
+  const form = document.getElementById('demo-email-gate-form') as HTMLFormElement | null;
+  if (!form) return;
+  const fd = new FormData(form);
+  state.demoAccessEmail = String(fd.get('email') || state.demoAccessEmail || '').trim();
+  const wa = fd.get('whatsappNumber');
+  if (wa !== null) state.demoAccessWhatsapp = String(wa || '').trim();
+  const ch = fd.get('otpChannel');
+  if (ch === 'whatsapp' || ch === 'email') state.demoOtpChannel = ch;
+  const school = fd.get('schoolName');
+  if (school !== null) state.demoAccessSchoolName = String(school || '').trim();
+  const reqName = fd.get('requesterName');
+  if (reqName !== null) state.demoAccessRequesterName = String(reqName || '').trim();
+  const pwd = fd.get('password');
+  if (pwd !== null) state.demoAccessPassword = String(pwd || '').trim();
+}
+
+function stopDemoAdCountdown() {
+  if (demoAdTimerId !== null) {
+    window.clearInterval(demoAdTimerId);
+    demoAdTimerId = null;
+  }
+}
+
+function startDemoAdCountdown() {
+  stopDemoAdCountdown();
+  demoAdTimerId = window.setInterval(() => {
+    if (!state.demoAdModalOpen || state.demoAdBlockerDetected) {
+      stopDemoAdCountdown();
+      return;
+    }
+    const next = Math.max(0, (state.demoAdCountdown ?? 0) - 1);
+    state.demoAdCountdown = next;
+    if (next <= 0) {
+      state.demoAdStatusText = 'Ad watch complete! Click "Verify & Unlock Demo Submit".';
+      stopDemoAdCountdown();
+      render();
+      return;
+    }
+    // Keep any mounted Adsterra banner script intact while ticking the timer
+    const hasBannerSlot = Boolean(document.getElementById('markit-adsterra-slot')?.dataset.loaded === '1');
+    if (hasBannerSlot) {
+      const btn = document.querySelector<HTMLElement>('[data-action="complete-demo-ad-watch"] span');
+      if (btn) btn.textContent = `Wait ${next}s...`;
+      return;
+    }
+    render();
+  }, 1000);
+}
+
+async function detectAdBlocker(scriptUrl?: string): Promise<boolean> {
+  // Signal 1: Cosmetic ad-bait element check
+  let baitBlocked = false;
+  try {
+    const bait = document.createElement('div');
+    bait.className = 'adsbox ad-banner ad-placement pub_300x250 banner_ad textads';
+    bait.setAttribute('aria-hidden', 'true');
+    bait.style.position = 'fixed';
+    bait.style.left = '-9999px';
+    bait.style.top = '-9999px';
+    bait.style.width = '300px';
+    bait.style.height = '250px';
+    bait.style.pointerEvents = 'none';
+    bait.innerHTML = '&nbsp;';
+    document.body.appendChild(bait);
+    await new Promise((r) => window.setTimeout(r, 80));
+    const cs = window.getComputedStyle(bait);
+    if (
+      bait.offsetHeight === 0 ||
+      bait.offsetWidth === 0 ||
+      cs.display === 'none' ||
+      cs.visibility === 'hidden' ||
+      cs.opacity === '0'
+    ) {
+      baitBlocked = true;
+    }
+    bait.remove();
+  } catch {
+    baitBlocked = false;
+  }
+  if (baitBlocked) return true;
+
+  // Signal 2: Network probe against configured HTTPS Adsterra script URL
+  if (scriptUrl) {
+    try {
+      const parsed = new URL(scriptUrl);
+      if (parsed.protocol === 'https:') {
+        const ctrl = new AbortController();
+        const tid = window.setTimeout(() => ctrl.abort(), 3500);
+        await fetch(parsed.toString(), {
+          method: 'GET',
+          mode: 'no-cors',
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+        window.clearTimeout(tid);
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function mountAdsterraBannerInSlot() {
+  const slot = document.getElementById('markit-adsterra-slot');
+  const rawScript = state.adsterraConfig?.scriptUrl;
+  if (!slot || !rawScript || slot.dataset.loaded === '1') return;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawScript);
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== 'https:') return;
+  slot.dataset.loaded = '1';
+  slot.innerHTML = '';
+
+  const key = (state.adsterraConfig?.scriptKey || '').trim();
+  if (key && /^[a-zA-Z0-9_-]{4,120}$/.test(key)) {
+    (window as unknown as Record<string, unknown>).atOptions = {
+      key,
+      format: 'iframe',
+      height: 250,
+      width: 300,
+      params: {},
+    };
+  }
+  const s = document.createElement('script');
+  s.async = true;
+  s.src = parsed.toString();
+  s.referrerPolicy = 'no-referrer';
+  s.onerror = () => {
+    stopDemoAdCountdown();
+    state.demoAdBlockerDetected = true;
+    state.demoAdStatusText = 'Sponsor ad script was blocked by an ad blocker.';
+    render();
+  };
+  slot.appendChild(s);
+}
+
+async function beginDemoAdWatchFlow() {
+  const email = (state.demoAccessEmail || '').trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    showToast('Please enter a valid Gmail / email address first.');
+    return;
+  }
+  if (!state.adsterraConfig) {
+    await fetchPublicAdsterraConfig();
+  }
+  const cfg = state.adsterraConfig;
+  if (!cfg?.activeGate) {
+    return;
+  }
+  state.busyAction = 'demo-ad-start';
+  render();
+
+  const blocked = await detectAdBlocker(cfg.scriptUrl);
+  if (blocked) {
+    state.busyAction = null;
+    state.demoAdBlockerDetected = true;
+    state.demoAdModalOpen = true;
+    state.demoAdStatusText = null;
+    showToast('Ad blocker detected! Please disable it to request a demo account.');
+    render();
+    return;
+  }
+
+  const startRes = await api('/api/public/demo-ad-start', { method: 'POST' });
+  state.busyAction = null;
+  if (!startRes.ok) {
+    showToast(startRes.data?.error || 'Could not start sponsor ad verification.');
+    render();
+    return;
+  }
+  if (!startRes.data?.required) {
+    await fetchPublicAdsterraConfig();
+    render();
+    return;
+  }
+
+  const reqSec = Math.max(5, Number(startRes.data.requiredSec || cfg.watchDurationSec || 15));
+  state.demoAdBlockerDetected = false;
+  state.demoAdVerified = false;
+  state.demoAdToken = null;
+  state.demoAdSessionId = String(startRes.data.sessionId || '');
+  state.demoAdRequiredSec = reqSec;
+  state.demoAdCountdown = reqSec;
+  state.demoAdLinkOpened = !cfg.directLinkUrl;
+  state.demoAdStatusText = cfg.directLinkUrl
+    ? 'Click "Open Sponsor Ad Page" above to start the countdown timer.'
+    : 'Sponsor ad loaded. Please wait until the countdown reaches 0.';
+  state.demoAdModalOpen = true;
+  render();
+  if (!cfg.directLinkUrl) {
+    startDemoAdCountdown();
+  }
+}
 const alertedNotifIds = new Set<string>();
 type PenTool = 'red-pen' | 'red-marker' | 'green-pen' | 'eraser';
 interface AnnotateStroke {
@@ -2519,11 +2744,20 @@ function bindEvents() {
     const email = String(fd.get('email') || '').trim();
     const schoolName = String(fd.get('schoolName') || '').trim();
     const requesterName = String(fd.get('requesterName') || '').trim();
+    const whatsappNumber = String(fd.get('whatsappNumber') || '').trim();
+    const otpChannel = String(fd.get('otpChannel') || 'email') === 'whatsapp' ? 'whatsapp' : 'email';
     const password = String(fd.get('password') || '').trim();
     if (!email) return;
     state.demoAccessEmail = email;
-    state.demoOtpChannel = 'email';
+    state.demoAccessWhatsapp = whatsappNumber;
+    state.demoOtpChannel = otpChannel;
     state.demoAccessSchoolName = schoolName;
+    state.demoAccessRequesterName = requesterName;
+    state.demoAccessPassword = password;
+    if (state.adsterraConfig?.activeGate && (!state.demoAdVerified || !state.demoAdToken)) {
+      void beginDemoAdWatchFlow();
+      return;
+    }
     state.demoStatusBanner = null;
     state.busyAction = 'demo-access';
     render();
@@ -2531,14 +2765,19 @@ function bindEvents() {
       method: 'POST',
       body: JSON.stringify({
         email,
-        otpChannel: 'email',
+        whatsappNumber: whatsappNumber || undefined,
+        otpChannel,
         schoolName: schoolName || undefined,
         requesterName: requesterName || undefined,
         password: password || undefined,
+        adToken: state.demoAdToken || undefined,
       }),
     });
     state.busyAction = null;
     if (res.ok) {
+      state.demoAdVerified = false;
+      state.demoAdToken = null;
+      state.demoAccessPassword = '';
       if (res.data?.unlocked) {
         state.demoAccessUnlocked = true;
         showToast('Interactive demo unlocked! Select a portal role to begin.');
@@ -2554,10 +2793,81 @@ function bindEvents() {
         showToast('Demo request sent to Super Admin!');
       }
     } else {
+      if (res.data?.adRequired) {
+        state.demoAdVerified = false;
+        state.demoAdToken = null;
+      }
       showToast(res.data?.error || 'Please enter a valid Gmail / email address.');
     }
     render();
   });
+
+  document.querySelectorAll<HTMLElement>('[data-action="start-demo-ad-watch"]').forEach((btn) => {
+    btn.onclick = () => {
+      syncDemoGateFormDraft();
+      void beginDemoAdWatchFlow();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="demo-ad-retry-blocker"]').forEach((btn) => {
+    btn.onclick = () => {
+      syncDemoGateFormDraft();
+      void beginDemoAdWatchFlow();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="open-demo-ad-link"]').forEach((link) => {
+    link.addEventListener('click', () => {
+      state.demoAdLinkOpened = true;
+      state.demoAdStatusText = 'Sponsor ad opened. Please keep waiting until the timer finishes.';
+      startDemoAdCountdown();
+      render();
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="complete-demo-ad-watch"]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (!state.demoAdSessionId || state.busyAction === 'demo-ad-complete') return;
+      state.busyAction = 'demo-ad-complete';
+      render();
+      const res = await api('/api/public/demo-ad-complete', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId: state.demoAdSessionId }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.adToken) {
+        stopDemoAdCountdown();
+        state.demoAdModalOpen = false;
+        state.demoAdVerified = true;
+        state.demoAdToken = String(res.data.adToken);
+        state.demoAdSessionId = null;
+        state.demoAdStatusText = null;
+        showToast('Sponsor ad verified! Now click Submit Demo Request.');
+      } else {
+        if (typeof res.data?.remainingSec === 'number') {
+          state.demoAdCountdown = Math.max(1, res.data.remainingSec);
+          startDemoAdCountdown();
+        }
+        const errMsg = res.data?.error || 'Could not verify sponsor ad watch yet.';
+        state.demoAdStatusText = errMsg;
+        showToast(errMsg);
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="close-demo-ad-modal"]').forEach((btn) => {
+    btn.onclick = () => {
+      stopDemoAdCountdown();
+      state.demoAdModalOpen = false;
+      state.demoAdStatusText = null;
+      render();
+    };
+  });
+
+  if (state.demoAdModalOpen && state.adsterraConfig?.scriptUrl && !state.demoAdBlockerDetected) {
+    mountAdsterraBannerInSlot();
+  }
 
   document.getElementById('demo-approved-login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -3833,6 +4143,7 @@ function bindEvents() {
     } else if (act === 'open-school-markaz-demo') {
       el.onclick = () => {
         state.schoolMarkazDemoModalOpen = true;
+        void fetchPublicAdsterraConfig();
         render();
       };
     } else if (act === 'close-school-markaz-demo') {
@@ -6515,6 +6826,43 @@ function bindEvents() {
       showToast('Brevo API Key & Email Sender config saved!');
     } else {
       showToast(res.data?.error || 'Could not save Brevo configuration.');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-adsterra-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'adsterra-config') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const enabled = fd.get('enabled') === 'on';
+    const requireAdForDemo = fd.get('requireAdForDemo') === 'on';
+    const blockAdultAds = fd.get('blockAdultAds') === 'on';
+    const directLinkUrl = String(fd.get('directLinkUrl') || '').trim();
+    const scriptUrl = String(fd.get('scriptUrl') || '').trim();
+    const scriptKey = String(fd.get('scriptKey') || '').trim();
+    const watchDurationSec = Number(fd.get('watchDurationSec') || 15);
+    state.busyAction = 'adsterra-config';
+    render();
+    const res = await api('/api/superadmin/adsterra-config', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled,
+        requireAdForDemo,
+        blockAdultAds,
+        directLinkUrl,
+        scriptUrl,
+        scriptKey,
+        watchDurationSec,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      void fetchPublicAdsterraConfig();
+      showToast('Adsterra settings & educational safety filter saved!');
+    } else {
+      showToast(res.data?.error || 'Could not save Adsterra settings.');
     }
     render();
   });
@@ -10794,6 +11142,7 @@ async function bootstrap() {
   render();
 
   const statusPromise = api('/api/auth/status');
+  void fetchPublicAdsterraConfig();
   const workspacePromise = authToken && state.isOnline ? reloadWorkspace() : Promise.resolve();
 
   const [statusRes] = await Promise.all([statusPromise, workspacePromise]);

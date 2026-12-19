@@ -15,7 +15,7 @@
   "desktopAvailable": true,
   "desktopVersion": "1.1.0",
   "desktopExeUrl": "/downloads/MarkIt-Setup-x64.exe",
-  "desktopSizeBytes": 515241,
-  "desktopSha256": "a1cb32d8f9b9f1508231d4508e54a76c1d91bf502907653b6e0973f7a6484f39",
+  "desktopSizeBytes": 515713,
+  "desktopSha256": "ddf83db1f433c660ea7397e6abff212ff4182a0c4ccc56d91c0ebb8e9f69d046",
   "desktopWizardTheme": "dark-gui-wpf-noconsole"
 }
