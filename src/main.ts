@@ -1658,6 +1658,8 @@ function render() {
     ? renderDemoSandboxPage(state)
     : lowerPath === '/subscribe'
     ? renderSubscriptionCheckoutPage(state)
+    : lowerPath === '/home' || lowerPath === '/saas'
+    ? renderSchoolMarkazLanding(state)
     : (isApp || lowerPath === '/login' || state.forceLoginMode)
     ? renderLoginScreen(state)
     : renderSchoolMarkazLanding(state);
@@ -3810,8 +3812,10 @@ function bindEvents() {
       };
     } else if (act === 'goto-home') {
       el.onclick = () => {
-        state.routePath = '/';
-        window.history.pushState({}, '', '/');
+        const nextHome = isNativeAppWrapper() ? '/home' : '/';
+        state.forceLoginMode = false;
+        state.routePath = nextHome;
+        window.history.pushState({}, '', nextHome);
         render();
       };
     } else if (act === 'open-school-markaz-demo') {

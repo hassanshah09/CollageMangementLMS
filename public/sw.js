@@ -90,7 +90,7 @@ async function checkDeviceNotifications() {
           badge: resolvedIcon,
           requireInteraction: true,
           renotify: true,
-          vibrate: [600, 200, 600, 200, 800, 200, 600],
+          vibrate: [800, 250, 800, 250, 1000, 250, 800],
           data: { url: '/' },
         });
       }
@@ -216,7 +216,7 @@ self.addEventListener('push', (event) => {
         badge: toAbsIcon(data.badge),
         requireInteraction: true,
         renotify: true,
-        vibrate: [600, 200, 600, 200, 800, 200, 600],
+        vibrate: [800, 250, 800, 250, 1000, 250, 800],
         data: { url: data.url },
       });
     })()

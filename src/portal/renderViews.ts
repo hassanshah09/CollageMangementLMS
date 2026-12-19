@@ -4258,20 +4258,6 @@ export function renderLoginScreen(state: PortalState): string {
             `
                 : `
               <form id="login-form" class="space-y-4">
-                ${
-                  state.rememberedLogin?.userId
-                    ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-[#0a2463]/20 dark:border-amber-400/30 flex items-center justify-between gap-2.5 text-xs">
-                        <div class="flex items-center gap-2.5 min-w-0">
-                          <img src="${esc(state.rememberedLogin.schoolLogo || ASSETS.logo)}" alt="School Logo" class="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-white" />
-                          <div class="min-w-0">
-                            <p class="font-bold text-slate-900 dark:text-white truncate">${esc(state.rememberedLogin.name || state.rememberedLogin.userId)} <span class="font-mono text-[11px] text-[#0a2463] dark:text-amber-300">(${esc(state.rememberedLogin.userId)})</span></p>
-                            <p class="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold truncate">Remembered login · Background notifications active</p>
-                          </div>
-                        </div>
-                        <button type="button" data-action="clear-remembered-login" class="h-7 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:text-red-600 shrink-0 cursor-pointer">Switch</button>
-                      </div>`
-                    : ''
-                }
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">User ID</label>
                   <input name="userId" data-action="login-user-id" value="${esc(state.loginUserId)}" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="User ID" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
@@ -4306,16 +4292,6 @@ export function renderLoginScreen(state: PortalState): string {
                 <button type="submit" ${state.busyAction === 'login' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-75 disabled:cursor-wait text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm">
                   ${busyBtnContent(state, 'login', `<span>Sign In</span>${icon('chevron-right', 'w-4 h-4 text-amber-400')}`)}
                 </button>
-
-                <div class="p-3.5 rounded-xl bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/80 text-xs text-slate-700 dark:text-slate-200 space-y-1">
-                  <p class="font-bold text-[#0a2463] dark:text-amber-300 flex items-center gap-1.5">
-                    ${icon('key', 'w-3.5 h-3.5 shrink-0')}
-                    <span>Teachers &amp; Students Login ID Guide</span>
-                  </p>
-                  <p class="text-[11px] leading-relaxed">
-                    Teachers and Students do not register themselves — your <strong>School Principal</strong> creates and provides your <strong>Login ID and Password</strong> directly. Contact your Principal if you need your ID.
-                  </p>
-                </div>
               </form>
             `
             }

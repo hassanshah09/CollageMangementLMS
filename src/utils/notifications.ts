@@ -245,7 +245,7 @@ export function playAlertChime() {
   }
 }
 
-const LONG_ALERT_VIBRATION = [600, 200, 600, 200, 800, 200, 600];
+export const LONG_ALERT_VIBRATION = [800, 250, 800, 250, 1000, 250, 800];
 
 export function vibrateAlert() {
   try {

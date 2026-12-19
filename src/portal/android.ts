@@ -39,9 +39,10 @@ export function showAndroidAlert(
   tag: string,
   title: string,
   body: string,
-  logoUrl = ''
+  logoUrl = '',
+  vibrate: number[] = [800, 250, 800, 250, 1000, 250, 800]
 ): boolean {
-  return post({ type: 'alert', tag, title, body, logo: logoUrl });
+  return post({ type: 'alert', tag, title, body, logo: logoUrl, vibrate, priority: 'high' });
 }
 
 export function startAndroidVoice(lang: string, done: (text: string) => void) {
