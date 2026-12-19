@@ -863,6 +863,89 @@ export interface CourseMaterial {
   submissions?: AssignmentSubmission[];
 }
 
+export interface SubmissionFileMeta {
+  fileId: string;
+  originalName: string;
+  mimeType: string;
+  originalSizeBytes: number;
+  compressedSizeBytes: number;
+  compressionRatio: number; // e.g. 0.42 means 58% saved
+  sha256: string;
+  isLosslessCompressed: boolean;
+  ownerId: string;
+  assignmentId: string;
+  uploadedAt: string;
+  downloadCount: number;
+  previewDataUrl?: string;
+}
+
+export interface QuestionMarkItem {
+  id: string;
+  label: string;
+  questionWrittenCorrectly?: boolean | null;
+  status: 'correct' | 'partial' | 'incorrect' | 'ungraded';
+  maxMarks: number;
+  obtainedMarks: number;
+  feedback?: string;
+  answerExcerpt?: string;
+}
+
+export interface CheckingAnnotation {
+  id: string;
+  page?: number;
+  tool:
+    | 'red-pen'
+    | 'green-pen'
+    | 'highlight'
+    | 'underline'
+    | 'strikethrough'
+    | 'arrow'
+    | 'rect'
+    | 'circle'
+    | 'text'
+    | 'star'
+    | 'eraser';
+  color?: string;
+  text?: string;
+  x?: number;
+  y?: number;
+  x2?: number;
+  y2?: number;
+  points?: Array<{ x: number; y: number }>;
+  createdAt: string;
+}
+
+export interface CheckingHistoryEntry {
+  at: string;
+  actor: string;
+  action: 'draft_saved' | 'graded' | 'ai_checked' | 'published' | 'updated';
+  summary: string;
+}
+
+export interface TestSeriesSlot {
+  dayOfWeek: string; // Mon, Tue, Wed, Thu, Fri, Sat
+  subjectName: string;
+  teacherId?: string;
+  teacherName?: string;
+  periodLabel: string; // Always defaults to '1st Period'
+  syllabusNote?: string;
+}
+
+export interface TestSeriesSchedule {
+  id: string;
+  title: string;
+  className: string;
+  sectionCode?: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  periodLabel: string; // e.g. '1st Period (Every Week)'
+  slots: TestSeriesSlot[];
+  createdBy: string;
+  createdByName?: string;
+  createdAt: string;
+  notifiedAt?: string;
+}
+
 export interface AssignmentSubmission {
   id: string;
   assignmentId: string;
@@ -873,13 +956,22 @@ export interface AssignmentSubmission {
   annotatedFileUrl?: string;
   fileName?: string;
   photoOriginalMeta?: PhotoOriginalMeta;
+  fileMeta?: SubmissionFileMeta;
   submissionText?: string;
   marksObtained?: number;
   totalMarks?: number;
   isLate?: boolean;
   penaltyApplied?: number;
   status: 'Submitted' | 'Graded' | 'Rejected';
+  checkingStatus?: 'pending' | 'draft' | 'completed';
   teacherFeedback?: string;
+  improvementSuggestions?: string;
+  questionMarks?: QuestionMarkItem[];
+  annotations?: CheckingAnnotation[];
+  checkingHistory?: CheckingHistoryEntry[];
+  aiAssistSummary?: string;
+  publishedToClassTeacherAt?: string;
+  publishedToStudentAt?: string;
 }
 
 export type ExamType = 'Daily Test' | '1st Term' | '2nd Term' | '3rd Term' | 'Mid Papers' | 'Final Exam';

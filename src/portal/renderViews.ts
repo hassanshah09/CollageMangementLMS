@@ -1,6 +1,16 @@
 import {examCheckView,quizFields} from './assessment';
 import {attendanceOverview,storageControl,roleInsights} from './overview';
 import {desk,myRecord} from './coordination';
+import {renderVoiceStudioHtml} from './voiceStudio';
+import {
+  filterSubmissions,
+  renderCheckingFilterBar,
+  renderPaperCheckerWorkspace,
+  renderSubmissionFileMetaBadge,
+  renderToolkitPanel,
+} from './checkingToolkit';
+import {renderStudentPerformanceHub,renderTestSeriesView} from './testSeries';
+import type {TestSeriesSchedule} from '../types/markit';
 import {
   addDaysToDateKey,
   AnnouncementAudience,
@@ -351,7 +361,7 @@ export interface PortalState {
   hxaiAccess: HxAIResolvedAccess | null;
   hxaiConfig: HxAIConfig | null;
   hxaiMessages: HxAIChatMessage[];
-  hxaiTeacherMode: 'assignment_check' | 'plagiarism_check' | 'ai_detection' | 'quiz_builder';
+  hxaiTeacherMode: 'assignment_check' | 'plagiarism_check' | 'ai_detection' | 'quiz_builder' | 'paper_checker';
   hxaiSelectedMaterialId: string;
   hxaiSelectedStudentId: string;
   hxaiCustomText: string;
@@ -370,12 +380,14 @@ export interface PortalState {
   examCycles: ExamCycle[];
   examPapers: ExamPaperRecord[];
   examResultSubmissions: ExamResultSubmission[];
+  testSeriesSchedules?: TestSeriesSchedule[];
+  perfClassFilter?: string;
   teacherDuties: TeacherDutyItem[];
   studentExamSeats: StudentExamSeatView[];
   studentExamResults: StudentExamResultsSummary | null;
-  adminExamSubTab: 'rooms' | 'scheduler' | 'seating' | 'results';
+  adminExamSubTab: 'rooms' | 'scheduler' | 'seating' | 'results' | 'test_series' | 'performance';
   teacherExamSubTab: 'duty' | 'papers' | 'ocr';
-  studentExamSubTab: 'datesheet' | 'results';
+  studentExamSubTab: 'datesheet' | 'results' | 'test_series';
   selectedExamCycleId: string;
   selectedExamSlotId: string;
   ocrMarksRows: ExamMarkRow[];
@@ -10242,6 +10254,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
           <div class="flex flex-wrap items-center gap-2">
             ${(
               [
+                { id: 'paper_checker', label: 'Paper & Quiz Checker (Photo AI)' },
                 { id: 'assignment_check', label: 'AI Assignment Checker' },
                 { id: 'ai_detection', label: 'AI Content Detection' },
                 { id: 'quiz_builder', label: 'Quiz & Outline Builder' },
@@ -10251,7 +10264,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                 (t) => `
               <button type="button" data-hxai-teacher-mode="${t.id}" class="h-10 px-3.5 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
                   mode === t.id
-                    ? 'bg-[#0a2463] text-white'
+                    ? 'bg-[#081A42] text-[#FFBA05]'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
                 }">${t.label}</button>`
               )
@@ -10259,7 +10272,13 @@ function renderHxAIAssistantScreen(state: PortalState): string {
           </div>
 
           ${
-            mode === 'quiz_builder'
+            mode === 'paper_checker'
+              ? renderPaperCheckerWorkspace({
+                  classes: Array.from(new Set(state.subjectClasses.map((s) => s.className))).filter(Boolean),
+                  subjects: Array.from(new Set(state.subjectClasses.map((s) => s.subjectName))).filter(Boolean),
+                  students: state.directory.filter((u) => u.role === 'student'),
+                })
+              : mode === 'quiz_builder'
               ? `
                 <form id="hxai-teacher-quiz-form" class="space-y-3.5">
                   <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 text-xs text-blue-950 dark:text-blue-200">
@@ -13467,6 +13486,7 @@ function renderAssignmentReviewModal(state: PortalState): string {
             <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">Student Submissions (${subs.length})</h4>
             <span class="text-xs text-slate-500 font-mono">${subs.filter((s) => s.status === 'Graded').length} / ${subs.length} Marked</span>
           </div>
+          ${subs.length > 0 ? renderCheckingFilterBar(m) : ''}
 
           ${
             subs.length === 0
@@ -13475,10 +13495,10 @@ function renderAssignmentReviewModal(state: PortalState): string {
                     ${icon('roster', 'w-5 h-5')}
                   </div>
                   <p class="text-xs font-semibold text-slate-700 dark:text-slate-300">No student submissions received yet.</p>
-                  <p class="text-[11px] text-slate-500">Students enrolled in <strong>${esc(m.className)}</strong> will upload their homework photos from their student portal.</p>
+                  <p class="text-[11px] text-slate-500">Students enrolled in <strong>${esc(m.className)}</strong> will upload their homework from their student portal.</p>
                 </div>`
               : `<div class="space-y-3">
-                  ${subs
+                  ${filterSubmissions(subs)
                     .map((sub) => {
                       const isGraded = sub.status === 'Graded';
                       const safeSubUrl = safeCourseExternalUrl(sub.fileUrl);
@@ -13538,36 +13558,36 @@ function renderAssignmentReviewModal(state: PortalState): string {
                         return '';
                       })()}
 
-                      <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100 dark:border-slate-800">
-                        <div class="flex items-center gap-2">
-                          ${
-                            sub.fileUrl && sub.fileUrl.startsWith('data:')
-                              ? `<button type="button" data-download-submission-photo="${esc(m.id)}|${esc(sub.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                                  ${icon('download', 'w-3.5 h-3.5')}
-                                  <span>Download submission (${esc(sub.fileName)})</span>
-                                </button>`
-                              : safeSubUrl
-                              ? `<a href="${esc(safeSubUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold inline-flex items-center gap-1.5">
-                                  ${icon('link', 'w-3.5 h-3.5')}
-                                  <span>Open Student Link</span>
-                                </a>`
-                              : `<span class="text-[11px] text-slate-400">Text response only</span>`
-                          }
-                        </div>
-
-                        <!-- Grade form -->
-                        ${state.hxaiAccess?.enabled?`<button type="button" class="text-xs bg-blue-900 text-white rounded-lg p-2 cursor-pointer" data-check-work="${esc(m.id)}" data-student="${esc(sub.studentId)}">AI Check Submission</button>`:""}
-                        <form data-grade-assignment-form data-material-id="${esc(m.id)}" data-submission-id="${esc(sub.id)}" class="flex items-center gap-2">
-                          <div class="flex items-center gap-1">
-                            <span class="text-[11px] text-slate-500">Marks:</span>
-                            <input name="marksObtained" type="number" step="0.5" min="0" max="${maxMarks}" value="${sub.marksObtained ?? ''}" required class="w-16 h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-bold text-center" />
-                            <span class="text-[11px] text-slate-500">/ ${maxMarks}</span>
+                      <div class="space-y-2 pt-1 border-t border-slate-100 dark:border-slate-800">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <div class="flex flex-wrap items-center gap-2">
+                            ${
+                              sub.fileUrl && sub.fileUrl.startsWith('data:')
+                                ? renderSubmissionFileMetaBadge(sub, m.id)
+                                : safeSubUrl
+                                ? `<a href="${esc(safeSubUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                                    ${icon('link', 'w-3.5 h-3.5')}
+                                    <span>Open Student Link</span>
+                                  </a>`
+                                : `<span class="text-[11px] text-slate-400">Text response only</span>`
+                            }
                           </div>
-                          <input name="teacherFeedback" placeholder="Optional feedback..." value="${esc(sub.teacherFeedback || '')}" class="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs w-36 sm:w-48" />
-                          <button type="submit" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
-                            ${isGraded ? 'Update' : 'Grade'}
-                          </button>
-                        </form>
+
+                          <!-- Grade form -->
+                          <form data-grade-assignment-form data-material-id="${esc(m.id)}" data-submission-id="${esc(sub.id)}" class="flex flex-wrap items-center gap-2">
+                            <div class="flex items-center gap-1">
+                              <span class="text-[11px] text-slate-500">Marks:</span>
+                              <input name="marksObtained" type="number" step="0.5" min="0" max="${maxMarks}" value="${sub.marksObtained ?? ''}" required class="w-16 h-8 px-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs font-bold text-center" />
+                              <span class="text-[11px] text-slate-500">/ ${maxMarks}</span>
+                            </div>
+                            <input name="teacherFeedback" placeholder="Feedback for student..." value="${esc(sub.teacherFeedback || '')}" class="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs w-36 sm:w-48" />
+                            <input name="improvementSuggestions" placeholder="Suggestions (optional)..." value="${esc(sub.improvementSuggestions || '')}" class="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs w-36 sm:w-44" />
+                            <button type="submit" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                              ${isGraded ? 'Update' : 'Publish to Student'}
+                            </button>
+                          </form>
+                        </div>
+                        ${renderToolkitPanel(sub, maxMarks)}
                       </div>
                     </div>`;
                     })
@@ -13650,8 +13670,8 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
           </div>
 
           <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-            <label>Attach photo, MP3, PDF, DOCX or text · Smart compression to 2 MB</label>
-            <input id="student-submission-file-input" type="file" accept="image/*,.pdf,.txt,.docx,.mp3" class="block w-full text-xs cursor-pointer"/>
+            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach PDF, DOC, DOCX, Image, ZIP, TXT, or MP3 · Lossless compression + SHA-256 verification</label>
+            <input id="student-submission-file-input" type="file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.zip,.txt,.mp3,image/*" class="block w-full text-xs cursor-pointer"/>
             <div id="student-file-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
               <span id="student-file-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
               <button type="button" id="student-file-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
@@ -13864,10 +13884,31 @@ function renderAdminExamsView(state: PortalState): string {
         <button type="button" data-admin-exam-subtab="rooms" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'rooms' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">1. Rooms &amp; Halls (${activeRooms.length})</button>
         <button type="button" data-admin-exam-subtab="scheduler" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'scheduler' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">2. DateSheet Scheduler (${cycles.length})</button>
         <button type="button" data-admin-exam-subtab="seating" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'seating' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">3. Seating &amp; Invigilators</button>
-        <button type="button" data-admin-exam-subtab="results" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'results' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">4. Result Approvals${pendingResults > 0 ? ` (${pendingResults})` : ''}</button>
+        <button type="button" data-admin-exam-subtab="results" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'results' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">4. Results${pendingResults > 0 ? ` (${pendingResults})` : ''}</button>
+        <button type="button" data-admin-exam-subtab="test_series" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'test_series' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">5. Test Series (${(state.testSeriesSchedules || []).length})</button>
+        <button type="button" data-admin-exam-subtab="performance" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'performance' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">6. Performance</button>
       </div>
     </div>
   `;
+
+  if (sub === 'test_series') {
+    const subjects = Array.from(new Set((state.subjectClasses || []).map((s) => s.subjectName))).filter(Boolean);
+    return `<div class="space-y-5">${subBar}${renderTestSeriesView({
+      schedules: state.testSeriesSchedules || [],
+      classes: classNames,
+      subjects,
+      canManage: true,
+    })}</div>`;
+  }
+
+  if (sub === 'performance') {
+    return `<div class="space-y-5">${subBar}${renderStudentPerformanceHub({
+      students: allStudents,
+      examSubmissions: submissions,
+      courseMaterials: state.courseMaterials || [],
+      classFilter: state.perfClassFilter,
+    })}</div>`;
+  }
 
   if (sub === 'rooms') {
     return `
@@ -14270,22 +14311,46 @@ function renderTeacherExamsView(state: PortalState): string {
   const subBar = `
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Exams, Invigilator Duty &amp; Handwritten Marks OCR</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Check your exam duty days, create Exam Papers, or snap a handwritten/printed marks sheet photo to digitize &amp; submit results.</p>
+        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Exams, Invigilator Duty &amp; Voice AI Studio</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">View exam duties &amp; test series, build Exam Papers, use the Smart Voice &amp; AI Studio, or enter student marks directly.</p>
       </div>
       <div class="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
         <button type="button" data-teacher-exam-subtab="duty" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'duty' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">My Duty &amp; DateSheet (${duties.length})</button>
         <button type="button" data-teacher-exam-subtab="papers" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'papers' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Exam Papers (${papers.length})</button>
-        <button type="button" data-teacher-exam-subtab="ocr" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'ocr' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Marks OCR Scanner</button>
+        <button type="button" data-teacher-exam-subtab="ocr" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'ocr' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Voice &amp; AI Studio</button>
       </div>
     </div>
   `;
 
   if (sub === 'duty') {
     const dutyBySlotKey = new Set(duties.map((d) => `${d.dateKey}::${d.roomNumber}`));
+    const testSeries = state.testSeriesSchedules || [];
     return `
       <div class="space-y-5">
         ${subBar}
+        ${
+          testSeries.length > 0
+            ? `<div class="rounded-2xl border border-[#FFBA05]/60 bg-[#FFBA05]/10 p-4 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h3 class="font-display text-sm font-bold text-[#081A42] dark:text-[#FFBA05]">Active Weekly Test Series (1st Period)</h3>
+                  <span class="px-2 py-0.5 rounded bg-[#081A42] text-[#FFBA05] text-[10px] font-bold">${testSeries.length} Schedule(s)</span>
+                </div>
+                ${testSeries
+                  .map(
+                    (ts) => `<div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 text-xs space-y-1.5">
+                      <div class="flex flex-wrap items-center justify-between gap-2">
+                        <strong>${esc(ts.title)} · ${esc(ts.className)}</strong>
+                        <span class="text-[11px] text-[#64748B]">${esc(ts.startDate)} → ${esc(ts.endDate)}</span>
+                      </div>
+                      <div class="flex flex-wrap gap-1.5">
+                        ${ts.slots.map((sl) => `<span class="px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-slate-800 text-[10px] font-semibold">${esc(sl.dayOfWeek)}: ${esc(sl.subjectName)} (${esc(sl.periodLabel)})</span>`).join('')}
+                      </div>
+                    </div>`,
+                  )
+                  .join('')}
+              </div>`
+            : ''
+        }
         ${
           duties.length > 0
             ? `<div class="card-surface p-4 border-l-4 border-l-emerald-600 bg-emerald-50/80 dark:bg-emerald-950/30 space-y-2">
@@ -14436,16 +14501,17 @@ function renderTeacherExamsView(state: PortalState): string {
     `;
   }
 
-  // 'ocr' sub-tab: Handwritten Marks Sheet Scanner -> Editable Table -> Send to Admin
+  // 'ocr' sub-tab replaced with Smart Voice & AI Instruction Studio (broken photo OCR removed!) + clean manual marks entry
   const ocrRows = state.ocrMarksRows || [];
   return `
     <div class="space-y-5">
       ${subBar}
+      ${renderVoiceStudioHtml()}
       ${examCheckView}
-      <div class="card-surface p-5 space-y-4 border-l-4 border-l-violet-600">
+      <div class="card-surface p-5 space-y-4 border-l-4 border-l-[#081A42]">
         <div>
-          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Handwritten / Printed Marks List OCR Scanner</h3>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Upload a photo of your handwritten marks sheet (or paste a marks list) — review the detected marks and confirm student IDs before sending. Printed text works best.</p>
+          <h3 class="font-display text-sm font-bold text-[#081A42] dark:text-white">Quick Marks Entry &amp; Direct Result Publishing</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Enter a single student mark, paste typed marks lines, or add rows manually. Results update Student Performance automatically.</p>
         </div>
 
         <form id="teacher-ocr-scan-form" class="space-y-3.5">
@@ -14456,6 +14522,7 @@ function renderTeacherExamsView(state: PortalState): string {
                 ${cycles.map((c) => `<option value="${esc(c.id)}" ${state.ocrExamId === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
                 <option value="Mid-Term Exam" ${state.ocrExamId === 'Mid-Term Exam' ? 'selected' : ''}>Mid-Term Exam</option>
                 <option value="Final Exam" ${state.ocrExamId === 'Final Exam' ? 'selected' : ''}>Final Exam</option>
+                <option value="Test Series" ${state.ocrExamId === 'Test Series' ? 'selected' : ''}>Test Series</option>
               </select>
             </div>
             <div>
@@ -14472,28 +14539,21 @@ function renderTeacherExamsView(state: PortalState): string {
             </div>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-violet-300 dark:border-violet-700 space-y-2">
-              <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Option A: Upload Handwritten / Printed Marks Sheet Photo</label>
-              <input type="file" accept="image/*" data-action="ocr-marks-image-input" class="block w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-violet-600 file:text-white file:text-xs file:font-bold cursor-pointer" />
-              <p class="text-xs mt-2">Automatic local scan · The image is discarded after reading.</p>
-            </div>
-            <div class="space-y-1.5">
-              <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Option B: Or Paste Typed Marks Lines</label>
-              <textarea name="rawText" rows="3" placeholder="Ali Raza - 84&#10;Fatima Noor - 92&#10;S003 Hamza - 76" class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono">${esc(state.ocrTranscript)}</textarea>
-            </div>
+          <div class="space-y-1.5">
+            <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Paste Typed Marks Lines (one per student)</label>
+            <textarea name="rawText" rows="3" placeholder="Ali Raza - 84&#10;Fatima Noor - 92&#10;OS003 Hamza - 76" class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono">${esc(state.ocrTranscript)}</textarea>
           </div>
 
           <div class="quick-result assessment-panel">
-            <strong>One student</strong><div class="assessment-grid"><label>Student Login ID, name or nickname<input id="quick-student" autocomplete="off" placeholder="OS001 / 0S001 or Hamza"></label>
+            <strong>Single student quick entry</strong><div class="assessment-grid"><label>Student Login ID, name or nickname<input id="quick-student" autocomplete="off" placeholder="OS001 or Hamza"></label>
             <label>Marks<input id="quick-mark" type="number" min="0" step="0.5"></label></div>
             <p id="quick-student-preview" class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hidden"></p>
-            <button type="button" id="quick-send">Send to Admin for approval</button>
-            <p>Uses the exam, class and subject above. Only approved results appear in the student portal.</p>
+            <button type="button" id="quick-send">Publish Student Mark</button>
+            <p>Uses the exam, class and subject above. Automatically logged in Student Performance.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button type="submit" ${state.busyAction === 'ocr-scan' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold cursor-pointer">
-              ${busyBtnContent(state, 'ocr-scan', 'Detect &amp; Computerize Marks List')}
+            <button type="submit" ${state.busyAction === 'ocr-scan' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] text-white text-xs font-bold cursor-pointer">
+              ${busyBtnContent(state, 'ocr-scan', 'Parse Typed Marks Lines')}
             </button>
             <button type="button" data-action="add-ocr-row" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">+ Add Manual Row</button>
           </div>
@@ -14584,10 +14644,20 @@ function renderStudentExamsView(state: PortalState): string {
       </div>
       <div class="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
         <button type="button" data-student-exam-subtab="datesheet" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'datesheet' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">DateSheet &amp; My Seat</button>
-        <button type="button" data-student-exam-subtab="results" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'results' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Approved Results (${summary?.totalGradedEntries || 0})</button>
+        <button type="button" data-student-exam-subtab="test_series" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'test_series' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Test Series (${(state.testSeriesSchedules || []).length})</button>
+        <button type="button" data-student-exam-subtab="results" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'results' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Results (${summary?.totalGradedEntries || 0})</button>
       </div>
     </div>
   `;
+
+  if (sub === 'test_series') {
+    return `<div class="space-y-5">${subBar}${renderTestSeriesView({
+      schedules: state.testSeriesSchedules || [],
+      classes: [state.currentUser.className || 'All'],
+      subjects: [],
+      canManage: false,
+    })}</div>`;
+  }
 
   if (sub === 'datesheet') {
     const allSlots = cycles.flatMap((c) => c.slots.map((sl) => ({ examTitle: c.title, sl })));

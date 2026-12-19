@@ -20,6 +20,11 @@ import {
   type HxAIEngineMode,
   type HxAIPendingAction,
   type HxAIRolePermissions,
+  type CheckingAnnotation,
+  type CheckingHistoryEntry,
+  type QuestionMarkItem,
+  type SubmissionFileMeta,
+  type TestSeriesSlot,
   type PhotoOriginalMeta,
   type SchoolCloudDbConfig,
   type SchoolFirebaseConfig,
@@ -46,6 +51,10 @@ import {
   type MarkItMultiTenantManager,
   SUPERADMIN_SCHOOL_ID,
 } from './multiTenant.ts';
+import {
+  analyzeAssignmentForChecking,
+  processSmartVoiceAndText,
+} from './smartAi.ts';
 import { MarkItStore, type PersistedSession, type StoredUserRecord } from './store.ts';
 import {
   generateVapidKeys,
@@ -3496,6 +3505,37 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse({ ok: true, item: result.item }, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/voice/process') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const body = await readJsonBody<{
+      text?: string;
+      mode?: string;
+      instruction?: string;
+      subjectName?: string;
+      className?: string;
+      formatAsBullets?: boolean;
+    }>(req);
+    const text = String(body.text || '').trim();
+    if (!text) {
+      return jsonResponse({ ok: false, error: 'Please speak or type text first.' }, 400, cors);
+    }
+    if (text.length > 8000) {
+      return jsonResponse({ ok: false, error: 'Text exceeds 8,000 characters. Please shorten or split.' }, 400, cors);
+    }
+    const mode = body.mode === 'urdu' || body.mode === 'ur' || body.mode === 'ur-PK' ? 'urdu' : 'english';
+    const result = await processSmartVoiceAndText({
+      text,
+      mode,
+      instruction: typeof body.instruction === 'string' ? body.instruction : undefined,
+      subjectName: typeof body.subjectName === 'string' ? body.subjectName : undefined,
+      className: typeof body.className === 'string' ? body.className : undefined,
+      formatAsBullets: Boolean(body.formatAsBullets),
+      diaryModel: ctx.diaryModel,
+    });
+    return jsonResponse(result, result.ok ? 200 : result.needsKey ? 503 : 422, cors);
+  }
+
   if (method === 'POST' && path === '/api/teacher/voice-bullets') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -3506,14 +3546,43 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       subjectName?: string;
       className?: string;
       lang?: string;
+      instruction?: string;
     }>(req);
     const transcript = String(body.transcript || '').trim();
     if (!transcript) {
       return jsonResponse({ error: 'Please dictate or type spoken lesson notes first.' }, 400, cors);
     }
     if (transcript.length > 4000 || transcript.split(/\n+/).length > 20)
-      return jsonResponse({error:'Use up to 20 points and 4,000 characters per lesson.'},400,cors);
-    const access = manager.resolveHxAIAccess(auth.tenant?.id,auth.userRecord.role);
+      return jsonResponse({ error: 'Use up to 20 points and 4,000 characters per lesson.' }, 400, cors);
+
+    const isUrdu = body.lang === 'ur-PK' || body.lang === 'ur' || body.lang === 'urdu';
+    // Try our strict smart Gemini translation first so English mode NEVER outputs Roman Urdu!
+    const smart = await processSmartVoiceAndText({
+      text: transcript,
+      mode: isUrdu ? 'urdu' : 'english',
+      instruction: typeof body.instruction === 'string' ? body.instruction : undefined,
+      subjectName: typeof body.subjectName === 'string' ? body.subjectName : undefined,
+      className: typeof body.className === 'string' ? body.className : undefined,
+      formatAsBullets: true,
+      diaryModel: ctx.diaryModel,
+    });
+    if (smart.ok && smart.usedAi && smart.bullets.length > 0) {
+      return jsonResponse(
+        {
+          ok: true,
+          bullets: smart.bullets,
+          processedText: smart.processedText,
+          detectedLanguage: smart.detectedLanguage,
+          usedAi: true,
+          provider: smart.provider,
+          warning: smart.warning,
+        },
+        200,
+        cors,
+      );
+    }
+
+    const access = manager.resolveHxAIAccess(auth.tenant?.id, auth.userRecord.role);
     const result = await convertVoiceTranscriptToBullets({
       engineMode: access.enabled ? access.engineMode : 'builtin_only',
       transcript,
@@ -3521,13 +3590,15 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       className: typeof body.className === 'string' ? body.className : undefined,
       lang: typeof body.lang === 'string' ? body.lang : undefined,
     });
-    if(!result.usedAi&&access.enabled&&access.engineMode==='auto'&&ctx.diaryModel){
-      try{
-        const bullets=await translateDiary(ctx.diaryModel,transcript,body.lang==='ur-PK'||body.lang==='ur');
-        if(bullets)return jsonResponse({ok:true,bullets,usedAi:true},200,cors)
-      }catch{/* Local translation or editable original remains available. */}
+    if (!result.usedAi && access.enabled && access.engineMode === 'auto' && ctx.diaryModel) {
+      try {
+        const bullets = await translateDiary(ctx.diaryModel, transcript, isUrdu);
+        if (bullets) return jsonResponse({ ok: true, bullets, usedAi: true }, 200, cors);
+      } catch {
+        /* Local translation or editable original remains available. */
+      }
     }
-    return jsonResponse({ ok: true, ...result }, 200, cors);
+    return jsonResponse({ ok: true, ...result, detectedLanguage: smart.detectedLanguage, smartError: smart.error }, 200, cors);
   }
 
   const courseFileMatch = /^\/api\/courses\/([^/]+)\/file$/.exec(path);
@@ -3579,6 +3650,252 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse({ ok: true }, 200, cors);
   }
 
+  const subFileMatch = /^\/api\/courses\/([^/]+)\/submissions\/([^/]+)\/file$/.exec(path);
+  if (method === 'GET' && subFileMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const isDownload = url.searchParams.get('download') === '1';
+    const fileRes = auth.store.getSubmissionFile(
+      decodeURIComponent(subFileMatch[1]),
+      decodeURIComponent(subFileMatch[2]),
+      auth.userRecord,
+      isDownload,
+    );
+    if ('error' in fileRes) {
+      return jsonResponse({ error: fileRes.error }, fileRes.status, cors);
+    }
+    const safeName = fileRes.fileName.replace(/["\\]/g, '_');
+    return new Response(new Uint8Array(fileRes.buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': fileRes.mimeType || 'application/octet-stream',
+        'Content-Disposition': `${isDownload ? 'attachment' : 'inline'}; filename="${safeName}"`,
+        'X-Content-Type-Options': 'nosniff',
+        'X-File-SHA256': fileRes.sha256,
+        'X-File-Lossless': fileRes.isLosslessCompressed ? 'true' : 'false',
+        'Cache-Control': 'private, max-age=120',
+        ...cors,
+      },
+    });
+  }
+
+  const subDraftMatch = /^\/api\/courses\/([^/]+)\/submissions\/([^/]+)\/draft$/.exec(path);
+  if (method === 'POST' && subDraftMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      marksObtained?: number;
+      teacherFeedback?: string;
+      improvementSuggestions?: string;
+      questionMarks?: QuestionMarkItem[];
+      annotations?: CheckingAnnotation[];
+      annotatedFileUrl?: string;
+      aiAssistSummary?: string;
+    }>(req);
+    const res = auth.store.saveAssignmentCheckingDraft({
+      materialId: decodeURIComponent(subDraftMatch[1]),
+      submissionId: decodeURIComponent(subDraftMatch[2]),
+      actorName: auth.userRecord.name,
+      marksObtained: typeof body.marksObtained === 'number' ? body.marksObtained : undefined,
+      teacherFeedback: typeof body.teacherFeedback === 'string' ? body.teacherFeedback : undefined,
+      improvementSuggestions:
+        typeof body.improvementSuggestions === 'string' ? body.improvementSuggestions : undefined,
+      questionMarks: Array.isArray(body.questionMarks) ? body.questionMarks : undefined,
+      annotations: Array.isArray(body.annotations) ? body.annotations : undefined,
+      annotatedFileUrl: typeof body.annotatedFileUrl === 'string' ? body.annotatedFileUrl : undefined,
+      aiAssistSummary: typeof body.aiAssistSummary === 'string' ? body.aiAssistSummary : undefined,
+    });
+    if ('error' in res) return jsonResponse({ error: res.error }, 400, cors);
+    return jsonResponse({ ok: true, submission: res.submission }, 200, cors);
+  }
+
+  const subAiMatch = /^\/api\/courses\/([^/]+)\/submissions\/([^/]+)\/ai-assist$/.exec(path);
+  if (method === 'POST' && subAiMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const materialId = decodeURIComponent(subAiMatch[1]);
+    const submissionId = decodeURIComponent(subAiMatch[2]);
+    const body = await readJsonBody<{
+      questionPrompt?: string;
+      requirements?: string;
+      studentTextOverride?: string;
+      studentImageDataUrl?: string;
+    }>(req);
+    const workspace = auth.store.getWorkspaceForUser(auth.userRecord, undefined, undefined, {
+      includeYearAnalytics: false,
+    });
+    const mat = (workspace.courseMaterials || []).find((m) => m.id === materialId);
+    if (!mat) return jsonResponse({ error: 'Assignment not found.' }, 404, cors);
+    const sub = (mat.submissions || []).find((s) => s.id === submissionId);
+    if (!sub) return jsonResponse({ error: 'Submission not found.' }, 404, cors);
+
+    const peerSources = (mat.submissions || [])
+      .filter((s) => s.id !== submissionId && (s.submissionText || '').trim().length > 15)
+      .map((s) => ({ label: `${s.studentName} (${s.studentId})`, text: s.submissionText || '' }));
+
+    let studentImg: string | undefined =
+      typeof body.studentImageDataUrl === 'string' ? body.studentImageDataUrl : undefined;
+    if (!studentImg && sub.fileUrl?.startsWith('data:image/')) {
+      studentImg = sub.fileUrl;
+    }
+
+    const report = await analyzeAssignmentForChecking({
+      title: mat.title,
+      subjectName: mat.subjectName,
+      className: mat.className,
+      maxMarks: mat.maxMarks || 10,
+      questionPrompt:
+        (typeof body.questionPrompt === 'string' && body.questionPrompt.trim()) ||
+        [mat.title, mat.chapterOrTopic, mat.description].filter(Boolean).join('\n'),
+      requirements: typeof body.requirements === 'string' ? body.requirements : undefined,
+      studentText:
+        (typeof body.studentTextOverride === 'string' && body.studentTextOverride.trim()) ||
+        sub.submissionText ||
+        '',
+      studentImageDataUrl: studentImg,
+      peerSources,
+    });
+
+    if (report.ok) {
+      auth.store.saveAssignmentCheckingDraft({
+        materialId,
+        submissionId,
+        actorName: 'AI Assistant',
+        aiAssistSummary: report.summary.slice(0, 600),
+      });
+    }
+    return jsonResponse(report, report.ok ? 200 : report.needsKey ? 503 : 422, cors);
+  }
+
+  if (method === 'POST' && path === '/api/hxai/paper-check') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher', 'admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      title?: string;
+      subjectName?: string;
+      className?: string;
+      maxMarks?: number;
+      questionPrompt?: string;
+      requirements?: string;
+      questionImageDataUrl?: string;
+      studentText?: string;
+      studentImageDataUrl?: string;
+      studentId?: string;
+      publishToStudent?: boolean;
+    }>(req);
+
+    const maxMarks = Math.max(1, Number(body.maxMarks) || 20);
+    const report = await analyzeAssignmentForChecking({
+      title: String(body.title || 'Checked Paper / Quiz').trim(),
+      subjectName: typeof body.subjectName === 'string' ? body.subjectName : undefined,
+      className: typeof body.className === 'string' ? body.className : undefined,
+      maxMarks,
+      questionPrompt: typeof body.questionPrompt === 'string' ? body.questionPrompt : undefined,
+      requirements: typeof body.requirements === 'string' ? body.requirements : undefined,
+      questionImageDataUrl:
+        typeof body.questionImageDataUrl === 'string' ? body.questionImageDataUrl : undefined,
+      studentText: typeof body.studentText === 'string' ? body.studentText : undefined,
+      studentImageDataUrl:
+        typeof body.studentImageDataUrl === 'string' ? body.studentImageDataUrl : undefined,
+      peerSources: [],
+    });
+
+    if (report.ok && body.publishToStudent && body.studentId) {
+      const cls = String(body.className || 'Class 1').trim();
+      const subj = String(body.subjectName || 'General').trim();
+      const title = String(body.title || 'Checked Paper').trim();
+      const row = {
+        studentId: String(body.studentId).trim(),
+        studentName: String(body.studentId).trim(),
+        className: cls,
+        obtainedMarks: report.suggestedMarks,
+        maxMarks,
+        grade: computeExamGrade(report.suggestedMarks, maxMarks),
+      };
+      auth.store.submitExamResult({
+        teacherId: auth.userRecord.id,
+        teacherName: auth.userRecord.name,
+        examId: `CHECK-${Date.now().toString(36).toUpperCase()}`,
+        examTitle: title,
+        className: cls,
+        subjectName: subj,
+        maxMarks,
+        rows: [row],
+      });
+    }
+
+    return jsonResponse(report, report.ok ? 200 : report.needsKey ? 503 : 422, cors);
+  }
+
+  if (method === 'GET' && path === '/api/test-series') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const schedules =
+      auth.userRecord.role === 'admin'
+        ? auth.store.getTestSeriesSchedules()
+        : auth.userRecord.role === 'teacher'
+          ? auth.store.getTestSeriesSchedulesForTeacher(auth.userRecord.id)
+          : auth.store.getTestSeriesSchedulesForStudent(auth.userRecord);
+    return jsonResponse({ ok: true, schedules }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/test-series') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'teacher'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      title?: string;
+      className?: string;
+      sectionCode?: string;
+      startDate?: string;
+      endDate?: string;
+      periodLabel?: string;
+      slots?: TestSeriesSlot[];
+    }>(req);
+    const res = auth.store.createTestSeriesSchedule({
+      title: String(body.title || ''),
+      className: String(body.className || ''),
+      sectionCode: typeof body.sectionCode === 'string' ? body.sectionCode : undefined,
+      startDate: String(body.startDate || ''),
+      endDate: String(body.endDate || ''),
+      periodLabel: typeof body.periodLabel === 'string' ? body.periodLabel : '1st Period (Weekly)',
+      slots: Array.isArray(body.slots) ? body.slots : [],
+      createdBy: auth.userRecord.id,
+      createdByName: auth.userRecord.name,
+    });
+    if ('error' in res) return jsonResponse({ error: res.error }, 400, cors);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'exam:test-series',
+      message: `Test Series published for ${res.schedule.className} (${res.schedule.startDate} to ${res.schedule.endDate})`,
+    });
+    return jsonResponse({ ok: true, ...res }, 200, cors);
+  }
+
+  const tsDeleteMatch = /^\/api\/test-series\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && tsDeleteMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'teacher'], cors);
+    if (roleErr) return roleErr;
+    const ok = auth.store.deleteTestSeriesSchedule(decodeURIComponent(tsDeleteMatch[1]));
+    if (!ok) return jsonResponse({ error: 'Test series schedule not found.' }, 404, cors);
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
   const courseSubMatch = /^\/api\/courses\/([^/]+)\/submissions$/.exec(path);
   if (method === 'POST' && courseSubMatch) {
     const auth = authenticateRequest(req, manager, cors);
@@ -3592,6 +3909,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       fileUrl?: string;
       fileName?: string;
       photoOriginalMeta?: PhotoOriginalMeta;
+      fileMeta?: SubmissionFileMeta;
     }>(req);
     const storageCheck = manager.getSchoolStorageStats(auth.tenant.id);
     if (storageCheck.isFull) {
@@ -3612,6 +3930,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       fileUrl: body.fileUrl,
       fileName: body.fileName,
       photoOriginalMeta: body.photoOriginalMeta,
+      fileMeta: body.fileMeta,
     });
     if ('error' in subRes) {
       return jsonResponse({ error: subRes.error }, 400, cors);
@@ -3634,7 +3953,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       submissionId?: string;
       marksObtained?: number;
       teacherFeedback?: string;
+      improvementSuggestions?: string;
       annotatedFileUrl?: string;
+      questionMarks?: QuestionMarkItem[];
+      annotations?: CheckingAnnotation[];
+      sendToStudent?: boolean;
     }>(req);
     if (!body.submissionId || typeof body.marksObtained !== 'number') {
       return jsonResponse({ error: 'Submission ID and marksObtained are required.' }, 400, cors);
@@ -3645,14 +3968,20 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       submissionId: body.submissionId,
       marksObtained: body.marksObtained,
       teacherFeedback: body.teacherFeedback,
+      improvementSuggestions:
+        typeof body.improvementSuggestions === 'string' ? body.improvementSuggestions : undefined,
       annotatedFileUrl: typeof body.annotatedFileUrl === 'string' ? body.annotatedFileUrl : undefined,
+      questionMarks: Array.isArray(body.questionMarks) ? body.questionMarks : undefined,
+      annotations: Array.isArray(body.annotations) ? body.annotations : undefined,
+      actorName: auth.userRecord.name,
+      sendToStudent: body.sendToStudent !== false,
     });
     if ('error' in gradeRes) {
       return jsonResponse({ error: gradeRes.error }, 400, cors);
     }
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'assignment:graded',
-      message: `Assignment graded`,
+      message: `Checked result published directly to student`,
     });
     return jsonResponse({ ok: true, submission: gradeRes.submission }, 200, cors);
   }

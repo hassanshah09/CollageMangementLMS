@@ -19,20 +19,53 @@ function account(a?:Account){
 }
 function record(u:{id:string;name:string;role:string;className?:string},r?:AcademicRecord){
  const teacher=u.role==='teacher';
- return `<form data-desk="record" class="${box}">
+ return `<form data-desk="record" class="${box} border border-slate-200 dark:border-slate-700/80 rounded-2xl p-5 space-y-4">
  <input type="hidden" name="id" value="${e(u.id)}">
- <b>Academic profile · ${e(u.className)}</b>
- ${r?'':'<p role="alert" class="text-red-600">Profile incomplete. Complete the required fields marked *.</p>'}
- ${teacher?`<label class="block">CV * · PDF, DOCX or TXT · 2 MB compressed<input type="file" name="file" class="${field}" accept=".pdf,.txt,.docx" ${r?.cvName?'':'required'}></label><p data-hint></p>
- ${r?.cvName?`<button type="button" class="${btn}" data-cv="${e(u.id)}" data-name="${e(r.cvName)}">Download ${e(r.cvName)}</button>`:''}`:''}
- <div class="grid sm:grid-cols-2 gap-3">
- ${input('Full name *','name',u.name,'required')}
- ${input('Date of birth'+(teacher?'':' *'),'dob',r?.dob,'type="date" '+(teacher?'':'required'))}
- ${input('City / village','city',r?.city)}
- ${input('Address','address',r?.address)}</div>
- ${text(teacher?'Qualifications *':'Current class / qualification *','qualification',r?.qualification||(!teacher?u.className:''),'required maxlength="1200"')}
- ${text('Previous education, institutions and years (optional for new admissions)','history',r?.history,'maxlength="2000"')}
- <button class="${btn}">Save academic profile</button></form>`;
+ <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-700/60">
+  <div>
+   <h3 class="text-base font-extrabold text-[#081A42] dark:text-white">${teacher?'Teacher Academic Profile &amp; CV':'Student Academic Profile'}</h3>
+   <p class="text-xs text-slate-500 dark:text-slate-400">${e(u.className||u.id)} · Simple 3-step form — upload your CV to auto-fill details.</p>
+  </div>
+  ${r?'<span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[11px] font-bold">Profile Saved</span>':'<span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[11px] font-bold">Incomplete</span>'}
+ </div>
+ ${teacher?`<div class="rounded-xl bg-[#081A42]/5 dark:bg-[#0B1F4B]/60 border border-dashed border-[#081A42]/30 dark:border-[#D4BA6C]/40 p-4 space-y-2">
+  <div class="flex flex-wrap items-center justify-between gap-2">
+   <span class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">Step 1 · Upload CV (Auto-fills form below)</span>
+   <span class="text-[11px] text-slate-500 dark:text-slate-400">PDF, DOCX or TXT · up to 8 MB</span>
+  </div>
+  <input type="file" name="file" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-[#081A42] file:text-white file:text-xs file:font-bold hover:file:bg-[#0B1F4B] cursor-pointer" accept=".pdf,.txt,.docx" ${r?.cvName?'':'required'}>
+  <div data-hint class="text-xs text-slate-500 dark:text-slate-400 min-h-[1rem]">Select a CV file to automatically fill Name, Date of Birth, City, Address, Qualification, and Education History.</div>
+  ${r?.cvName?`<button type="button" class="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 bg-[#0B1F4B] text-white font-semibold cursor-pointer text-xs" data-cv="${e(u.id)}" data-name="${e(r.cvName)}">Download saved CV: ${e(r.cvName)}</button>`:''}
+ </div>`:''}
+ <div class="space-y-3">
+  <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">${teacher?'Step 2 · Personal Details':'Step 1 · Personal Details'}</p>
+  <div class="grid sm:grid-cols-2 gap-3">
+   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Full Name *
+    <input class="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="name" value="${e(u.name)}" placeholder="e.g. Ayesha Khan" required>
+   </label>
+   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Date of Birth${teacher?'':' *'}
+    <input class="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="dob" type="date" value="${e(r?.dob||'')}" ${teacher?'':'required'}>
+   </label>
+   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">City / Village
+    <input class="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="city" value="${e(r?.city||'')}" placeholder="e.g. Rawalpindi">
+   </label>
+   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Home Address
+    <input class="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="address" value="${e(r?.address||'')}" placeholder="Street, sector, area">
+   </label>
+  </div>
+ </div>
+ <div class="space-y-3">
+  <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">${teacher?'Step 3 · Qualifications &amp; Education':'Step 2 · Class &amp; Education'}</p>
+  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${teacher?'Qualifications *':'Current Class / Qualification *'}
+   <textarea class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="qualification" rows="2" placeholder="${teacher?'e.g. M.Sc Mathematics, B.Ed':'e.g. Class 9 Science'}" required maxlength="1200">${e(r?.qualification||(!teacher?u.className:''))}</textarea>
+  </label>
+  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Previous Education &amp; Institutions <span class="font-normal text-slate-400">(optional)</span>
+   <textarea class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="history" rows="3" placeholder="e.g. University of Peshawar (2019–2021), APS College (2017–2019)" maxlength="2000">${e(r?.history||'')}</textarea>
+  </label>
+ </div>
+ <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+  <button class="rounded-xl px-5 py-2.5 bg-[#081A42] hover:bg-[#0B1F4B] text-white font-bold cursor-pointer text-xs">Save Academic Profile</button>
+ </div></form>`;
 }
 function queries(s:PortalState,staff:boolean){
  return (s.desk?.tickets||[]).map(t=>section(t.userId+' · '+(t.reply?'Closed':t.escalated?'Escalated to admin':'Open')+' · '+new Date(t.opened).toLocaleString(),`<p>${e(t.question)}</p>${t.reply?`<p>${e(t.by)} · ${e(t.reply)}</p>`:staff?`<form data-desk="reply"><input type="hidden" name="id" value="${e(t.userId)}"><input type="hidden" name="ticket" value="${e(t.id)}">${text('Reply','reply','','required maxlength="1500"')}<button class="${btn}">Resolve</button></form>`:''}`,!t.reply)).join('');
@@ -98,16 +131,70 @@ export function bindDesk(api:(url:string,init:RequestInit)=>Promise<any>,reload:
      const file=picker.files?.[0];if(!file)return;
      const hint=f.querySelector<HTMLElement>('[data-hint]')!;
      if(file.size>8388608){picker.value='';hint.textContent='Choose a CV up to 8 MB.';return}
-     submit.disabled=true;hint.textContent='Reading CV…';
+     submit.disabled=true;hint.className='text-xs text-[#081A42] dark:text-[#FFBA05] font-semibold';hint.textContent='Reading CV & auto-filling details…';
      try{
        const values=await (await import('./cv')).readCV(file);
-       let found=0;
-       for(const [key,value] of Object.entries(values)){
-         const field=f.elements.namedItem(key) as HTMLInputElement;
-         if(value && !field.value){field.value=value;found++}
+       if(values.emptyText){
+         hint.className='text-xs text-amber-700 dark:text-amber-300 font-medium';
+         hint.textContent='No selectable text found (this PDF may be a scanned image). Please fill in the fields manually.';
+         return;
        }
-       hint.textContent=found?'Review the detected details before saving.':'Complete remaining details manually.';
-     }catch{hint.textContent='Could not extract text. Fill in details manually.'}
+       const applied:string[]=[];
+       const labelMap:Record<string,string>={
+         name:'Name',
+         dob:'Date of Birth',
+         city:'City',
+         address:'Address',
+         qualification:'Qualifications',
+         history:'Education History',
+       };
+       let detectedNameToOffer='';
+       for(const key of ['name','dob','city','address','qualification','history'] as const){
+         const val=values[key];
+         if(!val)continue;
+         const el=f.elements.namedItem(key);
+         if(!(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement))continue;
+         if(key==='name'){
+           if(!el.value.trim()){
+             el.value=val;
+             applied.push(labelMap[key]);
+           }else if(el.value.trim().toLowerCase()!==val.trim().toLowerCase()){
+             detectedNameToOffer=val;
+           }
+         }else{
+           el.value=val;
+           applied.push(labelMap[key]);
+           el.classList.add('ring-2','ring-emerald-400/70');
+           window.setTimeout(()=>el.classList.remove('ring-2','ring-emerald-400/70'),3200);
+         }
+       }
+       hint.innerHTML='';
+       hint.className='text-xs font-medium flex flex-wrap items-center gap-2 '+(applied.length?'text-emerald-700 dark:text-emerald-300':'text-amber-700 dark:text-amber-300');
+       const msg=document.createElement('span');
+       msg.textContent=applied.length
+         ?`Auto-filled from CV: ${applied.join(', ')}. Please review and save.`
+         :'CV read, but no matching fields were detected. Complete the details below.';
+       hint.appendChild(msg);
+       if(detectedNameToOffer){
+         const nameBtn=document.createElement('button');
+         nameBtn.type='button';
+         nameBtn.className='rounded-lg px-2.5 py-1 bg-[#FFBA05] text-[#081A42] font-bold text-[11px] cursor-pointer';
+         nameBtn.textContent=`Use CV Name: ${detectedNameToOffer}`;
+         nameBtn.onclick=()=>{
+           const nameEl=f.elements.namedItem('name');
+           if(nameEl instanceof HTMLInputElement){
+             nameEl.value=detectedNameToOffer;
+             nameEl.classList.add('ring-2','ring-emerald-400/70');
+             window.setTimeout(()=>nameEl.classList.remove('ring-2','ring-emerald-400/70'),3200);
+           }
+           nameBtn.remove();
+         };
+         hint.appendChild(nameBtn);
+       }
+     }catch(err){
+       hint.className='text-xs text-red-600 dark:text-red-400 font-medium';
+       hint.textContent=err instanceof Error&&err.message?err.message:'Could not extract text from this CV. Fill in details manually.';
+     }
      finally{submit.disabled=false}
    };
    f.onsubmit=async ev=>{

@@ -5,6 +5,12 @@ import {
   addDaysToDateKey,
   type AnnouncementAudience,
   type AssignmentSubmission,
+  type CheckingAnnotation,
+  type CheckingHistoryEntry,
+  type QuestionMarkItem,
+  type SubmissionFileMeta,
+  type TestSeriesSchedule,
+  type TestSeriesSlot,
   diffDaysDateKeys,
   type AttendanceStatus,
   type AuditLogEvent,
@@ -191,6 +197,7 @@ export interface StoreState {
   examCycles?: ExamCycle[];
   examPapers?: ExamPaperRecord[];
   examResultSubmissions?: ExamResultSubmission[];
+  testSeriesSchedules?: TestSeriesSchedule[];
   broadcastSentAt: string | null;
   bulkPasswordOverrides?: BulkPasswordOverrides;
   migratedAcademy123?: boolean;
@@ -854,6 +861,7 @@ function createEmptyStore(
     examCycles: [],
     examPapers: [],
     examResultSubmissions: [],
+    testSeriesSchedules: [],
     broadcastSentAt: null,
     migratedAcademy123: true,
   };
@@ -1103,6 +1111,7 @@ export class MarkItStore {
             examCycles: Array.isArray(parsed.examCycles) ? parsed.examCycles : [],
             examPapers: Array.isArray(parsed.examPapers) ? parsed.examPapers : [],
             examResultSubmissions: Array.isArray(parsed.examResultSubmissions) ? parsed.examResultSubmissions : [],
+            testSeriesSchedules: Array.isArray(parsed.testSeriesSchedules) ? parsed.testSeriesSchedules : [],
             broadcastSentAt: parsed.broadcastSentAt ?? null,
             bulkPasswordOverrides:
               parsed.bulkPasswordOverrides && typeof parsed.bulkPasswordOverrides === 'object'
@@ -1436,6 +1445,7 @@ export class MarkItStore {
       examCycles: Array.isArray(parsed.examCycles) ? parsed.examCycles : [],
       examPapers: Array.isArray(parsed.examPapers) ? parsed.examPapers : [],
       examResultSubmissions: Array.isArray(parsed.examResultSubmissions) ? parsed.examResultSubmissions : [],
+      testSeriesSchedules: Array.isArray(parsed.testSeriesSchedules) ? parsed.testSeriesSchedules : [],
       broadcastSentAt: parsed.broadcastSentAt ?? null,
       bulkPasswordOverrides: parsed.bulkPasswordOverrides,
       migratedAcademy123: true,
@@ -2685,6 +2695,7 @@ export class MarkItStore {
         examCycles: this.getExamCycles(),
         examPapers: this.getExamPapers().filter(p=>p.teacherId===user.id||p.visibility?.includes('admin')),
         examResultSubmissions: this.getExamResultSubmissions(),
+        testSeriesSchedules: this.getTestSeriesSchedules(),
         bankAccounts: this.getBankAccounts(false),
         feeChallans: allChallans,
         schoolLogo: this.state.schoolLogo,
@@ -2804,6 +2815,7 @@ export class MarkItStore {
         examResultSubmissions: this.getExamResultSubmissions().filter(
           (r) => r.teacherId.toLowerCase() === uidLower
         ),
+        testSeriesSchedules: this.getTestSeriesSchedulesForTeacher(user.id),
         classes: visibleClasses,
         classIncharges: this.computeClassIncharges(indexMaps),
         enabledSections: allSections,
@@ -2907,6 +2919,7 @@ export class MarkItStore {
       studentExamSeats: this.computeStudentExamSeats(user),
       studentExamResults: this.computeStudentExamResultsSummary(user),
       examResultSubmissions: this.getApprovedResultsForStudent(user),
+      testSeriesSchedules: this.getTestSeriesSchedulesForStudent(user),
       bankAccounts: this.getBankAccounts(true),
       feeChallans: myChallans,
       schoolLogo: this.state.schoolLogo,
@@ -4349,14 +4362,34 @@ export class MarkItStore {
     fileUrl?: string;
     fileName?: string;
     photoOriginalMeta?: PhotoOriginalMeta;
+    fileMeta?: SubmissionFileMeta;
   }): { submission: AssignmentSubmission } | { error: string } {
     const list = this.state.courseMaterials || [];
     const m = list.find((c) => c.id === params.materialId);
     if (!m) return { error: 'Assignment not found.' };
+    let verifiedSha256 = params.fileMeta?.sha256 || '';
     if (params.fileUrl) {
       const fTrim = params.fileUrl.trim();
-      if(!/^https?:\/\//i.test(fTrim)&&(!/^data:(?:audio\/mpeg|image\/(?:jpeg|png|webp)|application\/(?:pdf|gzip|vnd\.openxmlformats-officedocument.wordprocessingml.document)|text\/plain);base64,/i.test(fTrim)||
-        fTrim.length>2796400||Buffer.byteLength(fTrim.split(',')[1]||'','base64')>2097152))return {error:'Use a supported file up to 2 MB after compression.'};
+      const validDataUrl =
+        /^data:(?:audio\/mpeg|image\/(?:jpeg|jpg|png|webp)|application\/(?:pdf|gzip|zip|x-zip-compressed|msword|vnd\.openxmlformats-officedocument\.wordprocessingml\.document)|text\/plain);base64,/i.test(
+          fTrim,
+        );
+      if (!/^https?:\/\//i.test(fTrim)) {
+        const b64 = fTrim.split(',')[1] || '';
+        const byteLen = Buffer.byteLength(b64, 'base64');
+        if (!validDataUrl || fTrim.length > 2_796_400 || byteLen > 2_097_152) {
+          return { error: 'Use a supported file (PDF, DOC, DOCX, JPG, PNG, WEBP, ZIP, TXT, MP3) up to 2 MB after compression.' };
+        }
+        try {
+          let rawBuf = Buffer.from(b64, 'base64');
+          if (/^data:application\/gzip;base64,/i.test(fTrim)) {
+            rawBuf = gunzipSync(rawBuf, { maxOutputLength: 32 * 1024 * 1024 });
+          }
+          verifiedSha256 = crypto.createHash('sha256').update(rawBuf).digest('hex');
+        } catch {
+          return { error: 'Could not verify uploaded file integrity. Please retry.' };
+        }
+      }
     }
     const nowIso = new Date().toISOString();
     const nowMs = Date.now();
@@ -4377,6 +4410,29 @@ export class MarkItStore {
     if (!m.submissions) m.submissions = [];
     const existingIdx = m.submissions.findIndex((s) => s.studentId.toLowerCase() === params.studentId.toLowerCase());
     const subId = existingIdx >= 0 ? m.submissions[existingIdx].id : `SUB-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const safeFileMeta: SubmissionFileMeta | undefined = params.fileMeta
+      ? {
+          fileId: String(params.fileMeta.fileId || `F-${subId}`).slice(0, 48),
+          originalName: String(params.fileMeta.originalName || params.fileName || 'submission').slice(0, 180),
+          mimeType: String(params.fileMeta.mimeType || 'application/octet-stream').slice(0, 120),
+          originalSizeBytes: Math.max(0, Number(params.fileMeta.originalSizeBytes) || 0),
+          compressedSizeBytes: Math.max(0, Number(params.fileMeta.compressedSizeBytes) || 0),
+          compressionRatio: Number(params.fileMeta.compressionRatio) || 1,
+          sha256: verifiedSha256 || String(params.fileMeta.sha256 || '').slice(0, 80),
+          isLosslessCompressed: params.fileMeta.isLosslessCompressed !== false,
+          ownerId: params.studentId,
+          assignmentId: m.id,
+          uploadedAt: nowIso,
+          downloadCount: 0,
+          previewDataUrl:
+            typeof params.fileMeta.previewDataUrl === 'string' &&
+            params.fileMeta.previewDataUrl.startsWith('data:image/') &&
+            params.fileMeta.previewDataUrl.length < 180_000
+              ? params.fileMeta.previewDataUrl
+              : undefined,
+        }
+      : undefined;
+
     const newSub: AssignmentSubmission = {
       id: subId,
       assignmentId: m.id,
@@ -4384,13 +4440,15 @@ export class MarkItStore {
       studentName: params.studentName,
       submittedAt: nowIso,
       fileUrl: params.fileUrl,
-      fileName: params.fileName,
+      fileName: params.fileName || safeFileMeta?.originalName,
       photoOriginalMeta: params.photoOriginalMeta,
+      fileMeta: safeFileMeta,
       submissionText: params.submissionText,
       totalMarks: m.maxMarks || 10,
       isLate,
       penaltyApplied,
       status: 'Submitted',
+      checkingStatus: 'pending',
     };
     if (existingIdx >= 0) {
       m.submissions[existingIdx] = newSub;
@@ -4401,23 +4459,103 @@ export class MarkItStore {
     return { submission: newSub };
   }
 
-  public gradeAssignmentSubmission(params: {
+  public getSubmissionFile(
+    materialId: string,
+    submissionId: string,
+    user: StoredUserRecord,
+    incrementDownload = false,
+  ):
+    | { buffer: Buffer; fileName: string; mimeType: string; sha256: string; isLosslessCompressed: boolean }
+    | { error: string; status: number } {
+    const m = (this.state.courseMaterials || []).find((c) => c.id === materialId);
+    if (!m || !m.submissions) return { error: 'Submission not found.', status: 404 };
+    const sub = m.submissions.find((s) => s.id === submissionId);
+    if (!sub || !sub.fileUrl || !sub.fileUrl.startsWith('data:')) {
+      return { error: 'No stored file found for this submission.', status: 404 };
+    }
+    // Strict access control: student can ONLY download their own submission; teachers/admin see campus submissions
+    if (user.role === 'student' && sub.studentId.toLowerCase() !== user.id.toLowerCase()) {
+      return { error: 'Forbidden: you can only access your own submissions.', status: 403 };
+    }
+    if (
+      user.role !== 'admin' &&
+      user.role !== 'teacher' &&
+      user.role !== 'student'
+    ) {
+      return { error: 'Forbidden.', status: 403 };
+    }
+    const header = /^data:([^;,]+);base64,/i.exec(sub.fileUrl);
+    const storedMime = (header?.[1] || 'application/octet-stream').toLowerCase();
+    const b64 = sub.fileUrl.split(',')[1] || '';
+    let buffer: Buffer;
+    try {
+      buffer = Buffer.from(b64, 'base64');
+      if (storedMime === 'application/gzip') {
+        buffer = gunzipSync(buffer, { maxOutputLength: 32 * 1024 * 1024 });
+      }
+    } catch {
+      return { error: 'Stored file could not be decompressed safely.', status: 500 };
+    }
+    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+    if (incrementDownload && sub.fileMeta) {
+      sub.fileMeta.downloadCount = (sub.fileMeta.downloadCount || 0) + 1;
+      this.save();
+    }
+    return {
+      buffer,
+      fileName: sub.fileMeta?.originalName || sub.fileName || 'submission',
+      mimeType: sub.fileMeta?.mimeType || (storedMime === 'application/gzip' ? 'application/octet-stream' : storedMime),
+      sha256,
+      isLosslessCompressed: sub.fileMeta?.isLosslessCompressed !== false,
+    };
+  }
+
+  public saveAssignmentCheckingDraft(params: {
     materialId: string;
     submissionId: string;
-    marksObtained: number;
+    actorName: string;
+    marksObtained?: number;
     teacherFeedback?: string;
+    improvementSuggestions?: string;
+    questionMarks?: QuestionMarkItem[];
+    annotations?: CheckingAnnotation[];
     annotatedFileUrl?: string;
+    aiAssistSummary?: string;
   }): { submission: AssignmentSubmission } | { error: string } {
-    const list = this.state.courseMaterials || [];
-    const m = list.find((c) => c.id === params.materialId);
-    if (!m || !m.submissions) return { error: 'Assignment or submissions not found.' };
+    const m = (this.state.courseMaterials || []).find((c) => c.id === params.materialId);
+    if (!m || !m.submissions) return { error: 'Assignment or submission not found.' };
     const sub = m.submissions.find((s) => s.id === params.submissionId);
     if (!sub) return { error: 'Submission not found.' };
     const maxM = Math.max(1, m.maxMarks || 100);
-    sub.marksObtained = Math.max(0, Math.min(maxM, Math.round(params.marksObtained * 2) / 2));
-    sub.status = 'Graded';
-    if (typeof params.teacherFeedback === 'string' && params.teacherFeedback.trim()) {
-      sub.teacherFeedback = params.teacherFeedback.trim();
+    if (typeof params.marksObtained === 'number' && Number.isFinite(params.marksObtained)) {
+      sub.marksObtained = Math.max(0, Math.min(maxM, Math.round(params.marksObtained * 2) / 2));
+    }
+    if (typeof params.teacherFeedback === 'string') {
+      sub.teacherFeedback = params.teacherFeedback.trim().slice(0, 2000);
+    }
+    if (typeof params.improvementSuggestions === 'string') {
+      sub.improvementSuggestions = params.improvementSuggestions.trim().slice(0, 2000);
+    }
+    if (Array.isArray(params.questionMarks)) {
+      sub.questionMarks = params.questionMarks.slice(0, 40).map((q, i) => ({
+        id: String(q.id || `Q${i + 1}`).slice(0, 24),
+        label: String(q.label || `Q${i + 1}`).slice(0, 120),
+        questionWrittenCorrectly: typeof q.questionWrittenCorrectly === 'boolean' ? q.questionWrittenCorrectly : null,
+        status:
+          q.status === 'correct' || q.status === 'partial' || q.status === 'incorrect'
+            ? q.status
+            : 'ungraded',
+        maxMarks: Math.max(0.5, Number(q.maxMarks) || 1),
+        obtainedMarks: Math.max(0, Math.min(Math.max(0.5, Number(q.maxMarks) || 1), Math.round((Number(q.obtainedMarks) || 0) * 2) / 2)),
+        feedback: q.feedback ? String(q.feedback).slice(0, 600) : '',
+        answerExcerpt: q.answerExcerpt ? String(q.answerExcerpt).slice(0, 300) : '',
+      }));
+      if (sub.questionMarks.length > 0 && typeof params.marksObtained !== 'number') {
+        sub.marksObtained = Math.min(maxM, Math.round(sub.questionMarks.reduce((s, q) => s + q.obtainedMarks, 0) * 2) / 2);
+      }
+    }
+    if (Array.isArray(params.annotations)) {
+      sub.annotations = params.annotations.slice(0, 250);
     }
     if (
       typeof params.annotatedFileUrl === 'string' &&
@@ -4426,12 +4564,94 @@ export class MarkItStore {
     ) {
       sub.annotatedFileUrl = params.annotatedFileUrl;
     }
-    if (sub.studentId) {
+    if (typeof params.aiAssistSummary === 'string') {
+      sub.aiAssistSummary = params.aiAssistSummary.slice(0, 1000);
+    }
+    if (sub.status !== 'Graded') {
+      sub.checkingStatus = 'draft';
+    }
+    if (!sub.checkingHistory) sub.checkingHistory = [];
+    sub.checkingHistory.unshift({
+      at: new Date().toISOString(),
+      actor: params.actorName,
+      action: 'draft_saved',
+      summary: `Saved draft (${sub.marksObtained ?? 0}/${maxM})`,
+    });
+    sub.checkingHistory = sub.checkingHistory.slice(0, 25);
+    this.save();
+    return { submission: sub };
+  }
+
+  public gradeAssignmentSubmission(params: {
+    materialId: string;
+    submissionId: string;
+    marksObtained: number;
+    teacherFeedback?: string;
+    improvementSuggestions?: string;
+    annotatedFileUrl?: string;
+    questionMarks?: QuestionMarkItem[];
+    annotations?: CheckingAnnotation[];
+    actorName?: string;
+    sendToStudent?: boolean;
+  }): { submission: AssignmentSubmission } | { error: string } {
+    const list = this.state.courseMaterials || [];
+    const m = list.find((c) => c.id === params.materialId);
+    if (!m || !m.submissions) return { error: 'Assignment or submissions not found.' };
+    const sub = m.submissions.find((s) => s.id === params.submissionId);
+    if (!sub) return { error: 'Submission not found.' };
+    const maxM = Math.max(1, m.maxMarks || 100);
+    const wasGraded = sub.status === 'Graded';
+    if (Array.isArray(params.questionMarks) && params.questionMarks.length > 0) {
+      sub.questionMarks = params.questionMarks.slice(0, 40).map((q, i) => ({
+        id: String(q.id || `Q${i + 1}`).slice(0, 24),
+        label: String(q.label || `Q${i + 1}`).slice(0, 120),
+        questionWrittenCorrectly: typeof q.questionWrittenCorrectly === 'boolean' ? q.questionWrittenCorrectly : null,
+        status:
+          q.status === 'correct' || q.status === 'partial' || q.status === 'incorrect'
+            ? q.status
+            : 'ungraded',
+        maxMarks: Math.max(0.5, Number(q.maxMarks) || 1),
+        obtainedMarks: Math.max(0, Math.min(Math.max(0.5, Number(q.maxMarks) || 1), Math.round((Number(q.obtainedMarks) || 0) * 2) / 2)),
+        feedback: q.feedback ? String(q.feedback).slice(0, 600) : '',
+        answerExcerpt: q.answerExcerpt ? String(q.answerExcerpt).slice(0, 300) : '',
+      }));
+    }
+    if (Array.isArray(params.annotations)) {
+      sub.annotations = params.annotations.slice(0, 250);
+    }
+    sub.marksObtained = Math.max(0, Math.min(maxM, Math.round(params.marksObtained * 2) / 2));
+    sub.status = 'Graded';
+    sub.checkingStatus = 'completed';
+    if (typeof params.teacherFeedback === 'string' && params.teacherFeedback.trim()) {
+      sub.teacherFeedback = params.teacherFeedback.trim();
+    }
+    if (typeof params.improvementSuggestions === 'string') {
+      sub.improvementSuggestions = params.improvementSuggestions.trim().slice(0, 2000);
+    }
+    if (
+      typeof params.annotatedFileUrl === 'string' &&
+      params.annotatedFileUrl.startsWith('data:image/') &&
+      params.annotatedFileUrl.length <= 1_400_000
+    ) {
+      sub.annotatedFileUrl = params.annotatedFileUrl;
+    }
+    const nowIso = new Date().toISOString();
+    sub.publishedToStudentAt = nowIso;
+    if (!sub.checkingHistory) sub.checkingHistory = [];
+    sub.checkingHistory.unshift({
+      at: nowIso,
+      actor: params.actorName || 'Teacher',
+      action: wasGraded ? 'updated' : 'published',
+      summary: `${wasGraded ? 'Updated' : 'Published'} grade: ${sub.marksObtained}/${maxM}`,
+    });
+    sub.checkingHistory = sub.checkingHistory.slice(0, 25);
+
+    if (sub.studentId && params.sendToStudent !== false) {
       this.state.notifications.unshift({
         id: `NTF-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
         targetUserId: sub.studentId,
         type: 'exam',
-        title: `Assignment Graded · ${m.title}`,
+        title: `Checked Result Published · ${m.title}`,
         message: `${m.subjectName}: ${sub.marksObtained}/${m.maxMarks || 10} Marks${sub.teacherFeedback ? ` — ${sub.teacherFeedback.slice(0, 120)}` : ''}`,
         createdAt: `${formatNowTime()} · Today`,
         read: false,
@@ -4440,6 +4660,143 @@ export class MarkItStore {
     }
     this.save();
     return { submission: sub };
+  }
+
+  public getTestSeriesSchedules(): TestSeriesSchedule[] {
+    return Array.isArray(this.state.testSeriesSchedules)
+      ? [...this.state.testSeriesSchedules].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
+  }
+
+  public getTestSeriesSchedulesForTeacher(teacherId: string): TestSeriesSchedule[] {
+    const uid = teacherId.toLowerCase();
+    const myClasses = new Set(
+      this.state.subjectClasses
+        .filter((s) => (s.teacherId || '').toLowerCase() === uid)
+        .map((s) => s.className.toLowerCase()),
+    );
+    const alloc = this.state.teacherAllocations.find((a) => a.teacherId.toLowerCase() === uid);
+    for (const sec of alloc?.assignedSectionCodes || []) {
+      const cls = this.state.classes.find((c) => c.code === sec || c.gradeLabel.toLowerCase() === sec.toLowerCase());
+      if (cls) myClasses.add(cls.gradeLabel.toLowerCase());
+    }
+    return this.getTestSeriesSchedules().filter(
+      (ts) =>
+        ts.createdBy.toLowerCase() === uid ||
+        ts.className === 'ALL' ||
+        myClasses.has(ts.className.toLowerCase()) ||
+        ts.slots.some((sl) => (sl.teacherId || '').toLowerCase() === uid),
+    );
+  }
+
+  public getTestSeriesSchedulesForStudent(user: StoredUserRecord): TestSeriesSchedule[] {
+    const cls = (user.className || '').trim().toLowerCase();
+    return this.getTestSeriesSchedules().filter(
+      (ts) => ts.className === 'ALL' || ts.className.trim().toLowerCase() === cls,
+    );
+  }
+
+  public createTestSeriesSchedule(params: {
+    title: string;
+    className: string;
+    sectionCode?: string;
+    startDate: string;
+    endDate: string;
+    periodLabel?: string;
+    slots: TestSeriesSlot[];
+    createdBy: string;
+    createdByName?: string;
+  }): { schedule: TestSeriesSchedule; notifiedTeachers: number; notifiedStudents: number } | { error: string } {
+    const title = params.title.trim();
+    const className = params.className.trim();
+    if (!title || !className || !params.startDate || !params.endDate) {
+      return { error: 'Title, class, start date, and end date are required.' };
+    }
+    if (params.endDate < params.startDate) {
+      return { error: 'End date must be on or after the start date.' };
+    }
+    const cleanSlots: TestSeriesSlot[] = (params.slots || [])
+      .filter((s) => s && s.dayOfWeek && s.subjectName?.trim())
+      .slice(0, 12)
+      .map((s) => ({
+        dayOfWeek: String(s.dayOfWeek).trim().slice(0, 16),
+        subjectName: String(s.subjectName).trim().slice(0, 60),
+        teacherId: s.teacherId ? String(s.teacherId).trim() : undefined,
+        teacherName: s.teacherName ? String(s.teacherName).trim() : undefined,
+        periodLabel: String(s.periodLabel || params.periodLabel || '1st Period').trim().slice(0, 40),
+        syllabusNote: s.syllabusNote ? String(s.syllabusNote).trim().slice(0, 200) : undefined,
+      }));
+    if (cleanSlots.length === 0) {
+      return { error: 'Add at least one weekly subject slot for the test series.' };
+    }
+    const nowIso = new Date().toISOString();
+    const schedule: TestSeriesSchedule = {
+      id: `TS-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      title: title.slice(0, 120),
+      className,
+      sectionCode: params.sectionCode?.trim() || undefined,
+      startDate: params.startDate,
+      endDate: params.endDate,
+      periodLabel: (params.periodLabel || '1st Period (Weekly)').trim().slice(0, 50),
+      slots: cleanSlots,
+      createdBy: params.createdBy,
+      createdByName: params.createdByName,
+      createdAt: nowIso,
+      notifiedAt: nowIso,
+    };
+    if (!Array.isArray(this.state.testSeriesSchedules)) {
+      this.state.testSeriesSchedules = [];
+    }
+    this.state.testSeriesSchedules.unshift(schedule);
+
+    // Notify BOTH teachers & students of this class immediately!
+    const clsLower = className.toLowerCase();
+    const students = this.state.users.filter(
+      (u) =>
+        u.role === 'student' &&
+        u.isActive !== false &&
+        (className === 'ALL' || (u.className || '').trim().toLowerCase() === clsLower),
+    );
+    const teachers = this.state.users.filter((u) => u.role === 'teacher' && u.isActive !== false);
+    const summaryLine = cleanSlots.map((s) => `${s.dayOfWeek}: ${s.subjectName} (${s.periodLabel})`).join(' · ');
+    const nowLabel = `${formatNowTime()} · Today`;
+
+    for (const st of students) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        targetUserId: st.id,
+        type: 'exam',
+        title: `Test Series Schedule · ${schedule.title}`,
+        message: `${className} Test Series starts ${schedule.startDate} till ${schedule.endDate} in ${schedule.periodLabel}. ${summaryLine}`,
+        createdAt: nowLabel,
+        read: false,
+      });
+    }
+    for (const tc of teachers) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+        targetUserId: tc.id,
+        type: 'exam',
+        title: `Test Series Published · ${className}`,
+        message: `"${schedule.title}" (${schedule.startDate} to ${schedule.endDate}) — ${schedule.periodLabel}: ${summaryLine}`,
+        createdAt: nowLabel,
+        read: false,
+      });
+    }
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return { schedule, notifiedTeachers: teachers.length, notifiedStudents: students.length };
+  }
+
+  public deleteTestSeriesSchedule(id: string): boolean {
+    if (!Array.isArray(this.state.testSeriesSchedules)) return false;
+    const before = this.state.testSeriesSchedules.length;
+    this.state.testSeriesSchedules = this.state.testSeriesSchedules.filter((s) => s.id !== id);
+    if (this.state.testSeriesSchedules.length !== before) {
+      this.save();
+      return true;
+    }
+    return false;
   }
 
   public generateNextSchoolUserId(role: 'student' | 'teacher'): string {

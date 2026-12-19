@@ -6,8 +6,15 @@ import {splitLesson as splitSpokenTextToBulletsLocal,computeExamGrade} from './t
 import './portal/portal.css';
 import {bindTeachers,selectLessons} from './portal/teachers';
 import './portal/webUpdates';
-import {prepare,unpack,pack} from './portal/uploads';
+import {prepare,prepareLosslessSubmission,unpack,pack,computeSha256Hex} from './portal/uploads';
 import {bindDesk} from './portal/coordination';
+import {bindVoiceStudio} from './portal/voiceStudio';
+import {
+  bindPaperChecker,
+  checkingState,
+  generateResultReportPdf,
+} from './portal/checkingToolkit';
+import {bindTestSeriesForm} from './portal/testSeries';
 import {dueNow} from './types/coordination';
 import './portal/coordination.css';
 import './index.css';
@@ -40,6 +47,7 @@ import {
   SchoolFirebaseConfig,
   SchoolPlanType,
   StudentFeeLockNotice,
+  SubmissionFileMeta,
   UserProfile,
 } from './types/markit';
 import { triggerXlsxDownload } from './utils/xlsxExport';
@@ -495,6 +503,7 @@ let courseDraftPhotoMeta: PhotoOriginalMeta | null = null;
 let studentDraftFileDataUrl = '';
 let studentDraftFileName = '';
 let studentDraftPhotoMeta: PhotoOriginalMeta | null = null;
+let studentDraftFileMeta: SubmissionFileMeta | null = null;
 let voiceRecognition: {
   lang: string;
   continuous: boolean;
@@ -981,6 +990,7 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.examCycles = w.examCycles || [];
   state.examPapers = w.examPapers || [];
   state.examResultSubmissions = w.examResultSubmissions || [];
+  state.testSeriesSchedules = (w as any).testSeriesSchedules || [];
   state.teacherDuties = w.teacherDuties || [];
   state.studentExamSeats = w.studentExamSeats || [];
   state.studentExamResults = w.studentExamResults || null;
@@ -1676,6 +1686,35 @@ function bindEvents() {
     return response.blob();
   },()=>{state.courseDraftPdfDataUrl='';state.courseDraftPdfName='';courseDraftPhotoMeta=null;courseDocumentText='';courseDraftMimeType='';state.courseDraftPdfSize=0});
   bindDesk(api,reloadWorkspace,showToast);
+  bindVoiceStudio({
+    api,
+    rerender: render,
+    toast: showToast,
+    onSubmitOutput: (text) => {
+      state.voiceLogTranscript = text;
+      navigator.clipboard?.writeText(text).catch(() => {});
+      showToast('Final text copied & loaded into lesson notes!');
+    },
+  });
+  bindPaperChecker({
+    api,
+    rerender: render,
+    toast: showToast,
+    compressPhoto: compressPhotoSilently,
+    reload: reloadWorkspace,
+  });
+  bindTestSeriesForm({
+    api,
+    reload: reloadWorkspace,
+    toast: showToast,
+  });
+  const perfFilter = document.getElementById('perf-class-filter') as HTMLSelectElement | null;
+  if (perfFilter) {
+    perfFilter.onchange = () => {
+      state.perfClassFilter = perfFilter.value;
+      render();
+    };
+  }
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'login') return;
@@ -7346,19 +7385,28 @@ function bindEvents() {
       const file = studentFileInput.files?.[0];
       if (!file) return;
       try {
-        const out=await prepare(file,compressPhotoSilently);
-        studentDocumentText=out.text;
+        const out = await prepareLosslessSubmission(
+          file,
+          compressPhotoSilently,
+          state.currentUser.id,
+          state.studentSubmittingMaterial?.id || '',
+        );
+        studentDocumentText = out.text;
         studentDraftFileDataUrl = out.dataUrl;
         studentDraftFileName = out.photoOriginalMeta.fileName;
         studentDraftPhotoMeta = out.photoOriginalMeta;
+        studentDraftFileMeta = out.fileMeta;
         if (studentFilePreviewWrap && studentFilePreviewName) {
-          studentFilePreviewName.textContent=out.photoOriginalMeta.fileName+' · '+Math.ceil(out.dataUrl.length*0.75/1024)+' KB';
+          const savedPct = Math.max(0, Math.round((1 - (out.fileMeta.compressionRatio || 1)) * 100));
+          studentFilePreviewName.textContent =
+            `${out.photoOriginalMeta.fileName} · ${Math.ceil(out.fileMeta.compressedSizeBytes / 1024)} KB` +
+            (savedPct > 0 ? ` (${savedPct}% saved)` : '') +
+            ` · SHA-256 ready`;
           studentFilePreviewWrap.classList.remove('hidden');
         }
-        // Preserve unsaved form values while the attachment preview is visible.
       } catch (err) {
         studentFileInput.value = '';
-        showToast(err instanceof Error ? err.message : 'Could not load selected photo');
+        showToast(err instanceof Error ? err.message : 'Could not load selected file');
       }
     };
   }
@@ -7368,6 +7416,7 @@ function bindEvents() {
       studentDraftFileDataUrl = '';
       studentDraftFileName = '';
       studentDraftPhotoMeta = null;
+      studentDraftFileMeta = null;
       if (studentFileInput) studentFileInput.value = '';
       if (studentFilePreviewWrap) studentFilePreviewWrap.classList.add('hidden');
     };
@@ -7386,7 +7435,7 @@ function bindEvents() {
     const driveUrl = String(fd.get('fileUrl') || '').trim();
 
     if (!submissionText && !driveUrl && !studentDraftFileDataUrl) {
-      showToast('Please type an answer, attach a photo, or provide a Google Drive link');
+      showToast('Please type an answer, attach a file, or provide a Google Drive link');
       return;
     }
 
@@ -7408,6 +7457,7 @@ function bindEvents() {
         fileUrl: effectiveFileUrl,
         fileName: effectiveFileName,
         photoOriginalMeta: studentDraftFileDataUrl ? studentDraftPhotoMeta || undefined : undefined,
+        fileMeta: studentDraftFileDataUrl ? studentDraftFileMeta || undefined : undefined,
       }),
     });
 
@@ -7416,6 +7466,7 @@ function bindEvents() {
       studentDraftFileDataUrl = '';
       studentDraftFileName = '';
       studentDraftPhotoMeta = null;
+      studentDraftFileMeta = null;
       state.studentSubmittingMaterial = null;
       await reloadWorkspace();
       showToast('Homework submitted successfully!');
@@ -7533,6 +7584,8 @@ function bindEvents() {
       const fd = new FormData(form);
       const marksObtained = parseFloat(String(fd.get('marksObtained') || '0'));
       const teacherFeedback = String(fd.get('teacherFeedback') || '').trim();
+      const improvementSuggestions = String(fd.get('improvementSuggestions') || '').trim();
+      const questionMarks = checkingState.questionsBySub.get(submissionId);
 
       if (Number.isNaN(marksObtained) || marksObtained < 0) {
         showToast('Please enter valid marks');
@@ -7567,7 +7620,10 @@ function bindEvents() {
           submissionId,
           marksObtained,
           teacherFeedback: teacherFeedback || undefined,
+          improvementSuggestions: improvementSuggestions || undefined,
+          questionMarks: questionMarks && questionMarks.length ? questionMarks : undefined,
           annotatedFileUrl,
+          sendToStudent: true,
         }),
       });
 
@@ -7579,12 +7635,351 @@ function bindEvents() {
           state.assignmentModalMaterial = updatedMat;
         }
         render();
-        showToast(annotatedFileUrl ? 'Grade, feedback & checked copy saved!' : 'Grade & feedback saved successfully!');
+        showToast(annotatedFileUrl ? 'Grade, feedback & checked copy published to Student!' : 'Result published directly to Student!');
       } else {
         showToast(res.data?.error || 'Could not save grade');
       }
     };
   });
+
+  // Advanced Assignment Checking Toolkit handlers
+  if (state.assignmentModalMaterial) {
+    const activeMat = state.assignmentModalMaterial;
+    const syncQuestionMarksSum = (subId: string) => {
+      const qs = checkingState.questionsBySub.get(subId) || [];
+      const sum = Math.round(qs.reduce((acc, q) => acc + (Number(q.obtainedMarks) || 0), 0) * 2) / 2;
+      const form = document.querySelector<HTMLFormElement>(`[data-grade-assignment-form][data-submission-id="${subId}"]`);
+      const marksInput = form?.querySelector<HTMLInputElement>('[name="marksObtained"]');
+      if (marksInput && qs.length > 0) marksInput.value = String(Math.min(activeMat.maxMarks || 100, sum));
+    };
+
+    const renderPdfPage = async (subId: string) => {
+      if (!checkingState.pdfDoc || checkingState.pdfSubId !== subId) return;
+      const canvas = document.getElementById(`tk-pdf-canvas-${subId}`) as HTMLCanvasElement | null;
+      if (!canvas) return;
+      const page = await checkingState.pdfDoc.getPage(checkingState.page);
+      const viewport = page.getViewport({ scale: checkingState.zoom, rotation: checkingState.rotation });
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext('2d');
+      if (ctx) await page.render({ canvasContext: ctx, viewport }).promise;
+    };
+
+    if (checkingState.pdfSubId && checkingState.pdfDoc) {
+      void renderPdfPage(checkingState.pdfSubId);
+    }
+
+    document.querySelectorAll<HTMLElement>('[data-check-filter]').forEach((btn) => {
+      btn.onclick = () => {
+        checkingState.filter = (btn.dataset.checkFilter as typeof checkingState.filter) || 'all';
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-download-verified-sub]').forEach((btn) => {
+      btn.onclick = async () => {
+        const [matId, subId] = (btn.dataset.downloadVerifiedSub || '').split('|');
+        const fname = btn.dataset.filename || 'submission';
+        const expectedSha = btn.dataset.sha || '';
+        if (!matId || !subId) return;
+        try {
+          const resp = await fetch(
+            buildApiUrl(`/api/courses/${encodeURIComponent(matId)}/submissions/${encodeURIComponent(subId)}/file?download=1`),
+            { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} },
+          );
+          if (!resp.ok) {
+            showToast('Could not download original file.');
+            return;
+          }
+          const buf = await resp.arrayBuffer();
+          const actualSha = await computeSha256Hex(buf);
+          const blob = new Blob([buf], { type: resp.headers.get('Content-Type') || 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fname;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          if (expectedSha && actualSha.toLowerCase() === expectedSha.toLowerCase()) {
+            showToast('Original file downloaded & SHA-256 verified!');
+          } else {
+            showToast('Original file downloaded.');
+          }
+        } catch {
+          showToast('Download failed.');
+        }
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-add-q]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.tkAddQ || '';
+        const sub = (activeMat.submissions || []).find((s) => s.id === subId);
+        if (!sub) return;
+        const cur = checkingState.questionsBySub.get(subId) || [...(sub.questionMarks || [])];
+        cur.push({
+          id: `Q${cur.length + 1}`,
+          label: `Q${cur.length + 1}`,
+          status: 'ungraded',
+          maxMarks: Math.max(1, Math.round((activeMat.maxMarks || 10) / Math.max(1, cur.length + 1))),
+          obtainedMarks: 0,
+          feedback: '',
+        });
+        checkingState.questionsBySub.set(subId, cur);
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLInputElement>('[data-q-field]').forEach((inp) => {
+      inp.oninput = () => {
+        const subId = inp.dataset.qSub || '';
+        const idx = Number(inp.dataset.qIdx);
+        const field = inp.dataset.qField as 'label' | 'obtainedMarks' | 'maxMarks' | 'feedback';
+        const sub = (activeMat.submissions || []).find((s) => s.id === subId);
+        if (!sub) return;
+        const cur = checkingState.questionsBySub.get(subId) || [...(sub.questionMarks || [])];
+        if (!cur[idx]) return;
+        if (field === 'obtainedMarks' || field === 'maxMarks') {
+          cur[idx] = { ...cur[idx], [field]: Math.max(0, Number(inp.value) || 0) };
+        } else {
+          cur[idx] = { ...cur[idx], [field]: inp.value };
+        }
+        checkingState.questionsBySub.set(subId, cur);
+        if (field === 'obtainedMarks') syncQuestionMarksSum(subId);
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-q-status]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.qSub || '';
+        const idx = Number(btn.dataset.qIdx);
+        const st = btn.dataset.qStatus as 'correct' | 'partial' | 'incorrect';
+        const sub = (activeMat.submissions || []).find((s) => s.id === subId);
+        if (!sub) return;
+        const cur = checkingState.questionsBySub.get(subId) || [...(sub.questionMarks || [])];
+        if (!cur[idx]) return;
+        const obt =
+          st === 'correct'
+            ? cur[idx].maxMarks
+            : st === 'partial'
+              ? Math.round((cur[idx].maxMarks / 2) * 2) / 2
+              : 0;
+        cur[idx] = { ...cur[idx], status: st, obtainedMarks: obt };
+        checkingState.questionsBySub.set(subId, cur);
+        render();
+        syncQuestionMarksSum(subId);
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-q-del]').forEach((btn) => {
+      btn.onclick = () => {
+        const [subId, idxStr] = (btn.dataset.qDel || '').split('|');
+        const idx = Number(idxStr);
+        const cur = checkingState.questionsBySub.get(subId) || [];
+        cur.splice(idx, 1);
+        checkingState.questionsBySub.set(subId, [...cur]);
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-save-draft]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkSaveDraft || '';
+        const form = document.querySelector<HTMLFormElement>(`[data-grade-assignment-form][data-submission-id="${subId}"]`);
+        const fd = form ? new FormData(form) : null;
+        checkingState.draftBusySubId = subId;
+        render();
+        const res = await api(`/api/courses/${encodeURIComponent(activeMat.id)}/submissions/${encodeURIComponent(subId)}/draft`, {
+          method: 'POST',
+          body: JSON.stringify({
+            marksObtained: fd && fd.get('marksObtained') !== '' ? Number(fd.get('marksObtained')) : undefined,
+            teacherFeedback: fd ? String(fd.get('teacherFeedback') || '') : undefined,
+            improvementSuggestions: fd ? String(fd.get('improvementSuggestions') || '') : undefined,
+            questionMarks: checkingState.questionsBySub.get(subId),
+          }),
+        });
+        checkingState.draftBusySubId = '';
+        if (res.ok) {
+          await reloadWorkspace();
+          const updated = state.courseMaterials.find((c) => c.id === activeMat.id);
+          if (updated) state.assignmentModalMaterial = updated;
+          showToast('Draft saved! You can resume checking anytime.');
+        } else {
+          showToast(res.data?.error || 'Could not save draft.');
+        }
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-ai-check]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkAiCheck || '';
+        checkingState.aiBusySubId = subId;
+        render();
+        const res = await api(`/api/courses/${encodeURIComponent(activeMat.id)}/submissions/${encodeURIComponent(subId)}/ai-assist`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        checkingState.aiBusySubId = '';
+        if (res.ok && res.data?.ok) {
+          checkingState.aiReportBySub.set(subId, res.data);
+          showToast('AI Question-First check complete!');
+        } else {
+          showToast(res.data?.error || 'AI Assistant could not analyze this submission.');
+        }
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-apply-ai]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.tkApplyAi || '';
+        const report = checkingState.aiReportBySub.get(subId);
+        if (!report) return;
+        const form = document.querySelector<HTMLFormElement>(`[data-grade-assignment-form][data-submission-id="${subId}"]`);
+        if (form) {
+          const mEl = form.querySelector<HTMLInputElement>('[name="marksObtained"]');
+          const fEl = form.querySelector<HTMLInputElement>('[name="teacherFeedback"]');
+          const sEl = form.querySelector<HTMLInputElement>('[name="improvementSuggestions"]');
+          if (mEl) mEl.value = String(report.suggestedMarks);
+          if (fEl && report.suggestedFeedback) fEl.value = report.suggestedFeedback;
+          if (sEl && report.improvementSuggestions) sEl.value = report.improvementSuggestions;
+        }
+        if (Array.isArray(report.questionBreakdown) && report.questionBreakdown.length > 0) {
+          checkingState.questionsBySub.set(
+            subId,
+            report.questionBreakdown.map((q: any, i: number) => ({
+              id: q.id || `Q${i + 1}`,
+              label: q.label || `Q${i + 1}`,
+              questionWrittenCorrectly: q.questionWrittenCorrectly ?? null,
+              status: q.answerCorrect || 'ungraded',
+              maxMarks: Number(q.maxMarks) || 1,
+              obtainedMarks: Number(q.obtainedMarks) || 0,
+              feedback: q.feedback || '',
+              answerExcerpt: q.answerExcerpt || '',
+            })),
+          );
+          render();
+        }
+        showToast('Applied AI suggestions — review and publish when ready!');
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-pdf-report]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkPdfReport || '';
+        const sub = (activeMat.submissions || []).find((s) => s.id === subId);
+        if (!sub) return;
+        try {
+          const bytes = await generateResultReportPdf({
+            schoolName: state.currentUser.schoolName || 'MarkIt Campus',
+            assignmentTitle: activeMat.title,
+            subjectName: activeMat.subjectName,
+            className: activeMat.className,
+            studentName: sub.studentName,
+            studentId: sub.studentId,
+            marksObtained: sub.marksObtained ?? 0,
+            maxMarks: activeMat.maxMarks || 10,
+            feedback: sub.teacherFeedback,
+            improvementSuggestions: sub.improvementSuggestions,
+            questionMarks: checkingState.questionsBySub.get(subId) || sub.questionMarks,
+            history: sub.checkingHistory,
+          });
+          const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${sub.studentId}-${activeMat.title.replace(/[^a-zA-Z0-9_-]/g, '_')}-report.pdf`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          showToast('Result report PDF downloaded!');
+        } catch {
+          showToast('Could not generate result PDF.');
+        }
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-open-pdf]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkOpenPdf || '';
+        try {
+          const resp = await fetch(
+            buildApiUrl(`/api/courses/${encodeURIComponent(activeMat.id)}/submissions/${encodeURIComponent(subId)}/file`),
+            { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} },
+          );
+          if (!resp.ok) throw Error('Unable to load PDF');
+          const data = new Uint8Array(await resp.arrayBuffer());
+          const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+          pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default;
+          const doc = await pdfjs.getDocument({ data, isEvalSupported: false }).promise;
+          checkingState.pdfDoc = doc;
+          checkingState.pdfSubId = subId;
+          checkingState.page = 1;
+          checkingState.totalPages = doc.numPages;
+          checkingState.zoom = 1;
+          checkingState.rotation = 0;
+          render();
+        } catch {
+          showToast('Could not open PDF viewer. Try Download Original.');
+        }
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-pdf-nav]').forEach((btn) => {
+      btn.onclick = () => {
+        if (btn.dataset.pdfNav === 'prev') checkingState.page = Math.max(1, checkingState.page - 1);
+        else checkingState.page = Math.min(checkingState.totalPages, checkingState.page + 1);
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>('[data-pdf-zoom]').forEach((btn) => {
+      btn.onclick = () => {
+        checkingState.zoom = Math.max(0.5, Math.min(2.6, checkingState.zoom + Number(btn.dataset.pdfZoom || 0)));
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>('[data-pdf-rotate]').forEach((btn) => {
+      btn.onclick = () => {
+        checkingState.rotation = (checkingState.rotation + 90) % 360;
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>('[data-pdf-close]').forEach((btn) => {
+      btn.onclick = () => {
+        checkingState.pdfSubId = '';
+        checkingState.pdfDoc = null;
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-open-docx]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkOpenDocx || '';
+        try {
+          const resp = await fetch(
+            buildApiUrl(`/api/courses/${encodeURIComponent(activeMat.id)}/submissions/${encodeURIComponent(subId)}/file`),
+            { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} },
+          );
+          if (!resp.ok) throw Error('Unable to load DOCX');
+          const data = new Uint8Array(await resp.arrayBuffer());
+          const { unzipSync, strFromU8 } = await import('fflate');
+          const entries = unzipSync(data, {
+            filter: (f) => f.name === 'word/document.xml' && f.originalSize < 4_000_000,
+          });
+          const xml = entries['word/document.xml'];
+          if (!xml) throw Error('No readable DOCX body');
+          const doc = new DOMParser().parseFromString(strFromU8(xml), 'application/xml');
+          checkingState.docxText = Array.from(doc.getElementsByTagNameNS('*', 'p'), (p) => p.textContent || '')
+            .filter(Boolean)
+            .join('\n');
+          checkingState.docxSubId = subId;
+          render();
+        } catch {
+          showToast('Could not preview DOCX. Use Download Original.');
+        }
+      };
+    });
+  }
 
   document.querySelectorAll<HTMLElement>('[data-jump-upload-subject]').forEach((el) => {
     el.onclick = () => {
@@ -8016,7 +8411,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-hxai-teacher-mode]').forEach((el) => {
     el.onclick = () => {
       const mode = el.dataset.hxaiTeacherMode;
-      if (mode === 'assignment_check' || mode === 'ai_detection' || mode === 'quiz_builder') {
+      if (mode === 'assignment_check' || mode === 'ai_detection' || mode === 'quiz_builder' || mode === 'paper_checker') {
         state.hxaiTeacherMode = mode;
         state.hxaiTeacherResult = null;
         render();
@@ -8411,7 +8806,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-admin-exam-subtab]').forEach((btn) => {
     btn.onclick = () => {
       const val = btn.getAttribute('data-admin-exam-subtab') as PortalState['adminExamSubTab'];
-      if (val === 'rooms' || val === 'scheduler' || val === 'seating' || val === 'results') {
+      if (val === 'rooms' || val === 'scheduler' || val === 'seating' || val === 'results' || val === 'test_series' || val === 'performance') {
         state.adminExamSubTab = val;
         render();
       }
@@ -8431,7 +8826,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-student-exam-subtab]').forEach((btn) => {
     btn.onclick = () => {
       const val = btn.getAttribute('data-student-exam-subtab') as PortalState['studentExamSubTab'];
-      if (val === 'datesheet' || val === 'results') {
+      if (val === 'datesheet' || val === 'results' || val === 'test_series') {
         state.studentExamSubTab = val;
         render();
       }
@@ -8772,26 +9167,7 @@ function bindEvents() {
     }
   });
 
-  document.querySelectorAll<HTMLInputElement>('[data-action="ocr-marks-image-input"]').forEach((inp) => {
-    inp.onchange = async () => {
-      const file = inp.files?.[0];
-      if (!file) return;
-      inp.value='';
-      const area=inp.form?.querySelector<HTMLTextAreaElement>('[name=rawText]');
-      if(!area)return;
-      inp.disabled=true;
-      const before=area.value;
-      area.value='Reading this photo on your device…';area.readOnly=true;
-      try{
-        const photo=await compressPhotoSilently(file,100*1024*1024,900000);
-        const detected=await (await import('./portal/ocr')).readPhoto(photo.dataUrl);
-        if(!area.isConnected)return;
-        area.value=detected;
-        area.form?.requestSubmit();
-      }catch(err){area.value=before;showToast(err instanceof Error?err.message:'Retake the photo or enter the marks.')}
-      finally{area.readOnly=false;inp.disabled=false}
-    };
-  });
+  // Broken photo OCR marks input removed — replaced by Smart Voice & AI Instruction Studio.
   const marksForm = document.querySelector<HTMLFormElement>('#teacher-ocr-scan-form');
   const transcriptInput=marksForm?.querySelector<HTMLTextAreaElement>('[name=rawText]');
   if(transcriptInput)transcriptInput.oninput=()=>{state.ocrTranscript=transcriptInput.value};
