@@ -39,6 +39,7 @@ import {
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+  DEMO_ADSTERRA_UNITS,
   ExamMarkRow,
   FEATURE_ONBOARDING_VERSION,
   formatSchoolUserId,
@@ -345,6 +346,9 @@ const state: PortalState = {
   demoAdSessionId: null,
   demoAdLinkOpened: false,
   demoAdStatusText: null,
+  demoAdBlockGuardActive: false,
+  demoAdBlockGuardChecking: false,
+  demoAdBlockReason: null,
   hxaiDirectPhotoUrl: '',
   subPlanType: 'monthly',
   subSchoolName: '',
@@ -563,8 +567,8 @@ const state: PortalState = {
     animateOpenOnce: true,
     desktopAvailable: true,
     desktopFilename: 'MarkIt-Setup-x64.exe',
-    desktopSizeBytes: 515713,
-    desktopSha256: 'ddf83db1f433c660ea7397e6abff212ff4182a0c4ccc56d91c0ebb8e9f69d046',
+    desktopSizeBytes: 517638,
+    desktopSha256: 'c8d138462c62ea7024dcf87a0cebb77e55e9893b6782721036aa167d43e4bcf6',
     wizardStep: 1,
     wizardPlatform: 'windows',
     installPath: 'C:\\Users\\Student\\AppData\\Local\\Programs\\MarkIt Campus',
@@ -572,7 +576,7 @@ const state: PortalState = {
     createStartMenu: true,
     launchAfterInstall: true,
     bytesLoaded: 0,
-    bytesTotal: 515713,
+    bytesTotal: 517638,
     downloadDone: false,
     downloadError: undefined,
     backendCheckStatus: 'idle',
@@ -603,6 +607,8 @@ let voiceRecognition: {
 let ws: WebSocket | null = null;
 let devicePollTimer: number | null = null;
 let demoAdTimerId: number | null = null;
+let demoAdBlockMonitorId: number | null = null;
+let demoAdGuardVisibilityBound = false;
 let lastRenderedAuth = false;
 
 async function fetchPublicAdsterraConfig() {
@@ -668,9 +674,19 @@ function startDemoAdCountdown() {
   }, 1000);
 }
 
-async function detectAdBlocker(scriptUrl?: string): Promise<boolean> {
-  // Signal 1: Cosmetic ad-bait element check
-  let baitBlocked = false;
+interface AdBlockCheckResult {
+  blocked: boolean;
+  reason: 'extension' | 'dns' | 'both' | null;
+}
+
+async function detectAdBlocker(scriptUrl?: string): Promise<AdBlockCheckResult> {
+  // Never falsely accuse a user who simply lost internet connection
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { blocked: false, reason: null };
+  }
+
+  // Signal 1: Cosmetic ad-bait element check (catches uBlock / AdBlock / Brave Shields)
+  let extensionBlocked = false;
   try {
     const bait = document.createElement('div');
     bait.className = 'adsbox ad-banner ad-placement pub_300x250 banner_ad textads';
@@ -683,7 +699,7 @@ async function detectAdBlocker(scriptUrl?: string): Promise<boolean> {
     bait.style.pointerEvents = 'none';
     bait.innerHTML = '&nbsp;';
     document.body.appendChild(bait);
-    await new Promise((r) => window.setTimeout(r, 80));
+    await new Promise((r) => window.setTimeout(r, 90));
     const cs = window.getComputedStyle(bait);
     if (
       bait.offsetHeight === 0 ||
@@ -692,34 +708,174 @@ async function detectAdBlocker(scriptUrl?: string): Promise<boolean> {
       cs.visibility === 'hidden' ||
       cs.opacity === '0'
     ) {
-      baitBlocked = true;
+      extensionBlocked = true;
     }
     bait.remove();
   } catch {
-    baitBlocked = false;
+    extensionBlocked = false;
   }
-  if (baitBlocked) return true;
 
-  // Signal 2: Network probe against configured HTTPS Adsterra script URL
-  if (scriptUrl) {
-    try {
-      const parsed = new URL(scriptUrl);
-      if (parsed.protocol === 'https:') {
-        const ctrl = new AbortController();
-        const tid = window.setTimeout(() => ctrl.abort(), 3500);
-        await fetch(parsed.toString(), {
-          method: 'GET',
-          mode: 'no-cors',
-          cache: 'no-store',
-          signal: ctrl.signal,
-        });
-        window.clearTimeout(tid);
+  // Verify live backend reachability before running DNS-level ad probes
+  let backendReachable = true;
+  try {
+    const healthCtrl = new AbortController();
+    const healthTid = window.setTimeout(() => healthCtrl.abort(), 3500);
+    const hr = await fetch('/api/health', { cache: 'no-store', signal: healthCtrl.signal });
+    window.clearTimeout(healthTid);
+    backendReachable = hr.ok;
+  } catch {
+    backendReachable = false;
+  }
+
+  // Signal 2: Network/DNS probe against real Adsterra endpoints (catches Private DNS / AdGuard DNS / NextDNS / Pi-hole)
+  let dnsBlocked = false;
+  if (backendReachable) {
+    const probeSet = new Set<string>([...DEMO_ADSTERRA_UNITS.probeUrls]);
+    if (scriptUrl) {
+      try {
+        const parsed = new URL(scriptUrl);
+        if (parsed.protocol === 'https:') probeSet.add(parsed.toString());
+      } catch {
+        // ignore invalid URL
       }
-    } catch {
-      return true;
+    }
+    const probes = Array.from(probeSet);
+    let failedCount = 0;
+    let primaryFailed = false;
+    await Promise.all(
+      probes.map(async (target) => {
+        try {
+          const ctrl = new AbortController();
+          const tid = window.setTimeout(() => ctrl.abort(), 4000);
+          await fetch(target, {
+            method: 'GET',
+            mode: 'no-cors',
+            cache: 'no-store',
+            signal: ctrl.signal,
+          });
+          window.clearTimeout(tid);
+        } catch {
+          failedCount += 1;
+          if (scriptUrl && target === scriptUrl) primaryFailed = true;
+        }
+      })
+    );
+    if (primaryFailed || failedCount >= 2) {
+      dnsBlocked = true;
     }
   }
-  return false;
+
+  const blocked = extensionBlocked || dnsBlocked;
+  const reason: AdBlockCheckResult['reason'] =
+    extensionBlocked && dnsBlocked
+      ? 'both'
+      : dnsBlocked
+        ? 'dns'
+        : extensionBlocked
+          ? 'extension'
+          : null;
+  return { blocked, reason };
+}
+
+function stopDemoAdBlockMonitor() {
+  if (demoAdBlockMonitorId !== null) {
+    window.clearInterval(demoAdBlockMonitorId);
+    demoAdBlockMonitorId = null;
+  }
+}
+
+async function runDemoAdBlockGuard(showFeedback = false) {
+  if (!state.isDemoMode) return;
+  if (!state.adsterraConfig) {
+    await fetchPublicAdsterraConfig();
+  }
+  const cfg = state.adsterraConfig;
+  if (cfg && (!cfg.enabled || !cfg.requireAdForDemo)) {
+    state.demoAdBlockGuardActive = false;
+    state.demoAdBlockReason = null;
+    return;
+  }
+  state.demoAdBlockGuardChecking = true;
+  if (showFeedback) render();
+
+  const check = await detectAdBlocker(cfg?.scriptUrl);
+  state.demoAdBlockGuardChecking = false;
+  if (!state.isDemoMode) return;
+
+  const wasLocked = Boolean(state.demoAdBlockGuardActive);
+  state.demoAdBlockGuardActive = check.blocked;
+  state.demoAdBlockReason = check.reason;
+  if (check.blocked) {
+    if (!wasLocked || showFeedback) {
+      showToast(
+        check.reason === 'dns'
+          ? 'Private DNS / Ad-Block DNS detected! Disable it to use Demo.'
+          : 'Ad Blocker detected! Disable it to use Demo.'
+      );
+    }
+    render();
+  } else {
+    if (wasLocked) {
+      showToast('Ads verified! Demo account unlocked.');
+      render();
+    } else if (showFeedback) {
+      showToast('No Ad Blocker / DNS block detected. Demo is active!');
+      render();
+    } else {
+      mountDemoInlineBanner();
+    }
+  }
+}
+
+function startDemoAdBlockMonitor() {
+  stopDemoAdBlockMonitor();
+  if (!demoAdGuardVisibilityBound) {
+    demoAdGuardVisibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.isDemoMode) {
+        void runDemoAdBlockGuard(false);
+      }
+    });
+  }
+  void runDemoAdBlockGuard(false);
+  demoAdBlockMonitorId = window.setInterval(() => {
+    if (!state.isDemoMode) {
+      stopDemoAdBlockMonitor();
+      return;
+    }
+    void runDemoAdBlockGuard(false);
+  }, 25000);
+}
+
+function mountDemoInlineBanner() {
+  if (!state.isDemoMode || state.demoAdBlockGuardActive || state.demoAdModalOpen) return;
+  if (state.adsterraConfig && !state.adsterraConfig.enabled) return;
+  const slot = document.getElementById('markit-demo-inline-ad');
+  if (!slot || slot.dataset.loaded === '1') return;
+
+  const isMobile = window.innerWidth < 768;
+  const unit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+  slot.dataset.loaded = '1';
+  slot.innerHTML = '';
+
+  const iframe = document.createElement('iframe');
+  iframe.width = String(unit.width);
+  iframe.height = String(unit.height);
+  iframe.frameBorder = '0';
+  iframe.scrolling = 'no';
+  iframe.title = 'Sponsored Demo Banner';
+  iframe.style.border = '0';
+  iframe.style.maxWidth = '100%';
+  iframe.style.display = 'block';
+  iframe.setAttribute(
+    'sandbox',
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+  );
+  iframe.referrerPolicy = 'no-referrer';
+  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>atOptions={'key':'${unit.key}','format':'iframe','height':${unit.height},'width':${unit.width},'params':{}};</script><script data-cfasync="false" src="${unit.scriptUrl}"></script></body></html>`;
+  slot.appendChild(iframe);
 }
 
 function mountAdsterraBannerInSlot() {
@@ -737,26 +893,23 @@ function mountAdsterraBannerInSlot() {
   slot.innerHTML = '';
 
   const key = (state.adsterraConfig?.scriptKey || '').trim();
-  if (key && /^[a-zA-Z0-9_-]{4,120}$/.test(key)) {
-    (window as unknown as Record<string, unknown>).atOptions = {
-      key,
-      format: 'iframe',
-      height: 250,
-      width: 300,
-      params: {},
-    };
-  }
-  const s = document.createElement('script');
-  s.async = true;
-  s.src = parsed.toString();
-  s.referrerPolicy = 'no-referrer';
-  s.onerror = () => {
-    stopDemoAdCountdown();
-    state.demoAdBlockerDetected = true;
-    state.demoAdStatusText = 'Sponsor ad script was blocked by an ad blocker.';
-    render();
-  };
-  slot.appendChild(s);
+  const safeKey = key && /^[a-zA-Z0-9_-]{4,120}$/.test(key) ? key : DEMO_ADSTERRA_UNITS.banners.rect300x250.key;
+  const iframe = document.createElement('iframe');
+  iframe.width = '300';
+  iframe.height = '250';
+  iframe.frameBorder = '0';
+  iframe.scrolling = 'no';
+  iframe.title = 'Sponsor Ad';
+  iframe.style.border = '0';
+  iframe.style.maxWidth = '100%';
+  iframe.style.margin = '0 auto';
+  iframe.setAttribute(
+    'sandbox',
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+  );
+  iframe.referrerPolicy = 'no-referrer';
+  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:#0f172a;overflow:hidden;"><script>atOptions={'key':'${safeKey}','format':'iframe','height':250,'width':300,'params':{}};</script><script data-cfasync="false" src="${parsed.toString()}"></script></body></html>`;
+  slot.appendChild(iframe);
 }
 
 async function beginDemoAdWatchFlow() {
@@ -775,13 +928,18 @@ async function beginDemoAdWatchFlow() {
   state.busyAction = 'demo-ad-start';
   render();
 
-  const blocked = await detectAdBlocker(cfg.scriptUrl);
-  if (blocked) {
+  const check = await detectAdBlocker(cfg.scriptUrl);
+  if (check.blocked) {
     state.busyAction = null;
     state.demoAdBlockerDetected = true;
+    state.demoAdBlockReason = check.reason;
     state.demoAdModalOpen = true;
     state.demoAdStatusText = null;
-    showToast('Ad blocker detected! Please disable it to request a demo account.');
+    showToast(
+      check.reason === 'dns'
+        ? 'Private DNS / Ad-Block DNS detected! Disable it to request a demo account.'
+        : 'Ad blocker detected! Please disable it to request a demo account.'
+    );
     render();
     return;
   }
@@ -1982,9 +2140,14 @@ async function handleSignOut() {
   if (!wasDemo) {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
   }
+  stopDemoAdBlockMonitor();
+  stopDemoAdCountdown();
   state.isAuthenticated = false;
   state.sessionRestoring = false;
   state.isDemoMode = false;
+  state.demoAdBlockGuardActive = false;
+  state.demoAdBlockGuardChecking = false;
+  state.demoAdBlockReason = null;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.announcements = [];
@@ -2867,6 +3030,16 @@ function bindEvents() {
 
   if (state.demoAdModalOpen && state.adsterraConfig?.scriptUrl && !state.demoAdBlockerDetected) {
     mountAdsterraBannerInSlot();
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-action="recheck-demo-adblock"]').forEach((btn) => {
+    btn.onclick = () => {
+      void runDemoAdBlockGuard(true);
+    };
+  });
+
+  if (state.isDemoMode && !state.demoAdBlockGuardActive) {
+    mountDemoInlineBanner();
   }
 
   document.getElementById('demo-approved-login-form')?.addEventListener('submit', async (e) => {
@@ -4635,6 +4808,7 @@ function bindEvents() {
       const payload = startDemoRole(role);
       applyWorkspace(payload);
       render();
+      startDemoAdBlockMonitor();
       showToast(`Entered Zero-DB Demo Mode as ${payload.user.name} (${role.toUpperCase()}).`);
     };
   });

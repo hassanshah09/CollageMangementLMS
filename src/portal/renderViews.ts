@@ -58,6 +58,7 @@ import {
   HxAITeacherUsageLog,
   isCoordinationStaffRole,
   isSchoolModuleEnabled,
+  DEMO_ADSTERRA_UNITS,
   PublicAdsterraConfig,
   LEAVE_ISSUE_REASONS,
   LOCKED_MODULES,
@@ -304,6 +305,9 @@ export interface PortalState {
   demoAdSessionId?: string | null;
   demoAdLinkOpened?: boolean;
   demoAdStatusText?: string | null;
+  demoAdBlockGuardActive?: boolean;
+  demoAdBlockGuardChecking?: boolean;
+  demoAdBlockReason?: 'extension' | 'dns' | 'both' | null;
   hxaiDirectPhotoUrl?: string;
   subPlanType: 'monthly' | 'yearly';
   subSchoolName: string;
@@ -2765,7 +2769,7 @@ function renderDemoAdGateControls(state: PortalState, size: 'compact' | 'full'):
       <span>${state.busyAction === 'demo-ad-start' ? 'Checking Ad...' : `Watch Ad to Submit (${cfg?.watchDurationSec || 15}s)`}</span>
     </button>
     <p class="text-[10px] text-center text-slate-500 dark:text-slate-400 leading-snug">
-      Demo access is free and supported by family-safe educational ads only (18+ / Adult ads blocked).
+      Demo access is free and supported by family-safe ads only (18+ &amp; Gaming ads blocked).
     </p>
   `;
 }
@@ -2801,9 +2805,9 @@ function renderDemoAdModal(state: PortalState): string {
           ${
             state.demoAdBlockerDetected
               ? `<div class="p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-100 space-y-2">
-                  <p class="font-bold text-rose-300">Ad Blocker Detected</p>
-                  <p class="leading-relaxed">Please pause or disable your ad blocker extension/browser shield, then click Retry. Without viewing the sponsor ad, demo requests cannot be sent for approval.</p>
-                  <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer">Retry After Disabling Ad Blocker</button>
+                  <p class="font-bold text-rose-300">Ad Blocker / Private DNS Detected</p>
+                  <p class="leading-relaxed">Please disable your <strong>Ad Blocker / Brave Shields</strong> and set phone/PC <strong>Private DNS</strong> (e.g. AdGuard / NextDNS) to <strong>Off / Automatic</strong>. Without ads running, Demo requests cannot be submitted.</p>
+                  <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer">Retry After Disabling Ad Blocker / DNS</button>
                 </div>`
               : `
                 <div class="p-4 rounded-xl bg-slate-950/70 border border-white/10 text-center space-y-3">
@@ -2922,7 +2926,7 @@ function renderDesktopApkBannerCard(): string {
               </div>
               <h3 class="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight">Install MarkIt on Mobile &amp; Windows Desktop</h3>
               <p class="text-xs text-indigo-100/90 max-w-2xl leading-relaxed">
-                Download the verified Android APK (<span class="font-mono text-cyan-300 font-bold">2.46 MB</span>) or Windows Setup Wizard (<span class="font-mono text-cyan-300 font-bold">503.6 KB</span>). All devices stay synchronized in real time with offline attendance queuing and zero-redownload auto updates.
+                Download the verified Android APK (<span class="font-mono text-cyan-300 font-bold">2.46 MB</span>) or Windows Setup Wizard (<span class="font-mono text-cyan-300 font-bold">505.5 KB</span>). All devices stay synchronized in real time with offline attendance queuing and zero-redownload auto updates.
               </p>
             </div>
           </div>
@@ -3099,7 +3103,7 @@ function renderInstallApkModal(state: PortalState): string {
   const logo = `<img src="${esc(ASSETS.logo)}" alt="" class="install-logo">`;
   const platform = (desktop: boolean) => {
     const file = desktop ? 'MarkIt-Setup-x64.exe' : 'MarkIt.apk';
-    const size = formatCourseBytes(desktop ? dl.desktopSizeBytes || 515713 : state.apkReleaseInfo.sizeBytes || 2578281);
+    const size = formatCourseBytes(desktop ? dl.desktopSizeBytes || 517638 : state.apkReleaseInfo.sizeBytes || 2578281);
     return `<article class="platform ${desktop ? 'windows' : 'android'}">
       <header><span>${desktop ? 'Windows' : 'Android'}</span><small>${esc(size)}</small></header>
       <div class="showcase" aria-hidden="true">
@@ -5295,6 +5299,7 @@ export function renderAppShell(state: PortalState): string {
       ${renderStudentAssignmentSubmitModal(state)}
       ${renderInstallApkModal(state)}
       ${renderModuleLaunchPopupModal(state)}
+      ${renderDemoAdBlockHardLockOverlay(state)}
 
       <div class="flex-1 min-w-0 w-full flex flex-col">
         ${
@@ -5314,7 +5319,8 @@ export function renderAppShell(state: PortalState): string {
                   <button type="button" data-action="reset-demo" class="h-8 sm:h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-amber-300 text-[11px] font-semibold whitespace-nowrap cursor-pointer">Reset</button>
                   <button type="button" data-action="exit-demo" class="hidden sm:inline-flex items-center h-7 px-2.5 rounded-lg bg-red-600/90 hover:bg-red-600 text-white text-[11px] font-semibold whitespace-nowrap cursor-pointer">Exit Demo</button>
                 </div>
-              </div>`
+              </div>
+              ${renderDemoSponsorBanner(state)}`
             : ''
         }
         <header class="topbar-suited sticky top-0 z-30 h-14 sm:h-16 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 no-print w-full">
@@ -12597,95 +12603,157 @@ function renderSuperAdminBrevoControl(state: PortalState): string {
   `;
 }
 
+function renderDemoSponsorBanner(state: PortalState): string {
+  if (!state.isDemoMode) return '';
+  if (state.adsterraConfig && !state.adsterraConfig.enabled) return '';
+  if (state.demoAdBlockGuardActive) return '';
+  return `
+    <div class="w-full bg-slate-950/90 border-b border-indigo-500/20 px-2 py-1.5 flex flex-col items-center justify-center gap-1 no-print">
+      <div class="w-full max-w-[760px] flex items-center justify-between text-[10px] text-slate-400 px-1">
+        <span>Sponsored (Free Demo Mode)</span>
+        <span>18+ &amp; Gaming Blocked</span>
+      </div>
+      <div id="markit-demo-inline-ad" class="min-h-[50px] md:min-h-[90px] w-full max-w-[730px] flex items-center justify-center overflow-hidden rounded-lg bg-slate-900/60"></div>
+    </div>
+  `;
+}
+
+function renderDemoAdBlockHardLockOverlay(state: PortalState): string {
+  if (!state.isDemoMode || !state.demoAdBlockGuardActive) return '';
+  if (state.adsterraConfig && !state.adsterraConfig.enabled) return '';
+  const reason = state.demoAdBlockReason;
+  const heading =
+    reason === 'dns'
+      ? 'Private DNS / Ad-Block DNS Detected'
+      : reason === 'extension'
+        ? 'Ad Blocker Detected'
+        : 'Ad Blocker / Private DNS Detected';
+  return `
+    <div class="fixed inset-0 z-[220] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4" role="alertdialog" aria-modal="true" aria-label="Disable Ad Blocker or Private DNS">
+      <div class="w-full max-w-md rounded-2xl bg-slate-900 text-white border border-rose-500/50 shadow-2xl overflow-hidden">
+        <div class="px-5 py-4 bg-gradient-to-r from-rose-900/80 to-slate-900 border-b border-rose-500/30 flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/40 flex items-center justify-center shrink-0">
+            ${icon('shield', 'w-5 h-5 text-rose-300')}
+          </div>
+          <div>
+            <h2 class="font-display text-sm sm:text-base font-extrabold text-white">${esc(heading)}</h2>
+            <p class="text-[11px] text-rose-200">Demo Account Locked Until Ads Are Enabled</p>
+          </div>
+        </div>
+        <div class="p-5 space-y-4 text-xs">
+          <div class="p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 text-rose-100 leading-relaxed space-y-1">
+            <p class="font-bold">Demo account use karne ke liye ads run hona zaroori hai.</p>
+            <p class="text-[11px] text-rose-200">
+              Agar aap ne <strong>Ad Blocker</strong>, <strong>Brave Shields</strong>, ya <strong>Private DNS (AdGuard / NextDNS)</strong> lagaya hua hai to usay band karein — warna Demo bilkul kaam nahi karega.
+            </p>
+          </div>
+          <ul class="space-y-2 text-[11px] text-slate-200">
+            <li class="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700/70">
+              <strong class="text-amber-300">Android Private DNS:</strong> Settings → Network &amp; Internet → <strong>Private DNS</strong> → <strong>Off / Automatic</strong> set karein.
+            </li>
+            <li class="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700/70">
+              <strong class="text-amber-300">Browser Ad Blocker:</strong> uBlock Origin, AdBlock, ya Brave Shields ko is website par <strong>OFF</strong> karein.
+            </li>
+            <li class="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700/70">
+              <strong class="text-amber-300">PC / Router DNS:</strong> AdGuard DNS / NextDNS / Pi-hole pause karein aur dobara check karein.
+            </li>
+          </ul>
+          <div class="flex flex-wrap items-center gap-2.5 pt-1">
+            <button type="button" data-action="recheck-demo-adblock" ${state.demoAdBlockGuardChecking ? 'disabled' : ''} class="flex-1 h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display font-extrabold text-xs cursor-pointer">
+              ${state.demoAdBlockGuardChecking ? 'Checking Ads & DNS...' : 'Re-Check Ads & DNS'}
+            </button>
+            <button type="button" data-action="exit-demo" class="h-11 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-bold text-xs cursor-pointer">
+              Exit Demo
+            </button>
+          </div>
+          <p class="text-[10px] text-center text-slate-400">
+            Paid live school accounts and Super Admin remain 100% ad-free.
+          </p>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
 function renderSuperAdminAdsterraCard(state: PortalState): string {
   const cfg = state.superAdminOverview?.adsterraConfig || {
-    enabled: false,
+    enabled: true,
     requireAdForDemo: true,
     blockAdultAds: true,
-    directLinkUrl: '',
-    scriptKey: '',
-    scriptUrl: '',
+    directLinkUrl: DEMO_ADSTERRA_UNITS.directLinkUrl,
+    scriptKey: DEMO_ADSTERRA_UNITS.banners.rect300x250.key,
+    scriptUrl: DEMO_ADSTERRA_UNITS.banners.rect300x250.scriptUrl,
     watchDurationSec: 15,
   };
-  const hasSource = Boolean(cfg.directLinkUrl || cfg.scriptUrl);
-  const gateLive = Boolean(cfg.enabled && cfg.requireAdForDemo && hasSource);
+  const gateLive = Boolean(cfg.enabled && cfg.requireAdForDemo && (cfg.directLinkUrl || cfg.scriptUrl));
 
   return `
-    <form id="superadmin-adsterra-config-form" class="card-surface p-5 space-y-4 border-l-4 border-l-amber-500 text-xs">
-      <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+    <form id="superadmin-adsterra-config-form" class="card-surface p-4 sm:p-5 space-y-3.5 border-l-4 border-l-amber-500 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Adsterra Ads &amp; Demo Request Ad-Gate</h3>
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Adsterra (Demo Accounts Only)</h3>
           <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Require users requesting a Demo Account to disable ad blockers and watch a family-safe sponsor ad before submitting.
+            Live paid schools &amp; Super Admin stay 100% ad-free. Ad blocker or Private DNS locks Demo access.
           </p>
         </div>
         <span class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wide shrink-0 ${
           gateLive
             ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
-            : cfg.enabled
-              ? 'bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700'
-              : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
         }">
-          ${gateLive ? 'Demo Ad-Gate Live' : cfg.enabled ? 'Needs Ad URL' : 'Disabled'}
+          ${gateLive ? 'Active · Demo Only' : 'Disabled'}
         </span>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-        <label class="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer">
-          <input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-[#0a2463]" />
-          <span>
-            <strong class="block text-[11px] text-slate-900 dark:text-white">Enable Adsterra</strong>
-            <span class="text-[10px] text-slate-500 dark:text-slate-400">Master on/off toggle</span>
-          </span>
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer">
+          <input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''} class="w-4 h-4 accent-[#0a2463]" />
+          <span class="text-[11px] font-bold text-slate-800 dark:text-slate-100">Enable Demo Ads</span>
         </label>
-        <label class="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer">
-          <input type="checkbox" name="requireAdForDemo" ${cfg.requireAdForDemo ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-[#0a2463]" />
-          <span>
-            <strong class="block text-[11px] text-slate-900 dark:text-white">Gate Demo Signup</strong>
-            <span class="text-[10px] text-slate-500 dark:text-slate-400">Block ad-blocker &amp; unverified requests</span>
-          </span>
+        <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer">
+          <input type="checkbox" name="requireAdForDemo" ${cfg.requireAdForDemo ? 'checked' : ''} class="w-4 h-4 accent-[#0a2463]" />
+          <span class="text-[11px] font-bold text-slate-800 dark:text-slate-100">Strict Ad-Gate &amp; DNS Block</span>
         </label>
-        <label class="flex items-start gap-2.5 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 cursor-pointer">
-          <input type="checkbox" name="blockAdultAds" ${cfg.blockAdultAds !== false ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-emerald-600" />
-          <span>
-            <strong class="block text-[11px] text-emerald-900 dark:text-emerald-200">Block 18+ / Adult</strong>
-            <span class="text-[10px] text-emerald-700 dark:text-emerald-400">Educational safety filter</span>
-          </span>
+        <label class="flex items-center gap-2 p-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 cursor-pointer">
+          <input type="checkbox" name="blockAdultAds" ${cfg.blockAdultAds !== false ? 'checked' : ''} class="w-4 h-4 accent-emerald-600" />
+          <span class="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Block 18+ &amp; Gaming</span>
         </label>
       </div>
 
-      <div class="space-y-2.5">
-        <div>
-          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Adsterra Direct Link URL (Recommended, https://)</label>
-          <input name="directLinkUrl" type="url" value="${esc(cfg.directLinkUrl || '')}" placeholder="https://www.profitablecpmrate.com/your-direct-link" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+      <div class="flex flex-wrap items-end justify-between gap-3">
+        <div class="w-44">
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Watch Timer (sec)</label>
+          <input name="watchDurationSec" type="number" min="5" max="60" value="${Number(cfg.watchDurationSec || 15)}" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Adsterra Banner Script URL (Optional, https://)</label>
-            <input name="scriptUrl" type="url" value="${esc(cfg.scriptUrl || '')}" placeholder="https://.../invoke.js" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Adsterra Zone / Script Key (Optional)</label>
-            <input name="scriptKey" type="text" value="${esc(cfg.scriptKey || '')}" placeholder="e.g. a1b2c3d4e5f6" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
-          </div>
-        </div>
-        <div class="max-w-xs">
-          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Required Watch Duration (seconds, 5–60)</label>
-          <input name="watchDurationSec" type="number" min="5" max="60" value="${Number(cfg.watchDurationSec || 15)}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
-        </div>
-      </div>
-
-      <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed space-y-1">
-        <p class="font-bold">Important — Keep Ads 100% Educational &amp; Family-Safe:</p>
-        <p>In your <strong>Adsterra Publisher Dashboard</strong>, select <strong>Mainstream</strong> traffic only and disable <strong>Adult / 18+, Erotic, Dating, and Gambling</strong> categories on this Direct Link / Banner unit. MarkIt automatically blocks unsafe links and verifies watch completion on the server before accepting any demo request.</p>
-      </div>
-
-      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <button type="submit" ${state.busyAction === 'adsterra-config' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071947] text-xs font-extrabold cursor-pointer">
+        <button type="submit" ${state.busyAction === 'adsterra-config' ? 'disabled' : ''} class="h-9 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071947] text-xs font-extrabold cursor-pointer">
           ${busyBtnContent(state, 'adsterra-config', 'Save Adsterra Settings')}
         </button>
-        ${cfg.updatedAt ? `<span class="text-[10px] text-slate-400 font-mono">Saved ${esc(new Date(cfg.updatedAt).toLocaleString())}</span>` : ''}
       </div>
+
+      <details class="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/40 px-3 py-2">
+        <summary class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+          Connected to Website ID #${DEMO_ADSTERRA_UNITS.websiteId} (Click to edit link/key)
+        </summary>
+        <div class="pt-3 pb-1 space-y-2">
+          <div>
+            <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">Direct Link URL</label>
+            <input name="directLinkUrl" type="url" value="${esc(cfg.directLinkUrl || '')}" class="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">Banner Script URL</label>
+              <input name="scriptUrl" type="url" value="${esc(cfg.scriptUrl || '')}" class="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">Zone / Script Key</label>
+              <input name="scriptKey" type="text" value="${esc(cfg.scriptKey || '')}" class="w-full h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+            </div>
+          </div>
+          <p class="text-[10px] text-amber-800 dark:text-amber-300 leading-relaxed">
+            Keep only <strong>Mainstream</strong> educational ads enabled in Adsterra Dashboard (ask Support to block Adult/18+, Dating, Gambling &amp; Gaming categories).
+          </p>
+        </div>
+      </details>
     </form>
   `;
 }

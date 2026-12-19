@@ -867,6 +867,60 @@ export interface PublicAdsterraConfig extends AdsterraConfig {
   activeGate: boolean;
 }
 
+export const DEMO_ADSTERRA_UNITS = {
+  websiteId: '6295024',
+  directLinkUrl: 'https://araplhn.org/4/88bac71ecc7d0653a517fe025ca635e4',
+  nativeBanner: {
+    containerId: 'container-9376d33deb43742fb462c90f4306a2ec',
+    scriptUrl: 'https://bauval.org/21/9376d33deb43742fb462c90f4306a2ec',
+  },
+  socialBarScriptUrl: 'https://bauval.org/14/ccdf582c2be59ba2a0e930c557592e64',
+  banners: {
+    rect300x250: {
+      key: 'f5c5e5c2041c8e5a7551dbe244d00f41',
+      scriptUrl: 'https://bauval.org/22/f5c5e5c2041c8e5a7551dbe244d00f41',
+      width: 300,
+      height: 250,
+    },
+    leaderboard728x90: {
+      key: '0f26241442e5e3f8afc279656c1bd1c7',
+      scriptUrl: 'https://bauval.org/22/0f26241442e5e3f8afc279656c1bd1c7',
+      width: 728,
+      height: 90,
+    },
+    mobile320x50: {
+      key: '11149ac3b6fe3c12cdd62364b5774b5a',
+      scriptUrl: 'https://bauval.org/22/11149ac3b6fe3c12cdd62364b5774b5a',
+      width: 320,
+      height: 50,
+    },
+    banner468x60: {
+      key: 'f94793a628afbaef40a4f50e023ff536',
+      scriptUrl: 'https://bauval.org/22/f94793a628afbaef40a4f50e023ff536',
+      width: 468,
+      height: 60,
+    },
+    skyscraper160x600: {
+      key: '7ea36ea8584bc2ff9c761b4a78cfce5b',
+      scriptUrl: 'https://bauval.org/22/7ea36ea8584bc2ff9c761b4a78cfce5b',
+      width: 160,
+      height: 600,
+    },
+    skyscraper160x300: {
+      key: '1fb7b7f467412e2ab8414cb466112f0b',
+      scriptUrl: 'https://bauval.org/22/1fb7b7f467412e2ab8414cb466112f0b',
+      width: 160,
+      height: 300,
+    },
+  },
+  // Popunder URL intentionally excluded from auto-execution on educational pages for safety/UX.
+  probeUrls: [
+    'https://bauval.org/22/f5c5e5c2041c8e5a7551dbe244d00f41',
+    'https://bauval.org/21/9376d33deb43742fb462c90f4306a2ec',
+    'https://araplhn.org/4/88bac71ecc7d0653a517fe025ca635e4',
+  ],
+} as const;
+
 export interface SuperAdminOverviewPayload {
   schools: SchoolTenant[];
   totals: {

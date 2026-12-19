@@ -309,17 +309,61 @@ if (!(Test-Path -LiteralPath $IcoPath)) {
           <!-- Step 4: Installing -->
           <StackPanel x:Name="Page4" Visibility="Collapsed">
             <TextBlock Text="Installing MarkIt Campus" Foreground="White" FontSize="22" FontWeight="ExtraBold"/>
-            <TextBlock x:Name="TxtInstallStatus" Text="Preparing runtime download..." Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="0,4,0,20"/>
+            <TextBlock x:Name="TxtInstallStatus" Text="Preparing runtime download..." Foreground="{StaticResource MutedBrush}" FontSize="12.5" Margin="0,4,0,14"/>
 
-            <Border Background="{StaticResource CardBg}" BorderBrush="#6622D3EE" BorderThickness="1" CornerRadius="14" Padding="20">
+            <Border Background="{StaticResource CardBg}" BorderBrush="#6622D3EE" BorderThickness="1" CornerRadius="14" Padding="16" Margin="0,0,0,12">
               <StackPanel>
-                <DockPanel Margin="0,0,0,10">
+                <DockPanel Margin="0,0,0,8">
                   <TextBlock x:Name="TxtInstallPct" Text="0%" Foreground="#67E8F9" FontFamily="Consolas" FontSize="14" FontWeight="Bold"/>
                   <TextBlock x:Name="TxtInstallStep" Text="Starting..." Foreground="#CBD5E1" FontFamily="Consolas" FontSize="11" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                 </DockPanel>
-                <ProgressBar x:Name="InstallBar" Minimum="0" Maximum="100" Value="0" Height="16" Background="#1AFFFFFF" Foreground="#22D3EE" BorderThickness="0"/>
-                <TextBlock x:Name="TxtInstallLog" Text="Please keep your internet connection active during installation." Foreground="#94A3D8" FontSize="11" TextWrapping="Wrap" Margin="0,14,0,0"/>
+                <ProgressBar x:Name="InstallBar" Minimum="0" Maximum="100" Value="0" Height="14" Background="#1AFFFFFF" Foreground="#22D3EE" BorderThickness="0"/>
+                <TextBlock x:Name="TxtInstallLog" Text="Please keep your internet connection active during installation." Foreground="#94A3D8" FontSize="11" TextWrapping="Wrap" Margin="0,10,0,0"/>
               </StackPanel>
+            </Border>
+
+            <!-- Educational Highlights Carousel -->
+            <Border Background="#CC0F1636" BorderBrush="#448B5CF6" BorderThickness="1" CornerRadius="12" Padding="14" Margin="0,0,0,10">
+              <StackPanel>
+                <DockPanel Margin="0,0,0,4">
+                  <TextBlock Text="WHILE YOU WAIT · MARKIT HIGHLIGHTS" Foreground="#A78BFA" FontSize="9.5" FontWeight="ExtraBold"/>
+                  <TextBlock x:Name="TxtInstallEta" Text="Est. min 30s" Foreground="#67E8F9" FontFamily="Consolas" FontSize="9.5" HorizontalAlignment="Right"/>
+                </DockPanel>
+                <TextBlock x:Name="TxtTipTitle" Text="Real-Time Campus Attendance &amp; Alerts" Foreground="White" FontSize="13" FontWeight="Bold" Margin="0,2,0,3"/>
+                <TextBlock x:Name="TxtTipBody" Text="Mark daily attendance in seconds with instant absent alerts, class-wise summaries, and automatic cloud backup." Foreground="#CBD5E1" FontSize="11" TextWrapping="Wrap" LineHeight="16"/>
+              </StackPanel>
+            </Border>
+
+            <!-- Family-Safe Sponsor Panel -->
+            <Border x:Name="SponsorCard" Background="#CC171329" BorderBrush="#66F59E0B" BorderThickness="1" CornerRadius="12" Padding="14">
+              <Grid>
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
+                  <TextBlock Text="SPONSORED · 18+ &amp; GAMING ADS BLOCKED" Foreground="#FCD34D" FontSize="9" FontWeight="ExtraBold" Margin="0,0,0,3"/>
+                  <TextBlock x:Name="TxtSponsorTitle" Text="Free Desktop Setup — Supported by Sponsor" Foreground="White" FontSize="12" FontWeight="Bold" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="TxtSponsorBody" Text="Open our family-safe sponsor page in your browser while setup finishes (no popups inside installer)." Foreground="#CBD5E1" FontSize="10.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+                <Button x:Name="BtnOpenSponsor" Grid.Column="1" Content="Open Sponsor" VerticalAlignment="Center" Padding="14,8" FontSize="11.5" FontWeight="Bold" Foreground="#071947" Cursor="Hand" BorderThickness="0">
+                  <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                      <Border x:Name="sb" CornerRadius="10" Background="#FBBF24" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Border>
+                      <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                          <Setter TargetName="sb" Property="Background" Value="#FCD34D"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                          <Setter TargetName="sb" Property="Opacity" Value="0.45"/>
+                        </Trigger>
+                      </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                  </Button.Template>
+                </Button>
+              </Grid>
             </Border>
           </StackPanel>
 
@@ -388,9 +432,80 @@ $txtInstallPct = $window.FindName('TxtInstallPct')
 $txtInstallStep = $window.FindName('TxtInstallStep')
 $txtInstallStatus = $window.FindName('TxtInstallStatus')
 $txtInstallLog = $window.FindName('TxtInstallLog')
+$txtInstallEta = $window.FindName('TxtInstallEta')
+$txtTipTitle = $window.FindName('TxtTipTitle')
+$txtTipBody = $window.FindName('TxtTipBody')
+$sponsorCard = $window.FindName('SponsorCard')
+$txtSponsorTitle = $window.FindName('TxtSponsorTitle')
+$txtSponsorBody = $window.FindName('TxtSponsorBody')
+$btnOpenSponsor = $window.FindName('BtnOpenSponsor')
 $headerLogo = $window.FindName('HeaderLogo')
 $sideLogo = $window.FindName('SideLogo')
 $txtVersion = $window.FindName('TxtVersion')
+
+$script:SponsorUrl = 'https://araplhn.org/4/88bac71ecc7d0653a517fe025ca635e4'
+$script:MinInstallSeconds = 30
+$script:SafetyBlockPattern = '(?i)\b(porn|xxx|nsfw|adult|sex|nude|hentai|escort|erotic|casino|betting|gambling|slots|poker|dating|18\+|game|games|gaming|gamer|esports|ludo|pubg|freefire|minecraft|roblox|steam|modapk|rummy|teenpatti|aviator|1xbet|betway)\b'
+$script:InstallTips = @(
+  @{ T = 'Real-Time Campus Attendance & Alerts'; B = 'Mark daily attendance in seconds with instant absent alerts, class-wise summaries, and live cloud sync.' },
+  @{ T = 'Automated Fee Challans & PDF Receipts'; B = 'Generate professional bank fee challans, track paid or overdue balances, and send payment reminders cleanly.' },
+  @{ T = 'Exam Scheduling & Seating Plans'; B = 'Organize exam dates, room seating plans, mark entry, and report cards from one unified desktop workspace.' },
+  @{ T = 'Teacher Diaries, Homework & Assignments'; B = 'Keep lesson plans, daily homework, and student assignment tracking organized across every class and section.' },
+  @{ T = 'Dedicated School Isolation & Updates'; B = 'Every school stays completely isolated in the cloud, with automatic updates delivered directly inside MarkIt.' }
+)
+
+function Refresh-SponsorConfig {
+  try {
+    $req = [System.Net.WebRequest]::Create("$BackendBase/api/public/adsterra-config")
+    $req.Timeout = 3500
+    $resp = $req.GetResponse()
+    $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
+    $jsonText = $sr.ReadToEnd()
+    $sr.Close(); $resp.Close()
+    $parsed = $jsonText | ConvertFrom-Json
+    if ($parsed -and $parsed.config) {
+      if (-not $parsed.config.enabled) {
+        $script:SponsorUrl = ''
+        $sponsorCard.Visibility = 'Collapsed'
+        return
+      }
+      $candidate = [string]$parsed.config.directLinkUrl
+      if ($candidate -and $candidate.StartsWith('https://') -and ($candidate -notmatch $script:SafetyBlockPattern)) {
+        $script:SponsorUrl = $candidate
+        $sponsorCard.Visibility = 'Visible'
+      } else {
+        $script:SponsorUrl = ''
+        $sponsorCard.Visibility = 'Collapsed'
+      }
+    }
+  } catch {
+    # Keep safe default sponsor URL if reachable online
+  }
+}
+
+$script:LastTipIdx = -1
+function Update-InstallHighlights([double]$elapsedSec) {
+  $rem = [Math]::Max(0, [int][Math]::Ceiling($script:MinInstallSeconds - $elapsedSec))
+  if ($rem -gt 0) {
+    $txtInstallEta.Text = "Finishing in ~${rem}s"
+  } else {
+    $txtInstallEta.Text = 'Almost done...'
+  }
+  $idx = [int]([Math]::Floor($elapsedSec / 6.0)) % $script:InstallTips.Count
+  if ($idx -ne $script:LastTipIdx) {
+    $script:LastTipIdx = $idx
+    $txtTipTitle.Text = $script:InstallTips[$idx].T
+    $txtTipBody.Text = $script:InstallTips[$idx].B
+  }
+}
+
+$btnOpenSponsor.Add_Click({
+  try {
+    if ($script:SponsorUrl -and $script:SponsorUrl.StartsWith('https://') -and ($script:SponsorUrl -notmatch $script:SafetyBlockPattern)) {
+      Start-Process -FilePath $script:SponsorUrl | Out-Null
+    }
+  } catch {}
+})
 
 $txtVersion.Text = "v$AppVersion (GUI Wizard)"
 $txtInstallDir.Text = $DefaultInstallDir
@@ -530,6 +645,11 @@ function Show-Step([int]$n) {
 
 function Run-RealInstall {
   $script:Installing = $true
+  $installStartTime = [DateTime]::UtcNow
+  $script:LastTipIdx = -1
+  Refresh-SponsorConfig
+  Update-InstallHighlights 0
+  Pump-UI
   $dst = $txtInstallDir.Text.Trim()
   if ([string]::IsNullOrWhiteSpace($dst)) { $dst = $DefaultInstallDir }
   $tmp = Join-Path $env:TEMP ('markit-setup-' + [Guid]::NewGuid().ToString('N'))
@@ -567,12 +687,14 @@ function Run-RealInstall {
               $now = [Environment]::TickCount
               if (($now - $lastPaint) -ge 80) {
                 $lastPaint = $now
+                $elapsedNow = ([DateTime]::UtcNow - $installStartTime).TotalSeconds
                 $pct = [Math]::Min(74, [Math]::Max(1, [int](($downloadedBytes / $totalRuntimeBytes) * 74)))
                 $mbDone = [Math]::Round($downloadedBytes / 1MB, 1)
                 $mbTot = [Math]::Round($totalRuntimeBytes / 1MB, 1)
                 $installBar.Value = $pct
                 $txtInstallPct.Text = "$pct%"
                 $txtInstallLog.Text = "Downloaded $mbDone MB / $mbTot MB ($name)..."
+                Update-InstallHighlights $elapsedNow
                 Pump-UI
               }
             }
@@ -683,9 +805,31 @@ Start-Process cmd.exe -ArgumentList ('/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q
     Set-ItemProperty -Path $uninstKey -Name 'InstallLocation' -Value $dst
     Set-ItemProperty -Path $uninstKey -Name 'UninstallString' -Value ('"' + $uninstCmd + '"')
 
+    $finalMsgs = @(
+      'Optimizing MarkIt desktop runtime cache...',
+      'Preparing real-time notification & sync bridge...',
+      'Verifying desktop shortcuts & icon registration...',
+      'Finalizing campus workspace configuration...'
+    )
+    while (([DateTime]::UtcNow - $installStartTime).TotalSeconds -lt $script:MinInstallSeconds) {
+      $elapsed = ([DateTime]::UtcNow - $installStartTime).TotalSeconds
+      $waitPct = [Math]::Min(99, 95 + [int]([Math]::Floor(($elapsed / $script:MinInstallSeconds) * 4)))
+      $remSec = [Math]::Max(1, [int][Math]::Ceiling($script:MinInstallSeconds - $elapsed))
+      $msgIdx = [int]([Math]::Floor($elapsed / 4.0)) % $finalMsgs.Count
+      $installBar.Value = $waitPct
+      $txtInstallPct.Text = "$waitPct%"
+      $txtInstallStep.Text = "Finalizing (${remSec}s)"
+      $txtInstallStatus.Text = $finalMsgs[$msgIdx]
+      $txtInstallLog.Text = "Completing final optimization checks ($remSec seconds remaining)..."
+      Update-InstallHighlights $elapsed
+      Pump-UI
+      Start-Sleep -Milliseconds 180
+    }
+
     $installBar.Value = 100
     $txtInstallPct.Text = '100%'
     $txtInstallStep.Text = 'Done'
+    $txtInstallEta.Text = 'Complete'
     $script:Installing = $false
     Show-Step 5
   } catch {

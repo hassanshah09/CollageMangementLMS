@@ -8,6 +8,7 @@ import {
   type CustomerSubscriptionRequest,
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
+  DEMO_ADSTERRA_UNITS,
   type PublicAdsterraConfig,
   type DemoAccessRequest,
   type DispatchEmailLog,
@@ -126,7 +127,7 @@ interface TenantRegistryState {
 }
 
 const ADULT_AD_BLOCK_REGEX =
-  /\b(porn|xxx|nsfw|adult|sex|sexy|nude|nudes|naked|hentai|escort|erotic|fetish|milf|camgirl|stripchat|onlyfans|chaturbate|xvideos|xnxx|pornhub|redtube|youporn|brazzers|bangbros|casino|betting|gambling|slots|poker|sportsbook|dating|hookup|18\+|18plus|mature-only)\b/i;
+  /\b(porn|xxx|nsfw|adult|sex|sexy|nude|nudes|naked|hentai|escort|erotic|fetish|milf|camgirl|stripchat|onlyfans|chaturbate|xvideos|xnxx|pornhub|redtube|youporn|brazzers|bangbros|casino|betting|gambling|slots|poker|sportsbook|dating|hookup|18\+|18plus|mature-only|game|games|gaming|gamer|esports|ludo|pubg|freefire|minecraft|roblox|steam|epicgames|modapk|apk-mod|rummy|teenpatti|aviator|1xbet|betway|melbet)\b/i;
 
 function isPrivateOrLocalHostname(hostname: string): boolean {
   const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
@@ -158,7 +159,7 @@ function validateAdsterraUrl(
   }
   if (blockAdultAds && ADULT_AD_BLOCK_REGEX.test(trimmed)) {
     return {
-      error: `${label} was blocked by the 18+/Educational Safety Filter. Use a family-safe Mainstream Adsterra link.`,
+      error: `${label} was blocked by the Educational Safety Filter (18+/Adult/Gambling/Gaming). Use a family-safe Mainstream Adsterra link.`,
     };
   }
   return { ok: true, url: parsed.toString() };
@@ -166,12 +167,12 @@ function validateAdsterraUrl(
 
 export function createDefaultAdsterraConfig(): AdsterraConfig {
   return {
-    enabled: false,
+    enabled: true,
     requireAdForDemo: true,
     blockAdultAds: true,
-    directLinkUrl: '',
-    scriptKey: '',
-    scriptUrl: '',
+    directLinkUrl: DEMO_ADSTERRA_UNITS.directLinkUrl,
+    scriptKey: DEMO_ADSTERRA_UNITS.banners.rect300x250.key,
+    scriptUrl: DEMO_ADSTERRA_UNITS.banners.rect300x250.scriptUrl,
     watchDurationSec: 15,
   };
 }
@@ -3503,13 +3504,17 @@ export class MarkItMultiTenantManager {
     const raw = this.registry.adsterraConfig;
     if (!raw) return def;
     const dur = Number(raw.watchDurationSec);
+    const storedDirect = typeof raw.directLinkUrl === 'string' ? raw.directLinkUrl.trim() : '';
+    const storedScript = typeof raw.scriptUrl === 'string' ? raw.scriptUrl.trim() : '';
+    const storedKey = typeof raw.scriptKey === 'string' ? raw.scriptKey.trim() : '';
+    const hasCustomSource = Boolean(storedDirect || storedScript);
     return {
       enabled: Boolean(raw.enabled),
       requireAdForDemo: raw.requireAdForDemo !== false,
       blockAdultAds: raw.blockAdultAds !== false,
-      directLinkUrl: typeof raw.directLinkUrl === 'string' ? raw.directLinkUrl : '',
-      scriptKey: typeof raw.scriptKey === 'string' ? raw.scriptKey : '',
-      scriptUrl: typeof raw.scriptUrl === 'string' ? raw.scriptUrl : '',
+      directLinkUrl: hasCustomSource ? storedDirect : def.directLinkUrl,
+      scriptKey: hasCustomSource ? storedKey : def.scriptKey,
+      scriptUrl: hasCustomSource ? storedScript : def.scriptUrl,
       watchDurationSec: Number.isFinite(dur) ? Math.min(60, Math.max(5, Math.round(dur))) : 15,
       updatedAt: raw.updatedAt,
     };
