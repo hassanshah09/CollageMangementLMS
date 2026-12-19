@@ -2609,9 +2609,10 @@ export class MarkItStore {
     return {
       grants: user.grants,
       cvMandatory: this.state.cvMandatoryForTeachers === true,
-      accounts: admin ? this.state.users.filter(u=>u.role==='coordinator').map(u=>({
+      accounts: admin ? this.state.users.filter(u=>['coordinator','finance','vice_principal'].includes(u.role)).map(u=>({
         id:u.id,
         name:u.name,
+        role:u.role,
         active:u.isActive!==false,
         grants:u.grants || [],
         lastActiveAt: u.lastActiveAt,
@@ -2638,20 +2639,24 @@ export class MarkItStore {
     let alert: {title:string;body:string;targetUserIds?:string[];targetRole?:'admin'} | undefined;
     switch (body.action) {
       case 'account': {
-        if (actor.role!=='admin') throw Error('Administrator required.');
-        const uid = id || deriveSchoolPrefix(this.state.schoolName,this.state.schoolCode)+'-C-'+crypto.randomBytes(3).toString('hex');
+        if (actor.role!=='admin') throw Error('Principal/Administrator required.');
+        const roleParam = value('staffRole', 30) || value('role', 30) || 'coordinator';
+        const validRole = ['coordinator', 'finance', 'vice_principal'].includes(roleParam) ? roleParam : 'coordinator';
+        const prefix = deriveSchoolPrefix(this.state.schoolName,this.state.schoolCode);
+        const uid = id || (validRole === 'finance' ? prefix+'-F-' : validRole === 'vice_principal' ? prefix+'-VP-' : prefix+'-C-')+crypto.randomBytes(3).toString('hex');
         if (!/^[\w.-]{3,48}$/.test(uid) || /^(admin|principal|superadmin|hassan|all)$/i.test(uid)) throw Error('Choose a valid, unique login ID.');
-        if (body.edit ? target?.role!=='coordinator' : this.isUserIdTaken(uid)) throw Error('Account missing or ID already used.');
+        if (body.edit ? !['coordinator','finance','vice_principal'].includes(target?.role || '') : this.isUserIdTaken(uid)) throw Error('Account missing or ID already used.');
         const password=value('password',256), name=value('name');
         if (!name || ((!target || password) && password.length<8)) throw Error('Name and an initial password of at least 8 characters required.');
         if (!Array.isArray(body.grants) || body.grants.some(g=>typeof g!=='string'||!Object.hasOwn(modules,g))) throw Error('Invalid permissions.');
-        const u:StoredUserRecord=target || {id:uid,name,role:'coordinator',className:'Finance & Coordination',sectionCode:'',passwordHash:null};
+        const u:StoredUserRecord=target || {id:uid,name,role:validRole as any,className:validRole==='finance'?'Finance Office':validRole==='vice_principal'?'Vice Principal Office':'Coordination Office',sectionCode:'',passwordHash:null};
         if(password) { u.passwordHash=hashPassword(password); u.visiblePassword=null; }
         u.name=name;
+        u.role=validRole as any;
         u.grants=[...new Set<Grant>(body.grants)];
         u.isActive=body.active===true;
         if(!target) this.state.users.push(u);
-        audit(target?'Coordinator updated':'Coordinator created',uid,(u.isActive?'Enabled':'Disabled')+' · '+u.grants.join(', '));
+        audit(target?`${validRole.toUpperCase()} account updated`:`${validRole.toUpperCase()} account created`,uid,(u.isActive?'Enabled':'Disabled')+' · '+u.grants.join(', '));
         break;
       }
       case 'cv-toggle': {

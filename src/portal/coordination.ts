@@ -27,13 +27,16 @@ const section = (title: string, body: string, open = false) =>
 let recordsSubTab: 'students' | 'teachers' = 'students';
 let recordsSearchText = '';
 
-function accountCard(a?: Account) {
+function accountCard(roleType: 'coordinator' | 'finance' | 'vice_principal' = 'coordinator', a?: Account) {
+  const roleTitle = roleType === 'finance' ? 'Finance Account' : roleType === 'vice_principal' ? 'Vice Principal Account' : 'Coordinator Account';
+  const roleName = roleType === 'finance' ? 'Finance' : roleType === 'vice_principal' ? 'Vice Principal' : 'Coordinator';
   if (!a) {
     return section(
-      '+ Create New Coordinator Account',
+      `+ Create New ${roleTitle}`,
       `<form data-desk="account" class="space-y-3">
+        <input type="hidden" name="staffRole" value="${roleType}">
         <div class="grid sm:grid-cols-2 gap-3">
-          ${input('Full name *', 'name', '', 'required placeholder="e.g. Usman Tariq"')}
+          ${input('Full name *', 'name', '', 'required placeholder="e.g. Full Name"')}
           ${input('Login ID', 'id', '', 'placeholder="Leave blank to auto-generate"')}
         </div>
         ${input('Initial password *', 'password', '', 'type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"')}
@@ -53,7 +56,7 @@ function accountCard(a?: Account) {
               .join('')}
           </div>
         </div>
-        <button class="${btn}">Create Coordinator</button>
+        <button class="${btn}">Create ${roleName}</button>
       </form>`,
       false
     );
@@ -70,7 +73,7 @@ function accountCard(a?: Account) {
         <span class="w-8 h-8 rounded-lg bg-[#081A42] text-[#FFBA05] font-bold text-xs flex items-center justify-center shrink-0">${e((a.name || a.id).slice(0, 2).toUpperCase())}</span>
         <div class="min-w-0">
           <p class="font-bold text-sm text-[#081A42] dark:text-white truncate">${e(a.name)} <span class="font-mono text-xs text-slate-500">· ${e(a.id)}</span></p>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Actions: <strong>${a.actionCount || 0}</strong> · Last Active: ${e(lastSeen)}</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Role: <strong class="capitalize">${e(a.role || roleType)}</strong> · Actions: <strong>${a.actionCount || 0}</strong> · Last Active: ${e(lastSeen)}</p>
         </div>
       </div>
       <div class="flex items-center gap-2">${badge}</div>
@@ -84,7 +87,7 @@ function accountCard(a?: Account) {
       ${
         a.recentActions && a.recentActions.length > 0
           ? `<div class="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
-              <div class="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300">Recent Coordinator Activity</div>
+              <div class="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300">Recent Activity</div>
               <div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-40 overflow-y-auto text-[11px]">
                 ${a.recentActions
                   .map(
@@ -96,9 +99,10 @@ function accountCard(a?: Account) {
                   .join('')}
               </div>
             </div>`
-          : `<p class="text-[11px] text-slate-400">No recorded coordinator actions yet.</p>`
+          : `<p class="text-[11px] text-slate-400">No recorded activity yet.</p>`
       }
       <form data-desk="account" class="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800" data-edit="yes">
+        <input type="hidden" name="staffRole" value="${e(a.role || roleType)}">
         <div class="grid sm:grid-cols-2 gap-3">
           ${input('Full name', 'name', a.name, 'required')}
           ${input('Login ID', 'id', a.id, 'readonly')}
@@ -115,7 +119,7 @@ function accountCard(a?: Account) {
             )
             .join('')}
         </div>
-        <button class="${btn}">Update Coordinator</button>
+        <button class="${btn}">Update ${roleName}</button>
       </form>
     </div>
   </details>`;
@@ -428,7 +432,10 @@ export function desk(s: PortalState, date: string, resets: string) {
       .join('');
 
   const accounts = d.accounts || [];
-  const activeCoordCount = accounts.filter((a) => a.active).length;
+  const coords = accounts.filter((a: Account) => !a.role || a.role === 'coordinator');
+  const finances = accounts.filter((a: Account) => a.role === 'finance');
+  const vps = accounts.filter((a: Account) => a.role === 'vice_principal');
+  const activeCoordCount = accounts.filter((a: Account) => a.active).length;
   const overdueTickets = (d.tickets || []).filter((t) => !t.reply && (t.escalated || isOver24Hours(t.opened))).length;
   const overdueResets = s.passwordResetRequests.filter((r) => r.status === 'Pending' && (r.escalated || isOver24Hours(r.opened))).length;
   const overdueFees = pending.filter((c) => c.escalated || isOver24Hours(c.opened)).length;
@@ -471,7 +478,7 @@ export function desk(s: PortalState, date: string, resets: string) {
       ${
         admin
           ? `<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"><p class="text-[10px] font-bold uppercase text-slate-500">Coordinators</p><p class="text-xl font-extrabold text-[#081A42] dark:text-white">${accounts.length}</p></div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"><p class="text-[10px] font-bold uppercase text-slate-500">Staff Accounts</p><p class="text-xl font-extrabold text-[#081A42] dark:text-white">${accounts.length}</p></div>
               <div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800"><p class="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">Active</p><p class="text-xl font-extrabold text-emerald-700 dark:text-emerald-300">${activeCoordCount}</p></div>
               <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"><p class="text-[10px] font-bold uppercase text-slate-500">Disabled</p><p class="text-xl font-extrabold text-slate-600 dark:text-slate-300">${accounts.length - activeCoordCount}</p></div>
               <div class="p-3 rounded-xl ${totalOverdue > 0 ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800' : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'} border"><p class="text-[10px] font-bold uppercase ${totalOverdue > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-slate-500'}">Escalated (&gt;24h)</p><p class="text-xl font-extrabold ${totalOverdue > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-slate-600 dark:text-slate-300'}">${totalOverdue}</p></div>
@@ -482,14 +489,23 @@ export function desk(s: PortalState, date: string, resets: string) {
 
     ${
       admin
-        ? section(
-            `Coordinators List & Activity Monitor (${accounts.length} total · ${activeCoordCount} active)`,
-            accountCard() +
-              (accounts.length
-                ? accounts.map(accountCard).join('')
-                : `<p class="text-xs text-slate-500">No coordinator accounts created yet.</p>`),
-            true
-          )
+        ? `<div class="space-y-4">
+            ${section(
+              `Coordinators List & Activity (${coords.length} total · ${coords.filter(c=>c.active).length} active)`,
+              accountCard('coordinator') + (coords.length ? coords.map(c=>accountCard('coordinator', c)).join('') : '<p class="text-xs text-slate-500">No coordinator accounts created yet.</p>'),
+              true
+            )}
+            ${section(
+              `Finance Accounts & Activity (${finances.length} total · ${finances.filter(c=>c.active).length} active)`,
+              accountCard('finance') + (finances.length ? finances.map(c=>accountCard('finance', c)).join('') : '<p class="text-xs text-slate-500">No finance accounts created yet.</p>'),
+              false
+            )}
+            ${section(
+              `Vice Principal Accounts & Activity (${vps.length} total · ${vps.filter(c=>c.active).length} active)`,
+              accountCard('vice_principal') + (vps.length ? vps.map(c=>accountCard('vice_principal', c)).join('') : '<p class="text-xs text-slate-500">No vice principal accounts created yet.</p>'),
+              false
+            )}
+           </div>`
         : ''
     }
 
