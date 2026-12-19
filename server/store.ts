@@ -1,5 +1,5 @@
 import {gunzipSync} from 'node:zlib';
-import {modules, type Grant, type Desk, type AcademicRecord, type Ticket} from '../src/types/coordination';
+import {modules, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, formatPendingElapsed} from '../src/types/coordination';
 import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
@@ -40,6 +40,7 @@ import {
   type FeeChallanStatus,
   FIREBASE_10K_QUOTA_LIMITS,
   formatSchoolUserId,
+  getGradeBlockBounds,
   getTodayDateKey,
   GRADE_CATALOG,
   type HxAITeacherToolType,
@@ -97,6 +98,9 @@ export interface StoredUserRecord {
   academic?: AcademicRecord;
   cv?: string;
   tickets?: Ticket[];
+  lastActiveAt?: string;
+  actionCount?: number;
+  recentActions?: AccountActivity[];
   id: string;
   role: UserRole;
   name: string;
@@ -202,6 +206,8 @@ export interface StoreState {
   bulkPasswordOverrides?: BulkPasswordOverrides;
   migratedAcademy123?: boolean;
   customProfileFields?: CustomProfileField[];
+  cvMandatoryForTeachers?: boolean;
+  classStartAlertsSent?: Record<string, boolean>;
   hxaiTeacherUsageLogs?: HxAITeacherUsageLog[];
 }
 
@@ -1088,6 +1094,9 @@ export class MarkItStore {
                 : {},
             pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
             vapidKeys: parsed.vapidKeys,
+            customProfileFields: Array.isArray(parsed.customProfileFields) ? parsed.customProfileFields : [],
+            cvMandatoryForTeachers: typeof parsed.cvMandatoryForTeachers === 'boolean' ? parsed.cvMandatoryForTeachers : false,
+            classStartAlertsSent: parsed.classStartAlertsSent && typeof parsed.classStartAlertsSent === 'object' ? parsed.classStartAlertsSent : {},
             annualLeaveLimit:
               typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
                 ? parsed.annualLeaveLimit
@@ -1422,6 +1431,9 @@ export class MarkItStore {
           : {},
       pushSubscriptions: Array.isArray(parsed.pushSubscriptions) ? parsed.pushSubscriptions : [],
       vapidKeys: parsed.vapidKeys,
+      customProfileFields: Array.isArray(parsed.customProfileFields) ? parsed.customProfileFields : [],
+      cvMandatoryForTeachers: typeof parsed.cvMandatoryForTeachers === 'boolean' ? parsed.cvMandatoryForTeachers : false,
+      classStartAlertsSent: parsed.classStartAlertsSent && typeof parsed.classStartAlertsSent === 'object' ? parsed.classStartAlertsSent : {},
       annualLeaveLimit:
         typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
           ? parsed.annualLeaveLimit
@@ -2447,25 +2459,168 @@ export class MarkItStore {
       if (now < due) { next = Math.min(next, due); continue; }
       item.escalated = true;
       count++;
+      const elapsed = formatPendingElapsed(item.opened, now);
       this.state.notifications.unshift({id:'ESC-'+item.id+'-'+item.opened, targetUserId:'admin', type:'system',
-        title:'Coordinator request overdue', message:'Open Coordinator to review '+item.id+' (unresolved for 24 hours).',
+        senderRole:'system',
+        title:'Coordinator request overdue ('+elapsed+')',
+        message:'Pending '+elapsed+' — escalated to Admin. Open Finance & Coordination to review '+item.id+'.',
         createdAt:new Date(now).toISOString(), read:false});
     }
     if (count) this.save();
     return {next,count};
   }
 
+  public recordCoordinatorActivity(actor: StoredUserRecord, title: string, detail: string) {
+    if (actor.role !== 'coordinator') return;
+    const at = new Date().toISOString();
+    actor.lastActiveAt = at;
+    actor.actionCount = (actor.actionCount || 0) + 1;
+    const entry: AccountActivity = { id: 'ACT-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), at, title, detail };
+    actor.recentActions = [entry, ...(actor.recentActions || [])].slice(0, 25);
+  }
+
+  public checkAndPrepareClassStartAlerts(now = Date.now()): {
+    alerts: Array<{ teacherId: string; title: string; body: string; tag: string; notification: UserNotification }>;
+    sentCount: number;
+  } {
+    // Convert UTC timestamp to PKT (Asia/Karachi, UTC+5)
+    const pktMs = now + 5 * 3600 * 1000;
+    const pkt = new Date(pktMs);
+    const dayOfWeek = pkt.getUTCDay(); // 0 = Sun
+    if (dayOfWeek === 0) return { alerts: [], sentCount: 0 };
+    const yyyy = pkt.getUTCFullYear();
+    const mm = String(pkt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(pkt.getUTCDate()).padStart(2, '0');
+    const dateKey = `${yyyy}-${mm}-${dd}`;
+    const currentMins = pkt.getUTCHours() * 60 + pkt.getUTCMinutes();
+
+    const slots = this.state.timetableSlots || [];
+    const sentMap = (this.state.classStartAlertsSent ||= {});
+    // Prune older days to keep state tiny
+    for (const k of Object.keys(sentMap)) {
+      if (!k.startsWith(dateKey + '::')) delete sentMap[k];
+    }
+
+    const activeSubs = this.getActiveSubstitutionsForDate(dateKey);
+    const subByPerm = new Map(activeSubs.map(s => [s.permanentTeacherId.toLowerCase(), s]));
+    const alerts: Array<{ teacherId: string; title: string; body: string; tag: string; notification: UserNotification }> = [];
+
+    // 1. Scheduled Class / Period Start Alerts (PKT UTC+5)
+    for (const slot of slots) {
+      if (slot.isBreak || !slot.startTime || !slot.teacherId) continue;
+      const m = /^(\d{1,2}):(\d{2})$/.exec(slot.startTime.trim());
+      if (!m) continue;
+      const startMins = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+      // Fire inside a 5-minute window starting at class start so cron jitter never misses a period
+      if (currentMins < startMins || currentMins > startMins + 4) continue;
+
+      const sub = subByPerm.get(slot.teacherId.toLowerCase());
+      const effectiveTeacherId = sub?.substituteTeacherId || slot.teacherId;
+      const dedupKey = `${dateKey}::${slot.id}::${effectiveTeacherId.toLowerCase()}`;
+      if (sentMap[dedupKey]) continue;
+      sentMap[dedupKey] = true;
+
+      const title = `Class Starting Now: ${slot.className}`;
+      const body = `${slot.subjectName} (${slot.sectionCode}) starts at ${slot.startTime}–${slot.endTime}${slot.room ? ' · ' + slot.room : ''}.`;
+      const tag = `class-start-${dateKey}-${slot.id}`;
+      const notification: UserNotification = {
+        id: `CLS-${dateKey}-${slot.id}-${effectiveTeacherId}`,
+        targetUserId: effectiveTeacherId,
+        title,
+        message: body,
+        type: 'attendance',
+        senderRole: 'admin',
+        senderId: 'SYSTEM',
+        createdAt: new Date(now).toISOString(),
+        read: false,
+      };
+      this.state.notifications.unshift(notification);
+      alerts.push({ teacherId: effectiveTeacherId, title, body, tag, notification });
+    }
+
+    // 2. Scheduled Exam Invigilator Duty Alerts (15 min warning + start time, PKT UTC+5)
+    const cycles = this.state.examCycles || [];
+    for (const cycle of cycles) {
+      if (cycle.status !== 'published') continue;
+      for (const slot of cycle.slots || []) {
+        if (slot.dateKey !== dateKey || !slot.startTime) continue;
+        const m = /^(\d{1,2}):(\d{2})$/.exec(slot.startTime.trim());
+        if (!m) continue;
+        const startMins = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+        const phase =
+          currentMins >= startMins - 15 && currentMins <= startMins - 11
+            ? 'pre15'
+            : currentMins >= startMins && currentMins <= startMins + 4
+            ? 'start'
+            : null;
+        if (!phase) continue;
+
+        for (const alloc of slot.allocations || []) {
+          const teacherId = alloc.invigilatorTeacherId?.trim();
+          if (!teacherId) continue;
+          const dedupKey = `${dateKey}::duty::${cycle.id}::${slot.id}::${alloc.roomId}::${phase}::${teacherId.toLowerCase()}`;
+          if (sentMap[dedupKey]) continue;
+          sentMap[dedupKey] = true;
+
+          const title =
+            phase === 'pre15'
+              ? `Exam Duty in 15 min: Room ${alloc.roomNumber}`
+              : `Exam Duty Starting Now: Room ${alloc.roomNumber}`;
+          const body = `${cycle.title} · ${slot.subjectName} (${slot.className}) at ${slot.startTime}–${slot.endTime} in ${alloc.roomName || 'Room ' + alloc.roomNumber}.`;
+          const tag = `exam-duty-${dateKey}-${slot.id}-${alloc.roomId}-${phase}`;
+          const notification: UserNotification = {
+            id: `DTY-${dateKey}-${slot.id}-${alloc.roomId}-${phase}-${teacherId}`,
+            targetUserId: teacherId,
+            title,
+            message: body,
+            type: 'attendance',
+            senderRole: 'admin',
+            senderId: 'SYSTEM',
+            createdAt: new Date(now).toISOString(),
+            read: false,
+          };
+          this.state.notifications.unshift(notification);
+          alerts.push({ teacherId, title, body, tag, notification });
+        }
+      }
+    }
+
+    if (alerts.length > 0) {
+      this.state.notifications = this.state.notifications.slice(0, 500);
+      this.save();
+    }
+    return { alerts, sentCount: alerts.length };
+  }
+
   private desk(user: StoredUserRecord): Desk {
     const admin = user.role === 'admin';
     const people = this.state.users.filter(u => u.role === 'student' || u.role === 'teacher');
     const self = people.filter(u => u === user);
+    const coordIds = new Set(this.state.users.filter(u => u.role === 'coordinator').map(u => u.id.toLowerCase()));
+    const coordinatorLogs = admin
+      ? (this.state.auditEvents || [])
+          .filter(a => {
+            const actLower = (a.actor || '').toLowerCase();
+            return Array.from(coordIds).some(cid => actLower.includes(`(${cid})`));
+          })
+          .slice(0, 60)
+          .map(a => ({ id: a.id, actor: a.actor, dateLabel: a.dateLabel, title: a.title, changeSummary: a.changeSummary }))
+      : undefined;
     return {
       grants: user.grants,
+      cvMandatory: this.state.cvMandatoryForTeachers === true,
       accounts: admin ? this.state.users.filter(u=>u.role==='coordinator').map(u=>({
-        id:u.id,name:u.name,active:u.isActive!==false,grants:u.grants || []
+        id:u.id,
+        name:u.name,
+        active:u.isActive!==false,
+        grants:u.grants || [],
+        lastActiveAt: u.lastActiveAt,
+        actionCount: u.actionCount || 0,
+        recentActions: (u.recentActions || []).slice(0, 10),
       })) : undefined,
       records: (this.can(user,'records') ? people : self).map(u=>({id:u.id,record:u.academic})),
       tickets: (this.can(user,'requests') ? people : self).flatMap(u=>(u.tickets||[]).map(t=>({...t,userId:u.id}))),
+      coordinatorLogs,
     };
   }
 
@@ -2473,10 +2628,13 @@ export class MarkItStore {
     const value = (key:string, max=150) => typeof body[key]==='string' ? body[key].trim().slice(0,max) : '';
     const id = value('id');
     const target = this.state.users.find(u=>u.id===id);
-    const audit = (title:string, subject:string, changeSummary:string) => this.addAudit({
-      category:'roster',badgeLabel:'Coordination',title,target:subject,actor:actor.name+' ('+actor.id+')',
-      changeSummary,reason:'School coordination'
-    });
+    const audit = (title:string, subject:string, changeSummary:string) => {
+      this.recordCoordinatorActivity(actor, title, `${subject} · ${changeSummary}`);
+      return this.addAudit({
+        category:'roster',badgeLabel:'Coordination',title,target:subject,actor:actor.name+' ('+actor.id+')',
+        changeSummary,reason:'School coordination'
+      });
+    };
     let alert: {title:string;body:string;targetUserIds?:string[];targetRole?:'admin'} | undefined;
     switch (body.action) {
       case 'account': {
@@ -2496,6 +2654,63 @@ export class MarkItStore {
         audit(target?'Coordinator updated':'Coordinator created',uid,(u.isActive?'Enabled':'Disabled')+' · '+u.grants.join(', '));
         break;
       }
+      case 'cv-toggle': {
+        if (actor.role !== 'admin') throw Error('Administrator required.');
+        this.state.cvMandatoryForTeachers = body.mandatory === true;
+        audit('CV requirement updated', 'Teachers', this.state.cvMandatoryForTeachers ? 'CV upload set to Mandatory' : 'CV upload set to Optional');
+        break;
+      }
+      case 'form-add': {
+        if (actor.role !== 'admin') throw Error('Administrator required.');
+        const label = value('label', 120);
+        const fieldType = value('fieldType', 30) as CustomProfileField['fieldType'];
+        const targetRole = (value('targetRole', 20) || 'all') as CustomProfileField['targetRole'];
+        if (!label) throw Error('Enter a field question or label.');
+        if (!['text', 'number', 'date', 'textarea', 'select', 'checkbox', 'file'].includes(fieldType)) throw Error('Choose a valid field type.');
+        const rawOptions = Array.isArray(body.options) ? body.options : String(body.options || '').split(/[\n,]+/);
+        const options = rawOptions.map(x => String(x || '').trim()).filter(Boolean).slice(0, 30);
+        if (fieldType === 'select' && options.length < 2) throw Error('Add at least 2 dropdown options separated by commas or new lines.');
+        const newField = this.addCustomProfileField({
+          label,
+          fieldType,
+          targetRole: ['all', 'student', 'teacher'].includes(targetRole) ? targetRole : 'all',
+          isRequired: body.isRequired === true,
+          placeholder: value('placeholder', 120) || undefined,
+          options: fieldType === 'select' ? options : undefined,
+        });
+        audit('Custom form field added', newField.label, `${newField.targetRole} · ${newField.fieldType} · ${newField.isRequired ? 'Required' : 'Optional'}`);
+        break;
+      }
+      case 'form-delete': {
+        if (actor.role !== 'admin') throw Error('Administrator required.');
+        const fid = value('fieldId', 80);
+        if (!fid || !this.deleteCustomProfileField(fid)) throw Error('Form field not found.');
+        audit('Custom form field deleted', fid, 'Removed from profile form');
+        break;
+      }
+      case 'form-toggle-req': {
+        if (actor.role !== 'admin') throw Error('Administrator required.');
+        const fid = value('fieldId', 80);
+        const fld = this.getCustomProfileFields().find(f => f.id === fid);
+        if (!fld) throw Error('Form field not found.');
+        fld.isRequired = !fld.isRequired;
+        audit('Form field requirement updated', fld.label, fld.isRequired ? 'Now Required' : 'Now Optional');
+        break;
+      }
+      case 'form-move': {
+        if (actor.role !== 'admin') throw Error('Administrator required.');
+        const fid = value('fieldId', 80);
+        const dir = value('dir', 10) === 'up' ? -1 : 1;
+        const fields = this.getCustomProfileFields();
+        const idx = fields.findIndex(f => f.id === fid);
+        const swap = idx + dir;
+        if (idx >= 0 && swap >= 0 && swap < fields.length) {
+          const tmp = fields[idx];
+          fields[idx] = fields[swap];
+          fields[swap] = tmp;
+        }
+        break;
+      }
       case 'record':
       case 'download': {
         if(!target || !['student','teacher'].includes(target.role) || (target!==actor&&!this.can(actor,'records'))) throw Error('Record unavailable.');
@@ -2512,10 +2727,23 @@ export class MarkItStore {
             (/\.docx$/i.test(filename)&&bytes.readUInt16LE(0)===0x4b50)||(/\.txt$/i.test(filename)&&!bytes.includes(0)))) throw Error('Use a valid PDF, DOCX or TXT up to 2 MB after compression.');
           target.cv=body.packed===true?'gz:'+cv:cv;
         }
-        if(target.role==='teacher'&&!target.cv) throw Error('Teacher CV required.');
+        if(target.role==='teacher' && this.state.cvMandatoryForTeachers === true && !target.cv) throw Error('Teacher CV is required by Admin policy.');
+        // Collect & validate custom form answers configured by Admin
+        const customMap: Record<string, string> = { ...(target.academic?.custom || {}) };
+        const rawCustom = body.custom && typeof body.custom === 'object' ? (body.custom as Record<string, unknown>) : {};
+        const applicableFields = this.getCustomProfileFields().filter(f => f.targetRole === 'all' || f.targetRole === target.role);
+        for (const f of applicableFields) {
+          if (f.id in rawCustom) {
+            const val = typeof rawCustom[f.id] === 'boolean' ? (rawCustom[f.id] ? 'Yes' : '') : String(rawCustom[f.id] ?? '').trim().slice(0, 1500);
+            customMap[f.id] = val;
+          }
+          if (f.isRequired && f.fieldType !== 'file' && !customMap[f.id]) {
+            throw Error(`Please complete required field: ${f.label}`);
+          }
+        }
         target.name=name;
         target.academic={dob,qualification,city:value('city'),address:value('address',500),history:value('history',2000),
-          cvName:cv?filename:target.academic?.cvName,updatedAt:new Date().toISOString()};
+          cvName:cv?filename:target.academic?.cvName,custom:customMap,updatedAt:new Date().toISOString()};
         audit('Academic profile saved',id,cv?'CV and profile updated':'Record updated');
         break;
       }
@@ -2525,7 +2753,7 @@ export class MarkItStore {
         const ticket={id:'Q-'+crypto.randomUUID(),question,opened:Date.now()};
         (actor.tickets ||= []).unshift(ticket);
         alert={title:'New school query',body:actor.name+' needs assistance.',...this.recipients('requests')};
-        this.routeNotice('requests',{id:ticket.id,targetUserId:'admin',type:'system',title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
+        this.routeNotice('requests',{id:ticket.id,targetUserId:'admin',type:'system',senderRole:actor.role==='student'?'student':actor.role==='teacher'?'teacher':'system',senderId:actor.id,title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
         break;
       }
       case 'reply': {
@@ -2534,7 +2762,7 @@ export class MarkItStore {
         ticket.reply=value('reply',1500); ticket.by=actor.name;
         audit('Query resolved',id,ticket.id);
         alert={title:'School query answered',body:'View the reply in My Profile.',targetUserIds:[id]};
-        this.state.notifications.unshift({id:ticket.id+'-reply',targetUserId:id,type:'system',title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
+        this.state.notifications.unshift({id:ticket.id+'-reply',targetUserId:id,type:'system',senderRole:actor.role==='coordinator'?'coordinator':'admin',senderId:actor.id,title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
         break;
       }
       case 'paid': {
@@ -4938,80 +5166,135 @@ export class MarkItStore {
     startingNumber?: number;
     password?: string;
     actorId: string;
-  }): { createdCount: number; users: ProvisionedUser[]; issuedPassword: string } {
+  }): { createdCount: number; users: ProvisionedUser[]; issuedPassword: string; classesSummary?: string[] } {
     const safeCount = Math.max(1, Math.min(500, Math.round(params.count)));
     const finalPassword =
       params.password && params.password.trim().length >= 4
         ? params.password.trim()
         : DEFAULT_RELATIVE_PASSWORD;
     const prefix = deriveSchoolPrefix(this.state.schoolName, this.state.schoolCode);
-    const gradeEntry = GRADE_CATALOG.find((g) => g.name === params.className);
-    const resolvedClass = params.role === 'teacher' ? 'Faculty' : gradeEntry?.name || 'Nursery';
-    const sectionCode =
-      params.role === 'teacher'
-        ? gradeEntry?.code || 'GEN'
-        : `${gradeEntry?.code || 'NUR'}-A`;
-
     const existingIdsLower = new Set(this.state.users.map((u) => u.id.toLowerCase()));
-    let nextSeq =
-      params.startingNumber && params.startingNumber > 0
-        ? Math.round(params.startingNumber)
-        : 1;
-
-    if (!params.startingNumber || params.startingNumber <= 0) {
-      for (const u of this.state.users) {
-        if (u.role !== params.role) continue;
-        const m = /(\d+)$/.exec(u.id);
-        if (m) {
-          const n = parseInt(m[1], 10);
-          if (n >= nextSeq) nextSeq = n + 1;
-        }
-      }
-    }
-
     const pwdHash = hashPassword(finalPassword);
     const createdUsers: ProvisionedUser[] = [];
-    for (let i = 0; i < safeCount; i++) {
-      let candidateId = formatSchoolUserId(prefix, params.role, nextSeq);
-      while (existingIdsLower.has(candidateId.toLowerCase())) {
-        nextSeq++;
-        candidateId = formatSchoolUserId(prefix, params.role, nextSeq);
-      }
-      nextSeq++;
-      existingIdsLower.add(candidateId.toLowerCase());
+    const classesSummary: string[] = [];
 
-      const record: StoredUserRecord = {
-        id: candidateId,
-        role: params.role,
-        name: `${params.role === 'teacher' ? 'Teacher' : 'Student'} ${candidateId}`,
-        className: resolvedClass,
-        sectionCode,
-        subjectDetails: params.role === 'teacher' ? 'Faculty Instructor' : undefined,
-        bio: params.role === 'teacher' ? 'Faculty member at campus.' : undefined,
-        guardianName: 'Parent / Guardian',
-        guardianContact: '',
-        passwordHash: pwdHash,
-        visiblePassword: finalPassword,
-        isActive: true,
-        mustSetupProfile: params.role === 'student' || params.role === 'teacher',
-        previousIds: [],
-      };
-      this.state.users.push(record);
-      if (record.role === 'teacher') {
+    const createForGrade = (gradeName: string, qty: number, forceStart?: number) => {
+      const { start, end, entry } = getGradeBlockBounds(gradeName);
+      const resolvedClass = entry.name;
+      const sectionCode = `${entry.code}-A`;
+      // Deterministic 100-block allocation per grade (PG: 001-099, Nursery: 100-199, Prep: 200-299, Class 1: 300-399, ...)
+      let nextSeq = forceStart && forceStart > 0 ? Math.round(forceStart) : start;
+      const blockCreated: ProvisionedUser[] = [];
+      for (let i = 0; i < qty; i++) {
+        // Stay inside this grade's 100-slot band until exhausted, then overflow cleanly above existing IDs
+        let candidateId = formatSchoolUserId(prefix, 'student', nextSeq);
+        while (existingIdsLower.has(candidateId.toLowerCase())) {
+          nextSeq++;
+          if (nextSeq > end && !forceStart) {
+            // Find next free slot starting from block end+1 if class exceeds 100 students
+            while (existingIdsLower.has(formatSchoolUserId(prefix, 'student', nextSeq).toLowerCase())) {
+              nextSeq++;
+            }
+          }
+          candidateId = formatSchoolUserId(prefix, 'student', nextSeq);
+        }
+        nextSeq++;
+        existingIdsLower.add(candidateId.toLowerCase());
+        const record: StoredUserRecord = {
+          id: candidateId,
+          role: 'student',
+          name: `Student ${candidateId}`,
+          className: resolvedClass,
+          sectionCode,
+          guardianName: 'Parent / Guardian',
+          guardianContact: '',
+          passwordHash: pwdHash,
+          visiblePassword: finalPassword,
+          isActive: true,
+          mustSetupProfile: true,
+          previousIds: [],
+        };
+        this.state.users.push(record);
+        const pub = this.toPublicUser(record, true);
+        createdUsers.push(pub);
+        blockCreated.push(pub);
+      }
+      this.syncClassRosterForGrade(resolvedClass);
+      if (blockCreated.length > 0) {
+        classesSummary.push(`${resolvedClass} (${blockCreated[0].id}–${blockCreated[blockCreated.length - 1].id})`);
+      }
+    };
+
+    if (params.role === 'teacher') {
+      const gradeEntry = GRADE_CATALOG.find((g) => g.name === params.className);
+      const sectionCode = gradeEntry?.code || 'GEN';
+      let nextSeq =
+        params.startingNumber && params.startingNumber > 0
+          ? Math.round(params.startingNumber)
+          : 1;
+      if (!params.startingNumber || params.startingNumber <= 0) {
+        for (const u of this.state.users) {
+          if (u.role !== 'teacher') continue;
+          const m = /(\d+)$/.exec(u.id);
+          if (m) {
+            const n = parseInt(m[1], 10);
+            if (n >= nextSeq) nextSeq = n + 1;
+          }
+        }
+      }
+      for (let i = 0; i < safeCount; i++) {
+        let candidateId = formatSchoolUserId(prefix, 'teacher', nextSeq);
+        while (existingIdsLower.has(candidateId.toLowerCase())) {
+          nextSeq++;
+          candidateId = formatSchoolUserId(prefix, 'teacher', nextSeq);
+        }
+        nextSeq++;
+        existingIdsLower.add(candidateId.toLowerCase());
+        const record: StoredUserRecord = {
+          id: candidateId,
+          role: 'teacher',
+          name: `Teacher ${candidateId}`,
+          className: 'Faculty',
+          sectionCode,
+          subjectDetails: 'Faculty Instructor',
+          bio: 'Faculty member at campus.',
+          guardianName: 'Parent / Guardian',
+          guardianContact: '',
+          passwordHash: pwdHash,
+          visiblePassword: finalPassword,
+          isActive: true,
+          mustSetupProfile: true,
+          previousIds: [],
+        };
+        this.state.users.push(record);
         this.syncTeacherAllocationEntry(record);
         this.autoAssignNewTeacherToOpenSlot(record.id, params.actorId);
+        createdUsers.push(this.toPublicUser(record, true));
       }
-      createdUsers.push(this.toPublicUser(record, true));
+      this.syncClassRosterForGrade('Faculty');
+    } else if (params.className === 'ALL') {
+      const perClassCount = Math.max(1, Math.min(99, safeCount));
+      for (const grade of GRADE_CATALOG) {
+        createForGrade(grade.name, perClassCount);
+      }
+    } else {
+      createForGrade(params.className || 'Nursery', safeCount, params.startingNumber);
     }
 
-    this.syncClassRosterForGrade(resolvedClass);
+    const targetLabel =
+      params.role === 'teacher'
+        ? `Faculty (${createdUsers[0]?.id} – ${createdUsers[createdUsers.length - 1]?.id})`
+        : params.className === 'ALL'
+          ? `All Classes (${GRADE_CATALOG.length} grades, ${Math.min(99, safeCount)}/class)`
+          : `${params.className} (${createdUsers[0]?.id} – ${createdUsers[createdUsers.length - 1]?.id})`;
+
     this.addAudit({
       category: 'roster',
       badgeLabel: 'Bulk Auto-IDs',
       title: `${createdUsers.length} ${params.role === 'teacher' ? 'Teacher' : 'Student'} IDs Created`,
-      target: `${resolvedClass} (${createdUsers[0]?.id} – ${createdUsers[createdUsers.length - 1]?.id})`,
+      target: targetLabel,
       actor: `Admin (${params.actorId})`,
-      changeSummary: `${createdUsers.length} IDs · Password: ${finalPassword}`,
+      changeSummary: `${createdUsers.length} IDs · 100-block grade numbering · Password: ${finalPassword}`,
       reason: 'Automated class/batch ID generation by Admin',
     });
     this.save();
@@ -5020,6 +5303,7 @@ export class MarkItStore {
       createdCount: createdUsers.length,
       users: createdUsers,
       issuedPassword: finalPassword,
+      classesSummary,
     };
   }
 
@@ -6131,8 +6415,69 @@ export class MarkItStore {
     actorId: string;
     actorName: string;
     note?: string;
+    alertType?: 'attendance' | 'class' | 'duty' | 'custom';
+    title?: string;
   }) {
-    return this.markTeacherAttendance({
+    const alertType = params.alertType || 'attendance';
+    if (alertType !== 'attendance') {
+      const teacher = this.state.users.find(
+        (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() === params.teacherId.trim().toLowerCase()
+      );
+      if (!teacher) {
+        return { error: 'Teacher not found.' };
+      }
+      const key = this.sanitizeDateKey(params.dateKey);
+      const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      const defaultTitle =
+        alertType === 'class'
+          ? `Class / Period Reminder · ${teacher.name}`
+          : alertType === 'duty'
+          ? `Exam Duty Reminder · ${teacher.name}`
+          : `Principal Alert · ${teacher.name}`;
+      const defaultBody =
+        alertType === 'class'
+          ? 'Your class period is scheduled now. Please report to your classroom immediately.'
+          : alertType === 'duty'
+          ? 'You have an assigned exam invigilator duty. Please report to your assigned room immediately.'
+          : 'Please check in with the Admin Office right away.';
+      const title = (params.title || '').trim() || defaultTitle;
+      const message = (params.note || '').trim() || defaultBody;
+      const notification: UserNotification = {
+        id: `NTF-${Date.now()}-TALERT-${alertType.toUpperCase()}-${teacher.id}`,
+        targetUserId: teacher.id,
+        type: 'attendance',
+        senderRole: 'admin',
+        senderId: params.actorId,
+        title,
+        message,
+        createdAt: `${nowTime} · ${key}`,
+        read: false,
+      };
+      this.state.notifications.unshift(notification);
+      this.state.notifications = this.state.notifications.slice(0, 500);
+      this.save();
+      const existingRec = this.state.teacherAttendanceByDate?.[key]?.[teacher.id.toLowerCase()] || {
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        dateKey: key,
+        status: 'Unmarked' as const,
+        note: message,
+        markedBy: 'admin' as const,
+        markedAt: `${nowTime} · ${key}`,
+        markedAtMs: Date.now(),
+      };
+      return {
+        record: { ...existingRec, teacherId: teacher.id, teacherName: teacher.name, note: message },
+        endedSubstitutions: [] as TeacherSubstitution[],
+        lateNotificationTargetIds: [teacher.id],
+        alertType,
+        alertTitle: title,
+        alertBody: message,
+        notification,
+      };
+    }
+
+    const res = this.markTeacherAttendance({
       teacherId: params.teacherId,
       dateKey: params.dateKey,
       status: 'Late',
@@ -6141,6 +6486,13 @@ export class MarkItStore {
       actorId: params.actorId,
       actorName: params.actorName,
     });
+    if ('error' in res) return res;
+    return {
+      ...res,
+      alertType: 'attendance' as const,
+      alertTitle: `Late Teacher Alert · ${res.record.teacherName}`,
+      alertBody: res.record.note || 'You have been marked Late by Admin. Please check in and update your class.',
+    };
   }
 
   public createTeacherSubstitution(params: {
@@ -6807,6 +7159,7 @@ export class MarkItStore {
       targetRole: field.targetRole,
       isRequired: field.isRequired !== false,
       placeholder: field.placeholder?.trim() || undefined,
+      options: Array.isArray(field.options) && field.options.length ? field.options : undefined,
       fileAllowedTypes: field.fileAllowedTypes || (field.fieldType === 'file' ? '.png,.jpg,.jpeg,.pdf,.docx' : undefined),
       createdAt: new Date().toISOString(),
     };

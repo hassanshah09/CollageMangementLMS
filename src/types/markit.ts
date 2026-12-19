@@ -16,22 +16,29 @@ export interface GradeCatalogEntry {
 }
 
 export const GRADE_CATALOG: GradeCatalogEntry[] = [
-  { index: 0, name: 'PG', code: 'PG', rangeStart: 1, rangeEnd: 50, nextGrade: 'Nursery' },
-  { index: 1, name: 'Nursery', code: 'NUR', rangeStart: 51, rangeEnd: 120, nextGrade: 'Prep' },
-  { index: 2, name: 'Prep', code: 'PREP', rangeStart: 121, rangeEnd: 200, nextGrade: 'Class 1' },
-  { index: 3, name: 'Class 1', code: 'C1', rangeStart: 201, rangeEnd: 300, nextGrade: 'Class 2' },
-  { index: 4, name: 'Class 2', code: 'C2', rangeStart: 301, rangeEnd: 400, nextGrade: 'Class 3' },
-  { index: 5, name: 'Class 3', code: 'C3', rangeStart: 401, rangeEnd: 500, nextGrade: 'Class 4' },
-  { index: 6, name: 'Class 4', code: 'C4', rangeStart: 501, rangeEnd: 600, nextGrade: 'Class 5' },
-  { index: 7, name: 'Class 5', code: 'C5', rangeStart: 601, rangeEnd: 700, nextGrade: 'Class 6' },
-  { index: 8, name: 'Class 6', code: 'C6', rangeStart: 701, rangeEnd: 800, nextGrade: 'Class 7' },
-  { index: 9, name: 'Class 7', code: 'C7', rangeStart: 801, rangeEnd: 900, nextGrade: 'Class 8' },
-  { index: 10, name: 'Class 8', code: 'C8', rangeStart: 901, rangeEnd: 1000, nextGrade: 'Class 9' },
-  { index: 11, name: 'Class 9', code: 'C9', rangeStart: 1001, rangeEnd: 1100, nextGrade: 'Class 10' },
-  { index: 12, name: 'Class 10', code: 'C10', rangeStart: 1101, rangeEnd: 1200, nextGrade: 'Class 11' },
-  { index: 13, name: 'Class 11', code: 'C11', rangeStart: 1201, rangeEnd: 1300, nextGrade: 'Class 12' },
-  { index: 14, name: 'Class 12', code: 'C12', rangeStart: 1301, rangeEnd: 1400, nextGrade: null },
+  { index: 0, name: 'PG', code: 'PG', rangeStart: 1, rangeEnd: 99, nextGrade: 'Nursery' },
+  { index: 1, name: 'Nursery', code: 'NUR', rangeStart: 100, rangeEnd: 199, nextGrade: 'Prep' },
+  { index: 2, name: 'Prep', code: 'PREP', rangeStart: 200, rangeEnd: 299, nextGrade: 'Class 1' },
+  { index: 3, name: 'Class 1', code: 'C1', rangeStart: 300, rangeEnd: 399, nextGrade: 'Class 2' },
+  { index: 4, name: 'Class 2', code: 'C2', rangeStart: 400, rangeEnd: 499, nextGrade: 'Class 3' },
+  { index: 5, name: 'Class 3', code: 'C3', rangeStart: 500, rangeEnd: 599, nextGrade: 'Class 4' },
+  { index: 6, name: 'Class 4', code: 'C4', rangeStart: 600, rangeEnd: 699, nextGrade: 'Class 5' },
+  { index: 7, name: 'Class 5', code: 'C5', rangeStart: 700, rangeEnd: 799, nextGrade: 'Class 6' },
+  { index: 8, name: 'Class 6', code: 'C6', rangeStart: 800, rangeEnd: 899, nextGrade: 'Class 7' },
+  { index: 9, name: 'Class 7', code: 'C7', rangeStart: 900, rangeEnd: 999, nextGrade: 'Class 8' },
+  { index: 10, name: 'Class 8', code: 'C8', rangeStart: 1000, rangeEnd: 1099, nextGrade: 'Class 9' },
+  { index: 11, name: 'Class 9', code: 'C9', rangeStart: 1100, rangeEnd: 1199, nextGrade: 'Class 10' },
+  { index: 12, name: 'Class 10', code: 'C10', rangeStart: 1200, rangeEnd: 1299, nextGrade: 'Class 11' },
+  { index: 13, name: 'Class 11', code: 'C11', rangeStart: 1300, rangeEnd: 1399, nextGrade: 'Class 12' },
+  { index: 14, name: 'Class 12', code: 'C12', rangeStart: 1400, rangeEnd: 1499, nextGrade: null },
 ];
+
+export function getGradeBlockBounds(className: string): { start: number; end: number; entry: GradeCatalogEntry } {
+  const entry =
+    GRADE_CATALOG.find((g) => g.name.toLowerCase() === String(className || '').trim().toLowerCase()) ||
+    GRADE_CATALOG[0];
+  return { start: entry.rangeStart, end: entry.rangeEnd, entry };
+}
 
 export const PLATFORM_LAUNCH_DATE = '2027-03-02';
 export const FEATURE_ONBOARDING_VERSION = '2026-12-pak-suite-v4';
@@ -768,7 +775,7 @@ export interface ProvisionedUser {
 }
 
 export type CustomProfileFieldTarget = 'all' | 'student' | 'teacher';
-export type CustomProfileFieldType = 'text' | 'number' | 'date' | 'textarea' | 'file';
+export type CustomProfileFieldType = 'text' | 'number' | 'date' | 'textarea' | 'select' | 'checkbox' | 'file';
 
 export interface CustomProfileField {
   id: string;
@@ -777,6 +784,7 @@ export interface CustomProfileField {
   targetRole: CustomProfileFieldTarget;
   isRequired: boolean;
   placeholder?: string;
+  options?: string[];
   fileAllowedTypes?: string; // e.g. '.png,.jpg,.jpeg,.pdf,.docx'
   createdAt: string;
 }
@@ -1183,6 +1191,8 @@ export interface UserNotification {
   title: string;
   message: string;
   type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset' | 'fee' | 'milestone' | 'announcement' | 'exam';
+  senderRole?: 'admin' | 'teacher' | 'student' | 'coordinator' | 'system';
+  senderId?: string;
   createdAt: string;
   read: boolean;
 }

@@ -9,6 +9,7 @@ import {
   type CustomProfileFieldType,
   type UserProfileCustomAnswer,
   DEFAULT_RELATIVE_PASSWORD,
+  deriveSchoolPrefix,
   type ExamCycle,
   type ExamCycleMode,
   type ExamMarkRow,
@@ -16,6 +17,7 @@ import {
   type ExamStatus,
   type FeeChallanStatus,
   getTodayDateKey,
+  GRADE_CATALOG,
   type HxAIConfig,
   type HxAIEngineMode,
   type HxAIPendingAction,
@@ -65,6 +67,7 @@ import {
 export interface PushAlertPayload {
   title: string;
   body: string;
+  tag?: string;
   targetRole?: UserRole;
   targetRoles?: UserRole[];
   targetUserIds?: string[];
@@ -117,8 +120,10 @@ export async function deliverWebPushForAlert(
         {
           title: pushAlert.title,
           body: pushAlert.body,
-          tag: `markit-push-${Date.now()}`,
+          tag: pushAlert.tag || `markit-push-${Date.now()}`,
           url: '/',
+          icon: '/assets/markit-logo.jpg',
+          badge: '/assets/markit-logo.jpg',
         },
         vapidKeys
       );
@@ -2328,15 +2333,20 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: 'Default password must be at least 4 characters.' }, 400, cors);
     }
 
+    const isAllClasses = role === 'student' && className === 'ALL';
+    if (isAllClasses && cleanCount > 99) {
+      return jsonResponse({ error: 'For All Classes mode, enter 1 to 99 students per class.' }, 400, cors);
+    }
+    const expectedTotal = isAllClasses ? cleanCount * GRADE_CATALOG.length : cleanCount;
     const stats = auth.store.getStats();
     if (
       role === 'student' &&
       auth.tenant.maxStudents > 0 &&
-      stats.studentCount + cleanCount > auth.tenant.maxStudents
+      stats.studentCount + expectedTotal > auth.tenant.maxStudents
     ) {
       return jsonResponse(
         {
-          error: `Adding ${cleanCount} students exceeds school capacity (${stats.studentCount}/${auth.tenant.maxStudents}). Ask Super Admin to raise capacity or set 0 for Unlimited.`,
+          error: `Adding ${expectedTotal} students exceeds school capacity (${stats.studentCount}/${auth.tenant.maxStudents}). Ask Super Admin to raise capacity or set 0 for Unlimited.`,
         },
         400,
         cors
@@ -4106,39 +4116,63 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = requireRole(auth.userRecord, ['admin'], cors);
     if (roleErr) return roleErr;
-    const { teacherId, dateKey, note } = await readJsonBody<{
+    const { teacherId, dateKey, note, alertType, title } = await readJsonBody<{
       teacherId?: string;
       dateKey?: string;
       note?: string;
+      alertType?: 'attendance' | 'class' | 'duty' | 'custom';
+      title?: string;
     }>(req);
     if (!teacherId) {
       return jsonResponse({ error: 'teacherId is required.' }, 400, cors);
     }
+    const safeType =
+      alertType === 'class' || alertType === 'duty' || alertType === 'custom' || alertType === 'attendance'
+        ? alertType
+        : 'attendance';
     const result = auth.store.sendTeacherLateAlert({
       teacherId,
       dateKey,
       note,
+      title,
+      alertType: safeType,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
     });
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 400, cors);
     }
+    const pushTitle = result.alertTitle || `Teacher Alert · ${result.record.teacherName}`;
+    const pushBody =
+      result.alertBody || result.record.note || 'Please check in with Admin immediately.';
+    const pushTag = `teacher-alert-${safeType}-${result.record.teacherId}-${Date.now()}`;
+    const matchingSubs = auth.store.getMatchingPushSubscriptions({
+      targetUserIds: [result.record.teacherId],
+    });
+    // Live WS delivery to connected clients + background Web Push delivery
     broadcastForSchool(
       auth.tenant.id,
       auth.store,
       {
         kind: 'teacher:late_alert',
-        message: `Late Teacher notification sent to ${result.record.teacherName}`,
+        message: `${pushTitle} sent to ${result.record.teacherName}`,
       },
       {
-        title: `Late Teacher Alert · ${result.record.teacherName}`,
-        body: result.record.note || 'You have been marked Late by Admin. Please check in and update your class.',
-        targetRole: 'admin',
+        title: pushTitle,
+        body: pushBody,
+        tag: pushTag,
         targetUserIds: [result.record.teacherId],
       }
     );
-    return jsonResponse(result, 200, cors);
+    return jsonResponse(
+      {
+        ...result,
+        pushSubscribers: matchingSubs.length,
+        notificationCreated: true,
+      },
+      200,
+      cors
+    );
   }
 
   if (method === 'GET' && path === '/api/admin/db-backup') {
@@ -5674,10 +5708,20 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (auth.userRecord.role === 'teacher' && !auth.store.teacherHasClassAccess(auth.userRecord.id, className)) {
       return jsonResponse({ error: 'Choose one of your assigned classes.' }, 403, cors);
     }
-    const rosterStudents = auth.store
+    const allActiveStudents = auth.store
       .getUsers()
-      .filter((u) => u.role === 'student' && u.isActive !== false && u.className.toLowerCase() === className.toLowerCase())
-      .map((u) => ({ id: u.id, name: u.name, nickname: u.nickname, rollLabel: u.id }));
+      .filter((u) => u.role === 'student' && u.isActive !== false);
+    const rosterStudents = allActiveStudents
+      .filter((u) => u.className.toLowerCase() === className.toLowerCase())
+      .map((u) => ({ id: u.id, name: u.name, nickname: u.nickname, rollLabel: u.id, className: u.className }));
+    const schoolRoster = allActiveStudents.map((u) => ({
+      id: u.id,
+      name: u.name,
+      nickname: u.nickname,
+      rollLabel: u.id,
+      className: u.className,
+    }));
+    const schoolPrefix = deriveSchoolPrefix(auth.tenant.name, auth.tenant.code);
 
     try {
       const result = await extractMarksFromSheetImageOrText({
@@ -5688,6 +5732,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         subjectName,
         maxMarks: Number(body.maxMarks) || 100,
         rosterStudents,
+        allSchoolStudents: schoolRoster,
+        schoolPrefix,
       });
       return jsonResponse({ ok: true, ...result }, 200, cors);
     } catch (err) {

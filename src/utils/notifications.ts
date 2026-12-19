@@ -1,4 +1,5 @@
 // Browser / Mobile Web Push (VAPID PushManager) & Audio Alert Helper
+import { bindAndroidAlerts, showAndroidAlert } from '../portal/android';
 
 let swRegistration: ServiceWorkerRegistration | null = null;
 
@@ -33,6 +34,8 @@ export async function syncDeviceUserToServiceWorker(
   userId: string,
   apiBaseUrl = ''
 ) {
+  // Always bind native Android APK Alerts service immediately on login/session restore
+  bindAndroidAlerts(userId, deviceId);
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     const reg = swRegistration || (await navigator.serviceWorker.ready);
@@ -48,6 +51,7 @@ export async function syncDeviceUserToServiceWorker(
 }
 
 export async function clearDeviceUserInServiceWorker() {
+  bindAndroidAlerts('', '');
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     const reg = swRegistration || (await navigator.serviceWorker.ready);
@@ -211,8 +215,25 @@ export function playAlertChime() {
   }
 }
 
+const LONG_ALERT_VIBRATION = [600, 200, 600, 200, 800, 200, 600];
+
+export function vibrateAlert() {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(LONG_ALERT_VIBRATION);
+    }
+  } catch {
+    // vibration not supported or blocked
+  }
+}
+
 export async function triggerDeviceNotification(title: string, body: string, tag?: string) {
   playAlertChime();
+  vibrateAlert();
+
+  const resolvedTag = tag || `markit-${Date.now()}`;
+  // Also forward immediately to Android APK native Alerts bridge when running inside the app
+  showAndroidAlert(resolvedTag, title, body);
 
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
@@ -224,19 +245,22 @@ export async function triggerDeviceNotification(title: string, body: string, tag
     if (swRegistration && typeof swRegistration.showNotification === 'function') {
       await swRegistration.showNotification(title, {
         body,
-        tag: tag || `markit-${Date.now()}`,
+        tag: resolvedTag,
         icon: '/assets/markit-logo.jpg',
         badge: '/assets/markit-logo.jpg',
-        vibrate: [150, 80, 150],
+        requireInteraction: true,
+        renotify: true,
+        vibrate: LONG_ALERT_VIBRATION,
       } as NotificationOptions);
       return;
     }
     new Notification(title, {
       body,
-      tag: tag || `markit-${Date.now()}`,
+      tag: resolvedTag,
       icon: '/assets/markit-logo.jpg',
     });
   } catch {
     // fallback silently when restricted in embedded iframe
   }
 }
+

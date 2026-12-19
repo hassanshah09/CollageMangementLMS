@@ -1,7 +1,7 @@
 import {examCheckView,quizFields} from './assessment';
 import {attendanceOverview,storageControl,roleInsights} from './overview';
 import {desk,myRecord} from './coordination';
-import {renderVoiceStudioHtml} from './voiceStudio';
+import {renderVoiceMarksPanelHtml} from './voiceMarks';
 import {
   filterSubmissions,
   renderCheckingFilterBar,
@@ -120,6 +120,41 @@ export type AdminTab =
 export type TeacherTab = 'today' | 'courses' | 'exams' | 'leaves' | 'subjects' | 'alerts' | 'hxai' | 'modules' | 'profile';
 export type StudentTab = 'today' | 'courses' | 'exams' | 'classes' | 'fees' | 'leave' | 'hxai' | 'modules' | 'profile';
 export type SuperAdminTab = 'schools' | 'customers' | 'brevo' | 'messaging' | 'firebase' | 'create' | 'saas' | 'hxai' | 'account';
+
+export function resolveNotificationTargetTab(
+  n: { type?: string; title?: string; message?: string },
+  role?: UserRole
+): string {
+  const text = `${n.title || ''} ${n.message || ''}`.toLowerCase();
+  if (/\b(exam|result|results|marks|datesheet|date sheet|invigilat|duty|duties|paper|quiz|seating|transcript)\b/.test(text)) {
+    return 'exams';
+  }
+  if (/\b(fee|fees|challan|payment|receipt|bank|unpaid|overdue)\b/.test(text)) {
+    if (role === 'admin' || role === 'student') return 'fees';
+    return 'alerts';
+  }
+  if (/\b(leave|leaves|accepted leave|medical|casual leave)\b/.test(text)) {
+    if (role === 'teacher') return 'leaves';
+    if (role === 'student') return 'leave';
+    return 'overview';
+  }
+  if (/\b(class starting|period|attendance|late|check in|check-in|present|absent|substitut)\b/.test(text)) {
+    if (role === 'admin') return 'overview';
+    return 'today';
+  }
+  if (/\b(course|homework|assignment|diary|lecture|lesson|submission|rubric|checking)\b/.test(text)) {
+    return 'courses';
+  }
+  if (/\b(reset|password|escalat|coordinator|handover|query|queries|ticket)\b/.test(text)) {
+    if (role === 'admin') return 'coordination';
+    return role === 'teacher' ? 'alerts' : 'today';
+  }
+  if (/\b(announcement|notice|broadcast|circular|popup)\b/.test(text)) {
+    if (role === 'admin') return 'announcements';
+    return role === 'teacher' ? 'alerts' : 'today';
+  }
+  return role === 'admin' ? 'overview' : 'today';
+}
 
 export interface OfflineQueuedAction {
   id: string;
@@ -280,7 +315,7 @@ export interface PortalState {
   subVoucherError: string | null;
   saasSimStudents: string;
   customerSearch: string;
-  notifFilterTab: 'all' | 'teacher' | 'student' | 'queries';
+  notifFilterTab: 'all' | 'teacher' | 'student' | 'queries' | 'admin';
   notifSearchId: string;
   customerSortBy: 'newest' | 'verified' | 'amount' | 'students' | 'name';
   customerFilterStatus: 'all' | 'verified' | 'pending';
@@ -2208,8 +2243,8 @@ export const LANDING_FEATURES: Array<{
   {
     icon: '📝',
     toneClass: 'bg-indigo-100 dark:bg-indigo-600/20 text-indigo-700 dark:text-indigo-400',
-    title: 'AI Exam Scheduler, Seating & OCR Results',
-    desc: 'Build date sheets from room row capacity, auto-mix different classes per hall row, assign confidential invigilator duties, and scan handwritten mark sheets via OCR.',
+    title: 'AI Exam Scheduler, Seating & Results',
+    desc: 'Build date sheets from room row capacity, auto-mix different classes per hall row, assign confidential invigilator duties, and submit marks via Voice or typed Student IDs.',
   },
   {
     icon: '💵',
@@ -2269,12 +2304,12 @@ export const LANDING_MODULES: Array<{
   {
     badge: '02 · Exam & Results Engine',
     badgeClass: 'bg-indigo-100 dark:bg-indigo-500/20 text-indigo-800 dark:text-indigo-300',
-    title: 'Exam Scheduler, Seating & OCR Desk',
+    title: 'Exam Scheduler, Seating & Results Desk',
     bullets: [
       'Auto/manual Date Sheet generator sized to Room Row capacity',
       'Mixed-Class Row Seating (e.g. Row A Grade 1, Row B Grade 2)',
       'Confidential Invigilator Duties (hidden from Student Portal)',
-      'Handwritten & computerized marks sheet OCR result publishing',
+      'Smart Voice (EN/UR) & typed Student ID marks approval workflow',
     ],
   },
   {
@@ -4429,22 +4464,60 @@ function getNavBadge(
   return null;
 }
 
+function classifyTeacherAlertSource(n: {
+  title?: string;
+  message?: string;
+  type?: string;
+  senderRole?: string;
+}): 'admin' | 'student' {
+  if (n.senderRole === 'student') return 'student';
+  if (n.senderRole === 'admin' || n.senderRole === 'coordinator' || n.senderRole === 'system') return 'admin';
+  const hay = `${n.title || ''} ${n.message || ''}`.toLowerCase();
+  if (
+    n.type === 'leave' ||
+    hay.includes('student') ||
+    hay.includes('submitted assignment') ||
+    hay.includes('submission') ||
+    hay.includes('homework') ||
+    hay.includes('new school query') ||
+    hay.includes('needs assistance')
+  ) {
+    if (hay.includes('class starting') || hay.includes('timetable') || hay.includes('test series') || hay.includes('admin') || hay.includes('principal') || hay.includes('announcement')) {
+      return 'admin';
+    }
+    return 'student';
+  }
+  return 'admin';
+}
+
 function renderNotificationDrawer(state: PortalState): string {
   if (!state.notifPanelOpen) return '';
   const unread = state.notifications.filter((n) => !n.read);
-  const canFilter=state.currentUser.role==='admin';
-  const activeTab=canFilter?state.notifFilterTab||'all':'all';
+  const role = state.currentUser.role;
+  const isAdmin = role === 'admin';
+  const isTeacher = role === 'teacher';
+  const canFilter = isAdmin || isTeacher;
+  const activeTab = isAdmin
+    ? state.notifFilterTab || 'all'
+    : isTeacher
+      ? state.notifFilterTab === 'student'
+        ? 'student'
+        : 'admin'
+      : 'all';
   const querySearch = (state.notifSearchId || '').trim().toLowerCase();
 
   const matchesCategory = (n: (typeof state.notifications)[number], tab: string) => {
+    if (isTeacher) {
+      return classifyTeacherAlertSource(n as any) === (tab === 'student' ? 'student' : 'admin');
+    }
     if (tab === 'all') return true;
     const titleLower = (n.title || '').toLowerCase();
     const msgLower = (n.message || '').toLowerCase();
-    const isTeacher = titleLower.includes('teacher') || msgLower.includes('teacher') || (n as any).senderRole === 'teacher';
-    const isStudent = titleLower.includes('student') || msgLower.includes('student') || (n as any).senderRole === 'student';
+    const isTeacherSrc = titleLower.includes('teacher') || msgLower.includes('teacher') || (n as any).senderRole === 'teacher';
+    const isStudentSrc = titleLower.includes('student') || msgLower.includes('student') || (n as any).senderRole === 'student';
     const isQuery = titleLower.includes('query') || titleLower.includes('support') || titleLower.includes('fee') || titleLower.includes('leave') || msgLower.includes('query') || msgLower.includes('question') || titleLower.includes('attendance');
-    if (tab === 'teacher') return isTeacher;
-    if (tab === 'student') return isStudent;
+    if (tab === 'teacher') return isTeacherSrc;
+    if (tab === 'student') return isStudentSrc;
     if (tab === 'queries') return isQuery;
     return true;
   };
@@ -4483,15 +4556,22 @@ function renderNotificationDrawer(state: PortalState): string {
             </div>
           </div>
 
-          <!-- Category Tabs -->
-          <div class="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
-            <button type="button" data-notif-tab="all" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'all' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">All <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('all')}</span></button>
-            ${canFilter?`
-            <button type="button" data-notif-tab="teacher" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'teacher' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Teacher <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('teacher')}</span></button>
-            <button type="button" data-notif-tab="student" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Student <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>
-            <button type="button" data-notif-tab="queries" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'queries' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Queries <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('queries')}</span></button>
-            `:''}
-          </div>
+          <!-- Category Tabs (Admin: role filters; Teacher: Admin Alerts / Student Alerts; Student: unified single list) -->
+          ${
+            canFilter
+              ? `<div class="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
+                  ${
+                    isTeacher
+                      ? `<button type="button" data-notif-tab="admin" class="h-8 px-3 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'admin' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Admin Alerts <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('admin')}</span></button>
+                         <button type="button" data-notif-tab="student" class="h-8 px-3 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Student Alerts <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>`
+                      : `<button type="button" data-notif-tab="all" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'all' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">All <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('all')}</span></button>
+                         <button type="button" data-notif-tab="teacher" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'teacher' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Teacher <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('teacher')}</span></button>
+                         <button type="button" data-notif-tab="student" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Student <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>
+                         <button type="button" data-notif-tab="queries" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'queries' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Queries <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('queries')}</span></button>`
+                  }
+                </div>`
+              : ''
+          }
 
           <!-- Search by ID Bar -->
           <div class="relative">
@@ -4504,16 +4584,20 @@ function renderNotificationDrawer(state: PortalState): string {
             filteredNotifs.length === 0
               ? `<div class="p-10 text-center text-xs text-slate-500">No notifications match your filter or search ID.</div>`
               : filteredNotifs
-                  .map(
-                    (n) => `
-                  <div class="p-4 ${n.read ? 'opacity-65' : 'bg-blue-50/40 dark:bg-blue-950/20'} flex items-start justify-between gap-3">
-                    <div class="space-y-1 min-w-0">
+                  .map((n) => {
+                    const targetTab = resolveNotificationTargetTab(n, state.currentUser.role);
+                    return `
+                  <div data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="p-4 ${n.read ? 'opacity-65' : 'bg-blue-50/40 dark:bg-blue-950/20'} hover:bg-[#081A42]/5 dark:hover:bg-slate-800/70 transition-colors cursor-pointer flex items-start justify-between gap-3">
+                    <div class="space-y-1 min-w-0 flex-1">
                       <div class="flex items-center gap-2">
                         ${!n.read ? `<span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>` : ''}
                         <p class="text-xs font-bold text-slate-900 dark:text-white">${esc(n.title)}</p>
                       </div>
                       <p class="text-xs text-slate-600 dark:text-slate-300">${esc(n.message)}</p>
-                      <p class="text-[11px] font-mono text-slate-400">${esc(n.createdAt)}</p>
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <p class="text-[11px] font-mono text-slate-400">${esc(n.createdAt)}</p>
+                        <span class="text-[10px] font-bold text-[#081A42] dark:text-[#FFBA05]">Open &rarr;</span>
+                      </div>
                     </div>
                     ${
                       !n.read
@@ -4521,8 +4605,8 @@ function renderNotificationDrawer(state: PortalState): string {
                         : `<span class="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold shrink-0">Read</span>`
                     }
                   </div>
-                `
-                  )
+                `;
+                  })
                   .join('')
           }
         </div>
@@ -5259,11 +5343,14 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
                           : ''
                       }
                     </div>
-                    <div class="flex items-center gap-1.5 shrink-0">
+                    <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                       <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Present" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold cursor-pointer">Present</button>
-                      <button type="button" data-admin-late-alert="${esc(t.id)}" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Mark Late &amp; Send Push Notification">
+                      <button type="button" data-admin-open-alert="${esc(t.id)}" data-admin-open-alert-name="${esc(t.name)}" class="h-8 px-2.5 rounded-lg bg-[#081A42] hover:bg-[#0B1F4B] text-[#FFBA05] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer" title="Send Class, Duty, Attendance or Custom Alert">
                         ${icon('bell-ring', 'w-3 h-3')}
-                        <span>Late Alert</span>
+                        <span>Send Alert</span>
+                      </button>
+                      <button type="button" data-admin-late-alert="${esc(t.id)}" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Mark Late &amp; Send Push Notification">
+                        <span>Late</span>
                       </button>
                       <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Absent" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer">Absent</button>
                     </div>
@@ -7676,9 +7763,10 @@ function renderAdminContent(state: PortalState): string {
                       ? `<div>
                           <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Target Class</label>
                           <select name="className" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
+                            <option value="ALL">★ ALL CLASSES (Whole School System — 100-block IDs per grade)</option>
                             ${GRADE_CATALOG.map(
                               (g) =>
-                                `<option value="${esc(g.name)}" ${defaultTargetClass === g.name ? 'selected' : ''}>${esc(g.name)}</option>`
+                                `<option value="${esc(g.name)}" ${defaultTargetClass === g.name ? 'selected' : ''}>${esc(g.name)} (${String(g.rangeStart).padStart(3, '0')}–${String(g.rangeEnd).padStart(3, '0')})</option>`
                             ).join('')}
                           </select>
                         </div>`
@@ -7687,14 +7775,14 @@ function renderAdminContent(state: PortalState): string {
                   <div class="grid grid-cols-2 gap-2.5">
                     <div>
                       <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">How Many IDs? *</label>
-                      <input name="count" type="number" min="1" max="500" value="15" required placeholder="e.g. 15" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+                      <input name="count" type="number" min="1" max="500" value="15" required placeholder="e.g. 15 per class" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
                     </div>
                     <div>
                       <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Default Password *</label>
                       <input name="password" required minlength="4" value="${DEFAULT_RELATIVE_PASSWORD}" placeholder="${DEFAULT_RELATIVE_PASSWORD}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
                     </div>
                   </div>
-                  <p class="text-[10px] text-slate-500">Range preview: <strong class="font-mono text-[#0a2463] dark:text-amber-300">${esc(sampleStartId)} → ${esc(sampleEndId)}</strong></p>
+                  <p class="text-[10px] text-slate-500">100-block grade IDs: <strong>PG 001–099 · Nursery 100–199 · Prep 200–299 · Class 1 300–399…</strong> (never collides across classes!). Faculty next: <strong class="font-mono text-[#0a2463] dark:text-amber-300">${esc(sampleStartId)} → ${esc(sampleEndId)}</strong></p>
                   <button type="submit" ${state.busyAction === 'bulk-provision' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
                     ${busyBtnContent(state, 'bulk-provision', 'Auto-Create Batch IDs')}
                   </button>
@@ -8350,9 +8438,9 @@ function renderTeacherContent(state: PortalState): string {
                   </div>
 
                   <div>
-                    <label class="block mb-2">Lesson notes · Output in ${state.voiceLogLang==='ur-PK'?'Urdu':'professional English'}. Pause one second, say “next” or “dot”, or press Enter.</label>
-                    <label>I speak <select data-mic-language><option value="ur-PK">Urdu</option><option value="en-US">English</option></select></label>
-                    <textarea name="voiceTranscript" data-voice-transcript rows="6" dir="auto" placeholder="Speak or type your lesson here" class="w-full rounded-xl border border-emerald-300 p-3 mt-2">${esc(state.voiceLogTranscript)}</textarea>
+                    <label class="block mb-2 text-[11px] text-emerald-900 dark:text-emerald-200"><strong>Smart Translation:</strong> ${state.voiceLogLang === 'ur-PK' ? 'Urdu output mode.' : 'English output mode — speak or type Urdu / Roman Urdu and it automatically translates into proper professional English!'}</label>
+                    <label class="text-[11px] font-semibold">I speak <select data-mic-language class="rounded-lg border border-emerald-300 bg-white dark:bg-slate-900 px-2 py-0.5"><option value="ur-PK">Urdu</option><option value="en-US">English</option></select></label>
+                    <textarea name="voiceTranscript" data-voice-transcript rows="6" dir="auto" placeholder="Speak Urdu or English — or type here. Say “next” or pause 1 second for a new bullet." class="w-full rounded-xl border border-emerald-300 p-3 mt-2">${esc(state.voiceLogTranscript)}</textarea>
                   </div>
                 </div>
 
@@ -8694,13 +8782,23 @@ function renderTeacherContent(state: PortalState): string {
 
   if (state.teacherTab === 'alerts') {
     const anns = state.announcements || [];
+    const teacherTabMode = state.notifFilterTab === 'student' ? 'student' : 'admin';
+    const adminAlerts = state.notifications.filter((n) => classifyTeacherAlertSource(n as any) === 'admin');
+    const studentAlerts = state.notifications.filter((n) => classifyTeacherAlertSource(n as any) === 'student');
+    const shownAlerts = teacherTabMode === 'student' ? studentAlerts : adminAlerts;
     return `
-      <div class="flex items-center justify-between gap-2">
-        <h2 class="font-display text-xl font-bold">School Announcements &amp; Notifications</h2>
-        <button data-action="mark-all-read" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Mark All Read</button>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <h2 class="font-display text-xl font-bold">Alerts &amp; Announcements</h2>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+            <button type="button" data-notif-tab="admin" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${teacherTabMode === 'admin' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Admin Alerts (${adminAlerts.length})</button>
+            <button type="button" data-notif-tab="student" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${teacherTabMode === 'student' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Student Alerts (${studentAlerts.length})</button>
+          </div>
+          <button data-action="mark-all-read" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Mark All Read</button>
+        </div>
       </div>
       ${
-        anns.length > 0
+        teacherTabMode === 'admin' && anns.length > 0
           ? `<div class="card-surface p-5 space-y-3">
               <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">School Announcements (${anns.length})</h3>
               <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -8729,20 +8827,24 @@ function renderTeacherContent(state: PortalState): string {
       }
       <div class="card-surface divide-y divide-slate-100 dark:divide-slate-800">
         ${
-          state.notifications.length === 0
-            ? `<div class="p-8 text-center text-xs text-slate-500">No notifications yet.</div>`
-            : state.notifications
-                .map(
-                  (n) => `
-              <div class="p-4 flex items-start justify-between gap-3 ${n.read ? 'opacity-65' : ''}">
-                <div class="flex items-start gap-3 min-w-0">
-                  <div class="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-[#0a2463] dark:text-amber-400 flex items-center justify-center shrink-0">
+          shownAlerts.length === 0
+            ? `<div class="p-8 text-center text-xs text-slate-500">No ${teacherTabMode === 'student' ? 'student' : 'admin'} alerts yet.</div>`
+            : shownAlerts
+                .map((n) => {
+                  const targetTab = resolveNotificationTargetTab(n, 'teacher');
+                  return `
+              <div data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="p-4 flex items-start justify-between gap-3 cursor-pointer hover:bg-[#081A42]/5 dark:hover:bg-slate-800/70 transition-colors ${n.read ? 'opacity-65' : ''}">
+                <div class="flex items-start gap-3 min-w-0 flex-1">
+                  <div class="w-9 h-9 rounded-lg ${teacherTabMode === 'student' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' : 'bg-[#081A42]/10 text-[#081A42] dark:bg-slate-800 dark:text-[#FFBA05]'} flex items-center justify-center shrink-0">
                     ${icon('bell', 'w-4 h-4')}
                   </div>
-                  <div class="min-w-0">
+                  <div class="min-w-0 flex-1">
                     <p class="text-sm font-semibold text-slate-900 dark:text-white">${esc(n.title)}</p>
                     <p class="text-xs text-slate-600 dark:text-slate-300 mt-0.5">${esc(n.message)}</p>
-                    <p class="text-[11px] font-mono text-slate-400 mt-1">${esc(n.createdAt)}</p>
+                    <div class="flex items-center gap-2 flex-wrap mt-1">
+                      <p class="text-[11px] font-mono text-slate-400">${esc(n.createdAt)}</p>
+                      <span class="text-[10px] font-bold text-[#081A42] dark:text-[#FFBA05]">Open &rarr;</span>
+                    </div>
                   </div>
                 </div>
                 ${
@@ -8751,8 +8853,8 @@ function renderTeacherContent(state: PortalState): string {
                     : `<span class="text-xs text-emerald-600 font-semibold shrink-0">Read</span>`
                 }
               </div>
-            `
-                )
+            `;
+                })
                 .join('')
         }
       </div>
@@ -14311,13 +14413,13 @@ function renderTeacherExamsView(state: PortalState): string {
   const subBar = `
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Exams, Invigilator Duty &amp; Voice AI Studio</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">View exam duties &amp; test series, build Exam Papers, use the Smart Voice &amp; AI Studio, or enter student marks directly.</p>
+        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Exams, Invigilator Duty &amp; Voice Marks Entry</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">View exam duties &amp; test series, build Exam Papers, or enter student marks by voice (English &amp; Urdu).</p>
       </div>
       <div class="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
         <button type="button" data-teacher-exam-subtab="duty" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'duty' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">My Duty &amp; DateSheet (${duties.length})</button>
         <button type="button" data-teacher-exam-subtab="papers" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'papers' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Exam Papers (${papers.length})</button>
-        <button type="button" data-teacher-exam-subtab="ocr" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'ocr' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Voice &amp; AI Studio</button>
+        <button type="button" data-teacher-exam-subtab="ocr" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'ocr' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Marks Entry (Voice &amp; Manual)</button>
       </div>
     </div>
   `;
@@ -14501,18 +14603,19 @@ function renderTeacherExamsView(state: PortalState): string {
     `;
   }
 
-  // 'ocr' sub-tab replaced with Smart Voice & AI Instruction Studio (broken photo OCR removed!) + clean manual marks entry
+  // 'ocr' sub-tab: Inline Voice Marks Entry (English & Urdu ID/Name matching) + Quick Manual Entry
   const ocrRows = state.ocrMarksRows || [];
   return `
     <div class="space-y-5">
       ${subBar}
-      ${renderVoiceStudioHtml()}
       ${examCheckView}
       <div class="card-surface p-5 space-y-4 border-l-4 border-l-[#081A42]">
         <div>
-          <h3 class="font-display text-sm font-bold text-[#081A42] dark:text-white">Quick Marks Entry &amp; Direct Result Publishing</h3>
-          <p class="text-[11px] text-slate-500 dark:text-slate-400">Enter a single student mark, paste typed marks lines, or add rows manually. Results update Student Performance automatically.</p>
+          <h3 class="font-display text-sm font-bold text-[#081A42] dark:text-white">Quick Marks Entry (Voice &amp; Manual)</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Speak student names or IDs with marks directly into the table below, paste typed lines, or add rows manually.</p>
         </div>
+
+        ${renderVoiceMarksPanelHtml(state.ocrClassName || classOptions[0] || '')}
 
         <form id="teacher-ocr-scan-form" class="space-y-3.5">
           <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -14540,20 +14643,22 @@ function renderTeacherExamsView(state: PortalState): string {
           </div>
 
           <div class="space-y-1.5">
-            <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Paste Typed Marks Lines (one per student)</label>
-            <textarea name="rawText" rows="3" placeholder="Ali Raza - 84&#10;Fatima Noor - 92&#10;OS003 Hamza - 76" class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono">${esc(state.ocrTranscript)}</textarea>
+            <label class="block text-xs font-bold text-slate-800 dark:text-slate-200">Typed Marks Entry (single or multiple students — spaces, dashes, or Urdu digits supported)</label>
+            <textarea name="rawText" rows="4" placeholder="OS001 40&#10;OS-002 38&#10;Hamza Ali 30" class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono">${esc(state.ocrTranscript)}</textarea>
+            <div id="marks-id-suggestions" class="hidden rounded-xl border border-[#081A42]/20 dark:border-[#FFBA05]/40 bg-slate-50 dark:bg-slate-900 p-2 space-y-1 max-h-48 overflow-y-auto"></div>
           </div>
 
           <div class="quick-result assessment-panel">
             <strong>Single student quick entry</strong><div class="assessment-grid"><label>Student Login ID, name or nickname<input id="quick-student" autocomplete="off" placeholder="OS001 or Hamza"></label>
             <label>Marks<input id="quick-mark" type="number" min="0" step="0.5"></label></div>
+            <div id="quick-student-suggestions" class="hidden rounded-xl border border-[#081A42]/20 dark:border-[#FFBA05]/40 bg-slate-50 dark:bg-slate-900 p-2 space-y-1 max-h-40 overflow-y-auto"></div>
             <p id="quick-student-preview" class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 hidden"></p>
-            <button type="button" id="quick-send">Publish Student Mark</button>
-            <p>Uses the exam, class and subject above. Automatically logged in Student Performance.</p>
+            <button type="button" id="quick-send">Send to Admin</button>
+            <p>Uses the exam, class and subject above. Automatically logged in Student Performance after approval.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button type="submit" ${state.busyAction === 'ocr-scan' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] text-white text-xs font-bold cursor-pointer">
-              ${busyBtnContent(state, 'ocr-scan', 'Parse Typed Marks Lines')}
+            <button type="submit" ${state.busyAction === 'ocr-scan' ? 'disabled' : ''} class="h-10 px-5 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] text-[#FFBA05] text-xs font-extrabold cursor-pointer">
+              ${busyBtnContent(state, 'ocr-scan', 'Send to Admin')}
             </button>
             <button type="button" data-action="add-ocr-row" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">+ Add Manual Row</button>
           </div>

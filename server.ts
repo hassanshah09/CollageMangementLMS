@@ -1,4 +1,4 @@
-import {escalate} from './server/escalations';
+import {escalate, checkClassStartAlerts} from './server/escalations';
 import 'dotenv/config';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -96,7 +96,10 @@ function requireRole(...allowed: UserRole[]) {
   };
 }
 
-setInterval(()=>void escalate(manager,broadcastWorkspaceSync).catch(console.error),60000).unref();
+setInterval(()=>{
+  void escalate(manager,broadcastWorkspaceSync).catch(console.error);
+  void checkClassStartAlerts(manager,broadcastWorkspaceSync).catch(console.error);
+},60000).unref();
 
 function broadcastWorkspaceSync(
   schoolId: string,

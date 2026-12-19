@@ -8,7 +8,13 @@ import {bindTeachers,selectLessons} from './portal/teachers';
 import './portal/webUpdates';
 import {prepare,prepareLosslessSubmission,unpack,pack,computeSha256Hex} from './portal/uploads';
 import {bindDesk} from './portal/coordination';
-import {bindVoiceStudio} from './portal/voiceStudio';
+import {parseVoiceMarksSpeech} from './portal/voiceMarks';
+import {
+  getCameraPermissionState,
+  getMicrophonePermissionState,
+  requestCameraPermission,
+  requestMicrophonePermission,
+} from './utils/permissions';
 import {
   bindPaperChecker,
   checkingState,
@@ -86,7 +92,17 @@ import {
   SUBSCRIPTION_MODULE_CHOICES,
   SuperAdminTab,
   TeacherTab,
+  resolveNotificationTargetTab,
 } from './portal/renderViews';
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 import { downloadVoucherAsPdf, downloadVoucherAsPng } from './portal/voucherCanvas';
 import { releaseCustomSchoolFirebase, testFirestoreConnection } from './firebase';
 import {
@@ -1686,16 +1702,7 @@ function bindEvents() {
     return response.blob();
   },()=>{state.courseDraftPdfDataUrl='';state.courseDraftPdfName='';courseDraftPhotoMeta=null;courseDocumentText='';courseDraftMimeType='';state.courseDraftPdfSize=0});
   bindDesk(api,reloadWorkspace,showToast);
-  bindVoiceStudio({
-    api,
-    rerender: render,
-    toast: showToast,
-    onSubmitOutput: (text) => {
-      state.voiceLogTranscript = text;
-      navigator.clipboard?.writeText(text).catch(() => {});
-      showToast('Final text copied & loaded into lesson notes!');
-    },
-  });
+  bindVoiceMarksPanel();
   bindPaperChecker({
     api,
     rerender: render,
@@ -2017,8 +2024,9 @@ function bindEvents() {
     const count = Number(fd.get('count') || 0);
     const password = String(fd.get('password') || '').trim();
 
-    if (!Number.isFinite(count) || count < 1 || count > 500) {
-      showToast('Enter how many IDs to generate (1 to 500)');
+    const isAllClasses = role === 'student' && className === 'ALL';
+    if (!Number.isFinite(count) || count < 1 || count > (isAllClasses ? 99 : 500)) {
+      showToast(isAllClasses ? 'For All Classes mode, enter 1 to 99 students per class' : 'Enter how many IDs to generate (1 to 500)');
       return;
     }
     if (password.length < 4) {
@@ -2034,12 +2042,14 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok && res.data) {
-      state.gradeFilter = role === 'teacher' ? 'Teachers' : className;
+      state.gradeFilter = role === 'teacher' ? 'Teachers' : className === 'ALL' ? 'PG' : className;
       await reloadWorkspace();
       const firstId = res.data.users?.[0]?.id || '';
       const lastId = res.data.users?.[res.data.users.length - 1]?.id || '';
       showToast(
-        `Auto-created ${res.data.createdCount} ${role} IDs (${firstId}–${lastId}) with password "${res.data.issuedPassword}"`
+        className === 'ALL'
+          ? `Created ${res.data.createdCount} student IDs across all 15 classes (100-block IDs) · Password "${res.data.issuedPassword}"`
+          : `Auto-created ${res.data.createdCount} ${role} IDs (${firstId}–${lastId}) with password "${res.data.issuedPassword}"`
       );
     } else {
       render();
@@ -4352,11 +4362,37 @@ function bindEvents() {
   });
 
   document.querySelectorAll<HTMLElement>('[data-mark-notif-read]').forEach((el) => {
-    el.onclick = async () => {
+    el.onclick = async (e) => {
+      e.stopPropagation();
       const id = el.dataset.markNotifRead!;
       await api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
       state.notifications = state.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
       render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-notif-tab]').forEach((card) => {
+    card.onclick = async (e) => {
+      if ((e.target as HTMLElement)?.closest('[data-mark-notif-read]')) return;
+      const id = card.dataset.openNotifId || '';
+      const tab = card.dataset.openNotifTab || '';
+      if (id) {
+        void api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
+        state.notifications = state.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
+      }
+      state.notifPanelOpen = false;
+      if (tab) {
+        if (state.currentUser.role === 'admin') {
+          state.adminTab = tab as AdminTab;
+          if (tab === 'exams') state.adminExamSubTab = 'results';
+        } else if (state.currentUser.role === 'teacher') {
+          state.teacherTab = tab as TeacherTab;
+        } else if (state.currentUser.role === 'student') {
+          state.studentTab = tab as StudentTab;
+        }
+      }
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     };
   });
 
@@ -8064,14 +8100,101 @@ function bindEvents() {
       if (!teacherId) return;
       const res = await api('/api/admin/teacher-late-alert', {
         method: 'POST',
-        body: JSON.stringify({ teacherId, dateKey: state.selectedDate }),
+        body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType: 'attendance' }),
       });
       if (res.ok) {
         await reloadWorkspace();
-        showToast('Late Teacher alert sent to teacher & logged!');
+        const pushCount = Number(res.data?.pushSubscribers || 0);
+        showToast(
+          pushCount > 0
+            ? `Late Alert sent with long vibration (${pushCount} push device${pushCount === 1 ? '' : 's'})!`
+            : `Late Alert saved inside teacher's portal (0 browser push devices registered yet — teacher sees it on open/sync).`
+        );
       } else {
         showToast(res.data?.error || 'Could not send Late Teacher alert');
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-admin-open-alert]').forEach((el) => {
+    el.onclick = () => {
+      const teacherId = el.dataset.adminOpenAlert;
+      const teacherName = el.dataset.adminOpenAlertName || teacherId;
+      if (!teacherId) return;
+      document.getElementById('admin-teacher-alert-modal')?.remove();
+      const modal = document.createElement('div');
+      modal.id = 'admin-teacher-alert-modal';
+      modal.className = 'fixed inset-0 z-[70] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4';
+      modal.innerHTML = `
+        <div class="w-full max-w-md rounded-2xl bg-white dark:bg-[#0B1F4B] border border-[#081A42]/20 dark:border-[#FFBA05]/40 shadow-2xl p-5 space-y-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 class="font-display text-base font-extrabold text-[#081A42] dark:text-[#FFBA05]">Send Alert to Teacher</h3>
+              <p class="text-xs text-slate-600 dark:text-slate-300 mt-0.5">${escapeHtml(teacherName || '')} <span class="font-mono">(${escapeHtml(teacherId)})</span></p>
+            </div>
+            <button type="button" data-close-talert class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold cursor-pointer">&times;</button>
+          </div>
+          <form id="admin-teacher-alert-form" class="space-y-3">
+            <div class="grid grid-cols-1 gap-2 text-xs">
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="class" checked class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Class / Period Reminder</strong><span class="text-[11px] text-slate-500">Remind teacher to start their scheduled lecture</span></div>
+              </label>
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="duty" class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Exam Duty Reminder</strong><span class="text-[11px] text-slate-500">Remind invigilator to report to exam hall/room</span></div>
+              </label>
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="attendance" class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Attendance / Late Alert</strong><span class="text-[11px] text-slate-500">Marks teacher Late &amp; sends urgent push alert</span></div>
+              </label>
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="custom" class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Custom Principal Alert</strong><span class="text-[11px] text-slate-500">Send a custom high-vibration notice</span></div>
+              </label>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Optional Message / Room / Subject Note</label>
+              <textarea name="note" rows="2" placeholder="e.g. Please start Grade 9 Mathematics in Room 4 now." class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"></textarea>
+            </div>
+            <div class="flex items-center justify-end gap-2 pt-1">
+              <button type="button" data-close-talert class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+              <button type="submit" class="h-9 px-5 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] text-[#FFBA05] text-xs font-extrabold cursor-pointer">Send Alert Now</button>
+            </div>
+          </form>
+        </div>
+      `;
+      modal.querySelectorAll('[data-close-talert]').forEach((b) =>
+        b.addEventListener('click', () => modal.remove())
+      );
+      modal.addEventListener('click', (ev) => {
+        if (ev.target === modal) modal.remove();
+      });
+      modal.querySelector('#admin-teacher-alert-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.target as HTMLFormElement);
+        const alertType = String(fd.get('alertType') || 'class');
+        const note = String(fd.get('note') || '').trim() || undefined;
+        const submitBtn = modal.querySelector<HTMLButtonElement>('button[type=submit]');
+        if (submitBtn) submitBtn.disabled = true;
+        const res = await api('/api/admin/teacher-late-alert', {
+          method: 'POST',
+          body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType, note }),
+        });
+        modal.remove();
+        if (res.ok) {
+          await reloadWorkspace();
+          const pushCount = Number(res.data?.pushSubscribers || 0);
+          showToast(
+            pushCount > 0
+              ? `Alert sent to ${teacherName} with long vibration (${pushCount} push device${pushCount === 1 ? '' : 's'})!`
+              : `Alert saved for ${teacherName} (0 browser push devices registered — teacher will receive it on open/sync).`
+          );
+        } else {
+          showToast(res.data?.error || 'Could not send alert');
+        }
+      });
+      document.body.appendChild(modal);
     };
   });
 
@@ -9167,22 +9290,142 @@ function bindEvents() {
     }
   });
 
-  // Broken photo OCR marks input removed — replaced by Smart Voice & AI Instruction Studio.
+  // Live Student ID & Name Autocomplete helper (supports spaces, dashes, school prefix & Urdu digits)
+  const normalizeLookupToken = (raw: string) =>
+    raw
+      .replace(/[۰-۹٠-٩]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c) % 10))
+      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  const findStudentSuggestions = (rawQuery: string, clsName?: string) => {
+    const clean = normalizeLookupToken(rawQuery);
+    const compact = clean.replace(/\s+/g, '');
+    const students = state.directory.filter((u) => u.role === 'student');
+    const inClass = clsName
+      ? students.filter((u) => u.className.toLowerCase() === clsName.trim().toLowerCase())
+      : students;
+    const pool = inClass.length > 0 ? inClass : students;
+    if (!clean) return pool.slice(0, 8);
+    // Score ID prefix/substring, homoglyph match, name, nickname
+    const scored = pool
+      .map((u) => {
+        const idNorm = u.id.toLowerCase();
+        const idCompact = idNorm.replace(/[^a-z0-9]/g, '');
+        const nameNorm = (u.name || '').toLowerCase();
+        const nickNorm = (u.nickname || '').toLowerCase();
+        let score = 0;
+        if (idCompact === compact) score = 100;
+        else if (compact && idCompact.startsWith(compact)) score = 85;
+        else if (compact && idCompact.includes(compact)) score = 70;
+        else if (compact && normIdHomoglyph(u.id).includes(normIdHomoglyph(compact))) score = 65;
+        else if (nameNorm.startsWith(clean) || nickNorm.startsWith(clean)) score = 60;
+        else if (nameNorm.includes(clean) || nickNorm.includes(clean)) score = 45;
+        else {
+          const digitsOnly = compact.replace(/\D+/g, '');
+          if (digitsOnly && idCompact.replace(/\D+/g, '').includes(digitsOnly)) score = 40;
+        }
+        return { u, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((x) => x.u);
+    return scored;
+  };
+
+  const renderSuggestionsInto = (
+    box: HTMLElement | null,
+    list: typeof state.directory,
+    onPick: (stu: (typeof state.directory)[number]) => void,
+    headerText: string
+  ) => {
+    if (!box) return;
+    if (!list.length) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">${escapeHtml(headerText)}</p>
+      <div class="flex flex-wrap gap-1.5">
+        ${list
+          .map(
+            (s) => `<button type="button" data-pick-stu-id="${escapeHtml(s.id)}" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-[#081A42]/20 dark:border-[#FFBA05]/40 hover:bg-[#081A42] hover:text-[#FFBA05] dark:hover:bg-[#FFBA05] dark:hover:text-[#081A42] text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5">
+              <span class="font-mono font-extrabold">${escapeHtml(s.id)}</span>
+              <span>${escapeHtml(s.name)}</span>
+              ${s.nickname ? `<span class="opacity-70">(${escapeHtml(s.nickname)})</span>` : ''}
+            </button>`
+          )
+          .join('')}
+      </div>
+    `;
+    box.querySelectorAll<HTMLButtonElement>('[data-pick-stu-id]').forEach((btn) => {
+      btn.onmousedown = (ev) => {
+        ev.preventDefault();
+        const found = list.find((s) => s.id === btn.dataset.pickStuId);
+        if (found) onPick(found);
+      };
+    });
+  };
+
   const marksForm = document.querySelector<HTMLFormElement>('#teacher-ocr-scan-form');
-  const transcriptInput=marksForm?.querySelector<HTMLTextAreaElement>('[name=rawText]');
-  if(transcriptInput)transcriptInput.oninput=()=>{state.ocrTranscript=transcriptInput.value};
+  const transcriptInput = marksForm?.querySelector<HTMLTextAreaElement>('[name=rawText]');
+  const textareaSugBox = document.getElementById('marks-id-suggestions');
+  if (transcriptInput) {
+    const refreshTextareaSuggestions = () => {
+      state.ocrTranscript = transcriptInput.value;
+      const cls = marksForm?.querySelector<HTMLInputElement>('[name=className]')?.value || state.ocrClassName;
+      const caret = transcriptInput.selectionStart ?? transcriptInput.value.length;
+      const before = transcriptInput.value.slice(0, caret);
+      const lineStart = before.lastIndexOf('\n') + 1;
+      const activeLine = before.slice(lineStart);
+      // Extract the non-trailing-number part the teacher is currently typing on this line
+      const idOrNamePart = activeLine.replace(/\s+\d+(?:\.\d+)?\s*(?:\/\s*\d+)?\s*$/, '').trim();
+      const matches = findStudentSuggestions(idOrNamePart, cls);
+      renderSuggestionsInto(
+        textareaSugBox,
+        matches,
+        (stu) => {
+          const val = transcriptInput.value;
+          const afterLineIdx = val.indexOf('\n', caret);
+          const lineEnd = afterLineIdx === -1 ? val.length : afterLineIdx;
+          const existingScoreMatch = val.slice(lineStart, lineEnd).match(/(\s+\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*$/);
+          const suffix = existingScoreMatch ? existingScoreMatch[1] : ' ';
+          const replacement = `${stu.id}${suffix}`;
+          transcriptInput.value = val.slice(0, lineStart) + replacement + val.slice(lineEnd);
+          state.ocrTranscript = transcriptInput.value;
+          const nextPos = lineStart + replacement.length;
+          transcriptInput.focus();
+          transcriptInput.setSelectionRange(nextPos, nextPos);
+          textareaSugBox?.classList.add('hidden');
+        },
+        idOrNamePart ? `Matching students for "${idOrNamePart}" (${cls || 'Class'})` : `Students in ${cls || 'Class'} — tap to insert ID`
+      );
+    };
+    transcriptInput.oninput = refreshTextareaSuggestions;
+    transcriptInput.onfocus = refreshTextareaSuggestions;
+    transcriptInput.onclick = refreshTextareaSuggestions;
+    transcriptInput.onblur = () => {
+      setTimeout(() => textareaSugBox?.classList.add('hidden'), 180);
+    };
+  }
   const quickWhoInput = document.querySelector<HTMLInputElement>('#quick-student');
+  const quickSugBox = document.getElementById('quick-student-suggestions');
   const quickPreviewEl = document.getElementById('quick-student-preview');
   const resolveStudentLocally = (query: string, clsName?: string) => {
     const clean = query.trim();
     if (!clean) return null;
-    const nq = normIdHomoglyph(clean);
+    const nq = normIdHomoglyph(clean.replace(/[\s\-_]/g, ''));
+    const compact = clean.replace(/[\s\-_]/g, '').toLowerCase();
     const students = state.directory.filter((u) => u.role === 'student');
     const inClass = clsName ? students.filter((u) => u.className.toLowerCase() === clsName.trim().toLowerCase()) : students;
     const pool = inClass.length > 0 ? inClass : students;
     const exact =
-      pool.find((u) => u.id.toLowerCase() === clean.toLowerCase()) ||
-      students.find((u) => u.id.toLowerCase() === clean.toLowerCase());
+      pool.find((u) => u.id.toLowerCase() === clean.toLowerCase() || u.id.toLowerCase() === compact) ||
+      students.find((u) => u.id.toLowerCase() === clean.toLowerCase() || u.id.toLowerCase() === compact);
     if (exact) return exact;
     const homoMatches = pool.filter((u) => normIdHomoglyph(u.id) === nq);
     if (homoMatches.length === 1) return homoMatches[0];
@@ -9196,9 +9439,22 @@ function bindEvents() {
     return nameMatches.length === 1 ? nameMatches[0] : null;
   };
   if (quickWhoInput && quickPreviewEl) {
-    quickWhoInput.oninput = () => {
+    const refreshQuickSuggestions = () => {
       const q = quickWhoInput.value.trim();
       const cls = marksForm?.querySelector<HTMLInputElement>('[name=className]')?.value || state.ocrClassName;
+      const matches = findStudentSuggestions(q, cls);
+      renderSuggestionsInto(
+        quickSugBox,
+        matches,
+        (stu) => {
+          quickWhoInput.value = stu.id;
+          quickPreviewEl.textContent = `✓ Selected: ${stu.name} (${stu.id}) · ${stu.className}`;
+          quickPreviewEl.className = 'text-[11px] font-semibold text-emerald-700 dark:text-emerald-300';
+          quickSugBox?.classList.add('hidden');
+          document.getElementById('quick-mark')?.focus();
+        },
+        q ? `Suggestions for "${q}"` : `Students in ${cls || 'Class'}`
+      );
       if (!q) {
         quickPreviewEl.textContent = '';
         quickPreviewEl.classList.add('hidden');
@@ -9209,9 +9465,14 @@ function bindEvents() {
         quickPreviewEl.textContent = `✓ Matched: ${match.name} (${match.id}) · ${match.className}`;
         quickPreviewEl.className = 'text-[11px] font-semibold text-emerald-700 dark:text-emerald-300';
       } else {
-        quickPreviewEl.textContent = `Looking up "${q}" on server on Send (enter ID like OS001 or exact name)`;
+        quickPreviewEl.textContent = `Tap a suggestion above or type full ID (e.g. OS001)`;
         quickPreviewEl.className = 'text-[11px] font-medium text-amber-700 dark:text-amber-300';
       }
+    };
+    quickWhoInput.oninput = refreshQuickSuggestions;
+    quickWhoInput.onfocus = refreshQuickSuggestions;
+    quickWhoInput.onblur = () => {
+      setTimeout(() => quickSugBox?.classList.add('hidden'), 180);
     };
   }
   const sendOne=document.querySelector<HTMLButtonElement>('#quick-send');
@@ -9237,7 +9498,7 @@ function bindEvents() {
         who.value='';score.value='';
         if(quickPreviewEl){quickPreviewEl.textContent='';quickPreviewEl.classList.add('hidden');}
         await reloadWorkspace();
-        showToast(`Sent ${rows[0].studentName} (${rows[0].studentId}) · ${marks}/${context.maxMarks} for Admin approval!`);
+        showToast(`Sent ${rows[0].studentName} (${rows[0].studentId}) · ${marks}/${context.maxMarks} to Admin for approval!`);
       }else showToast(result.data?.error||'Result not sent.');
     }finally{sendOne.disabled=false}
   };
@@ -9269,35 +9530,76 @@ function bindEvents() {
     state.ocrMaxMarks = maxMarks;
 
     if (!rawText) {
-      showToast('Upload a handwritten/printed marks sheet photo or paste marks lines first.');
+      showToast('Enter student ID and marks (e.g. OS001 40) or use Voice Marks Entry above.');
       return;
     }
 
     state.busyAction = 'ocr-scan';
     render();
-    const detected=rawText;state.ocrTranscript=rawText;
+    const detected = rawText;
+    state.ocrTranscript = rawText;
     const res = await api('/api/exams/ocr-marks', {
       method: 'POST',
       body: JSON.stringify({
-        rawText: detected || undefined,
+        rawText: detected,
         className,
         subjectName,
         maxMarks,
       }),
     });
-    state.busyAction = null;
-    if (res.ok && Array.isArray(res.data?.rows)) {
-      state.ocrMarksRows = res.data.rows;
-      state.ocrResultNote = typeof res.data.note === 'string' ? res.data.note : '';
-      showToast(res.data.note || `Loaded ${res.data.rows.length} student mark entry/entries!`);
+    if (res.ok && Array.isArray(res.data?.rows) && res.data.rows.length > 0) {
+      const rows = res.data.rows as ExamMarkRow[];
+      const allResolved = rows.every(
+        (r) =>
+          Boolean(r.studentId) &&
+          !r.studentId.startsWith('ROW-') &&
+          Boolean(r.studentName?.trim()) &&
+          Number.isFinite(r.obtainedMarks) &&
+          r.obtainedMarks >= 0 &&
+          r.obtainedMarks <= r.maxMarks
+      );
+      if (allResolved) {
+        const cycle = state.examCycles.find((c) => c.id === examId);
+        const submitRes = await api('/api/exams/results/submit', {
+          method: 'POST',
+          body: JSON.stringify({
+            examId,
+            examTitle: cycle?.title || examId,
+            className,
+            subjectName,
+            maxMarks,
+            rows,
+          }),
+        });
+        state.busyAction = null;
+        if (submitRes.ok) {
+          state.ocrMarksRows = [];
+          state.ocrTranscript = '';
+          state.ocrResultNote = '';
+          await reloadWorkspace();
+          showToast(`Sent ${rows.length} student mark(s) to Admin for approval!`);
+          render();
+          return;
+        }
+        state.ocrMarksRows = rows;
+        state.ocrResultNote = submitRes.data?.error || 'Parsed marks — tap Send Marks List to Admin to retry.';
+        showToast(submitRes.data?.error || 'Could not submit marks to Admin.');
+      } else {
+        state.busyAction = null;
+        state.ocrMarksRows = rows;
+        state.ocrResultNote =
+          'Please confirm the highlighted unclear student row(s) below, then tap Send Marks List to Admin.';
+        showToast('Some student IDs need quick confirmation below before sending.');
+      }
     } else {
+      state.busyAction = null;
       state.ocrResultNote = '';
-      showToast(res.data?.error || 'Could not detect marks from sheet.');
+      showToast(res.data?.error || 'Could not match any student marks. Check ID (e.g. OS001 40).');
     }
     render();
-    const scanned=document.querySelector<HTMLTextAreaElement>('#teacher-ocr-scan-form [name=rawText]');
-    if(scanned)scanned.value=detected;
-    document.querySelector('#marks-word')?.scrollIntoView({block:'center'});
+    const scanned = document.querySelector<HTMLTextAreaElement>('#teacher-ocr-scan-form [name=rawText]');
+    if (scanned) scanned.value = detected;
+    document.querySelector('#marks-word')?.scrollIntoView({ block: 'center' });
   });
 
   document.getElementById('marks-word')?.addEventListener('click',async()=>{
@@ -9405,14 +9707,270 @@ function bindEvents() {
   });
 }
 
-// Request only during an authenticated user gesture, once per browser profile.
-document.addEventListener('click',async e=>{
-  if(!e.isTrusted||!state.isAuthenticated||state.isDemoMode||!authToken||!state.isOnline||getNotificationPermissionState()!=='default')return;
-  if((window as any).markitDesktop||typeof (window as any).voiceResult==='function'||localStorage.getItem('markit-notification-prompt'))return;
-  localStorage.setItem('markit-notification-prompt','1');
-  const userId=state.currentUser.id;
-  if(await requestPushPermission()==='granted'&&userId===state.currentUser.id&&state.isAuthenticated)await bindActiveDeviceUser(userId,state.currentUser.role)
-},{capture:true});
+let voiceMarksRec: any = null;
+let voiceMarksListening = false;
+
+function upsertOcrRowForStudent(student: { id: string; name: string; className?: string }, marks: number, className: string, maxMarks: number) {
+  const safeMax = Math.max(1, maxMarks || 100);
+  const existingIdx = state.ocrMarksRows.findIndex(
+    (r) => r.studentId.toLowerCase() === student.id.toLowerCase()
+  );
+  const row = {
+    studentId: student.id,
+    studentName: student.name,
+    className: className || student.className || '',
+    obtainedMarks: marks,
+    maxMarks: safeMax,
+    grade: computeExamGrade(marks, safeMax),
+    matched: true,
+    confidence: 1,
+  };
+  if (existingIdx >= 0) {
+    state.ocrMarksRows[existingIdx] = { ...state.ocrMarksRows[existingIdx], ...row };
+  } else {
+    state.ocrMarksRows.push(row);
+  }
+}
+
+function bindVoiceMarksPanel() {
+  const btn = document.getElementById('voice-marks-btn') as HTMLButtonElement | null;
+  const input = document.getElementById('voice-marks-input') as HTMLInputElement | null;
+  const matchBtn = document.getElementById('voice-marks-match-btn') as HTMLButtonElement | null;
+  const langSel = document.getElementById('voice-marks-lang') as HTMLSelectElement | null;
+  const resultsEl = document.getElementById('voice-marks-results');
+  if (!btn || !input || !matchBtn || !resultsEl) return;
+
+  const getContext = () => {
+    const marksForm = document.getElementById('teacher-ocr-scan-form') as HTMLFormElement | null;
+    const className =
+      marksForm?.querySelector<HTMLInputElement>('[name=className]')?.value?.trim() ||
+      state.ocrClassName ||
+      '';
+    const maxMarks = Math.max(
+      1,
+      Number(marksForm?.querySelector<HTMLInputElement>('[name=maxMarks]')?.value || state.ocrMaxMarks || 100)
+    );
+    state.ocrClassName = className;
+    state.ocrMaxMarks = maxMarks;
+    return { className, maxMarks };
+  };
+
+  const runMatch = (rawText: string) => {
+    const { className, maxMarks } = getContext();
+    const entries = parseVoiceMarksSpeech(rawText, state.directory, className, maxMarks);
+    if (!entries.length) {
+      resultsEl.innerHTML = '';
+      return;
+    }
+    let addedCount = 0;
+    resultsEl.innerHTML = '';
+    for (const entry of entries) {
+      const card = document.createElement('div');
+      if (entry.bestMatch && entry.marks !== null && !entry.error) {
+        upsertOcrRowForStudent(entry.bestMatch, entry.marks, className, maxMarks);
+        addedCount++;
+        card.className =
+          'p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2';
+        card.textContent = `✓ Added: ${entry.bestMatch.name} (${entry.bestMatch.id}) · ${entry.marks}/${maxMarks}`;
+      } else {
+        card.className =
+          'p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 space-y-1.5';
+        const msg = document.createElement('p');
+        msg.className = 'font-semibold';
+        msg.textContent = entry.error
+          ? `⚠ "${entry.raw}" — ${entry.error}`
+          : `Did you mean one of these for "${entry.query}" (${entry.marks}/${maxMarks})?`;
+        card.appendChild(msg);
+        if (entry.candidates.length > 0 && entry.marks !== null && entry.marks >= 0 && entry.marks <= maxMarks) {
+          const btnRow = document.createElement('div');
+          btnRow.className = 'flex flex-wrap gap-1.5';
+          for (const cand of entry.candidates) {
+            const pick = document.createElement('button');
+            pick.type = 'button';
+            pick.className =
+              'px-2.5 py-1 rounded-lg bg-[#081A42] text-[#FFBA05] font-bold text-[11px] cursor-pointer';
+            pick.textContent = `${cand.student.name} (${cand.student.id}) · ${cand.reason}`;
+            pick.onclick = () => {
+              upsertOcrRowForStudent(cand.student, entry.marks!, className, maxMarks);
+              showToast(`Added ${cand.student.name} (${cand.student.id}) · ${entry.marks}/${maxMarks}`);
+              render();
+            };
+            btnRow.appendChild(pick);
+          }
+          card.appendChild(btnRow);
+        }
+      }
+      resultsEl.appendChild(card);
+    }
+    if (addedCount > 0) {
+      showToast(`Matched & added ${addedCount} student mark(s) from voice!`);
+      render();
+      const restoredResults = document.getElementById('voice-marks-results');
+      if (restoredResults) restoredResults.replaceChildren(...Array.from(resultsEl.childNodes));
+    }
+  };
+
+  matchBtn.onclick = () => runMatch(input.value.trim());
+  input.onkeydown = (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      runMatch(input.value.trim());
+    }
+  };
+
+  btn.onclick = async () => {
+    if (voiceMarksListening && voiceMarksRec) {
+      try { voiceMarksRec.stop(); } catch { /* ignore */ }
+      return;
+    }
+    const lang = langSel?.value === 'ur-PK' ? 'ur-PK' : 'en-US';
+    if (startAndroidVoice(lang, (text) => {
+      voiceMarksListening = false;
+      btn.textContent = '🎙️ Speak Marks';
+      if (text) {
+        input.value = text;
+        runMatch(text);
+      }
+    })) {
+      voiceMarksListening = true;
+      btn.textContent = '⏹ Stop Mic';
+      return;
+    }
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast('Voice mic unavailable in this browser — type e.g. "Hamza Ali 30" and press Find.');
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = lang;
+      rec.continuous = false;
+      rec.interimResults = true;
+      let latest = '';
+      rec.onresult = (ev: any) => {
+        let txt = '';
+        for (let i = 0; i < ev.results.length; i++) {
+          txt += (txt ? ' ' : '') + (ev.results[i][0]?.transcript || '');
+        }
+        latest = txt.trim();
+        input.value = latest;
+      };
+      rec.onerror = () => {
+        voiceMarksListening = false;
+        voiceMarksRec = null;
+        btn.textContent = '🎙️ Speak Marks';
+        btn.classList.remove('animate-pulse', 'bg-red-600');
+        showToast('Microphone stopped or permission denied. Allow Microphone in site settings.');
+      };
+      rec.onend = () => {
+        voiceMarksListening = false;
+        voiceMarksRec = null;
+        btn.textContent = '🎙️ Speak Marks';
+        btn.classList.remove('animate-pulse', 'bg-red-600');
+        if (latest) runMatch(latest);
+      };
+      voiceMarksRec = rec;
+      voiceMarksListening = true;
+      btn.textContent = '⏹ Listening…';
+      btn.classList.add('animate-pulse', 'bg-red-600');
+      rec.start();
+    } catch {
+      voiceMarksListening = false;
+      btn.textContent = '🎙️ Speak Marks';
+      showToast('Could not start microphone.');
+    }
+  };
+}
+
+let permissionsBannerShown = false;
+async function checkAndPromptAppPermissions() {
+  if (permissionsBannerShown || !state.isAuthenticated || state.isDemoMode) return;
+  if ((window as any).markitDesktop || typeof (window as any).voiceResult === 'function') return;
+  const notifPerm = getNotificationPermissionState();
+  const micPerm = await getMicrophonePermissionState();
+  const camPerm = await getCameraPermissionState();
+
+  const needsNotif = notifPerm !== 'granted' && notifPerm !== 'unsupported';
+  const needsMic = micPerm !== 'granted' && micPerm !== 'unsupported';
+  if (!needsNotif && !needsMic) return;
+
+  // Attempt automatic Notification prompt if allowed by browser context
+  if (notifPerm === 'default') {
+    const res = await requestPushPermission();
+    if (res === 'granted' && state.isAuthenticated) {
+      await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+    }
+  }
+  const latestNotif = getNotificationPermissionState();
+  const latestMic = await getMicrophonePermissionState();
+  if ((latestNotif === 'granted' || latestNotif === 'unsupported') && (latestMic === 'granted' || latestMic === 'unsupported')) {
+    return;
+  }
+
+  permissionsBannerShown = true;
+  document.getElementById('markit-permissions-gate')?.remove();
+  const wrap = document.createElement('div');
+  wrap.id = 'markit-permissions-gate';
+  wrap.className =
+    'fixed bottom-4 inset-x-4 sm:left-auto sm:right-4 sm:w-[400px] z-[90] rounded-2xl bg-[#081A42] text-white border border-[#FFBA05]/50 shadow-2xl p-4 space-y-3';
+  const missing: string[] = [];
+  if (latestNotif !== 'granted' && latestNotif !== 'unsupported') missing.push('Notifications (Class-start alerts)');
+  if (latestMic !== 'granted' && latestMic !== 'unsupported') missing.push('Microphone (Voice Marks & Course Upload)');
+  if (camPerm !== 'granted' && camPerm !== 'unsupported') missing.push('Camera / Photos (Paper checking)');
+
+  const blocked = latestNotif === 'denied' || latestMic === 'denied';
+  wrap.innerHTML = `
+    <div class="flex items-start justify-between gap-2">
+      <div>
+        <p class="text-sm font-extrabold text-[#FFBA05]">Required App Permissions</p>
+        <p class="text-[11px] text-slate-200 mt-0.5">${
+          blocked
+            ? 'Some permissions are blocked by your browser. Open Site Settings (lock icon in address bar) and set them to Allow, then reload.'
+            : 'Please allow these permissions so class-start alerts, voice marks, and photo uploads work automatically:'
+        }</p>
+      </div>
+      <button type="button" id="perm-gate-close" class="text-slate-300 hover:text-white text-xs font-bold cursor-pointer px-1">✕</button>
+    </div>
+    <ul class="text-[11px] text-slate-100 space-y-1 list-disc pl-4">
+      ${missing.map((m) => `<li>${m}</li>`).join('')}
+    </ul>
+    <div class="flex flex-wrap gap-2">
+      <button type="button" id="perm-gate-allow" class="flex-1 h-9 px-3 rounded-xl bg-[#FFBA05] hover:bg-amber-400 text-[#081A42] text-xs font-extrabold cursor-pointer">Allow All Permissions</button>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  wrap.querySelector<HTMLButtonElement>('#perm-gate-close')!.onclick = () => wrap.remove();
+  wrap.querySelector<HTMLButtonElement>('#perm-gate-allow')!.onclick = async () => {
+    const np = await requestPushPermission();
+    if (np === 'granted' && state.isAuthenticated) {
+      await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+    }
+    if ((await getMicrophonePermissionState()) !== 'granted') {
+      await requestMicrophonePermission();
+    }
+    if ((await getCameraPermissionState()) !== 'granted') {
+      await requestCameraPermission();
+    }
+    const finalNotif = getNotificationPermissionState();
+    const finalMic = await getMicrophonePermissionState();
+    if (finalNotif === 'granted' && finalMic === 'granted') {
+      showToast('All permissions enabled! Class alerts & voice mic are ready.');
+      wrap.remove();
+    } else if (finalNotif === 'denied' || finalMic === 'denied') {
+      showToast('Blocked in browser settings — tap the address-bar lock icon and select Allow.');
+    } else {
+      wrap.remove();
+    }
+  };
+}
+
+// Automatically check & request Notifications + Microphone on authenticated entry
+document.addEventListener('click', (e) => {
+  if (!e.isTrusted || !state.isAuthenticated || state.isDemoMode || !authToken || !state.isOnline) return;
+  void checkAndPromptAppPermissions();
+}, { capture: true });
 async function bootstrap() {
 
   window.addEventListener('keydown', (e) => {
@@ -9442,6 +10000,29 @@ async function bootstrap() {
   });
 
   void registerNotificationServiceWorker();
+  const routeDeepLinkNotification = (title: string, body: string) => {
+    if (!state.isAuthenticated) return;
+    const tab = resolveNotificationTargetTab({ title, message: body }, state.currentUser.role);
+    state.notifPanelOpen = false;
+    if (state.currentUser.role === 'admin') {
+      state.adminTab = tab as AdminTab;
+      if (tab === 'exams') state.adminExamSubTab = 'results';
+    } else if (state.currentUser.role === 'teacher') {
+      state.teacherTab = tab as TeacherTab;
+    } else if (state.currentUser.role === 'student') {
+      state.studentTab = tab as StudentTab;
+    }
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (ev) => {
+      const d = ev.data as { type?: string; title?: string; body?: string } | null;
+      if (d?.type === 'MARKIT_OPEN_NOTIF') {
+        routeDeepLinkNotification(String(d.title || ''), String(d.body || ''));
+      }
+    });
+  }
   void testFirestoreConnection();
   // Restore cached workspace synchronously when a saved token exists to avoid any login flash
   if (authToken) {
@@ -9487,6 +10068,16 @@ async function bootstrap() {
       connectWs();
       void flushOfflineQueue();
       void pollDeviceNotifications();
+      const params = new URLSearchParams(location.search);
+      const nt = params.get('notifTitle');
+      const nb = params.get('notifBody');
+      if (nt || nb) {
+        routeDeepLinkNotification(nt || '', nb || '');
+        params.delete('notifTitle');
+        params.delete('notifBody');
+        const nextUrl = params.toString() ? `${location.pathname}?${params}` : location.pathname;
+        history.replaceState(null, '', nextUrl);
+      }
     } else if (!state.isOnline) {
       const cached = loadCachedWorkspaceForRememberedUser();
       if (cached) {

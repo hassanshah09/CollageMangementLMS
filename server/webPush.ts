@@ -17,6 +17,8 @@ export interface WebPushMessagePayload {
   body: string;
   tag?: string;
   url?: string;
+  icon?: string;
+  badge?: string;
 }
 
 const textEncoder = new TextEncoder();

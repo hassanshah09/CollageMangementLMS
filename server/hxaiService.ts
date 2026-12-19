@@ -4685,40 +4685,188 @@ export async function extractMarksFromSheetImageOrText(params: {
   className: string;
   subjectName: string;
   maxMarks: number;
-  rosterStudents: Array<{ id: string; name: string; nickname?:string; rollLabel?: string }>;
+  rosterStudents: Array<{ id: string; name: string; nickname?: string; rollLabel?: string; className?: string }>;
+  allSchoolStudents?: Array<{ id: string; name: string; nickname?: string; rollLabel?: string; className?: string }>;
+  schoolPrefix?: string;
 }): Promise<{ rows: ExamMarkRow[]; usedVisionAi: boolean; note: string }> {
   const maxMarks = Math.max(1, Number(params.maxMarks) || 100);
   const roster = params.rosterStudents || [];
+  const schoolRoster = params.allSchoolStudents || roster;
+  const rawPrefix = (params.schoolPrefix || '').replace(/[^a-zA-Z]/g, '').toUpperCase();
+  const schoolInitial = rawPrefix.charAt(0) || '';
 
-  const normHomoglyph = (v: string) => v.trim().toLowerCase().replace(/0/g, 'o');
+  const URDU_DIGITS: Record<string, string> = {
+    '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
+    '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
+    '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+    '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+  };
+  const URDU_CHARS: Record<string, string> = {
+    'ا': 'a', 'آ': 'aa', 'ب': 'b', 'پ': 'p', 'ت': 't', 'ٹ': 't', 'ث': 's',
+    'ج': 'j', 'چ': 'ch', 'ح': 'h', 'خ': 'kh', 'د': 'd', 'ڈ': 'd', 'ذ': 'z',
+    'ر': 'r', 'ڑ': 'r', 'ز': 'z', 'ژ': 'zh', 'س': 's', 'ش': 'sh', 'ص': 's',
+    'ض': 'z', 'ط': 't', 'ظ': 'z', 'ع': 'a', 'غ': 'gh', 'ف': 'f', 'ق': 'q',
+    'ک': 'k', 'ك': 'k', 'گ': 'g', 'ل': 'l', 'م': 'm', 'ن': 'n', 'ں': 'n',
+    'و': 'o', 'ہ': 'h', 'ھ': 'h', 'ة': 'h', 'ۂ': 'h', 'ء': '', 'ی': 'i',
+    'ي': 'i', 'ے': 'e', 'ئ': 'i', 'ؤ': 'o', 'ً': '', 'ٌ': '', 'ٍ': '',
+    'َ': '', 'ُ': '', 'ِ': '', 'ّ': '', 'ْ': '', 'ٰ': 'a',
+  };
+
+  const normalizeDigits = (v: string) =>
+    String(v || '').replace(/[۰-۹٠-٩]/g, (ch) => URDU_DIGITS[ch] ?? ch);
+
+  const transliterate = (v: string) => {
+    if (!/[\u0600-\u06FF]/.test(v)) return v;
+    let out = '';
+    for (const ch of v) out += ch in URDU_CHARS ? URDU_CHARS[ch] : ch;
+    return out;
+  };
+
+  const normHomoglyph = (v: string) =>
+    normalizeDigits(v).trim().toLowerCase().replace(/[^a-z0-9]/g, '').replace(/0/g, 'o');
+
+  const compactId = (v: string) =>
+    normalizeDigits(v).toLowerCase().replace(/[^a-z0-9]/g, '');
+
+  const extractCandidateIds = (label: string): string[] => {
+    const clean = normalizeDigits(label).trim();
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const push = (val: string) => {
+      const k = val.toLowerCase();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        out.push(val);
+      }
+    };
+    // 1. Direct or hyphen/space-separated alpha+digits like "OS001", "OS-001", "O S 001", "O-S-0 0 1"
+    const wholeMatch = clean.match(/\b([A-Za-z](?:\s*[-_]?\s*[A-Za-z]){0,3})\s*[-_]?\s*(\d(?:\s*\d){0,4})\b/);
+    if (wholeMatch) {
+      const letters = wholeMatch[1].replace(/[^A-Za-z]/g, '').toUpperCase();
+      const digits = wholeMatch[2].replace(/\D/g, '');
+      if (letters && digits) {
+        push(`${letters}${digits}`);
+        // Also try zero-padded 3-digit variant (e.g. "OS 1" -> "OS001")
+        if (digits.length < 3) push(`${letters}${digits.padStart(3, '0')}`);
+        // Also try exact school specification prefix (e.g. schoolInitial='O', role='S' -> "OS001")
+        if (schoolInitial && digits.length <= 4) {
+          push(`${schoolInitial}S${digits.padStart(3, '0')}`);
+          push(`${schoolInitial}S${digits}`);
+        }
+      }
+    }
+    // 2. If only bare digits were given (e.g. "001" or "1") and school specification prefix is known
+    const bareDigits = clean.match(/^\s*#?(\d{1,4})\s*$/);
+    if (bareDigits && schoolInitial) {
+      const d = bareDigits[1];
+      push(`${schoolInitial}S${d.padStart(3, '0')}`);
+      push(`${schoolInitial}S${d}`);
+    }
+    return out;
+  };
+
+  const matchByIdInPool = (
+    pool: Array<{ id: string; name: string; nickname?: string; rollLabel?: string; className?: string }>,
+    candidates: string[]
+  ) => {
+    for (const cand of candidates) {
+      const cLower = cand.toLowerCase();
+      const cCompact = compactId(cand);
+      const exact = pool.filter(
+        (r) =>
+          compactId(r.id) === cCompact ||
+          (r.rollLabel && compactId(r.rollLabel) === cCompact)
+      );
+      if (exact.length === 1) return exact[0];
+      const homo = pool.filter(
+        (r) =>
+          normHomoglyph(r.id) === normHomoglyph(cLower) ||
+          (r.rollLabel && normHomoglyph(r.rollLabel) === normHomoglyph(cLower))
+      );
+      if (homo.length === 1) return homo[0];
+    }
+    return undefined;
+  };
+
+  const consonantSkeleton = (s: string) =>
+    s.replace(/[aeiouy]+/g, '').replace(/h\b/g, '').replace(/(.)\1+/g, '$1').trim();
 
   const matchStudent = (idOrRoll: string, nameGuess: string) => {
-    const id = idOrRoll.trim().toLowerCase();
-    const name = nameGuess.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
-    const exact = roster.filter((r) => r.id.toLowerCase() === id || (!!id && r.rollLabel?.toLowerCase() === id));
-    if (exact.length === 1) return exact[0];
-    if (id) {
-      const homoMatches = roster.filter(
-        (r) =>
-          normHomoglyph(r.id) === normHomoglyph(id) ||
-          (r.rollLabel && normHomoglyph(r.rollLabel) === normHomoglyph(id))
-      );
-      if (homoMatches.length === 1) return homoMatches[0];
+    const idCandidates = idOrRoll ? extractCandidateIds(idOrRoll) : [];
+    if (idOrRoll) {
+      const rawLower = idOrRoll.trim().toLowerCase();
+      if (!idCandidates.some((c) => c.toLowerCase() === rawLower)) idCandidates.unshift(idOrRoll.trim());
     }
-    if (!name) return;
+
+    // Priority 1: Exact/normalized/school-prefix ID match in current class
+    const classIdMatch = matchByIdInPool(roster, idCandidates);
+    if (classIdMatch) return classIdMatch;
+
+    // Priority 2: Exact/normalized/school-prefix ID match anywhere in school (for cross-class paste like OS001)
+    if (schoolRoster.length !== roster.length && idCandidates.length > 0) {
+      const schoolIdMatch = matchByIdInPool(schoolRoster, idCandidates);
+      if (schoolIdMatch) return schoolIdMatch;
+    }
+
+    const nameRaw = transliterate(normalizeDigits(nameGuess))
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!nameRaw) return undefined;
+
+    // Exact full name or nickname match
     const full = roster.filter(
-      (r) => r.name.trim().toLowerCase() === name || r.nickname?.trim().toLowerCase() === name
+      (r) =>
+        transliterate(r.name).trim().toLowerCase() === nameRaw ||
+        (r.nickname && transliterate(r.nickname).trim().toLowerCase() === nameRaw)
     );
     if (full.length) return full.length === 1 ? full[0] : undefined;
-    const matches = roster.filter((r) => r.name.toLowerCase().split(/\s+/).includes(name));
-    return matches.length === 1 ? matches[0] : undefined;
+
+    // Single unambiguous token match (preserves ambiguous rejection like "Hamza" matching both Hamza Ali & Hamza Khan)
+    const tokenMatches = roster.filter((r) =>
+      transliterate(r.name).toLowerCase().split(/\s+/).includes(nameRaw)
+    );
+    if (tokenMatches.length) return tokenMatches.length === 1 ? tokenMatches[0] : undefined;
+
+    // Consonant skeleton match only for multi-word / full Urdu-transliterated names (never ambiguous single names)
+    const qTokens = nameRaw.split(' ').filter(Boolean);
+    if (qTokens.length >= 2) {
+      const qSkel = qTokens.map(consonantSkeleton);
+      const skelMatches = roster.filter((r) => {
+        const nTokens = transliterate(r.name).toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
+        const nSkel = nTokens.map(consonantSkeleton);
+        return (
+          qSkel.length === nSkel.length &&
+          qSkel.every(
+            (qs, idx) =>
+              qs.length >= 1 &&
+              nSkel[idx] &&
+              (nSkel[idx] === qs ||
+                (qs.length >= 2 && (nSkel[idx].startsWith(qs) || qs.startsWith(nSkel[idx]))))
+          )
+        );
+      });
+      if (skelMatches.length === 1) return skelMatches[0];
+    }
+    return undefined;
   };
 
   const parseMarksTextLines = (rawInput: string): ExamMarkRow[] => {
-    const lines = rawInput
-      .split(/\r?\n/)
-      .map((l) => l.trim())
+    // Support both newline-separated AND comma/semicolon-separated multiple entries on one line
+    const cleanInput = normalizeDigits(rawInput);
+    const lines = cleanInput
+      .split(/[\r\n;]+/)
+      .flatMap((line) => {
+        // Split comma-separated entries only when each segment ends with a number
+        const commaParts = line.split(',').map((s) => s.trim()).filter(Boolean);
+        if (commaParts.length >= 2 && commaParts.every((p) => /\d+(?:\.\d+)?\s*(?:\/\s*\d+(?:\.\d+)?)?\s*(?:marks?|pts?)?\s*$/i.test(p))) {
+          return commaParts;
+        }
+        return [line.trim()];
+      })
       .filter(Boolean);
+
     const parsedRows: ExamMarkRow[] = [];
     for (let i = 0; i < lines.length; i++) {
       let line = lines[i];
@@ -4726,34 +4874,34 @@ export async function extractMarksFromSheetImageOrText(params: {
         continue;
       }
       // Strip optional leading list number like "1." or "1)" when another name/id follows
-      line = line.replace(/^\s*\d{1,3}[.)]\s+(?=[A-Za-z0-9])/, '').trim();
-      const numMatch = line.match(/(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?\s*(?:marks?|pts?)?\s*$/i);
+      line = line.replace(/^\s*\d{1,3}[.)]\s+(?=[A-Za-z0-9\u0600-\u06FF])/, '').trim();
+      const numMatch = line.match(/(\d+(?:\.\d+)?)\s*(?:\/\s*(\d+(?:\.\d+)?))?\s*(?:marks?|pts?|نمبر|مارکس)?\s*$/i);
       if (!numMatch) continue;
       const obtained = Number(numMatch[1]);
       if (!Number.isFinite(obtained) || obtained > maxMarks * 1.5) continue;
       const rowMax = numMatch[2] ? Math.max(1, Number(numMatch[2])) : maxMarks;
-      const labelPart = line.slice(0, numMatch.index).replace(/[:\-–|,\t]+$/g, '').trim();
+      const labelPart = line.slice(0, numMatch.index).replace(/[:\-–—=|,\t]+$/g, '').trim();
       if (!labelPart) continue;
-      const parts = labelPart.split(/[\s,|:–=]+/).filter((s) => s && s !== '-');
-      const idGuess =
-        parts.find((p) =>
-          roster.some(
-            (r) =>
-              r.id.toLowerCase() === p.toLowerCase() ||
-              r.rollLabel?.toLowerCase() === p.toLowerCase() ||
-              normHomoglyph(r.id) === normHomoglyph(p)
-          )
-        ) || '';
-      const nameGuess = parts.filter((p) => p !== idGuess).join(' ');
+
+      // Try extracting a full spaced/hyphenated school ID first (e.g. "OS001", "OS-001", "O S 001", "OS 001 Hamza")
+      const labelIdMatch = labelPart.match(
+        /^\s*([A-Za-z](?:\s*[-_]?\s*[A-Za-z]){0,3}\s*[-_]?\s*\d(?:\s*\d){0,4}|#?\d{1,4})\b/
+      );
+      const idGuess = labelIdMatch ? labelIdMatch[1].trim() : '';
+      const remainderName = idGuess
+        ? labelPart.slice(labelIdMatch![0].length).replace(/^[\s:,\-–—=]+/, '').trim()
+        : labelPart;
+
       const matched = idGuess
-        ? matchStudent(idGuess, nameGuess)
-        : matchStudent(labelPart, labelPart) || matchStudent('', nameGuess);
-      const clamped=obtained;
+        ? matchStudent(idGuess, remainderName) || matchStudent('', labelPart)
+        : matchStudent(labelPart, labelPart);
+
+      const clamped = obtained;
       parsedRows.push({
-        studentId: matched?.id || `ROW-${i+1}`,
-        studentName: matched?.name || nameGuess || labelPart,
-        rollLabel: matched?.rollLabel || idGuess || undefined,
-        className: params.className,
+        studentId: matched?.id || `ROW-${i + 1}`,
+        studentName: matched?.name || remainderName || labelPart,
+        rollLabel: matched?.rollLabel || (idGuess ? compactId(idGuess).toUpperCase() : undefined),
+        className: matched?.className || params.className,
         obtainedMarks: clamped,
         maxMarks: rowMax,
         grade: computeExamGrade(clamped, rowMax),

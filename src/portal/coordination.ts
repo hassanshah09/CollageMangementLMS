@@ -1,218 +1,847 @@
-import {pack} from './uploads';
-import {esc as e, type PortalState} from './renderViews';
-import {modules,defaults,type Grant,type Account,type AcademicRecord} from '../types/coordination';
-const btn='rounded-xl px-4 py-2 bg-blue-900 text-white font-semibold cursor-pointer text-xs';
-const field='w-full rounded-lg border border-slate-400/50 bg-transparent px-3 py-2 mt-1';
-const box='card-surface p-4 space-y-3 text-sm break-words';
-const input=(label:string,key:string,value='',attrs='')=>`<label class="block">${label}<input class="${field}" name="${key}" value="${e(value)}" ${attrs}></label>`;
-const text=(label:string,key:string,value='',attrs='')=>`<label class="block">${label}<textarea class="${field}" name="${key}" ${attrs}>${e(value)}</textarea></label>`;
-const section=(title:string,body:string,open=false)=>`<details class="${box}" ${open?'open':''}><summary class="cursor-pointer font-bold">${e(title)}</summary>${body}</details>`;
-function account(a?:Account){
- return section(a? a.name+' · '+a.id+(a.active?'':' · Disabled'):'+ Create coordinator',`
- <form data-desk="account" class="space-y-3" data-edit="${a?'yes':''}">
- ${input('Full name','name',a?.name,'required')}
- ${input('Login ID','id',a?.id,a?'readonly':'placeholder="Leave blank to generate"')}
- ${input(a?'New password (optional)':'Initial password','password','','type="password" autocomplete="new-password" minlength="8" '+(a?'':'required'))}
- <label><input type="checkbox" name="active" ${a?.active===false?'':'checked'}> Active account</label>
- <div class="grid gap-2 sm:grid-cols-2">${Object.entries(modules).map(([k,v])=>`<label><input type="checkbox" name="grants" value="${k}" ${(a?.grants||defaults).includes(k as Grant)?'checked':''}> ${e(v)}</label>`).join('')}</div>
- <button class="${btn}">Save account</button></form>`);
-}
-function record(u:{id:string;name:string;role:string;className?:string},r?:AcademicRecord){
- const teacher=u.role==='teacher';
- return `<form data-desk="record" class="${box} border border-slate-200 dark:border-slate-700/80 rounded-2xl p-5 space-y-4">
- <input type="hidden" name="id" value="${e(u.id)}">
- <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-700/60">
-  <div>
-   <h3 class="text-base font-extrabold text-[#081A42] dark:text-white">${teacher?'Teacher Academic Profile &amp; CV':'Student Academic Profile'}</h3>
-   <p class="text-xs text-slate-500 dark:text-slate-400">${e(u.className||u.id)} · Simple 3-step form — upload your CV to auto-fill details.</p>
-  </div>
-  ${r?'<span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[11px] font-bold">Profile Saved</span>':'<span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[11px] font-bold">Incomplete</span>'}
- </div>
- ${teacher?`<div class="rounded-xl bg-[#081A42]/5 dark:bg-[#0B1F4B]/60 border border-dashed border-[#081A42]/30 dark:border-[#D4BA6C]/40 p-4 space-y-2">
-  <div class="flex flex-wrap items-center justify-between gap-2">
-   <span class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">Step 1 · Upload CV (Auto-fills form below)</span>
-   <span class="text-[11px] text-slate-500 dark:text-slate-400">PDF, DOCX or TXT · up to 8 MB</span>
-  </div>
-  <input type="file" name="file" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-[#081A42] file:text-white file:text-xs file:font-bold hover:file:bg-[#0B1F4B] cursor-pointer" accept=".pdf,.txt,.docx" ${r?.cvName?'':'required'}>
-  <div data-hint class="text-xs text-slate-500 dark:text-slate-400 min-h-[1rem]">Select a CV file to automatically fill Name, Date of Birth, City, Address, Qualification, and Education History.</div>
-  ${r?.cvName?`<button type="button" class="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 bg-[#0B1F4B] text-white font-semibold cursor-pointer text-xs" data-cv="${e(u.id)}" data-name="${e(r.cvName)}">Download saved CV: ${e(r.cvName)}</button>`:''}
- </div>`:''}
- <div class="space-y-3">
-  <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">${teacher?'Step 2 · Personal Details':'Step 1 · Personal Details'}</p>
-  <div class="grid sm:grid-cols-2 gap-3">
-   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Full Name *
-    <input class="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="name" value="${e(u.name)}" placeholder="e.g. Ayesha Khan" required>
-   </label>
-   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Date of Birth${teacher?'':' *'}
-    <input class="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="dob" type="date" value="${e(r?.dob||'')}" ${teacher?'':'required'}>
-   </label>
-   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">City / Village
-    <input class="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="city" value="${e(r?.city||'')}" placeholder="e.g. Rawalpindi">
-   </label>
-   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Home Address
-    <input class="w-full h-10 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="address" value="${e(r?.address||'')}" placeholder="Street, sector, area">
-   </label>
-  </div>
- </div>
- <div class="space-y-3">
-  <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">${teacher?'Step 3 · Qualifications &amp; Education':'Step 2 · Class &amp; Education'}</p>
-  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${teacher?'Qualifications *':'Current Class / Qualification *'}
-   <textarea class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="qualification" rows="2" placeholder="${teacher?'e.g. M.Sc Mathematics, B.Ed':'e.g. Class 9 Science'}" required maxlength="1200">${e(r?.qualification||(!teacher?u.className:''))}</textarea>
-  </label>
-  <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Previous Education &amp; Institutions <span class="font-normal text-slate-400">(optional)</span>
-   <textarea class="w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none" name="history" rows="3" placeholder="e.g. University of Peshawar (2019–2021), APS College (2017–2019)" maxlength="2000">${e(r?.history||'')}</textarea>
-  </label>
- </div>
- <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-  <button class="rounded-xl px-5 py-2.5 bg-[#081A42] hover:bg-[#0B1F4B] text-white font-bold cursor-pointer text-xs">Save Academic Profile</button>
- </div></form>`;
-}
-function queries(s:PortalState,staff:boolean){
- return (s.desk?.tickets||[]).map(t=>section(t.userId+' · '+(t.reply?'Closed':t.escalated?'Escalated to admin':'Open')+' · '+new Date(t.opened).toLocaleString(),`<p>${e(t.question)}</p>${t.reply?`<p>${e(t.by)} · ${e(t.reply)}</p>`:staff?`<form data-desk="reply"><input type="hidden" name="id" value="${e(t.userId)}"><input type="hidden" name="ticket" value="${e(t.id)}">${text('Reply','reply','','required maxlength="1500"')}<button class="${btn}">Resolve</button></form>`:''}`,!t.reply)).join('');
-}
-export function myRecord(s:PortalState,profile:boolean){
- if(!s.desk||s.isDemoMode||s.currentUser.mustSetupProfile)return '';
- const r=s.desk.records?.[0]?.record;
- if(!profile)return r?'':`<button class="w-full text-left rounded-xl bg-red-100 text-red-900 p-3 font-semibold" data-nav-tab="profile">Profile incomplete · Complete your academic record ${s.currentUser.role==='teacher'?'and upload your CV':''} →</button>`;
- return record(s.currentUser,r)+section('Support requests',`<form data-desk="ask">${text('Question (use Leave Requests for leave)','question','','required maxlength="1500"')}<button class="${btn}">Send request</button></form>`+queries(s,false));
-}
-export function desk(s:PortalState,date:string,resets:string){
- const admin=s.currentUser.role==='admin',d=s.desk||{},can=(g:Grant)=>admin||d.grants?.includes(g);
- const pending=s.feeChallans.filter(c=>c.status==='PendingVerification');
- const results=s.examResultSubmissions.filter(r=>r.status==='pending_approval');
- const marks=results.map(r=>section((r.escalated?'Escalated · ':'')+r.className+' · '+r.subjectName+' · '+r.examTitle,
- r.rows.map(row=>`<p>${e(row.studentName)} · ${e(row.obtainedMarks)}/${e(row.maxMarks)}</p>`).join('')+`<button class="${btn}" data-approve-result="${e(r.id)}">Approve & publish</button> <button class="${btn}" data-reject-result="${e(r.id)}">Return</button>`)).join('');
- const links=([['fees','fees'],['subjects','timetable'],['announcements','announcements']] as const).filter(([,g])=>can(g)).map(([tab,g])=>`<button class="${btn}" data-nav-tab="${tab}">${e(modules[g])}</button>`).join('');
- const people=new Map(s.directory.map(u=>[u.id,u]));
- const records=(d.records||[]).map(({id,record:r})=>{const u=people.get(id);return u?`<div data-person="${e([id,u.name,u.className,u.role].join(' '))}">${section(u.name+' · '+id+' · '+u.role+(r?'':' · Incomplete'),record(u,r))}</div>`:''}).join('');
- const attendance=()=>date+section('Teachers',s.directory.filter(u=>u.role==='teacher').map(u=>`<p>${e(u.name)} · ${e(s.teacherAttendance.find(t=>t.teacherId===u.id)?.status||'Unmarked')}</p>`).join(''))+
- s.classes.map(c=>section(c.gradeLabel+' · '+c.sectionLabel,c.status!=='marked'?'Unmarked':c.students.map(u=>`<p>${e(u.name)} · ${e(({P:'Present',A:'Absent',L:'Leave'})[u.status])}</p>`).join(''))).join('');
- return `<div class="space-y-4">
- <div class="${box}"><h2 class="font-bold text-xl">Finance & Coordination</h2><div class="flex flex-wrap gap-2">${links}</div></div>
- ${admin?section('Coordinator accounts · '+d.accounts?.length,account()+(d.accounts||[]).map(account).join('')):''}
- ${section('Request inbox',`<p>Unresolved requests go to admin after 24 hours. Leave stays with admin.</p>
- ${pending.length?`<button class="${btn}" data-nav-tab="fees">Review payment proofs (${pending.length})</button>`:''}
- ${pending.filter(c=>c.escalated).map(c=>`<p>Escalated · ${e(c.challanNo)}</p>`).join('')}
- ${s.passwordResetRequests.filter(r=>r.status==='Pending'&&r.escalated).map(r=>`<p>Escalated · ${e(r.userId)}</p>`).join('')}
- ${resets}${marks}${queries(s,true)}`,true)}
- ${can('records')?section('Student & teacher records',`<input class="${field}" id="people-search" placeholder="Search by name, ID, role or class">${records}`):''}
- ${can('attendance')?section('Daily attendance',attendance()):''}
- ${admin?section('Activity log',s.auditEvents.map(a=>`<p>${e(a.dateLabel)} · ${e(a.actor)} · ${e(a.title)} · ${e(a.changeSummary)}</p>`).join('')):''}
- </div>`;
+import { pack } from './uploads';
+import { esc as e, type PortalState } from './renderViews';
+import {
+  modules,
+  defaults,
+  formatPendingElapsed,
+  isOver24Hours,
+  type Grant,
+  type Account,
+  type AcademicRecord,
+} from '../types/coordination';
+import type { CustomProfileField } from '../types/markit';
+
+const btn =
+  'rounded-xl px-4 py-2 bg-[#081A42] hover:bg-[#0B1F4B] text-white font-semibold cursor-pointer text-xs transition';
+const field =
+  'w-full rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2 mt-1 text-sm focus:border-[#FFBA05] focus:outline-none';
+const box =
+  'card-surface p-4 sm:p-5 space-y-3 text-sm break-words rounded-2xl border border-slate-200 dark:border-slate-700/80';
+const input = (label: string, key: string, value = '', attrs = '') =>
+  `<label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${label}<input class="${field}" name="${key}" value="${e(value)}" ${attrs}></label>`;
+const text = (label: string, key: string, value = '', attrs = '') =>
+  `<label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${label}<textarea class="${field}" name="${key}" ${attrs}>${e(value)}</textarea></label>`;
+const section = (title: string, body: string, open = false) =>
+  `<details class="${box}" ${open ? 'open' : ''}><summary class="cursor-pointer font-bold text-[#081A42] dark:text-white flex items-center justify-between gap-2"><span>${e(title)}</span></summary><div class="pt-3 space-y-3">${body}</div></details>`;
+
+let recordsSubTab: 'students' | 'teachers' = 'students';
+let recordsSearchText = '';
+
+function accountCard(a?: Account) {
+  if (!a) {
+    return section(
+      '+ Create New Coordinator Account',
+      `<form data-desk="account" class="space-y-3">
+        <div class="grid sm:grid-cols-2 gap-3">
+          ${input('Full name *', 'name', '', 'required placeholder="e.g. Usman Tariq"')}
+          ${input('Login ID', 'id', '', 'placeholder="Leave blank to auto-generate"')}
+        </div>
+        ${input('Initial password *', 'password', '', 'type="password" autocomplete="new-password" minlength="8" required placeholder="At least 8 characters"')}
+        <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+          <input type="checkbox" name="active" checked class="accent-[#081A42]"> Active account
+        </label>
+        <div class="space-y-1.5">
+          <p class="text-xs font-bold text-slate-600 dark:text-slate-300">Handed-Over Modules (Permissions)</p>
+          <div class="grid gap-2 sm:grid-cols-2 text-xs">
+            ${Object.entries(modules)
+              .map(
+                ([k, v]) =>
+                  `<label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                    <input type="checkbox" name="grants" value="${k}" ${defaults.includes(k as Grant) ? 'checked' : ''} class="accent-[#081A42]"> ${e(v)}
+                  </label>`
+              )
+              .join('')}
+          </div>
+        </div>
+        <button class="${btn}">Create Coordinator</button>
+      </form>`,
+      false
+    );
+  }
+
+  const lastSeen = a.lastActiveAt ? new Date(a.lastActiveAt).toLocaleString() : 'No actions yet';
+  const badge = a.active
+    ? '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold">Active</span>'
+    : '<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 text-[10px] font-bold">Disabled</span>';
+
+  return `<details class="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 p-4 space-y-3">
+    <summary class="cursor-pointer flex flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="w-8 h-8 rounded-lg bg-[#081A42] text-[#FFBA05] font-bold text-xs flex items-center justify-center shrink-0">${e((a.name || a.id).slice(0, 2).toUpperCase())}</span>
+        <div class="min-w-0">
+          <p class="font-bold text-sm text-[#081A42] dark:text-white truncate">${e(a.name)} <span class="font-mono text-xs text-slate-500">· ${e(a.id)}</span></p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Actions: <strong>${a.actionCount || 0}</strong> · Last Active: ${e(lastSeen)}</p>
+        </div>
+      </div>
+      <div class="flex items-center gap-2">${badge}</div>
+    </summary>
+    <div class="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-4">
+      <div class="flex flex-wrap gap-1.5 text-[11px]">
+        ${(a.grants || []).length
+          ? a.grants.map((g) => `<span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">${e(modules[g] || g)}</span>`).join('')
+          : '<span class="text-slate-400">No modules assigned</span>'}
+      </div>
+      ${
+        a.recentActions && a.recentActions.length > 0
+          ? `<div class="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+              <div class="px-3 py-1.5 bg-slate-50 dark:bg-slate-800 text-[11px] font-bold text-slate-600 dark:text-slate-300">Recent Coordinator Activity</div>
+              <div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-40 overflow-y-auto text-[11px]">
+                ${a.recentActions
+                  .map(
+                    (act) => `<div class="px-3 py-2 flex flex-wrap items-center justify-between gap-1">
+                      <span><strong class="text-[#081A42] dark:text-white">${e(act.title)}</strong> · ${e(act.detail)}</span>
+                      <span class="font-mono text-slate-400">${e(new Date(act.at).toLocaleString())}</span>
+                    </div>`
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : `<p class="text-[11px] text-slate-400">No recorded coordinator actions yet.</p>`
+      }
+      <form data-desk="account" class="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800" data-edit="yes">
+        <div class="grid sm:grid-cols-2 gap-3">
+          ${input('Full name', 'name', a.name, 'required')}
+          ${input('Login ID', 'id', a.id, 'readonly')}
+        </div>
+        ${input('New password (optional)', 'password', '', 'type="password" autocomplete="new-password" minlength="8" placeholder="Leave blank to keep current"')}
+        <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+          <input type="checkbox" name="active" ${a.active ? 'checked' : ''} class="accent-[#081A42]"> Active account
+        </label>
+        <div class="grid gap-2 sm:grid-cols-2 text-xs">
+          ${Object.entries(modules)
+            .map(
+              ([k, v]) =>
+                `<label class="flex items-center gap-2"><input type="checkbox" name="grants" value="${k}" ${(a.grants || []).includes(k as Grant) ? 'checked' : ''} class="accent-[#081A42]"> ${e(v)}</label>`
+            )
+            .join('')}
+        </div>
+        <button class="${btn}">Update Coordinator</button>
+      </form>
+    </div>
+  </details>`;
 }
 
-export function bindDesk(api:(url:string,init:RequestInit)=>Promise<any>,reload:()=>Promise<void>,toast:(v:string)=>void){
- async function send(body:object){
-   const res=await api('/api/coordination',{method:'POST',body:JSON.stringify(body)});
-   if(!res.ok)throw Error(res.data?.error||'Unable to save');
-   return res.data;
- }
- const search=document.querySelector<HTMLInputElement>('#people-search');
- if(search)search.oninput=()=>document.querySelectorAll<HTMLElement>('[data-person]').forEach(row=>row.hidden=!row.dataset.person?.toLowerCase().includes(search.value.toLowerCase()));
- document.querySelectorAll<HTMLElement>('[data-cv]').forEach(b=>b.onclick=async()=>{
-   try{
-     const {cv}=await send({action:'download',id:b.dataset.cv});
-     const link=document.createElement('a');
-     link.href='data:application/octet-stream;base64,'+cv;
-     link.download=b.dataset.name||'CV';link.click();
-   }catch(err){toast(String(err))}
- });
- const paid=document.querySelector<HTMLButtonElement>('[data-pay-list]');
- if(paid)paid.onclick=async()=>{
-   const items=JSON.parse(paid.dataset.payList!);
-   if(!confirm('Mark all '+items.length+' filtered open challans paid for Rs. '+items.reduce((n:number,c:any)=>n+c.netAmount,0).toLocaleString()+'? Includes '+items.filter((c:any)=>c.status==='PendingVerification').length+' unverified proofs.'))return;
-   paid.disabled=true;
-   try{await send({action:'paid',items});await reload();toast('Challans marked paid');}catch(err){toast(String(err))}finally{paid.disabled=false}
- };
- document.querySelectorAll<HTMLFormElement>('form[data-desk]').forEach(f=>{
-   const submit=f.querySelector<HTMLButtonElement>('button:not([type=button])')!;
-   const picker=f.querySelector<HTMLInputElement>('input[type=file]');
-   if(picker)picker.onchange=async()=>{
-     const file=picker.files?.[0];if(!file)return;
-     const hint=f.querySelector<HTMLElement>('[data-hint]')!;
-     if(file.size>8388608){picker.value='';hint.textContent='Choose a CV up to 8 MB.';return}
-     submit.disabled=true;hint.className='text-xs text-[#081A42] dark:text-[#FFBA05] font-semibold';hint.textContent='Reading CV & auto-filling details…';
-     try{
-       const values=await (await import('./cv')).readCV(file);
-       if(values.emptyText){
-         hint.className='text-xs text-amber-700 dark:text-amber-300 font-medium';
-         hint.textContent='No selectable text found (this PDF may be a scanned image). Please fill in the fields manually.';
-         return;
-       }
-       const applied:string[]=[];
-       const labelMap:Record<string,string>={
-         name:'Name',
-         dob:'Date of Birth',
-         city:'City',
-         address:'Address',
-         qualification:'Qualifications',
-         history:'Education History',
-       };
-       let detectedNameToOffer='';
-       for(const key of ['name','dob','city','address','qualification','history'] as const){
-         const val=values[key];
-         if(!val)continue;
-         const el=f.elements.namedItem(key);
-         if(!(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement))continue;
-         if(key==='name'){
-           if(!el.value.trim()){
-             el.value=val;
-             applied.push(labelMap[key]);
-           }else if(el.value.trim().toLowerCase()!==val.trim().toLowerCase()){
-             detectedNameToOffer=val;
-           }
-         }else{
-           el.value=val;
-           applied.push(labelMap[key]);
-           el.classList.add('ring-2','ring-emerald-400/70');
-           window.setTimeout(()=>el.classList.remove('ring-2','ring-emerald-400/70'),3200);
-         }
-       }
-       hint.innerHTML='';
-       hint.className='text-xs font-medium flex flex-wrap items-center gap-2 '+(applied.length?'text-emerald-700 dark:text-emerald-300':'text-amber-700 dark:text-amber-300');
-       const msg=document.createElement('span');
-       msg.textContent=applied.length
-         ?`Auto-filled from CV: ${applied.join(', ')}. Please review and save.`
-         :'CV read, but no matching fields were detected. Complete the details below.';
-       hint.appendChild(msg);
-       if(detectedNameToOffer){
-         const nameBtn=document.createElement('button');
-         nameBtn.type='button';
-         nameBtn.className='rounded-lg px-2.5 py-1 bg-[#FFBA05] text-[#081A42] font-bold text-[11px] cursor-pointer';
-         nameBtn.textContent=`Use CV Name: ${detectedNameToOffer}`;
-         nameBtn.onclick=()=>{
-           const nameEl=f.elements.namedItem('name');
-           if(nameEl instanceof HTMLInputElement){
-             nameEl.value=detectedNameToOffer;
-             nameEl.classList.add('ring-2','ring-emerald-400/70');
-             window.setTimeout(()=>nameEl.classList.remove('ring-2','ring-emerald-400/70'),3200);
-           }
-           nameBtn.remove();
-         };
-         hint.appendChild(nameBtn);
-       }
-     }catch(err){
-       hint.className='text-xs text-red-600 dark:text-red-400 font-medium';
-       hint.textContent=err instanceof Error&&err.message?err.message:'Could not extract text from this CV. Fill in details manually.';
-     }
-     finally{submit.disabled=false}
-   };
-   f.onsubmit=async ev=>{
-     ev.preventDefault(); if(submit.disabled)return;
-     const data=new FormData(f), file=picker?.files?.[0];data.delete('file');
-     submit.disabled=true;
-     try{
-       let cv='';
-       let packed=false;
-       if(file){
-         const blob=await pack(file);
-         if(blob.size>2097152)throw Error('CV exceeds 2 MB after compression. Choose a smaller document.');
-         packed=blob.type==='application/gzip';
-         cv=await new Promise<string>((resolve,reject)=>{const r=new FileReader();r.onload=()=>resolve(String(r.result).split(',')[1]);r.onerror=reject;r.readAsDataURL(blob)});
-       }
-       await send({...Object.fromEntries(data),action:f.dataset.desk,active:data.has('active'),grants:data.getAll('grants'),edit:!!f.dataset.edit,cv,packed,filename:file?.name});
-       await reload();toast('Saved successfully');
-     }catch(err){alert(String(err))}finally{submit.disabled=false}
-   }
- });
+function renderCustomFieldInputs(fields: CustomProfileField[], saved: Record<string, string>) {
+  if (!fields.length) return '';
+  return `<div class="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+    <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">Additional School Form Fields</p>
+    <div class="grid sm:grid-cols-2 gap-3">
+      ${fields
+        .map((f) => {
+          const val = saved[f.id] || '';
+          const reqAttr = f.isRequired && f.fieldType !== 'file' ? 'required' : '';
+          const star = f.isRequired ? ' *' : ' <span class="font-normal text-slate-400">(optional)</span>';
+          const nameAttr = `custom_${f.id}`;
+          if (f.fieldType === 'textarea') {
+            return `<label class="block sm:col-span-2 text-xs font-semibold text-slate-700 dark:text-slate-200">${e(f.label)}${star}
+              <textarea name="${e(nameAttr)}" data-custom-field="${e(f.id)}" rows="2" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field}">${e(val)}</textarea>
+            </label>`;
+          }
+          if (f.fieldType === 'select') {
+            const opts = f.options || [];
+            return `<label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${e(f.label)}${star}
+              <select name="${e(nameAttr)}" data-custom-field="${e(f.id)}" ${reqAttr} class="${field}">
+                <option value="">Select an option…</option>
+                ${opts.map((o) => `<option value="${e(o)}" ${val === o ? 'selected' : ''}>${e(o)}</option>`).join('')}
+              </select>
+            </label>`;
+          }
+          if (f.fieldType === 'checkbox') {
+            return `<label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input type="checkbox" name="${e(nameAttr)}" data-custom-field="${e(f.id)}" data-custom-type="checkbox" ${val === 'Yes' ? 'checked' : ''} ${reqAttr} class="w-4 h-4 accent-[#081A42]">
+              <span>${e(f.label)}${star}</span>
+            </label>`;
+          }
+          if (f.fieldType === 'date' || f.fieldType === 'number') {
+            return `<label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${e(f.label)}${star}
+              <input type="${f.fieldType}" name="${e(nameAttr)}" data-custom-field="${e(f.id)}" value="${e(val)}" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field}">
+            </label>`;
+          }
+          return `<label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${e(f.label)}${star}
+            <input type="text" name="${e(nameAttr)}" data-custom-field="${e(f.id)}" value="${e(val)}" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field}">
+          </label>`;
+        })
+        .join('')}
+    </div>
+  </div>`;
+}
+
+function record(
+  u: { id: string; name: string; role: string; className?: string },
+  r: AcademicRecord | undefined,
+  opts: { cvMandatory?: boolean; customFields?: CustomProfileField[] } = {}
+) {
+  const teacher = u.role === 'teacher';
+  const cvRequired = teacher && opts.cvMandatory === true;
+  const applicableFields = (opts.customFields || []).filter(
+    (f) => f.targetRole === 'all' || f.targetRole === u.role
+  );
+  return `<form data-desk="record" class="${box} border border-slate-200 dark:border-slate-700/80 rounded-2xl p-5 space-y-4">
+    <input type="hidden" name="id" value="${e(u.id)}">
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-700/60">
+      <div>
+        <h3 class="text-base font-extrabold text-[#081A42] dark:text-white">${teacher ? 'Teacher Academic Profile &amp; CV' : 'Student Academic Profile'}</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400">${e(u.className || u.id)} · ID: <span class="font-mono font-semibold">${e(u.id)}</span></p>
+      </div>
+      ${
+        r
+          ? '<span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[11px] font-bold">Profile Saved</span>'
+          : '<span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[11px] font-bold">Incomplete</span>'
+      }
+    </div>
+    ${
+      teacher
+        ? `<div class="rounded-xl bg-[#081A42]/5 dark:bg-[#0B1F4B]/60 border border-dashed border-[#081A42]/30 dark:border-[#D4BA6C]/40 p-4 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">Step 1 · Upload CV ${cvRequired ? '(Required *)' : '(Optional — Auto-fills form)'}</span>
+              <span class="text-[11px] text-slate-500 dark:text-slate-400">PDF, DOCX or TXT · up to 8 MB</span>
+            </div>
+            <input type="file" name="file" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-[#081A42] file:text-white file:text-xs file:font-bold hover:file:bg-[#0B1F4B] cursor-pointer" accept=".pdf,.txt,.docx" ${cvRequired && !r?.cvName ? 'required' : ''}>
+            <div data-hint class="text-xs text-slate-500 dark:text-slate-400 min-h-[1rem]">Select a CV file to automatically fill Name, Date of Birth, City, Address, Qualification, and Education History.</div>
+            ${r?.cvName ? `<button type="button" class="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 bg-[#0B1F4B] text-white font-semibold cursor-pointer text-xs" data-cv="${e(u.id)}" data-name="${e(r.cvName)}">Download saved CV: ${e(r.cvName)}</button>` : ''}
+          </div>`
+        : ''
+    }
+    <div class="space-y-3">
+      <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">${teacher ? 'Step 2 · Personal Details' : 'Step 1 · Personal Details'}</p>
+      <div class="grid sm:grid-cols-2 gap-3">
+        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Full Name *
+          <input class="${field}" name="name" value="${e(u.name)}" placeholder="e.g. Ayesha Khan" required>
+        </label>
+        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Date of Birth${teacher ? '' : ' *'}
+          <input class="${field}" name="dob" type="date" value="${e(r?.dob || '')}" ${teacher ? '' : 'required'}>
+        </label>
+        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">City / Village
+          <input class="${field}" name="city" value="${e(r?.city || '')}" placeholder="e.g. Rawalpindi">
+        </label>
+        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Home Address
+          <input class="${field}" name="address" value="${e(r?.address || '')}" placeholder="Street, sector, area">
+        </label>
+      </div>
+    </div>
+    <div class="space-y-3">
+      <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">${teacher ? 'Step 3 · Qualifications &amp; Education' : 'Step 2 · Class &amp; Education'}</p>
+      <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${teacher ? 'Qualifications *' : 'Current Class / Qualification *'}
+        <textarea class="${field}" name="qualification" rows="2" placeholder="${teacher ? 'e.g. M.Sc Mathematics, B.Ed' : 'e.g. Class 9 Science'}" required maxlength="1200">${e(r?.qualification || (!teacher ? u.className : ''))}</textarea>
+      </label>
+      <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Previous Education &amp; Institutions <span class="font-normal text-slate-400">(optional)</span>
+        <textarea class="${field}" name="history" rows="3" placeholder="e.g. University of Peshawar (2019–2021)" maxlength="2000">${e(r?.history || '')}</textarea>
+      </label>
+    </div>
+    ${renderCustomFieldInputs(applicableFields, r?.custom || {})}
+    <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+      <button class="rounded-xl px-5 py-2.5 bg-[#081A42] hover:bg-[#0B1F4B] text-white font-bold cursor-pointer text-xs">Save Academic Profile</button>
+    </div>
+  </form>`;
+}
+
+function renderFormBuilder(state: PortalState): string {
+  const cvMandatory = state.desk?.cvMandatory === true;
+  const fields = state.customProfileFields || [];
+  const typeLabels: Record<string, string> = {
+    text: 'Short Text',
+    textarea: 'Long Answer',
+    select: 'Dropdown',
+    number: 'Number',
+    date: 'Date',
+    checkbox: 'Checkbox',
+    file: 'File Upload',
+  };
+
+  return `<div class="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
+    <div class="h-2 bg-gradient-to-r from-[#081A42] via-[#13368a] to-[#FFBA05]"></div>
+    <div class="p-5 space-y-5">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 class="text-base font-extrabold text-[#081A42] dark:text-white">Profile Form Builder (Google-Form Style)</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Choose whether Teacher CV is mandatory and add custom required or optional questions for Teachers &amp; Students.</p>
+        </div>
+        <label class="inline-flex items-center gap-3 px-3.5 py-2 rounded-xl border ${cvMandatory ? 'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 dark:border-emerald-800' : 'border-slate-200 bg-slate-50 dark:bg-slate-800 dark:border-slate-700'} cursor-pointer text-xs font-bold">
+          <input type="checkbox" id="cv-mandatory-toggle" ${cvMandatory ? 'checked' : ''} class="w-4 h-4 accent-[#081A42]">
+          <span class="${cvMandatory ? 'text-emerald-900 dark:text-emerald-200' : 'text-slate-700 dark:text-slate-200'}">CV Mandatory for Teachers: ${cvMandatory ? 'ON' : 'OFF (Optional)'}</span>
+        </label>
+      </div>
+
+      <form data-desk="form-add" class="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-3">
+        <div class="grid sm:grid-cols-12 gap-3">
+          <div class="sm:col-span-5">
+            <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Question / Field Label *</label>
+            <input name="label" required maxlength="120" placeholder="e.g. Blood Group, Emergency Contact, CNIC..." class="${field}">
+          </div>
+          <div class="sm:col-span-3">
+            <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Field Type</label>
+            <select name="fieldType" id="builder-field-type" class="${field}">
+              <option value="text">Short Text</option>
+              <option value="textarea">Long Answer</option>
+              <option value="select">Dropdown Options</option>
+              <option value="number">Number</option>
+              <option value="date">Date</option>
+              <option value="checkbox">Checkbox (Yes/No)</option>
+            </select>
+          </div>
+          <div class="sm:col-span-4">
+            <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Show To</label>
+            <select name="targetRole" class="${field}">
+              <option value="all">Both Teachers &amp; Students</option>
+              <option value="teacher">Teachers Only</option>
+              <option value="student">Students Only</option>
+            </select>
+          </div>
+        </div>
+        <div id="builder-options-wrap" class="hidden">
+          <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Dropdown Options (comma or new line separated)</label>
+          <input name="options" placeholder="e.g. A+, A-, B+, B-, O+, O-, AB+" class="${field}">
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+            <input type="checkbox" name="isRequired" class="w-4 h-4 accent-[#081A42]"> Mark as Required (*)
+          </label>
+          <button type="submit" class="rounded-xl px-4 py-2 bg-[#FFBA05] hover:bg-amber-400 text-[#081A42] font-extrabold text-xs cursor-pointer">+ Add Form Question</button>
+        </div>
+      </form>
+
+      <div class="space-y-2">
+        ${
+          fields.length === 0
+            ? `<div class="p-6 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500">No custom questions yet. Add fields above to customize Student &amp; Teacher forms.</div>`
+            : fields
+                .map(
+                  (f, idx) => `<div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div class="min-w-0">
+                      <p class="font-bold text-slate-900 dark:text-white">${idx + 1}. ${e(f.label)} ${f.isRequired ? '<span class="text-rose-600">*</span>' : ''}</p>
+                      <p class="text-[11px] text-slate-500 dark:text-slate-400">${e(typeLabels[f.fieldType] || f.fieldType)} · Target: <strong>${e(f.targetRole)}</strong>${f.options?.length ? ` · Options: ${e(f.options.join(', '))}` : ''}</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <button type="button" data-form-move="${e(f.id)}" data-dir="up" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer">↑</button>
+                      <button type="button" data-form-move="${e(f.id)}" data-dir="down" ${idx === fields.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer">↓</button>
+                      <button type="button" data-form-toggle-req="${e(f.id)}" class="px-2.5 py-1 rounded-lg font-bold cursor-pointer ${f.isRequired ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'}">${f.isRequired ? 'Required' : 'Optional'}</button>
+                      <button type="button" data-form-delete="${e(f.id)}" class="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300 font-bold cursor-pointer">Delete</button>
+                    </div>
+                  </div>`
+                )
+                .join('')
+        }
+      </div>
+    </div>
+  </div>`;
+}
+
+function queries(s: PortalState, staff: boolean) {
+  return (s.desk?.tickets || [])
+    .map((t) => {
+      const elapsed = !t.reply ? formatPendingElapsed(t.opened) : '';
+      const over24 = !t.reply && (t.escalated || isOver24Hours(t.opened));
+      const statusBadge = t.reply
+        ? 'Closed'
+        : over24
+          ? `ESCALATED TO ADMIN · Pending ${elapsed || '>24h'}`
+          : `Pending ${elapsed || 'now'}`;
+      return `<details class="rounded-xl border ${over24 ? 'border-rose-400 bg-rose-50/40 dark:bg-rose-950/20' : 'border-slate-200 dark:border-slate-700'} p-3.5 text-xs" ${!t.reply ? 'open' : ''}>
+        <summary class="cursor-pointer font-bold flex flex-wrap items-center justify-between gap-2">
+          <span>${e(t.userId)} · ${e(new Date(t.opened).toLocaleString())}</span>
+          <span class="px-2 py-0.5 rounded text-[10px] font-bold ${t.reply ? 'bg-emerald-100 text-emerald-800' : over24 ? 'bg-rose-600 text-white' : 'bg-amber-100 text-amber-900'}">${e(statusBadge)}</span>
+        </summary>
+        <div class="pt-2.5 space-y-2">
+          <p class="text-slate-700 dark:text-slate-200 whitespace-pre-wrap">${e(t.question)}</p>
+          ${
+            t.reply
+              ? `<div class="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800"><strong>${e(t.by || 'Staff')}:</strong> ${e(t.reply)}</div>`
+              : staff
+                ? `<form data-desk="reply" class="space-y-2"><input type="hidden" name="id" value="${e(t.userId)}"><input type="hidden" name="ticket" value="${e(t.id)}">${text('Reply', 'reply', '', 'required maxlength="1500"')}<button class="${btn}">Resolve &amp; Notify</button></form>`
+                : ''
+          }
+        </div>
+      </details>`;
+    })
+    .join('');
+}
+
+export function myRecord(s: PortalState, profile: boolean) {
+  if (!s.desk || s.isDemoMode || s.currentUser.mustSetupProfile) return '';
+  const r = s.desk.records?.[0]?.record;
+  if (!profile)
+    return r
+      ? ''
+      : `<button class="w-full text-left rounded-xl bg-red-100 text-red-900 p-3 font-semibold" data-nav-tab="profile">Profile incomplete · Complete your academic record ${s.currentUser.role === 'teacher' && s.desk.cvMandatory ? 'and upload your CV' : ''} →</button>`;
+  return (
+    record(s.currentUser, r, {
+      cvMandatory: s.desk.cvMandatory,
+      customFields: s.customProfileFields,
+    }) +
+    section(
+      'Support requests',
+      `<form data-desk="ask" class="space-y-2">${text('Question (use Leave Requests for leave)', 'question', '', 'required maxlength="1500"')}<button class="${btn}">Send request</button></form>` +
+        queries(s, false)
+    )
+  );
+}
+
+export function desk(s: PortalState, date: string, resets: string) {
+  const admin = s.currentUser.role === 'admin',
+    d = s.desk || {},
+    can = (g: Grant) => admin || d.grants?.includes(g);
+  const pending = s.feeChallans.filter((c) => c.status === 'PendingVerification');
+  const results = s.examResultSubmissions.filter((r) => r.status === 'pending_approval');
+  const marks = results
+    .map((r) => {
+      const openedMs = (r as { opened?: number }).opened;
+      const elapsed = formatPendingElapsed(openedMs);
+      const esc24 = r.escalated || isOver24Hours(openedMs);
+      return section(
+        `${esc24 ? `ESCALATED (${elapsed || '>24h'}) · ` : elapsed ? `Pending ${elapsed} · ` : ''}${r.className} · ${r.subjectName} · ${r.examTitle}`,
+        r.rows.map((row) => `<p>${e(row.studentName)} · ${e(row.obtainedMarks)}/${e(row.maxMarks)}</p>`).join('') +
+          `<div class="flex flex-wrap gap-2"><button class="${btn}" data-approve-result="${e(r.id)}">Approve &amp; publish</button> <button class="rounded-xl px-4 py-2 border border-slate-300 dark:border-slate-600 text-xs font-semibold cursor-pointer" data-reject-result="${e(r.id)}">Return</button></div>`
+      );
+    })
+    .join('');
+
+  const links = (
+    [
+      ['fees', 'fees'],
+      ['subjects', 'timetable'],
+      ['announcements', 'announcements'],
+    ] as const
+  )
+    .filter(([, g]) => can(g))
+    .map(([tab, g]) => `<button class="${btn}" data-nav-tab="${tab}">${e(modules[g])}</button>`)
+    .join('');
+
+  const people = new Map(s.directory.map((u) => [u.id, u]));
+  const studentRows = (d.records || [])
+    .map(({ id, record: r }) => ({ u: people.get(id), r }))
+    .filter((x): x is { u: (typeof s.directory)[number]; r: AcademicRecord | undefined } => !!x.u && x.u.role === 'student');
+  const teacherRows = (d.records || [])
+    .map(({ id, record: r }) => ({ u: people.get(id), r }))
+    .filter((x): x is { u: (typeof s.directory)[number]; r: AcademicRecord | undefined } => !!x.u && x.u.role === 'teacher');
+
+  const renderPersonList = (list: typeof studentRows, roleKey: 'students' | 'teachers') =>
+    list
+      .map(({ u, r }) => {
+        const hay = [u.id, u.name, u.nickname || '', u.className || '', u.role].join(' ').toLowerCase();
+        return `<div data-person-group="${roleKey}" data-person="${e(hay)}" ${recordsSearchText && !hay.includes(recordsSearchText.toLowerCase()) ? 'hidden' : ''}>
+          ${section(
+            `${u.name}${u.nickname ? ` (${u.nickname})` : ''} · ${u.id} · ${u.className || u.role}${r ? '' : ' · Incomplete'}`,
+            record(u, r, { cvMandatory: d.cvMandatory, customFields: s.customProfileFields })
+          )}
+        </div>`;
+      })
+      .join('');
+
+  const accounts = d.accounts || [];
+  const activeCoordCount = accounts.filter((a) => a.active).length;
+  const overdueTickets = (d.tickets || []).filter((t) => !t.reply && (t.escalated || isOver24Hours(t.opened))).length;
+  const overdueResets = s.passwordResetRequests.filter((r) => r.status === 'Pending' && (r.escalated || isOver24Hours(r.opened))).length;
+  const overdueFees = pending.filter((c) => c.escalated || isOver24Hours(c.opened)).length;
+  const totalOverdue = overdueTickets + overdueResets + overdueFees;
+
+  const attendance = () =>
+    date +
+    section(
+      'Teachers',
+      s.directory
+        .filter((u) => u.role === 'teacher')
+        .map(
+          (u) =>
+            `<p>${e(u.name)} · ${e(s.teacherAttendance.find((t) => t.teacherId === u.id)?.status || 'Unmarked')}</p>`
+        )
+        .join('')
+    ) +
+    s.classes
+      .map((c) =>
+        section(
+          c.gradeLabel + ' · ' + c.sectionLabel,
+          c.status !== 'marked'
+            ? 'Unmarked'
+            : c.students
+                .map((u) => `<p>${e(u.name)} · ${e(({ P: 'Present', A: 'Absent', L: 'Leave' })[u.status])}</p>`)
+                .join('')
+        )
+      )
+      .join('');
+
+  return `<div class="space-y-5">
+    <div class="${box}">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="font-display font-bold text-xl text-[#081A42] dark:text-white">Finance &amp; Coordination Hub</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Monitor coordinators, 24-hour request escalations, separated records, and custom academic forms.</p>
+        </div>
+        <div class="flex flex-wrap gap-2">${links}</div>
+      </div>
+      ${
+        admin
+          ? `<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"><p class="text-[10px] font-bold uppercase text-slate-500">Coordinators</p><p class="text-xl font-extrabold text-[#081A42] dark:text-white">${accounts.length}</p></div>
+              <div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800"><p class="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">Active</p><p class="text-xl font-extrabold text-emerald-700 dark:text-emerald-300">${activeCoordCount}</p></div>
+              <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"><p class="text-[10px] font-bold uppercase text-slate-500">Disabled</p><p class="text-xl font-extrabold text-slate-600 dark:text-slate-300">${accounts.length - activeCoordCount}</p></div>
+              <div class="p-3 rounded-xl ${totalOverdue > 0 ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800' : 'bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700'} border"><p class="text-[10px] font-bold uppercase ${totalOverdue > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-slate-500'}">Escalated (&gt;24h)</p><p class="text-xl font-extrabold ${totalOverdue > 0 ? 'text-rose-700 dark:text-rose-300' : 'text-slate-600 dark:text-slate-300'}">${totalOverdue}</p></div>
+            </div>`
+          : ''
+      }
+    </div>
+
+    ${
+      admin
+        ? section(
+            `Coordinators List & Activity Monitor (${accounts.length} total · ${activeCoordCount} active)`,
+            accountCard() +
+              (accounts.length
+                ? accounts.map(accountCard).join('')
+                : `<p class="text-xs text-slate-500">No coordinator accounts created yet.</p>`),
+            true
+          )
+        : ''
+    }
+
+    ${section(
+      `Request Inbox & 24h Escalations${totalOverdue ? ` · ${totalOverdue} Overdue!` : ''}`,
+      `<p class="text-xs text-slate-500 dark:text-slate-400">Requests go to assigned Coordinators first. Any request pending <strong>24 hours</strong> automatically escalates to Admin with exact elapsed time. Leave stays with Admin.</p>
+      ${pending.length ? `<button class="${btn}" data-nav-tab="fees">Review payment proofs (${pending.length})</button>` : ''}
+      ${pending
+        .filter((c) => c.escalated || isOver24Hours(c.opened))
+        .map(
+          (c) =>
+            `<div class="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 text-xs font-semibold text-rose-800 dark:text-rose-200">Escalated Fee Proof · ${e(c.challanNo)} · Pending ${e(formatPendingElapsed(c.opened) || '>24h')}</div>`
+        )
+        .join('')}
+      ${s.passwordResetRequests
+        .filter((r) => r.status === 'Pending' && (r.escalated || isOver24Hours(r.opened)))
+        .map(
+          (r) =>
+            `<div class="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 text-xs font-semibold text-rose-800 dark:text-rose-200">Escalated Password Reset · ${e(r.userId)} · Pending ${e(formatPendingElapsed(r.opened) || '>24h')}</div>`
+        )
+        .join('')}
+      ${resets}${marks}${queries(s, true)}`,
+      true
+    )}
+
+    ${
+      can('records')
+        ? `<div class="${box}">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 class="font-bold text-base text-[#081A42] dark:text-white">Records (Students &amp; Teachers)</h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Separated directories with instant search by ID, Full Name, Nickname, or Class.</p>
+              </div>
+              <div class="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
+                <button type="button" data-records-subtab="students" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'students' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Students Record (${studentRows.length})</button>
+                <button type="button" data-records-subtab="teachers" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'teachers' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Teachers Record (${teacherRows.length})</button>
+              </div>
+            </div>
+            <input class="${field}" id="people-search" value="${e(recordsSearchText)}" placeholder="Search by Login ID, Full Name, Nickname, or Class…">
+            <div id="records-list-students" class="space-y-2.5 ${recordsSubTab === 'students' ? '' : 'hidden'}">
+              ${studentRows.length ? renderPersonList(studentRows, 'students') : '<p class="text-xs text-slate-500 py-4 text-center">No student records yet.</p>'}
+            </div>
+            <div id="records-list-teachers" class="space-y-2.5 ${recordsSubTab === 'teachers' ? '' : 'hidden'}">
+              ${teacherRows.length ? renderPersonList(teacherRows, 'teachers') : '<p class="text-xs text-slate-500 py-4 text-center">No teacher records yet.</p>'}
+            </div>
+          </div>`
+        : ''
+    }
+
+    ${admin ? renderFormBuilder(s) : ''}
+
+    ${can('attendance') ? section('Daily attendance', attendance()) : ''}
+
+    ${
+      admin
+        ? section(
+            `Coordinator & School Activity Log (${(d.coordinatorLogs || []).length} coordinator actions)`,
+            ((d.coordinatorLogs || []).length
+              ? `<div class="space-y-1.5 text-xs"><p class="font-bold text-[#081A42] dark:text-[#FFBA05]">Recent Coordinator Actions</p>${(d.coordinatorLogs || [])
+                  .map(
+                    (a) =>
+                      `<p class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70"><strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)} <span class="text-slate-400 font-mono">(${e(a.dateLabel)})</span></p>`
+                  )
+                  .join('')}</div>`
+              : `<p class="text-xs text-slate-500">No coordinator actions logged yet.</p>`) +
+              `<hr class="border-slate-200 dark:border-slate-700 my-2"><div class="space-y-1 text-xs max-h-64 overflow-y-auto">${s.auditEvents
+                .slice(0, 40)
+                .map((a) => `<p>${e(a.dateLabel)} · <strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)}</p>`)
+                .join('')}</div>`
+          )
+        : ''
+    }
+  </div>`;
+}
+
+export function bindDesk(
+  api: (url: string, init: RequestInit) => Promise<any>,
+  reload: () => Promise<void>,
+  toast: (v: string) => void
+) {
+  async function send(body: object) {
+    const res = await api('/api/coordination', { method: 'POST', body: JSON.stringify(body) });
+    if (!res.ok) throw Error(res.data?.error || 'Unable to save');
+    return res.data;
+  }
+
+  // Separated Records sub-tabs (Students vs Teachers)
+  document.querySelectorAll<HTMLButtonElement>('[data-records-subtab]').forEach((btnEl) => {
+    btnEl.onclick = () => {
+      recordsSubTab = btnEl.dataset.recordsSubtab === 'teachers' ? 'teachers' : 'students';
+      document.querySelectorAll<HTMLButtonElement>('[data-records-subtab]').forEach((b) => {
+        const active = b.dataset.recordsSubtab === recordsSubTab;
+        b.className = `h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${active ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}`;
+      });
+      document.getElementById('records-list-students')?.classList.toggle('hidden', recordsSubTab !== 'students');
+      document.getElementById('records-list-teachers')?.classList.toggle('hidden', recordsSubTab !== 'teachers');
+    };
+  });
+
+  const search = document.querySelector<HTMLInputElement>('#people-search');
+  if (search) {
+    search.oninput = () => {
+      recordsSearchText = search.value;
+      const q = search.value.trim().toLowerCase();
+      document.querySelectorAll<HTMLElement>('[data-person]').forEach((row) => {
+        row.hidden = Boolean(q && !row.dataset.person?.includes(q));
+      });
+    };
+  }
+
+  // CV Mandatory Toggle
+  const cvToggle = document.getElementById('cv-mandatory-toggle') as HTMLInputElement | null;
+  if (cvToggle) {
+    cvToggle.onchange = async () => {
+      cvToggle.disabled = true;
+      try {
+        await send({ action: 'cv-toggle', mandatory: cvToggle.checked });
+        await reload();
+        toast(cvToggle.checked ? 'Teacher CV set to Mandatory.' : 'Teacher CV set to Optional.');
+      } catch (err) {
+        toast(String(err));
+      } finally {
+        cvToggle.disabled = false;
+      }
+    };
+  }
+
+  // Form builder field type dropdown options reveal
+  const fieldTypeSel = document.getElementById('builder-field-type') as HTMLSelectElement | null;
+  const optWrap = document.getElementById('builder-options-wrap');
+  if (fieldTypeSel && optWrap) {
+    const sync = () => optWrap.classList.toggle('hidden', fieldTypeSel.value !== 'select');
+    fieldTypeSel.onchange = sync;
+    sync();
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-form-delete]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'form-delete', fieldId: b.dataset.formDelete });
+        await reload();
+        toast('Form question removed.');
+      } catch (err) {
+        toast(String(err));
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-form-toggle-req]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'form-toggle-req', fieldId: b.dataset.formToggleReq });
+        await reload();
+      } catch (err) {
+        toast(String(err));
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-form-move]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'form-move', fieldId: b.dataset.formMove, dir: b.dataset.dir });
+        await reload();
+      } catch (err) {
+        toast(String(err));
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-cv]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        try {
+          const { cv } = await send({ action: 'download', id: b.dataset.cv });
+          const link = document.createElement('a');
+          link.href = 'data:application/octet-stream;base64,' + cv;
+          link.download = b.dataset.name || 'CV';
+          link.click();
+        } catch (err) {
+          toast(String(err));
+        }
+      })
+  );
+
+  const paid = document.querySelector<HTMLButtonElement>('[data-pay-list]');
+  if (paid)
+    paid.onclick = async () => {
+      const items = JSON.parse(paid.dataset.payList!);
+      if (
+        !confirm(
+          'Mark all ' +
+            items.length +
+            ' filtered open challans paid for Rs. ' +
+            items.reduce((n: number, c: any) => n + c.netAmount, 0).toLocaleString() +
+            '? Includes ' +
+            items.filter((c: any) => c.status === 'PendingVerification').length +
+            ' unverified proofs.'
+        )
+      )
+        return;
+      paid.disabled = true;
+      try {
+        await send({ action: 'paid', items });
+        await reload();
+        toast('Challans marked paid');
+      } catch (err) {
+        toast(String(err));
+      } finally {
+        paid.disabled = false;
+      }
+    };
+
+  document.querySelectorAll<HTMLFormElement>('form[data-desk]').forEach((f) => {
+    const submit = f.querySelector<HTMLButtonElement>('button:not([type=button])')!;
+    const picker = f.querySelector<HTMLInputElement>('input[type=file]');
+    if (picker)
+      picker.onchange = async () => {
+        const file = picker.files?.[0];
+        if (!file) return;
+        const hint = f.querySelector<HTMLElement>('[data-hint]')!;
+        if (file.size > 8388608) {
+          picker.value = '';
+          hint.textContent = 'Choose a CV up to 8 MB.';
+          return;
+        }
+        submit.disabled = true;
+        hint.className = 'text-xs text-[#081A42] dark:text-[#FFBA05] font-semibold';
+        hint.textContent = 'Reading CV & auto-filling details…';
+        try {
+          const values = await (await import('./cv')).readCV(file);
+          if (values.emptyText) {
+            hint.className = 'text-xs text-amber-700 dark:text-amber-300 font-medium';
+            hint.textContent =
+              'No selectable text found (this PDF may be a scanned image). Please fill in the fields manually.';
+            return;
+          }
+          const applied: string[] = [];
+          const labelMap: Record<string, string> = {
+            name: 'Name',
+            dob: 'Date of Birth',
+            city: 'City',
+            address: 'Address',
+            qualification: 'Qualifications',
+            history: 'Education History',
+          };
+          let detectedNameToOffer = '';
+          for (const key of ['name', 'dob', 'city', 'address', 'qualification', 'history'] as const) {
+            const val = values[key];
+            if (!val) continue;
+            const el = f.elements.namedItem(key);
+            if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) continue;
+            if (key === 'name') {
+              if (!el.value.trim()) {
+                el.value = val;
+                applied.push(labelMap[key]);
+              } else if (el.value.trim().toLowerCase() !== val.trim().toLowerCase()) {
+                detectedNameToOffer = val;
+              }
+            } else {
+              el.value = val;
+              applied.push(labelMap[key]);
+              el.classList.add('ring-2', 'ring-emerald-400/70');
+              window.setTimeout(() => el.classList.remove('ring-2', 'ring-emerald-400/70'), 3200);
+            }
+          }
+          hint.innerHTML = '';
+          hint.className =
+            'text-xs font-medium flex flex-wrap items-center gap-2 ' +
+            (applied.length ? 'text-emerald-700 dark:text-emerald-300' : 'text-amber-700 dark:text-amber-300');
+          const msg = document.createElement('span');
+          msg.textContent = applied.length
+            ? `Auto-filled from CV: ${applied.join(', ')}. Please review and save.`
+            : 'CV read, but no matching fields were detected. Complete the details below.';
+          hint.appendChild(msg);
+          if (detectedNameToOffer) {
+            const nameBtn = document.createElement('button');
+            nameBtn.type = 'button';
+            nameBtn.className = 'rounded-lg px-2.5 py-1 bg-[#FFBA05] text-[#081A42] font-bold text-[11px] cursor-pointer';
+            nameBtn.textContent = `Use CV Name: ${detectedNameToOffer}`;
+            nameBtn.onclick = () => {
+              const nameEl = f.elements.namedItem('name');
+              if (nameEl instanceof HTMLInputElement) {
+                nameEl.value = detectedNameToOffer;
+                nameEl.classList.add('ring-2', 'ring-emerald-400/70');
+                window.setTimeout(() => nameEl.classList.remove('ring-2', 'ring-emerald-400/70'), 3200);
+              }
+              nameBtn.remove();
+            };
+            hint.appendChild(nameBtn);
+          }
+        } catch (err) {
+          hint.className = 'text-xs text-red-600 dark:text-red-400 font-medium';
+          hint.textContent =
+            err instanceof Error && err.message
+              ? err.message
+              : 'Could not extract text from this CV. Fill in details manually.';
+        } finally {
+          submit.disabled = false;
+        }
+      };
+
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (submit.disabled) return;
+      const data = new FormData(f),
+        file = picker?.files?.[0];
+      data.delete('file');
+      submit.disabled = true;
+      try {
+        let cv = '';
+        let packed = false;
+        if (file) {
+          const blob = await pack(file);
+          if (blob.size > 2097152) throw Error('CV exceeds 2 MB after compression. Choose a smaller document.');
+          packed = blob.type === 'application/gzip';
+          cv = await new Promise<string>((resolve, reject) => {
+            const r = new FileReader();
+            r.onload = () => resolve(String(r.result).split(',')[1]);
+            r.onerror = reject;
+            r.readAsDataURL(blob);
+          });
+        }
+        const custom: Record<string, string | boolean> = {};
+        f.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('[data-custom-field]').forEach(
+          (el) => {
+            const fid = el.dataset.customField!;
+            if (el instanceof HTMLInputElement && el.type === 'checkbox') {
+              custom[fid] = el.checked;
+            } else {
+              custom[fid] = el.value.trim();
+            }
+          }
+        );
+        const deskAction = f.dataset.desk;
+        await send({
+          ...Object.fromEntries(data),
+          action: deskAction,
+          active: data.has('active'),
+          isRequired: data.has('isRequired'),
+          grants: data.getAll('grants'),
+          edit: !!f.dataset.edit,
+          cv,
+          packed,
+          filename: file?.name,
+          custom,
+        });
+        await reload();
+        toast(deskAction === 'form-add' ? 'Custom form question added!' : 'Saved successfully');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      } finally {
+        submit.disabled = false;
+      }
+    };
+  });
 }

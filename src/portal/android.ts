@@ -1,6 +1,27 @@
 // MainActivity delivers this port to the top-level school origin on page load.
 let port: MessagePort | undefined;
 let callback: ((text: string) => void) | undefined;
+let pendingBind: { userId: string; deviceId: string } | null = null;
+
+function post(data: object) {
+  if (!port) return false;
+  port.postMessage(JSON.stringify(data));
+  return true;
+}
+
+export function isAndroidApp(): boolean {
+  return Boolean(port) || (typeof navigator !== 'undefined' && /MarkItAndroid/i.test(navigator.userAgent || ''));
+}
+
+export function bindAndroidAlerts(userId: string, deviceId: string): boolean {
+  pendingBind = { userId, deviceId };
+  return post({ type: 'bind', userId, deviceId });
+}
+
+export function showAndroidAlert(tag: string, title: string, body: string): boolean {
+  return post({ type: 'alert', tag, title, body });
+}
+
 export function startAndroidVoice(lang: string, done: (text: string) => void) {
   if (!port) return false;
   callback = done;
@@ -23,6 +44,10 @@ window.addEventListener('message', (event) => {
     },
   });
   const send = (data: object) => port?.postMessage(JSON.stringify(data));
+  // Flush any bind call that ran before the WebMessagePort handshake completed
+  if (pendingBind) {
+    send({ type: 'bind', userId: pendingBind.userId, deviceId: pendingBind.deviceId });
+  }
   window.print = () => send({ type: 'print' });
   document.addEventListener(
     'click',

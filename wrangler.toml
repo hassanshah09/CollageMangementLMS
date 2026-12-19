@@ -25,3 +25,6 @@ new_sqlite_classes = ["MarkItDurableObject"]
 
 # Optional: configure ADMIN_PASSCODE or ALLOWED_ORIGINS in Cloudflare Dashboard
 # -> Workers & Pages -> attandance -> Settings -> Variables and Secrets
+
+[triggers]
+crons = ["*/2 * * * *"]

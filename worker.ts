@@ -1,4 +1,4 @@
-import {escalate} from './server/escalations';
+import {escalate, checkClassStartAlerts} from './server/escalations';
 import {
   buildCorsHeaders,
   doesPushMatchUser,
@@ -192,6 +192,7 @@ export class MarkItDurableObject {
 
   async alarm() {
     const next=await escalate(this.manager,this.broadcastWorkspaceSync);
+    await checkClassStartAlerts(this.manager,this.broadcastWorkspaceSync).catch(()=>0);
     if(Number.isFinite(next)) await this.scheduleReview(next);
   }
 
@@ -295,6 +296,14 @@ export class MarkItDurableObject {
     const cors = buildCorsHeaders(origin, this.env.ALLOWED_ORIGINS, this.env.APP_URL, url.origin);
 
     try {
+      if (url.pathname === '/__internal/tick' && request.headers.get('x-internal-cron') === '1') {
+        await escalate(this.manager, this.broadcastWorkspaceSync).catch(() => Infinity);
+        const sent = await checkClassStartAlerts(this.manager, this.broadcastWorkspaceSync).catch(() => 0);
+        return new Response(JSON.stringify({ ok: true, sent }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        });
+      }
       if (url.pathname === '/ws') {
         if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
           return new Response('Expected WebSocket upgrade', { status: 426 });
@@ -518,5 +527,18 @@ export default {
       }
     }
     return env.ASSETS.fetch(request);
+  },
+  async scheduled(_controller: unknown, env: Env): Promise<void> {
+    if (!env.MARKIT_DO) return;
+    try {
+      const id = env.MARKIT_DO.idFromName('markit-campus-main');
+      const stub = env.MARKIT_DO.get(id);
+      await stub.fetch(new Request('https://internal/__internal/tick', {
+        method: 'POST',
+        headers: { 'x-internal-cron': '1' },
+      }));
+    } catch {
+      // keep cron non-throwing
+    }
   },
 };

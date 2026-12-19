@@ -1,7 +1,8 @@
-// Strictly isolated, one-time-per-version update prompts:
-// 1. Website / Browser users -> ONLY web restart prompt (ZERO file downloads).
-// 2. Android APK users -> ONLY APK update prompt (once per versionCode).
-// 3. Desktop Windows EXE users -> ONLY EXE update prompt (once per desktopVersion).
+// Unified, sleek one-time-per-version update notification bar across Web, Android WebView & Desktop EXE.
+// - Checks live bundle mismatch (<script src="/assets/...">) AND clean appVersion in /downloads/version.json (starting at 1.0.0).
+// - Shows ONE Navy/Gold "Update Ready · Restart" banner ONLY when a real version/bundle mismatch exists.
+// - Once updated or dismissed for that version/bundle, never nags again.
+// - Zero sideloaded APK re-download dialogs.
 
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const ua = navigator.userAgent || '';
@@ -12,6 +13,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   const KEY_OTA_SEEN = 'markit_ota_seen_src';
   const KEY_OTA_APPLIED = 'markit_ota_applied_src';
+  const KEY_APP_VER_SEEN = 'markit_seen_app_version';
+  const KEY_APP_VER_APPLIED = 'markit_applied_app_version';
   const KEY_EXE_SEEN = 'markit_seen_exe_version';
 
   function readStore(key: string): string {
@@ -32,7 +35,8 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 
   const script = document.querySelector<HTMLScriptElement>('script[type=module][src*="/assets/"]')?.src;
   let checking = false;
-  let detectedNextUrl = '';
+  let detectedToken = '';
+  let detectedLabel = '';
   const changed = new Set<Element>();
 
   for (const ev of ['input', 'change']) {
@@ -52,30 +56,32 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     return changed.size > 0;
   }
 
-  // --- 1. WEB / LIVE ASSET RESTART PROMPT (Strictly once per new bundle URL) ---
-  function showRestartUpdatePrompt(nextUrl: string) {
-    if (!nextUrl || document.getElementById('web-update-prompt')) return;
-    if (readStore(KEY_OTA_SEEN) === nextUrl || readStore(KEY_OTA_APPLIED) === nextUrl) return;
+  function showRestartUpdatePrompt(token: string, versionLabel: string, isVersionMismatch: boolean) {
+    if (!token || document.getElementById('web-update-prompt')) return;
+    const seenKey = isVersionMismatch ? KEY_APP_VER_SEEN : KEY_OTA_SEEN;
+    const appliedKey = isVersionMismatch ? KEY_APP_VER_APPLIED : KEY_OTA_APPLIED;
+    if (readStore(seenKey) === token || readStore(appliedKey) === token) return;
 
     const bar = document.createElement('aside');
     bar.id = 'web-update-prompt';
     bar.role = 'status';
     bar.style.cssText =
-      'position:fixed;z-index:2147483646;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:linear-gradient(135deg,#071947,#14367a);border:1px solid #71ebd4;color:white;width:min(94vw,420px);box-shadow:0 12px 44px rgba(7,25,71,0.52);padding:14px 18px;border-radius:16px;font:14px system-ui,-apple-system,sans-serif';
+      'position:fixed;z-index:2147483646;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);background:linear-gradient(135deg,#081A42,#12306b);border:1px solid #FFBA05;color:#ffffff;width:min(94vw,420px);box-shadow:0 14px 44px rgba(8,26,66,0.55);padding:14px 18px;border-radius:16px;font:14px system-ui,-apple-system,sans-serif';
 
     const platformLabel = isAndroidApp
       ? 'MarkIt App'
       : isDesktopApp
       ? 'MarkIt Desktop'
       : 'MarkIt Campus';
+    const verSuffix = versionLabel ? ` v${versionLabel}` : '';
 
     bar.innerHTML = `
       <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
         <div style="min-width:0;flex:1">
-          <b style="color:#71ebd4;font-size:14px;display:block">${platformLabel} Update Ready</b>
-          <p style="margin:4px 0 11px;font-size:12px;opacity:0.9;line-height:1.45">A new update is ready. Restart once to apply it — your login session stays active.</p>
+          <b style="color:#FFBA05;font-size:14px;display:block">${platformLabel}${verSuffix} Update Ready</b>
+          <p style="margin:4px 0 11px;font-size:12px;opacity:0.92;line-height:1.45">A newer version is ready. Restart once to apply it — your login and data stay safe.</p>
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <button id="btn-web-apply" style="background:#71ebd4;color:#071947;padding:7px 16px;border-radius:10px;font-weight:700;cursor:pointer;border:none;font-size:12px">Restart to Update</button>
+            <button id="btn-web-apply" style="background:#FFBA05;color:#081A42;padding:7px 16px;border-radius:10px;font-weight:800;cursor:pointer;border:none;font-size:12px">Restart &amp; Update</button>
             <button id="btn-web-later" style="background:transparent;border:1px solid rgba(255,255,255,0.3);color:white;padding:7px 12px;border-radius:10px;cursor:pointer;font-size:12px">Later</button>
           </div>
         </div>
@@ -84,7 +90,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     `;
 
     const dismissOnce = () => {
-      writeStore(KEY_OTA_SEEN, nextUrl);
+      writeStore(seenKey, token);
       bar.remove();
     };
 
@@ -97,8 +103,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         if (hasUnsavedInput() && !confirm('Restart now to apply the update? Unsaved form edits will clear.')) {
           return;
         }
-        writeStore(KEY_OTA_SEEN, nextUrl);
-        writeStore(KEY_OTA_APPLIED, nextUrl);
+        writeStore(seenKey, token);
+        writeStore(appliedKey, token);
+        if (detectedToken && detectedToken !== token) {
+          writeStore(KEY_OTA_SEEN, detectedToken);
+          writeStore(KEY_OTA_APPLIED, detectedToken);
+        }
         bar.remove();
         const desktop = win.markitDesktop as { triggerOtaUpdate?: () => Promise<boolean> } | undefined;
         if (desktop?.triggerOtaUpdate) {
@@ -120,28 +130,70 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     document.body.append(bar);
   }
 
-  async function checkWebAssetUpdates() {
-    if (document.hidden || checking || !script) return;
+  let detectedIsVersion = false;
+
+  async function checkUpdates() {
+    if (document.hidden || checking) return;
     checking = true;
     try {
-      if (!detectedNextUrl) {
-        const res = await fetch('/?markit-update=' + Date.now(), { cache: 'no-store' });
-        if (!res.ok) return;
-        const next = new DOMParser()
-          .parseFromString(await res.text(), 'text/html')
-          .querySelector('script[type=module][src*="/assets/"]')
-          ?.getAttribute('src');
-        if (!next) return;
-        const url = new URL(next, location.origin);
-        if (url.origin !== location.origin || url.href === script) return;
-        if (readStore(KEY_OTA_SEEN) === url.href || readStore(KEY_OTA_APPLIED) === url.href) return;
-        const available = await fetch(url, { method: 'HEAD', cache: 'no-store' });
-        if (!available.ok || !/javascript/i.test(available.headers.get('content-type') || '')) return;
-        detectedNextUrl = url.href;
+      // 1. Check clean appVersion series from /downloads/version.json (e.g. 1.0.0 -> 1.0.1)
+      let liveAppVersion = '';
+      try {
+        const vr = await fetch('/downloads/version.json?t=' + Date.now(), { cache: 'no-store' });
+        if (vr.ok) {
+          const vm = await vr.json();
+          liveAppVersion = String(vm.appVersion || vm.versionName || '').trim();
+        }
+      } catch {
+        // ignore version.json fetch errors when offline
       }
 
-      if (!document.hidden && detectedNextUrl) {
-        showRestartUpdatePrompt(detectedNextUrl);
+      const appliedVer = readStore(KEY_APP_VER_APPLIED);
+      const seenVer = readStore(KEY_APP_VER_SEEN);
+      if (liveAppVersion) {
+        if (!appliedVer) {
+          // Record initial baseline version on first visit so fresh installs don't show a false update banner
+          writeStore(KEY_APP_VER_APPLIED, liveAppVersion);
+        } else if (
+          appliedVer !== liveAppVersion &&
+          seenVer !== liveAppVersion &&
+          liveAppVersion.localeCompare(appliedVer, 'en', { numeric: true }) > 0
+        ) {
+          detectedToken = liveAppVersion;
+          detectedLabel = liveAppVersion;
+          detectedIsVersion = true;
+        }
+      }
+
+      // 2. Also check live JS bundle URL mismatch (same origin)
+      if (!detectedToken && script) {
+        const res = await fetch('/?markit-update=' + Date.now(), { cache: 'no-store' });
+        if (res.ok) {
+          const next = new DOMParser()
+            .parseFromString(await res.text(), 'text/html')
+            .querySelector('script[type=module][src*="/assets/"]')
+            ?.getAttribute('src');
+          if (next) {
+            const url = new URL(next, location.origin);
+            if (
+              url.origin === location.origin &&
+              url.href !== script &&
+              readStore(KEY_OTA_SEEN) !== url.href &&
+              readStore(KEY_OTA_APPLIED) !== url.href
+            ) {
+              const available = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+              if (available.ok && /javascript/i.test(available.headers.get('content-type') || '')) {
+                detectedToken = url.href;
+                detectedLabel = liveAppVersion || '';
+                detectedIsVersion = false;
+              }
+            }
+          }
+        }
+      }
+
+      if (!document.hidden && detectedToken) {
+        showRestartUpdatePrompt(detectedToken, detectedLabel, detectedIsVersion);
       }
     } catch {
       /* Silent during offline/background */
@@ -150,17 +202,12 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     }
   }
 
-  setTimeout(checkWebAssetUpdates, 15000);
-  setInterval(checkWebAssetUpdates, 5 * 60000);
-  document.addEventListener('visibilitychange', checkWebAssetUpdates);
-  window.addEventListener('online', checkWebAssetUpdates);
+  setTimeout(checkUpdates, 12000);
+  setInterval(checkUpdates, 5 * 60000);
+  document.addEventListener('visibilitychange', checkUpdates);
+  window.addEventListener('online', checkUpdates);
 
-  // --- 2. ANDROID APK ---
-  // Live web/asset updates load automatically inside the Android WebView;
-  // native APK self-download prompts are intentionally removed so Play Protect
-  // is not triggered by sideloaded self-install behavior.
-
-  // --- 3. DESKTOP WINDOWS ONLY: Native EXE Binary Update (Strictly once per desktopVersion) ---
+  // Desktop Windows EXE binary update (strictly once per desktopVersion bump)
   if (isDesktopApp) {
     const winMatch = ua.match(/MarkItWindows\/([\d.]+)/);
     const installedDesktopVersion = winMatch?.[1] || '1.0.0';
@@ -168,7 +215,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     async function checkDesktopExeUpdate() {
       if (document.hidden || document.querySelector('#desktop-exe-update-prompt')) return;
       try {
-        const r = await fetch('/downloads/version.json', { cache: 'no-store' });
+        const r = await fetch('/downloads/version.json?t=' + Date.now(), { cache: 'no-store' });
         if (!r.ok) return;
         const m = await r.json();
         if (m.applicationId !== 'com.markit.campus' || !m.desktopAvailable) return;
@@ -183,14 +230,14 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         modal.id = 'desktop-exe-update-prompt';
         modal.role = 'status';
         modal.style.cssText =
-          'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:14px 18px;border-radius:16px;background:linear-gradient(135deg,#071947,#14367a);color:white;width:min(94vw,400px);box-shadow:0 12px 40px rgba(7,25,71,0.52);border:1px solid #71ebd4;font:14px system-ui,-apple-system,sans-serif';
+          'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);z-index:2147483647;padding:14px 18px;border-radius:16px;background:linear-gradient(135deg,#081A42,#12306b);color:white;width:min(94vw,400px);box-shadow:0 12px 40px rgba(8,26,66,0.55);border:1px solid #FFBA05;font:14px system-ui,-apple-system,sans-serif';
         modal.innerHTML = `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
             <div style="min-width:0;flex:1">
-              <b style="font-size:13px;color:#71ebd4;display:block">Desktop Update Ready (v${serverVer})</b>
+              <b style="font-size:13px;color:#FFBA05;display:block">Desktop Update Ready (v${serverVer})</b>
               <p style="margin:3px 0 0;font-size:11px;opacity:0.9">Tap once to download and restart with the new setup.</p>
             </div>
-            <a id="btn-exe-update" href="/downloads/MarkIt-Setup-x64.exe" download="MarkIt-Setup-x64.exe" style="background:#71ebd4;color:#071947;padding:7px 14px;border-radius:10px;font-weight:700;text-decoration:none;white-space:nowrap;font-size:12px">Update EXE</a>
+            <a id="btn-exe-update" href="/downloads/MarkIt-Setup-x64.exe" download="MarkIt-Setup-x64.exe" style="background:#FFBA05;color:#081A42;padding:7px 14px;border-radius:10px;font-weight:800;text-decoration:none;white-space:nowrap;font-size:12px">Update EXE</a>
             <button id="btn-exe-close" aria-label="Dismiss" style="background:transparent;border:none;color:white;cursor:pointer;font-size:18px;opacity:0.75;padding:0 4px">&times;</button>
           </div>
         `;

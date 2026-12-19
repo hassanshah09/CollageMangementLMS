@@ -82,8 +82,9 @@ async function checkDeviceNotifications() {
           tag,
           icon: '/assets/markit-logo.jpg',
           badge: '/assets/markit-logo.jpg',
-          requireInteraction: item.type === 'announcement' || String(item.title || '').includes('📢'),
-          vibrate: [180, 80, 180],
+          requireInteraction: true,
+          renotify: true,
+          vibrate: [600, 200, 600, 200, 800, 200, 600],
           data: { url: '/' },
         });
       }
@@ -171,7 +172,14 @@ self.addEventListener('fetch', (event) => {
 self.addEventListener('push', (event) => {
   event.waitUntil(
     (async () => {
-      let data = { title: 'MarkIt Alert', body: 'New school attendance update.', tag: undefined, url: '/' };
+      let data = {
+        title: 'MarkIt Alert',
+        body: 'New school attendance update.',
+        tag: undefined,
+        url: '/',
+        icon: '/assets/markit-logo.jpg',
+        badge: '/assets/markit-logo.jpg',
+      };
       if (event.data) {
         try {
           const parsed = event.data.json();
@@ -180,6 +188,8 @@ self.addEventListener('push', (event) => {
             body: parsed.body || data.body,
             tag: parsed.tag || undefined,
             url: parsed.url || '/',
+            icon: parsed.icon || '/assets/markit-logo.jpg',
+            badge: parsed.badge || '/assets/markit-logo.jpg',
           };
         } catch {
           const txt = event.data.text();
@@ -189,10 +199,11 @@ self.addEventListener('push', (event) => {
       await self.registration.showNotification(data.title, {
         body: data.body,
         tag: data.tag || `markit-push-${Date.now()}`,
-        icon: '/assets/markit-logo.jpg',
-        badge: '/assets/markit-logo.jpg',
-        requireInteraction: String(data.title || '').includes('📢'),
-        vibrate: [180, 80, 180],
+        icon: data.icon,
+        badge: data.badge,
+        requireInteraction: true,
+        renotify: true,
+        vibrate: [600, 200, 600, 200, 800, 200, 600],
         data: { url: data.url },
       });
     })()
@@ -200,14 +211,28 @@ self.addEventListener('push', (event) => {
 });
 
 self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/';
+  const n = event.notification;
+  n.close();
+  const payload = {
+    type: 'MARKIT_OPEN_NOTIF',
+    title: n.title || '',
+    body: n.body || '',
+    url: (n.data && n.data.url) || '/',
+  };
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       if (clientList.length > 0) {
-        return clientList[0].focus();
+        const client = clientList[0];
+        try {
+          client.postMessage(payload);
+        } catch {
+          // ignore postMessage errors
+        }
+        return client.focus();
       }
-      return self.clients.openWindow(targetUrl);
+      const sep = payload.url.includes('?') ? '&' : '?';
+      const target = `${payload.url}${sep}notifTitle=${encodeURIComponent(payload.title)}&notifBody=${encodeURIComponent(payload.body)}`;
+      return self.clients.openWindow(target);
     })
   );
 });
