@@ -1,3 +1,5 @@
+import type { SchoolModuleKey } from './markit';
+
 export const modules = {
   records: 'Student & teacher records',
   attendance: 'Attendance reports',
@@ -44,6 +46,148 @@ export type Ticket = {
   by?: string;
   escalated?: boolean;
 };
+
+export interface DelegatedTask {
+  id: string;
+  title: string;
+  detail: string;
+  moduleKey: SchoolModuleKey;
+  scope: 'single' | 'whole';
+  assignedTo: string;
+  assignedToName: string;
+  assignedBy: string;
+  status: 'pending' | 'in_progress' | 'completed';
+  priority: 'normal' | 'high' | 'urgent';
+  dueDate?: string;
+  createdAt: string;
+  completedAt?: string;
+}
+
+export const SUGGESTED_VP_TASKS_BY_MODULE: Record<
+  SchoolModuleKey,
+  Array<{ title: string; detail: string; scope: 'single' | 'whole' }>
+> = {
+  attendance: [
+    {
+      title: 'Monitor Daily Roll Call & Teacher Punctuality',
+      detail: 'Inspect unsubmitted morning class roll calls by 08:30 AM and notify late teachers.',
+      scope: 'single',
+    },
+    {
+      title: 'Track Chronically Absent Students & Call Parents',
+      detail: 'Review watchlist of students with consecutive absences and alert guardians.',
+      scope: 'single',
+    },
+    {
+      title: 'Full Attendance & Analytics Module Oversight',
+      detail: 'Oversee daily school attendance, monthly catalog trends, and export attendance records.',
+      scope: 'whole',
+    },
+  ],
+  exams: [
+    {
+      title: 'Monitor Teacher & Student Exam Performance',
+      detail: 'Analyze class averages, subject pass rates, and flag students needing academic help.',
+      scope: 'single',
+    },
+    {
+      title: 'Review & Approve OCR Mark Submissions',
+      detail: 'Verify computerized mark sheets submitted by faculty before final publication.',
+      scope: 'single',
+    },
+    {
+      title: 'Complete Examination & Marks Approval Oversight',
+      detail: 'Supervise exam cycles, datesheets, hall seating arrangements, and result publishing.',
+      scope: 'whole',
+    },
+  ],
+  incharges: [
+    {
+      title: 'Timetable Creation & Period Clash Resolution',
+      detail: 'Build and adjust class timetable periods, rooms, and ensure no teacher period conflicts.',
+      scope: 'single',
+    },
+    {
+      title: 'Manage Class Teachers & Temporary Substitutions',
+      detail: 'Allocate active class incharge teachers and assign substitute faculty for absentees.',
+      scope: 'single',
+    },
+    {
+      title: 'Complete Faculty & Schedule Management Oversight',
+      detail: 'Oversee full timetable, faculty workload, sections A–C, and daily substitute operations.',
+      scope: 'whole',
+    },
+  ],
+  courses: [
+    {
+      title: 'Monitor Daily Teacher Course Uploads & Voice Diary',
+      detail: 'Track which teachers uploaded syllabus, homework, and voice diary recordings today.',
+      scope: 'single',
+    },
+    {
+      title: 'Audit Student Assignment Submissions',
+      detail: 'Check student submission rates and remind classes falling behind on homework.',
+      scope: 'single',
+    },
+    {
+      title: 'Complete Courses & Academic Diary Oversight',
+      detail: 'Supervise syllabus completion across all grades, course materials, and homework audits.',
+      scope: 'whole',
+    },
+  ],
+  fees: [
+    {
+      title: 'Verify Bank Slips & Online Payment Receipts',
+      detail: 'Review student payment proofs, match TRX IDs with bank statements, and mark paid.',
+      scope: 'single',
+    },
+    {
+      title: 'Audit Overdue Challans & Defaulter Follow-Up',
+      detail: 'Review pending fee challans and coordinate with guardians on due dates.',
+      scope: 'single',
+    },
+    {
+      title: 'Complete Fee Recovery & Invoices Oversight',
+      detail: 'Supervise fee vouchers, bank accounts, family receipts, and fee clearance.',
+      scope: 'whole',
+    },
+  ],
+  coordination: [
+    {
+      title: 'Resolve Support Queries & Reset Requests in 24h',
+      detail: 'Answer student/teacher support queries and clear password resets before 24h escalation.',
+      scope: 'single',
+    },
+    {
+      title: 'Monitor Coordinator Desks & Activity Logs',
+      detail: 'Inspect actions recorded by assigned coordinators and ensure smooth staff workflow.',
+      scope: 'single',
+    },
+    {
+      title: 'Complete Staff & Coordination Hub Oversight',
+      detail: 'Oversee all staff desks, student/teacher records, and school query resolution.',
+      scope: 'whole',
+    },
+  ],
+  leaves: [
+    {
+      title: 'Review Teacher & Student Leave Requests',
+      detail: 'Check leave applications against annual limits and accept/reject accordingly.',
+      scope: 'single',
+    },
+    {
+      title: 'Draft & Broadcast Official School Circulars',
+      detail: 'Prepare campus notices and broadcast announcements to staff, students, and parents.',
+      scope: 'single',
+    },
+    {
+      title: 'Complete Leaves & School Settings Oversight',
+      detail: 'Supervise leave quotas, institutional announcements, and campus policy enforcement.',
+      scope: 'whole',
+    },
+  ],
+};
+
 export type Desk = {
   grants?: Grant[];
   accounts?: Account[];
@@ -51,6 +195,7 @@ export type Desk = {
   tickets?: (Ticket & { userId: string })[];
   cvMandatory?: boolean;
   coordinatorLogs?: { id: string; actor: string; actorId?: string; dateLabel: string; title: string; changeSummary: string }[];
+  delegatedTasks?: DelegatedTask[];
 };
 export function dueNow(rows: {status:string;dueDate:string;netAmount:number}[], today:string) {
   return rows.some(c => c.status !== 'Paid' && c.netAmount > 0 && !!c.dueDate && c.dueDate <= today);

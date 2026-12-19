@@ -10,7 +10,19 @@ function post(data: object) {
 }
 
 export function isAndroidApp(): boolean {
-  return Boolean(port) || (typeof navigator !== 'undefined' && /MarkItAndroid/i.test(navigator.userAgent || ''));
+  if (typeof window === 'undefined') return false;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const win = window as any;
+  return Boolean(port) || Boolean(win.__MARKIT_ANDROID__) || Boolean(win.AndroidBridge) || Boolean(win.markitAndroid) || /MarkItAndroid/i.test(ua);
+}
+
+export function isNativeAppWrapper(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const win = window as any;
+  const isAndroid = Boolean(port) || Boolean(win.__MARKIT_ANDROID__) || Boolean(win.AndroidBridge) || Boolean(win.markitAndroid) || /MarkItAndroid/i.test(ua) || /;\s*wv\)/i.test(ua);
+  const isDesktop = Boolean(win.markitDesktop) || /Electron\//i.test(ua) || /MarkItWindows/i.test(ua);
+  return isAndroid || isDesktop;
 }
 
 export function bindAndroidAlerts(

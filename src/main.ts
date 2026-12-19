@@ -1,7 +1,7 @@
 import {compressPhotoSilently} from './portal/photos';
 import {bindAssessments,manualQuiz,openQuiz,readReference} from './portal/assessment';
 import {lessonPoints,translateLesson} from './portal/lesson';
-import {startAndroidVoice,cancelAndroidVoice} from './portal/android';
+import {startAndroidVoice,cancelAndroidVoice,isNativeAppWrapper} from './portal/android';
 import {splitLesson as splitSpokenTextToBulletsLocal,computeExamGrade} from './types/lesson';
 import './portal/portal.css';
 import {bindTeachers,selectLessons} from './portal/teachers';
@@ -1043,6 +1043,8 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.schoolLogo = resolvedLogo;
   if (resolvedLogo) {
     try { localStorage.setItem('markit_custom_school_logo', resolvedLogo); } catch {}
+  } else {
+    try { localStorage.removeItem('markit_custom_school_logo'); } catch {}
   }
   if (w.platformLaunchDate) state.platformLaunchDate = w.platformLaunchDate;
   if (w.yearAnalytics) {
@@ -1645,6 +1647,7 @@ function render() {
   const selStart = preserveFocus && activeEl ? activeEl.selectionStart : null;
 
   const lowerPath = (state.routePath || window.location.pathname || '/').toLowerCase();
+  const isApp = isNativeAppWrapper();
   const content = state.showSplash
     ? renderSplashScreen(state)
     : state.sessionRestoring && !state.isAuthenticated
@@ -1655,7 +1658,7 @@ function render() {
     ? renderDemoSandboxPage(state)
     : lowerPath === '/subscribe'
     ? renderSubscriptionCheckoutPage(state)
-    : lowerPath === '/login'
+    : (isApp || lowerPath === '/login' || state.forceLoginMode)
     ? renderLoginScreen(state)
     : renderSchoolMarkazLanding(state);
   const draft=!authChanged&&state.currentUser.role==='teacher'
@@ -3795,6 +3798,10 @@ function bindEvents() {
         state.sectionGradeFilter = (el as HTMLSelectElement).value || 'Nursery';
         render();
       };
+    } else if (act === 'open-voice-command') {
+      el.onclick = () => {
+        openVoiceCommandModal();
+      };
     } else if (act === 'goto-login') {
       el.onclick = () => {
         state.routePath = '/login';
@@ -4622,6 +4629,7 @@ function bindEvents() {
         }
         if (dx < -8 && Math.abs(dx) > Math.abs(dy)) {
           horizontalLocked = true;
+          card.closest('.notif-swipe-row')?.classList.add('is-swiping');
         }
       }
       if (horizontalLocked) {
@@ -4636,8 +4644,10 @@ function bindEvents() {
       if (!dragging) return;
       dragging = false;
       card.classList.remove('is-dragging');
+      const row = card.closest('.notif-swipe-row');
       if (deltaX <= -72) {
         card.dataset.swiped = '1';
+        row?.classList.add('is-deleting');
         void deleteNotificationWithSlide(id);
       } else {
         if (Math.abs(deltaX) > 10) {
@@ -4648,6 +4658,7 @@ function bindEvents() {
         }
         card.style.transform = '';
         card.style.opacity = '';
+        row?.classList.remove('is-swiping');
       }
     };
 
@@ -10707,6 +10718,55 @@ async function bootstrap() {
     render();
   });
 
+  window.addEventListener('popstate', () => {
+    state.routePath = window.location.pathname.toLowerCase();
+    render();
+  });
+
+  // Real-time Teacher Class-Start Notifications (checks every 30s)
+  const checkTeacherClassStartAlerts = () => {
+    if (!state.isAuthenticated || state.currentUser.role !== 'teacher') return;
+    const slots = state.timetableSlots || [];
+    if (!slots.length) return;
+    const now = new Date();
+    const todayKey = getTodayDateKey();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const teacherIdLower = state.currentUser.id.toLowerCase();
+
+    for (const slot of slots) {
+      if (slot.isBreak) continue;
+      const slotTeacherId = (slot.teacherId || '').toLowerCase();
+      if (slotTeacherId && slotTeacherId !== teacherIdLower) continue;
+      if (!slotTeacherId && slot.teacherName?.toLowerCase() !== state.currentUser.name.toLowerCase()) continue;
+      const timeParts = String(slot.startTime || '').trim().match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i);
+      if (!timeParts) continue;
+      let hh = parseInt(timeParts[1], 10);
+      const mm = parseInt(timeParts[2], 10);
+      const mer = (timeParts[3] || '').toLowerCase();
+      if (mer === 'pm' && hh < 12) hh += 12;
+      if (mer === 'am' && hh === 12) hh = 0;
+      const slotMins = hh * 60 + mm;
+      const diff = slotMins - nowMins;
+      if (diff >= -1 && diff <= 5) {
+        const alertKey = `markit_class_alert_${todayKey}_${slot.id || slot.subjectName}_${slotMins}`;
+        try {
+          if (localStorage.getItem(alertKey)) continue;
+          localStorage.setItem(alertKey, '1');
+        } catch {
+          // ignore
+        }
+        const title = `Class Reminder: ${slot.subjectName || 'Period'} (${slot.className || slot.sectionCode || 'Class'})`;
+        const body = diff <= 0
+          ? `Your class is starting NOW (${slot.startTime})${slot.room ? ` · Room ${slot.room}` : ''}.`
+          : `Starts in ${diff} min (${slot.startTime})${slot.room ? ` · Room ${slot.room}` : ''}.`;
+        showToast(`${title} — ${body}`);
+        void triggerDeviceNotification(title, body, alertKey, state.schoolLogo || state.currentUser.schoolLogo);
+      }
+    }
+  };
+  window.setInterval(checkTeacherClassStartAlerts, 30000);
+  window.setTimeout(checkTeacherClassStartAlerts, 4000);
+
   void registerNotificationServiceWorker();
   const routeDeepLinkNotification = (title: string, body: string) => {
     if (!state.isAuthenticated) return;
@@ -10842,6 +10902,293 @@ async function bootstrap() {
   void devicePollTimer;
 
   render();
+}
+
+function speakVoiceReply(text: string, lang: 'ur-PK' | 'en-US' = 'en-US') {
+  try {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = lang;
+    utter.rate = 1.0;
+    window.speechSynthesis.speak(utter);
+  } catch {
+    // ignore speech synthesis issues
+  }
+}
+
+function handleSpokenCommand(raw: string, closeModal: () => void) {
+  const text = raw.trim();
+  if (!text) return;
+  const q = text.toLowerCase();
+  const role = state.currentUser.role;
+  const goTab = (adminTab: AdminTab, teacherTab: TeacherTab, studentTab: StudentTab, reply: string) => {
+    closeModal();
+    if (role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal') {
+      state.adminTab = adminTab;
+    } else if (role === 'teacher') {
+      state.teacherTab = teacherTab;
+    } else if (role === 'student') {
+      state.studentTab = studentTab;
+    }
+    showToast(reply);
+    speakVoiceReply(reply, /[\u0600-\u06FF]/.test(text) ? 'ur-PK' : 'en-US');
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  if (/(notif|alert|نوٹیفکیشن|الرٹ)/.test(q)) {
+    closeModal();
+    state.notifPanelOpen = true;
+    showToast('Opening notifications');
+    speakVoiceReply('Opening notifications');
+    render();
+    return;
+  }
+  if (/(absent|ghair\s*hazir|غیر\s*حاضر)/.test(q)) {
+    let absentCount = 0;
+    for (const c of state.classes || []) {
+      for (const s of c.students || []) {
+        if (s.status === 'A') absentCount++;
+      }
+    }
+    goTab(
+      'registry',
+      'today',
+      'today',
+      `Opening attendance. Currently ${absentCount} absent students.`
+    );
+    return;
+  }
+  if (/(attendance|hazri|حاضری|roll\s*call)/.test(q)) {
+    goTab('registry', 'today', 'today', 'Opening Attendance.');
+    return;
+  }
+  if (/(fee|challan|voucher|فیس|چالان)/.test(q)) {
+    goTab('fees', 'today', 'fees', 'Opening Fees & Challans.');
+    return;
+  }
+  if (/(exam|result|marks|paper|امتحان|نتیجہ)/.test(q)) {
+    goTab('exams', 'exams', 'exams', 'Opening Exams & Results.');
+    return;
+  }
+  if (/(timetable|schedule|period|ٹائم\s*ٹیبل|کلاس)/.test(q)) {
+    goTab('incharges', 'subjects', 'classes', 'Opening Timetable & Schedule.');
+    return;
+  }
+  if (/(leave|chutti|چھٹی)/.test(q)) {
+    goTab('overview', 'leaves', 'leave', 'Opening Leave Requests.');
+    return;
+  }
+  if (/(staff|coordinator|vice\s*principal|task|ٹاسک|کوآرڈینیٹر)/.test(q)) {
+    goTab('coordination', 'today', 'today', 'Opening Staff & Coordination Hub.');
+    return;
+  }
+  if (/(course|homework|diary|ہوم\s*ورک|ڈائری)/.test(q)) {
+    goTab('courses', 'courses', 'courses', 'Opening Courses & Diary.');
+    return;
+  }
+
+  // Fallback: open HxAI Assistant and pre-fill prompt
+  closeModal();
+  if (role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal') {
+    state.adminTab = 'hxai';
+  } else if (role === 'teacher') {
+    state.teacherTab = 'hxai';
+  } else if (role === 'student') {
+    state.studentTab = 'hxai';
+  }
+  state.hxaiCustomText = text;
+  showToast(`Voice query sent to HxAI: "${text}"`);
+  speakVoiceReply('Opening HxAI Assistant for your question.');
+  render();
+}
+
+function openVoiceCommandModal() {
+  const existing = document.getElementById('markit-voice-modal');
+  if (existing) existing.remove();
+
+  let listening = false;
+  let activeLang: 'ur-PK' | 'en-US' = 'ur-PK';
+  let recognition: any = null;
+
+  const overlay = document.createElement('div');
+  overlay.id = 'markit-voice-modal';
+  overlay.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4';
+
+  const closeModal = () => {
+    try {
+      listening = false;
+      recognition?.stop?.();
+      cancelAndroidVoice();
+    } catch {
+      // ignore
+    }
+    overlay.remove();
+  };
+
+  overlay.innerHTML = `
+    <div class="w-full max-w-md rounded-3xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden animate-enter">
+      <div class="h-1.5 bg-gradient-to-r from-[#081A42] via-[#2563eb] to-[#FFBA05]"></div>
+      <div class="p-5 space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display font-bold text-base text-[#081A42] dark:text-white">Voice Command &amp; HxAI</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Speak in Urdu, Roman Urdu, or English</p>
+          </div>
+          <button type="button" id="vc-close" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">✕</button>
+        </div>
+
+        <div class="flex items-center justify-center gap-2">
+          <button type="button" id="vc-lang-ur" class="px-3 py-1 rounded-lg text-xs font-bold bg-[#081A42] text-[#FFBA05] cursor-pointer">اردو / Roman</button>
+          <button type="button" id="vc-lang-en" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer">English</button>
+        </div>
+
+        <div class="flex flex-col items-center gap-3 py-2">
+          <button type="button" id="vc-mic-btn" class="w-20 h-20 rounded-full bg-gradient-to-tr from-[#081A42] to-[#1d4ed8] text-[#FFBA05] border-4 border-[#FFBA05]/40 shadow-xl flex items-center justify-center cursor-pointer transition-transform active:scale-95">
+            <svg viewBox="0 0 24 24" class="w-9 h-9" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+          </button>
+          <p id="vc-status" class="text-xs font-semibold text-slate-600 dark:text-slate-300 text-center">Tap mic and say e.g. "Open Attendance" or "حاضری کھولو"</p>
+          <div id="vc-transcript" class="w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-white text-center flex items-center justify-center"></div>
+        </div>
+
+        <div class="flex flex-wrap gap-1.5 justify-center">
+          ${[
+            ['Attendance', 'Open Attendance'],
+            ['Absent Count', 'Absent students'],
+            ['Fees', 'Open Fees'],
+            ['Exams', 'Open Exams'],
+            ['Timetable', 'Open Timetable'],
+            ['Leaves', 'Open Leaves'],
+            ['Alerts', 'Open Notifications'],
+          ]
+            .map(
+              ([label, cmd]) =>
+                `<button type="button" data-vc-chip="${esc(cmd)}" class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-[#FFBA05]/25 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">${esc(label)}</button>`
+            )
+            .join('')}
+        </div>
+
+        <button type="button" id="vc-open-hxai" class="w-full h-10 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] text-[#FFBA05] text-xs font-bold cursor-pointer">
+          Open Full HxAI Assistant →
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  overlay.onclick = (e) => {
+    if (e.target === overlay) closeModal();
+  };
+
+  const statusEl = overlay.querySelector<HTMLElement>('#vc-status')!;
+  const transcriptEl = overlay.querySelector<HTMLElement>('#vc-transcript')!;
+  const micBtn = overlay.querySelector<HTMLButtonElement>('#vc-mic-btn')!;
+  const urBtn = overlay.querySelector<HTMLButtonElement>('#vc-lang-ur')!;
+  const enBtn = overlay.querySelector<HTMLButtonElement>('#vc-lang-en')!;
+
+  const updateLangUi = () => {
+    urBtn.className = `px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${activeLang === 'ur-PK' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`;
+    enBtn.className = `px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${activeLang === 'en-US' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`;
+  };
+  urBtn.onclick = () => {
+    activeLang = 'ur-PK';
+    updateLangUi();
+  };
+  enBtn.onclick = () => {
+    activeLang = 'en-US';
+    updateLangUi();
+  };
+
+  overlay.querySelector('#vc-close')?.addEventListener('click', closeModal);
+  overlay.querySelector('#vc-open-hxai')?.addEventListener('click', () => {
+    closeModal();
+    const role = state.currentUser.role;
+    if (role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal') {
+      state.adminTab = 'hxai';
+    } else if (role === 'teacher') {
+      state.teacherTab = 'hxai';
+    } else if (role === 'student') {
+      state.studentTab = 'hxai';
+    }
+    render();
+  });
+
+  overlay.querySelectorAll<HTMLButtonElement>('[data-vc-chip]').forEach((chip) => {
+    chip.onclick = () => handleSpokenCommand(chip.dataset.vcChip || '', closeModal);
+  });
+
+  micBtn.onclick = () => {
+    if (listening) {
+      listening = false;
+      micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+      statusEl.textContent = 'Stopped listening.';
+      try {
+        recognition?.stop?.();
+        cancelAndroidVoice();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    listening = true;
+    micBtn.classList.add('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+    statusEl.textContent = activeLang === 'ur-PK' ? 'سن رہا ہوں… بولیں!' : 'Listening… Speak now!';
+    transcriptEl.textContent = '';
+
+    // 1. Prefer native Android APK voice bridge
+    const usedAndroid = startAndroidVoice(activeLang, (spoken) => {
+      listening = false;
+      micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+      if (spoken && spoken.trim()) {
+        transcriptEl.textContent = spoken;
+        handleSpokenCommand(spoken, closeModal);
+      } else {
+        statusEl.textContent = 'No voice detected. Tap mic to try again.';
+      }
+    });
+    if (usedAndroid) return;
+
+    // 2. Fallback to browser Web Speech Recognition
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SR) {
+      listening = false;
+      micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+      statusEl.textContent = 'Speech recognition unavailable on this device. Tap a quick command below.';
+      return;
+    }
+    try {
+      recognition = new SR();
+      recognition.lang = activeLang;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      recognition.onresult = (event: any) => {
+        const res = event.results?.[event.results.length - 1];
+        const text = res?.[0]?.transcript || '';
+        transcriptEl.textContent = text;
+        if (res?.isFinal) {
+          listening = false;
+          micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+          handleSpokenCommand(text, closeModal);
+        }
+      };
+      recognition.onerror = () => {
+        listening = false;
+        micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+        statusEl.textContent = 'Could not hear clearly. Tap mic to try again.';
+      };
+      recognition.onend = () => {
+        listening = false;
+        micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+      };
+      recognition.start();
+    } catch {
+      listening = false;
+      micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+      statusEl.textContent = 'Microphone permission blocked or unavailable.';
+    }
+  };
 }
 
 void bootstrap();

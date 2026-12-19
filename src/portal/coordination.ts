@@ -5,11 +5,18 @@ import {
   defaults,
   formatPendingElapsed,
   isOver24Hours,
+  SUGGESTED_VP_TASKS_BY_MODULE,
   type Grant,
   type Account,
   type AcademicRecord,
+  type DelegatedTask,
 } from '../types/coordination';
-import type { CustomProfileField } from '../types/markit';
+import {
+  ALL_SCHOOL_MODULE_KEYS,
+  SCHOOL_MODULE_CATALOG,
+  type CustomProfileField,
+  type SchoolModuleKey,
+} from '../types/markit';
 
 const btn =
   'rounded-xl px-4 py-2 bg-[#081A42] hover:bg-[#0B1F4B] text-white font-semibold cursor-pointer text-xs transition';
@@ -511,6 +518,146 @@ export function desk(s: PortalState, date: string, resets: string) {
         : ''
     }
 
+    ${(() => {
+      const isVp = s.currentUser.role === 'vice_principal';
+      if (!admin && !isVp) return '';
+      const tasks: DelegatedTask[] = d.delegatedTasks || [];
+      const enabledKeys: SchoolModuleKey[] = (
+        s.enabledModules && s.enabledModules.length > 0
+          ? s.enabledModules
+          : s.currentUser.enabledModules && s.currentUser.enabledModules.length > 0
+          ? s.currentUser.enabledModules
+          : ALL_SCHOOL_MODULE_KEYS
+      ).filter((k): k is SchoolModuleKey => Object.hasOwn(SUGGESTED_VP_TASKS_BY_MODULE, k));
+      const modLabels = new Map<string, string>(SCHOOL_MODULE_CATALOG.map((m) => [m.key, m.label]));
+      const statusBadge = (st: DelegatedTask['status']) =>
+        st === 'completed'
+          ? '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold">Completed</span>'
+          : st === 'in_progress'
+          ? '<span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 text-[10px] font-bold">In Progress</span>'
+          : '<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[10px] font-bold">Pending</span>';
+      const priorityBadge = (p: DelegatedTask['priority']) =>
+        p === 'urgent'
+          ? '<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold uppercase">Urgent</span>'
+          : p === 'high'
+          ? '<span class="px-1.5 py-0.5 rounded bg-amber-500 text-[#081A42] text-[10px] font-bold uppercase">High</span>'
+          : '<span class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold uppercase">Normal</span>';
+
+      const suggestionsHtml = enabledKeys
+        .flatMap((mk) =>
+          (SUGGESTED_VP_TASKS_BY_MODULE[mk] || []).map((item) => ({
+            moduleKey: mk,
+            moduleLabel: modLabels.get(mk) || mk,
+            ...item,
+          }))
+        )
+        .map(
+          (item) => `<button type="button" data-vp-suggest data-suggest-title="${e(item.title)}" data-suggest-detail="${e(item.detail)}" data-suggest-module="${e(item.moduleKey)}" data-suggest-scope="${e(item.scope)}" data-suggest-hay="${e(`${item.title} ${item.detail} ${item.moduleLabel} ${item.scope}`.toLowerCase())}" class="text-left px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition hover:border-[#FFBA05] ${
+            item.scope === 'whole'
+              ? 'bg-[#081A42]/5 dark:bg-amber-400/10 border-[#081A42]/20 dark:border-amber-400/30 text-[#081A42] dark:text-amber-200'
+              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+          }">
+            <span class="font-bold block">${e(item.title)}</span>
+            <span class="text-[10px] text-slate-500 dark:text-slate-400">${e(item.moduleLabel)} · ${item.scope === 'whole' ? 'Whole Module' : 'Single Task'}</span>
+          </button>`
+        )
+        .join('');
+
+      const assignForm = admin
+        ? vps.length === 0
+          ? '<p class="text-xs text-amber-700 dark:text-amber-300 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">Create a Vice Principal account above first to delegate custom tasks.</p>'
+          : `<form data-desk="task-create" id="vp-task-form" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+              <p class="text-xs font-extrabold text-[#081A42] dark:text-[#FFBA05]">Assign Custom Task to Vice Principal (Enabled School Modules Only)</p>
+              <div class="grid sm:grid-cols-2 gap-3">
+                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Vice Principal *
+                  <select name="assignedTo" required class="${field}">
+                    ${vps.map((vp) => `<option value="${e(vp.id)}">${e(vp.name)} (${e(vp.id)})</option>`).join('')}
+                  </select>
+                </label>
+                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Enabled Module *
+                  <select name="moduleKey" id="vp-task-module" required class="${field}">
+                    ${enabledKeys.map((mk) => `<option value="${e(mk)}">${e(modLabels.get(mk) || mk)}</option>`).join('')}
+                  </select>
+                </label>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Task Title * <span class="font-normal text-slate-400">(type to filter smart suggestions)</span>
+                  <input name="title" id="vp-task-title" required maxlength="160" placeholder="e.g. Timetable Creation, Monitor Teacher Performance..." autocomplete="off" class="${field}">
+                </label>
+                <div class="mt-2 space-y-1.5">
+                  <p class="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">Smart Suggestions (Click to autofill · Module-wise &amp; Whole-module)</p>
+                  <div id="vp-task-suggestions" class="grid sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
+                    ${suggestionsHtml}
+                  </div>
+                </div>
+              </div>
+              ${text('Task Instructions / Details', 'detail', '', 'id="vp-task-detail" rows="2" maxlength="1000" placeholder="Specific expectations, classes, or reports needed..."')}
+              <div class="grid sm:grid-cols-3 gap-3">
+                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Scope
+                  <select name="scope" id="vp-task-scope" class="${field}">
+                    <option value="single">Single Module Task</option>
+                    <option value="whole">Whole Module Oversight</option>
+                  </select>
+                </label>
+                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Priority
+                  <select name="priority" class="${field}">
+                    <option value="normal">Normal</option>
+                    <option value="high">High</option>
+                    <option value="urgent">Urgent</option>
+                  </select>
+                </label>
+                ${input('Due Date', 'dueDate', '', 'type="date"')}
+              </div>
+              <button type="submit" class="${btn}">Hand Over Task &amp; Notify VP</button>
+            </form>`
+        : '';
+
+      const listHtml = tasks.length
+        ? `<div class="space-y-2.5">${tasks
+            .map(
+              (t) => `<div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 flex flex-wrap items-start justify-between gap-3 text-xs">
+                <div class="space-y-1 min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="font-bold text-slate-900 dark:text-white text-sm">${e(t.title)}</span>
+                    ${priorityBadge(t.priority)}
+                    ${statusBadge(t.status)}
+                  </div>
+                  <p class="text-slate-600 dark:text-slate-300">${e(t.detail)}</p>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                    Module: <strong>${e(modLabels.get(t.moduleKey) || t.moduleKey)}</strong> · ${t.scope === 'whole' ? 'Whole Module' : 'Single Task'} · Assigned to: <strong>${e(t.assignedToName)}</strong>${t.dueDate ? ` · Due: ${e(t.dueDate)}` : ''}
+                  </p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                  ${
+                    t.status !== 'in_progress' && t.status !== 'completed'
+                      ? `<button type="button" data-task-status="${e(t.id)}" data-status="in_progress" class="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white font-bold text-[11px] cursor-pointer">Start Working</button>`
+                      : ''
+                  }
+                  ${
+                    t.status !== 'completed'
+                      ? `<button type="button" data-task-status="${e(t.id)}" data-status="completed" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold text-[11px] cursor-pointer">Mark Completed</button>`
+                      : ''
+                  }
+                  ${
+                    admin
+                      ? `<button type="button" data-task-delete="${e(t.id)}" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300 font-bold text-[11px] cursor-pointer">Delete</button>`
+                      : ''
+                  }
+                </div>
+              </div>`
+            )
+            .join('')}</div>`
+        : '<p class="text-xs text-slate-500">No delegated tasks yet.</p>';
+
+      return section(
+        admin
+          ? `Vice Principal Custom Task Handover (${tasks.length} tasks)`
+          : `My Delegated Tasks from Principal (${tasks.filter((t) => t.status !== 'completed').length} active)`,
+        assignForm + listHtml,
+        true
+      );
+    })()}
+
     ${
       !admin && can('monitor_staff')
         ? (() => {
@@ -723,6 +870,55 @@ export function bindDesk(
       try {
         await send({ action: 'form-move', fieldId: b.dataset.formMove, dir: b.dataset.dir });
         await reload();
+      } catch (err) {
+        toast(String(err));
+      }
+    };
+  });
+
+  // Vice Principal Task Suggestion live filtering & autofill
+  const vpTitleInput = document.getElementById('vp-task-title') as HTMLInputElement | null;
+  const vpDetailInput = document.getElementById('vp-task-detail') as HTMLTextAreaElement | null;
+  const vpModuleSel = document.getElementById('vp-task-module') as HTMLSelectElement | null;
+  const vpScopeSel = document.getElementById('vp-task-scope') as HTMLSelectElement | null;
+  const filterVpSuggestions = () => {
+    const q = (vpTitleInput?.value || '').trim().toLowerCase();
+    const selMod = vpModuleSel?.value || '';
+    document.querySelectorAll<HTMLElement>('[data-vp-suggest]').forEach((pill) => {
+      const hay = pill.dataset.suggestHay || '';
+      const modMatch = !q && selMod ? pill.dataset.suggestModule === selMod || true : true;
+      const textMatch = !q || hay.includes(q);
+      pill.hidden = !(textMatch && modMatch);
+    });
+  };
+  if (vpTitleInput) vpTitleInput.oninput = filterVpSuggestions;
+  document.querySelectorAll<HTMLButtonElement>('[data-vp-suggest]').forEach((pill) => {
+    pill.onclick = () => {
+      if (vpTitleInput) vpTitleInput.value = pill.dataset.suggestTitle || '';
+      if (vpDetailInput) vpDetailInput.value = pill.dataset.suggestDetail || '';
+      if (vpModuleSel && pill.dataset.suggestModule) vpModuleSel.value = pill.dataset.suggestModule;
+      if (vpScopeSel && pill.dataset.suggestScope) vpScopeSel.value = pill.dataset.suggestScope;
+      vpTitleInput?.focus();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-task-status]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'task-status', taskId: b.dataset.taskStatus, status: b.dataset.status });
+        await reload();
+        toast(b.dataset.status === 'completed' ? 'Task marked completed!' : 'Task status updated.');
+      } catch (err) {
+        toast(String(err));
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-task-delete]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'task-delete', taskId: b.dataset.taskDelete });
+        await reload();
+        toast('Task deleted.');
       } catch (err) {
         toast(String(err));
       }

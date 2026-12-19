@@ -1,5 +1,5 @@
 import {gunzipSync} from 'node:zlib';
-import {modules, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, formatPendingElapsed} from '../src/types/coordination';
+import {modules, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, type DelegatedTask, formatPendingElapsed} from '../src/types/coordination';
 import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
@@ -210,6 +210,7 @@ export interface StoreState {
   cvMandatoryForTeachers?: boolean;
   classStartAlertsSent?: Record<string, boolean>;
   hxaiTeacherUsageLogs?: HxAITeacherUsageLog[];
+  delegatedTasks?: DelegatedTask[];
 }
 
 export interface StorePersistence {
@@ -586,7 +587,7 @@ function buildRosterForSection(
     nickname: stu.nickname,
     guardianName: stu.guardianName || 'Parent / Guardian',
     initials: initialsOf(stu.nickname || stu.name || stu.id),
-    status: 'P' as AttendanceStatus,
+    status: 'A' as AttendanceStatus,
   }));
 }
 
@@ -765,7 +766,7 @@ function cloneClassesForDate(baseClasses: ClassSection[], dateKey: string): Clas
     lateCount: 0,
     students: cls.students.map((s) => ({
       ...s,
-      status: 'P',
+      status: 'A',
       remark: undefined,
       leaveReason: undefined,
     })),
@@ -2630,6 +2631,12 @@ export class MarkItStore {
       records: (this.can(user,'records') ? people : self).map(u=>({id:u.id,record:u.academic})),
       tickets: (this.can(user,'requests') ? people : self).flatMap(u=>(u.tickets||[]).map(t=>({...t,userId:u.id}))),
       coordinatorLogs,
+      delegatedTasks:
+        admin || user.role === 'vice_principal' || this.can(user, 'monitor_staff')
+          ? (this.state.delegatedTasks || []).filter(
+              (t) => admin || t.assignedTo.toLowerCase() === user.id.toLowerCase()
+            )
+          : [],
     };
   }
 
@@ -2789,6 +2796,104 @@ export class MarkItStore {
         });
         for(const c of selected) this.updateFeeChallan(c.id,{status:'Paid'},actor.id,true);
         audit('Bulk payment',selected.length+' invoices','Rs. '+selected.reduce((n,c)=>n+c.netAmount,0));
+        break;
+      }
+      case 'task-create': {
+        if (actor.role !== 'admin') throw Error('Principal required to assign Vice Principal tasks.');
+        const title = value('title', 160);
+        const detail = value('detail', 1000);
+        const assignedTo = value('assignedTo', 60);
+        const moduleKey = (value('moduleKey', 40) || 'coordination') as DelegatedTask['moduleKey'];
+        const scope = value('scope', 20) === 'whole' ? 'whole' : 'single';
+        const priorityRaw = value('priority', 20);
+        const priority: DelegatedTask['priority'] =
+          priorityRaw === 'urgent' ? 'urgent' : priorityRaw === 'high' ? 'high' : 'normal';
+        const dueDate = value('dueDate', 30) || undefined;
+        if (!title) throw Error('Enter a task title.');
+        const vp = this.state.users.find(
+          (u) => u.id.toLowerCase() === assignedTo.toLowerCase() && u.role === 'vice_principal'
+        );
+        if (!vp) throw Error('Select an active Vice Principal account.');
+        const validModules = ['attendance', 'exams', 'incharges', 'courses', 'fees', 'coordination', 'leaves'];
+        if (!validModules.includes(moduleKey)) throw Error('Invalid school module.');
+        const task: DelegatedTask = {
+          id: 'TASK-' + crypto.randomBytes(4).toString('hex').toUpperCase(),
+          title,
+          detail: detail || `Assigned ${scope === 'whole' ? 'whole-module' : 'module-wise'} task under ${moduleKey}.`,
+          moduleKey,
+          scope,
+          assignedTo: vp.id,
+          assignedToName: vp.name,
+          assignedBy: actor.name,
+          status: 'pending',
+          priority,
+          dueDate,
+          createdAt: new Date().toISOString(),
+        };
+        (this.state.delegatedTasks ||= []).unshift(task);
+        audit('Task delegated to VP', vp.id, `${task.title} (${moduleKey} · ${scope})`);
+        alert = {
+          title: `New Task Assigned: ${task.title}`,
+          body: `${actor.name} assigned a ${priority} priority task (${moduleKey}).`,
+          targetUserIds: [vp.id],
+        };
+        this.state.notifications.unshift({
+          id: task.id + '-notif',
+          targetUserId: vp.id,
+          type: 'system',
+          senderRole: 'admin',
+          senderId: actor.id,
+          title: alert.title,
+          message: alert.body,
+          createdAt: new Date().toISOString(),
+          read: false,
+        });
+        break;
+      }
+      case 'task-status': {
+        const taskId = value('taskId', 80);
+        const nextStatusRaw = value('status', 20);
+        const nextStatus: DelegatedTask['status'] =
+          nextStatusRaw === 'completed'
+            ? 'completed'
+            : nextStatusRaw === 'in_progress'
+            ? 'in_progress'
+            : 'pending';
+        const task = (this.state.delegatedTasks || []).find((t) => t.id === taskId);
+        if (!task) throw Error('Task not found.');
+        if (actor.role !== 'admin' && task.assignedTo.toLowerCase() !== actor.id.toLowerCase()) {
+          throw Error('You can only update your own assigned tasks.');
+        }
+        task.status = nextStatus;
+        task.completedAt = nextStatus === 'completed' ? new Date().toISOString() : undefined;
+        audit('Delegated task updated', task.id, `${task.title} → ${nextStatus.replace('_', ' ')}`);
+        if (actor.role !== 'admin') {
+          alert = {
+            title: `Task ${nextStatus === 'completed' ? 'Completed' : 'In Progress'}: ${task.title}`,
+            body: `${actor.name} updated task status to ${nextStatus.replace('_', ' ')}.`,
+            targetRole: 'admin',
+          };
+          this.state.notifications.unshift({
+            id: `${task.id}-${Date.now()}`,
+            targetUserId: 'admin',
+            type: 'system',
+            senderRole: 'coordinator',
+            senderId: actor.id,
+            title: alert.title,
+            message: alert.body,
+            createdAt: new Date().toISOString(),
+            read: false,
+          });
+        }
+        break;
+      }
+      case 'task-delete': {
+        if (actor.role !== 'admin') throw Error('Principal required to delete tasks.');
+        const taskId = value('taskId', 80);
+        const before = (this.state.delegatedTasks || []).length;
+        this.state.delegatedTasks = (this.state.delegatedTasks || []).filter((t) => t.id !== taskId);
+        if (this.state.delegatedTasks.length === before) throw Error('Task not found.');
+        audit('Delegated task deleted', taskId, 'Removed by Principal');
         break;
       }
       default: throw Error('Unknown action.');
@@ -6270,6 +6375,19 @@ export class MarkItStore {
         );
       } else if (existing) {
         list.push(existing);
+      } else {
+        list.push({
+          id: `TATT-${key}-${t.id}`,
+          teacherId: t.id,
+          teacherName: t.name,
+          teacherInitials: initialsOf(t.name),
+          dateKey: key,
+          status: 'Absent',
+          isLate: false,
+          markedBy: 'admin',
+          markedAt: 'Not marked yet',
+          markedAtMs: 0,
+        });
       }
     }
     return list;

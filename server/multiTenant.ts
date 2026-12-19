@@ -739,11 +739,24 @@ export class MarkItMultiTenantManager {
   }
 
   public getSaasLandingConfig(): SaasLandingConfig {
-    return {
+    const merged: SaasLandingConfig = {
       ...DEFAULT_SAAS_LANDING_CONFIG,
       ...(this.registry.saasConfig || {}),
       contactEmail: this.getContactEmail(),
     };
+    const normalizeLegacyBrand = (val?: string) =>
+      typeof val === 'string' ? val.replace(/School Markaz/gi, 'MarkIt Campus') : val;
+    if (!merged.brandName || merged.brandName.trim().toLowerCase() === 'school markaz') {
+      merged.brandName = 'MarkIt Campus';
+    }
+    merged.heroSubtitle = normalizeLegacyBrand(merged.heroSubtitle) || DEFAULT_SAAS_LANDING_CONFIG.heroSubtitle;
+    if (merged.platformBank?.accountTitle) {
+      merged.platformBank = {
+        ...merged.platformBank,
+        accountTitle: normalizeLegacyBrand(merged.platformBank.accountTitle) || 'MarkIt Campus Billing',
+      };
+    }
+    return merged;
   }
 
   private getEmailBrandName(): string {

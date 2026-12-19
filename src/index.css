@@ -313,41 +313,36 @@
 @keyframes hxaiGlowPulse {
   0%, 100% {
     box-shadow:
-      0 10px 28px -4px rgba(8, 26, 66, 0.58),
-      0 0 18px 2px rgba(255, 186, 5, 0.42),
-      0 0 36px 4px rgba(19, 54, 138, 0.35),
-      inset 0 1px 1px rgba(255, 255, 255, 0.25);
+      0 3px 8px -1px rgba(8, 26, 66, 0.45),
+      0 0 6px 1px rgba(255, 186, 5, 0.35);
   }
   50% {
     box-shadow:
-      0 14px 34px -4px rgba(8, 26, 66, 0.72),
-      0 0 28px 6px rgba(255, 186, 5, 0.68),
-      0 0 48px 10px rgba(255, 186, 5, 0.26),
-      inset 0 1px 2px rgba(255, 255, 255, 0.38);
+      0 4px 12px -1px rgba(8, 26, 66, 0.55),
+      0 0 9px 2px rgba(255, 186, 5, 0.5);
   }
 }
 
 .hxai-floating-orb {
-  background: radial-gradient(circle at 30% 25%, #1d4ed8 0%, #0d2b72 48%, #081a42 100%);
-  border: 2px solid rgba(255, 186, 5, 0.88);
+  background: radial-gradient(circle at 30% 25%, #1d4ed8 0%, #0d2b72 55%, #081a42 100%);
+  border: 1px solid rgba(255, 186, 5, 0.85);
   color: #FFBA05;
-  animation: floatBob 3.2s ease-in-out infinite, hxaiGlowPulse 2.6s ease-in-out infinite;
-  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease;
+  animation: floatBob 3.5s ease-in-out infinite, hxaiGlowPulse 2.8s ease-in-out infinite;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .hxai-floating-orb::before {
   content: "";
   position: absolute;
-  inset: -6px;
+  inset: -1px;
   border-radius: 9999px;
-  background: radial-gradient(circle, rgba(255, 186, 5, 0.36) 0%, rgba(255, 186, 5, 0) 70%);
+  background: radial-gradient(circle, rgba(255, 186, 5, 0.15) 0%, rgba(255, 186, 5, 0) 70%);
   z-index: -1;
   pointer-events: none;
 }
 
 .hxai-floating-orb:hover {
-  transform: scale(1.08) translateY(-2px);
-  border-color: #FFBA05;
+  transform: scale(1.08) translateY(-1px);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -361,6 +356,7 @@
   position: relative;
   overflow: hidden;
   touch-action: pan-y;
+  background-color: transparent;
 }
 
 .notif-swipe-backdrop {
@@ -370,19 +366,33 @@
   align-items: center;
   justify-content: flex-end;
   padding-right: 1.25rem;
-  background: linear-gradient(90deg, rgba(220, 38, 38, 0.14) 0%, #dc2626 55%);
+  background: #dc2626;
   color: #ffffff;
   font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: 0.02em;
   pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.15s ease;
+}
+
+.notif-swipe-row.is-swiping .notif-swipe-backdrop,
+.notif-swipe-row.is-deleting .notif-swipe-backdrop {
+  opacity: 1;
+  visibility: visible;
 }
 
 .notif-swipe-card {
   position: relative;
-  z-index: 1;
+  z-index: 2;
+  background-color: #ffffff !important;
   transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
   will-change: transform;
+}
+
+:is(.dark) .notif-swipe-card {
+  background-color: #0f172a !important;
 }
 
 .notif-swipe-card.is-dragging {

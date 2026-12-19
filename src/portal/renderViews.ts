@@ -2503,12 +2503,28 @@ function getEffectiveLandingPricing(state: PortalState): PublicLandingConfig {
   const rechargePhone = sa?.rechargePhone || state.publicPricing?.rechargePhone || '+92 300 0000000';
   const contactEmail =
     sa?.contactEmail || saasConfig.contactEmail || state.publicPricing?.contactEmail || DEFAULT_SAAS_LANDING_CONFIG.contactEmail;
+  const norm = (v?: string) => (typeof v === 'string' ? v.replace(/School Markaz/gi, 'MarkIt Campus') : v);
+  const cleanSaasConfig: SaasLandingConfig = {
+    ...saasConfig,
+    brandName:
+      !saasConfig.brandName || saasConfig.brandName.trim().toLowerCase() === 'school markaz'
+        ? 'MarkIt Campus'
+        : saasConfig.brandName,
+    heroSubtitle: norm(saasConfig.heroSubtitle) || DEFAULT_SAAS_LANDING_CONFIG.heroSubtitle,
+    platformBank: saasConfig.platformBank
+      ? {
+          ...saasConfig.platformBank,
+          accountTitle: norm(saasConfig.platformBank.accountTitle) || 'MarkIt Campus Billing',
+        }
+      : saasConfig.platformBank,
+    contactEmail,
+  };
   return {
     monthlyPrice,
     yearlyPrice,
     rechargePhone,
     contactEmail,
-    saasConfig: { ...saasConfig, contactEmail },
+    saasConfig: cleanSaasConfig,
     pricingFormula,
     activeModuleLaunch: state.publicPricing?.activeModuleLaunch || state.activeModuleLaunch || null,
   };
@@ -3316,7 +3332,7 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
               <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-start gap-3.5">
                 ${renderBankLogoSvg(platformBank.provider || 'easypaisa', 'w-12 h-12')}
                 <div class="min-w-0 flex-1 text-xs space-y-1">
-                  <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Official School Markaz Account</p>
+                  <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">Official MarkIt Campus Account</p>
                   <p class="font-display text-sm font-extrabold text-slate-900 dark:text-white">${esc(platformBank.bankName || 'EasyPaisa Mobile Account')}</p>
                   <p class="text-slate-700 dark:text-slate-200">Account Title: <strong>${esc(platformBank.accountTitle)}</strong></p>
                   <p class="font-mono font-bold text-sm text-[#0a2463] dark:text-amber-300 select-all">Account / Mobile: ${esc(platformBank.accountNumber)}</p>
@@ -3580,7 +3596,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
       : 0;
   const phoneDigits = pricing.rechargePhone.replace(/\D/g, '') || '923000000000';
 
-  const effectiveLogo = state.schoolLogo || (typeof localStorage !== 'undefined' ? localStorage.getItem('markit_custom_school_logo') : null) || ASSETS.logo;
+  const effectiveLogo = ASSETS.logo;
 
   return `
     <div class="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-white font-sans selection:bg-amber-400 selection:text-slate-950 relative transition-colors duration-200">
@@ -3854,7 +3870,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
           <div class="text-center max-w-2xl mx-auto space-y-2.5 px-2">
             <p class="font-display font-bold text-xs uppercase tracking-wider text-emerald-700 dark:text-emerald-400">Early Pilot Feedback</p>
             <h2 class="font-display text-2xl sm:text-4xl font-extrabold text-slate-900 dark:text-white">7 Verified School Tester Reviews</h2>
-            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300">Feedback from the 7 school administrators and staff who piloted School Markaz across daily attendance, fees, and portal workflows.</p>
+            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300">Feedback from the 7 school administrators and staff who piloted ${esc(saas.brandName)} across daily attendance, fees, and portal workflows.</p>
           </div>
 
           <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
@@ -3974,17 +3990,17 @@ export function renderLoginScreen(state: PortalState): string {
     ? 'Verify Principal Email & Set Password'
     : isAdminRoute
     ? 'Principal Portal Login'
-    : 'Sign in to School Markaz';
+    : 'Sign in to MarkIt Campus';
 
   return `
     <div class="min-h-screen w-full max-w-full overflow-x-clip bg-white dark:bg-[#070d1b] flex flex-col">
       <header class="topbar-suited px-3 sm:px-8 h-16 flex items-center justify-between gap-2">
         <button type="button" data-action="goto-home" class="flex items-center gap-2.5 sm:gap-3 min-w-0 text-left cursor-pointer">
           <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#091d4a] p-0.5 border border-amber-400/50 overflow-hidden shadow-sm shrink-0">
-            <img src="${ASSETS.logo}" alt="School Markaz Logo" class="w-full h-full object-cover rounded-lg" />
+            <img src="${ASSETS.logo}" alt="MarkIt Campus Logo" class="w-full h-full object-cover rounded-lg" />
           </div>
           <div class="leading-tight min-w-0">
-            <span class="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white block truncate">School Markaz</span>
+            <span class="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white block truncate">MarkIt Campus</span>
             <span class="text-[10px] sm:text-[11px] text-slate-500 dark:text-slate-400 block truncate">Digital School Portal</span>
           </div>
         </button>
@@ -4028,7 +4044,7 @@ export function renderLoginScreen(state: PortalState): string {
           <div class="p-4 sm:p-9 space-y-5">
             <div class="text-center space-y-2.5">
               <div class="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-tr from-[#091d4a] to-[#13368a] p-1 mx-auto shadow-xl border-2 border-amber-400/80 flex items-center justify-center">
-                <img src="${ASSETS.logo}" alt="School Markaz Logo" class="w-full h-full object-cover rounded-xl" />
+                <img src="${ASSETS.logo}" alt="MarkIt Campus Logo" class="w-full h-full object-cover rounded-xl" />
               </div>
               <div class="space-y-1">
                 <span class="px-3 py-1 rounded-lg bg-amber-400/15 text-amber-800 dark:text-amber-300 font-display font-bold text-[10px] sm:text-[11px] uppercase tracking-widest inline-block border border-amber-400/30">
@@ -4671,13 +4687,13 @@ function renderNotificationDrawer(state: PortalState): string {
                     <div class="notif-swipe-backdrop">
                       <span class="inline-flex items-center gap-1.5">${icon('trash', 'w-4 h-4')}<span>Delete</span></span>
                     </div>
-                    <div data-notif-swipe-card="${esc(n.id)}" data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="notif-swipe-card bg-white dark:bg-[#0f172a] p-4 ${n.read ? 'opacity-75' : 'bg-blue-50/40 dark:bg-blue-950/20'} hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer flex items-start justify-between gap-2.5 select-none">
+                    <div data-notif-swipe-card="${esc(n.id)}" data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="notif-swipe-card bg-white dark:bg-[#0f172a] p-4 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer flex items-start justify-between gap-2.5 select-none shadow-xs border-b border-slate-100 dark:border-slate-800/80">
                       <div class="space-y-1 min-w-0 flex-1">
                         <div class="flex items-center gap-2">
                           ${!n.read ? `<span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>` : ''}
-                          <p class="text-xs font-bold text-slate-900 dark:text-white">${esc(n.title)}</p>
+                          <p class="text-xs ${n.read ? 'font-medium text-slate-800 dark:text-slate-200' : 'font-bold text-slate-900 dark:text-white'}">${esc(n.title)}</p>
                         </div>
-                        <p class="text-xs text-slate-600 dark:text-slate-300">${esc(n.message)}</p>
+                        <p class="text-xs ${n.read ? 'text-slate-500 dark:text-slate-400' : 'text-slate-700 dark:text-slate-300'}">${esc(n.message)}</p>
                         <div class="flex items-center gap-2 flex-wrap">
                           <p class="text-[11px] font-mono text-slate-400">${esc(n.createdAt)}</p>
                           <span class="text-[10px] font-bold text-[#081A42] dark:text-[#FFBA05]">Open &rarr;</span>
@@ -5221,12 +5237,12 @@ export function renderAppShell(state: PortalState): string {
         (role === 'admin' || (role !== 'superadmin' && hxaiEnabled)) && activeTab !== 'hxai'
           ? `<button
               type="button"
-              data-nav-tab="hxai"
-              title="Open HxAI Assistant &amp; Voice"
-              aria-label="Open HxAI Assistant"
-              class="hxai-floating-orb fixed bottom-20 right-4 md:bottom-7 md:right-7 z-40 w-14 h-14 sm:w-[60px] sm:h-[60px] rounded-full flex items-center justify-center cursor-pointer no-print"
+              data-action="open-voice-command"
+              title="Voice Command &amp; HxAI Assistant"
+              aria-label="Voice Command & HxAI Assistant"
+              class="hxai-floating-orb fixed bottom-20 right-4 md:bottom-6 md:right-6 z-40 w-11 h-11 sm:w-12 sm:h-12 rounded-full flex items-center justify-center cursor-pointer no-print shadow-lg"
             >
-              ${icon('hxai', 'w-7 h-7 drop-shadow')}
+              ${icon('hxai', 'w-5 h-5 drop-shadow')}
             </button>`
           : ''
       }
@@ -8990,14 +9006,14 @@ function renderTeacherContent(state: PortalState): string {
                 <div class="notif-swipe-backdrop">
                   <span class="inline-flex items-center gap-1.5">${icon('trash', 'w-4 h-4')}<span>Delete</span></span>
                 </div>
-                <div data-notif-swipe-card="${esc(n.id)}" data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="notif-swipe-card bg-white dark:bg-[#0f172a] p-4 flex items-start justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors select-none ${n.read ? 'opacity-75' : ''}">
+                <div data-notif-swipe-card="${esc(n.id)}" data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="notif-swipe-card bg-white dark:bg-[#0f172a] p-4 flex items-start justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors select-none border-b border-slate-100 dark:border-slate-800/80 shadow-xs">
                   <div class="flex items-start gap-3 min-w-0 flex-1">
                     <div class="w-9 h-9 rounded-lg ${teacherTabMode === 'student' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' : 'bg-[#081A42]/10 text-[#081A42] dark:bg-slate-800 dark:text-[#FFBA05]'} flex items-center justify-center shrink-0">
                       ${icon('bell', 'w-4 h-4')}
                     </div>
                     <div class="min-w-0 flex-1">
-                      <p class="text-sm font-semibold text-slate-900 dark:text-white">${esc(n.title)}</p>
-                      <p class="text-xs text-slate-600 dark:text-slate-300 mt-0.5">${esc(n.message)}</p>
+                      <p class="text-sm ${n.read ? 'font-medium text-slate-800 dark:text-slate-200' : 'font-semibold text-slate-900 dark:text-white'}">${esc(n.title)}</p>
+                      <p class="text-xs ${n.read ? 'text-slate-500 dark:text-slate-400' : 'text-slate-600 dark:text-slate-300'} mt-0.5">${esc(n.message)}</p>
                       <div class="flex items-center gap-2 flex-wrap mt-1">
                         <p class="text-[11px] font-mono text-slate-400">${esc(n.createdAt)}</p>
                         <span class="text-[10px] font-bold text-[#081A42] dark:text-[#FFBA05]">Open &rarr;</span>
@@ -11101,9 +11117,9 @@ function renderHxAIAssistantScreen(state: PortalState): string {
             }"
             class="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
           />
-          <button type="button" data-action="hxai-voice-input" title="Voice Command / Speak to HxAI" class="h-11 px-4 rounded-xl border border-amber-400 bg-amber-400/10 hover:bg-amber-400/20 text-[#0a2463] dark:text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0">
+          <button type="button" data-action="hxai-voice-input" title="Voice Command / Speak to HxAI" class="h-11 px-3.5 sm:px-4 rounded-xl border-2 border-amber-400 bg-amber-400/20 hover:bg-amber-400/30 text-[#0a2463] dark:text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-transform hover:scale-[1.02]">
             ${icon('mic', 'w-4 h-4 text-amber-500')}
-            <span class="hidden sm:inline">Voice</span>
+            <span>Voice Command</span>
           </button>
           <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
             ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Send`)}
