@@ -18,6 +18,7 @@ import {
   type FeeChallanStatus,
   getTodayDateKey,
   GRADE_CATALOG,
+  isCoordinationStaffRole,
   type HxAIConfig,
   type HxAIEngineMode,
   type HxAIPendingAction,
@@ -30,6 +31,7 @@ import {
   type PhotoOriginalMeta,
   type SchoolCloudDbConfig,
   type SchoolFirebaseConfig,
+  type SchoolModuleKey,
   type SchoolPlanType,
   type SchoolTenant,
   type SectionLetter,
@@ -113,6 +115,11 @@ export async function deliverWebPushForAlert(
   let sent = 0;
   let failed = 0;
 
+  const tenant = manager.getSchools().find((s) => manager.getSchoolStore(s.id) === store);
+  const logoIcon = tenant?.logoUrl
+    ? `/api/device/school-logo?schoolId=${encodeURIComponent(tenant.id)}&v=${tenant.logoUrl.length}`
+    : '/assets/markit-logo.jpg';
+
   await Promise.allSettled(
     subs.map(async (sub) => {
       const res = await sendWebPushNotification(
@@ -122,8 +129,8 @@ export async function deliverWebPushForAlert(
           body: pushAlert.body,
           tag: pushAlert.tag || `markit-push-${Date.now()}`,
           url: '/',
-          icon: '/assets/markit-logo.jpg',
-          badge: '/assets/markit-logo.jpg',
+          icon: logoIcon,
+          badge: logoIcon,
         },
         vapidKeys
       );
@@ -188,6 +195,8 @@ export function toUserProfile(
     bio: u.bio,
     subjectDetails: u.subjectDetails,
     title:
+      u.role === 'vice_principal' ? 'Vice Principal Desk' :
+      u.role === 'finance' ? 'Finance & Accounts' :
       u.role === 'coordinator' ? 'Finance & Coordination' :
       u.role === 'admin'
         ? `Principal · ${schoolName}`
@@ -406,7 +415,7 @@ function authenticateRequest(
   }
 
   const userRecord = store.getUserById(session.userId);
-  if (!userRecord || (userRecord.role==='coordinator' && userRecord.isActive===false)) {
+  if (!userRecord || (isCoordinationStaffRole(userRecord.role) && userRecord.isActive===false)) {
     return jsonResponse({ error: 'Account no longer exists' }, 401, corsHeaders);
   }
 
@@ -880,6 +889,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
           scStore.reassignDevicePushUser(cleanLoginDev, result.user.id);
         }
       }
+      manager.registerDeviceUser(cleanLoginDev, result.user.id, result.tenant.id);
     }
     manager.saveSession({
       token,
@@ -899,6 +909,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
             includeYearAnalytics: false,
           }),
           hxaiAccess: manager.resolveHxAIAccess(result.tenant.id, result.user.role),
+          enabledModules: result.tenant.enabledModules || null,
           ...(result.user.role === 'admin'
             ? { schoolFirebaseConfig: result.tenant.customFirebaseConfig || null }
             : {}),
@@ -948,6 +959,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
           scStore.reassignDevicePushUser(cleanOtpDev, verified.user.id);
         }
       }
+      manager.registerDeviceUser(cleanOtpDev, verified.user.id, verified.tenant.id);
     }
     manager.saveSession({
       token,
@@ -967,6 +979,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
             includeYearAnalytics: false,
           }),
           hxaiAccess: manager.resolveHxAIAccess(verified.tenant.id, verified.user.role),
+          enabledModules: verified.tenant.enabledModules || null,
           ...(verified.user.role === 'admin'
             ? { schoolFirebaseConfig: verified.tenant.customFirebaseConfig || null }
             : {}),
@@ -1068,6 +1081,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
             includeYearAnalytics: false,
           }),
           hxaiAccess: manager.resolveHxAIAccess(auth.tenant.id, auth.userRecord.role),
+          enabledModules: auth.tenant.enabledModules || null,
           activeModuleLaunch: manager.getActiveModuleLaunch(),
           ...(auth.userRecord.role === 'admin'
             ? {
@@ -1324,6 +1338,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       maxStudents?: number;
       maxTeachers?: number;
       storageLimitMb?: number;
+      enabledModules?: SchoolModuleKey[];
       seedMode?: 'empty' | 'demo';
       customFirebaseConfig?: SchoolFirebaseConfig | null;
       cloudDbConfig?: SchoolCloudDbConfig | null;
@@ -1349,6 +1364,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       maxStudents: typeof body.maxStudents === 'number' ? body.maxStudents : undefined,
       maxTeachers: typeof body.maxTeachers === 'number' ? body.maxTeachers : undefined,
       storageLimitMb: typeof body.storageLimitMb === 'number' ? body.storageLimitMb : undefined,
+      enabledModules: Array.isArray(body.enabledModules) ? body.enabledModules : undefined,
       seedMode: body.seedMode === 'demo' ? 'demo' : 'empty',
       customFirebaseConfig: body.customFirebaseConfig ?? null,
       cloudDbConfig: body.cloudDbConfig ?? null,
@@ -1396,6 +1412,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         maxStudents?: number;
         maxTeachers?: number;
         storageLimitMb?: number;
+        enabledModules?: SchoolModuleKey[];
         customFirebaseConfig?: SchoolFirebaseConfig | null;
         cloudDbConfig?: SchoolCloudDbConfig | null;
         rechargePhone?: string;
@@ -2426,7 +2443,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (password && password.trim().length > 0 && password.trim().length < 4) {
       return jsonResponse({ error: 'Password must be at least 4 characters.' }, 400, cors);
     }
-    if(id && ['coordinator','admin'].includes(auth.store.getUserById(auth.store.formatNumericOrCustomId(role,id))?.role || ''))
+    if(id && ['coordinator','finance','vice_principal','admin'].includes(auth.store.getUserById(auth.store.formatNumericOrCustomId(role,id))?.role || ''))
       return jsonResponse({error:'ID already reserved.'},400,cors);
     const result = auth.store.provisionOrUpdateUser({
       id,
@@ -4094,10 +4111,14 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       },
       status === 'Late'
         ? {
-            title: `Late Teacher Alert · ${result.record.teacherName}`,
-            body: `${result.record.teacherName} was marked Late at ${result.record.checkInTime}. Please report immediately.`,
-            targetRole: 'admin',
-            targetUserIds: [result.record.teacherId],
+            title: `Late Arrival Alert · Admin Office`,
+            body: `${result.record.teacherName}, you were marked Late at ${result.record.checkInTime}. Please report to class immediately.`,
+            targetUserIds: Array.from(
+              new Set([
+                result.record.teacherId,
+                ...result.endedSubstitutions.map((s) => s.substituteTeacherId),
+              ])
+            ),
           }
         : notifyIds.length > 0
         ? {
@@ -4548,7 +4569,12 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: result.error }, 400, cors);
     }
     const subTargets = result.endedSubstitutions.map((s) => s.substituteTeacherId);
-    const targetUserIds = Array.from(new Set([...result.lateNotificationTargetIds, ...subTargets]));
+    const targetUserIds = Array.from(
+      new Set([
+        ...result.lateNotificationTargetIds.filter((id) => id !== resolvedTeacherId),
+        ...subTargets,
+      ])
+    );
     broadcastForSchool(
       auth.tenant.id,
       auth.store,
@@ -4878,6 +4904,25 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse({ ok: true, notification: updated }, 200, cors);
   }
 
+  const singleNotifDeleteMatch =
+    (method === 'DELETE' && /^\/api\/notifications\/([^/]+)$/.exec(path)) ||
+    (method === 'POST' && /^\/api\/notifications\/([^/]+)\/delete$/.exec(path));
+  if (singleNotifDeleteMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Not found' }, 404, cors);
+    const removed = auth.store.deleteNotification(
+      auth.userRecord.id,
+      auth.userRecord.role === 'admin',
+      decodeURIComponent(singleNotifDeleteMatch[1])
+    );
+    if (!removed) {
+      return jsonResponse({ error: 'Notification not found' }, 404, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store);
+    return jsonResponse({ ok: true }, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/device/register') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -4921,6 +4966,42 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: 'deviceId and userId are required.' }, 400, cors);
     }
     return jsonResponse(manager.getDeviceNotifications(deviceId, userId), 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/device/school-logo') {
+    const schoolIdParam = String(url.searchParams.get('schoolId') || '').trim();
+    const deviceIdParam = String(url.searchParams.get('deviceId') || '').trim();
+    const resolvedSchoolId =
+      schoolIdParam || (deviceIdParam ? manager.getDeviceBinding(deviceIdParam)?.schoolId || '' : '');
+    const tenant = resolvedSchoolId ? manager.getSchoolById(resolvedSchoolId) : null;
+    const rawLogo = tenant?.logoUrl?.trim() || '';
+    if (rawLogo.startsWith('data:image/')) {
+      const m = /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/.exec(rawLogo);
+      if (m) {
+        try {
+          const bin = Buffer.from(m[2], 'base64');
+          return new Response(bin, {
+            status: 200,
+            headers: {
+              'Content-Type': m[1],
+              'Cache-Control': 'public, max-age=300',
+              ...cors,
+            },
+          });
+        } catch {
+          // fall through to default logo
+        }
+      }
+    } else if (/^https:\/\//i.test(rawLogo)) {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: rawLogo, 'Cache-Control': 'public, max-age=300', ...cors },
+      });
+    }
+    return new Response(null, {
+      status: 302,
+      headers: { Location: '/assets/markit-logo.jpg', 'Cache-Control': 'public, max-age=300', ...cors },
+    });
   }
 
     if (method === 'POST' && (path === '/api/student/complete-first-login' || path === '/api/auth/first-login-setup')) {

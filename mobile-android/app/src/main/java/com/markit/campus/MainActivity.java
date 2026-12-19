@@ -46,7 +46,12 @@ public class MainActivity extends Activity {
             try{startActivity(new Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE));}
             catch(ActivityNotFoundException e){note("No app available to open link");}
     }
-    protected void onResume(){super.onResume();}
+    protected void onResume(){
+        super.onResume();
+        if(!Alerts.prefs(this).getString("user","").isEmpty()){
+            new Thread(()->Alerts.fetchAndShow(this)).start();
+        }
+    }
     public void onCreate(Bundle b){
         super.onCreate(b);
         web=new WebView(this);
@@ -198,12 +203,12 @@ public class MainActivity extends Activity {
         case "connected": android.util.Log.i("MarkIt","Live status and pricing received");break;
         case "bind":
             String u=j.optString("userId");
-            Alerts.bind(this,u,j.optString("deviceId"));
+            Alerts.bind(this,u,j.optString("deviceId"),j.optString("logo"),j.optString("baseUrl"));
             if(!u.isEmpty()&&Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},41);
             break;
         case "alert":
-            Alerts.show(this,Alerts.prefs(this).getString("user",""),j.optString("tag"),j.optString("title"),j.optString("body"));
+            Alerts.show(this,Alerts.prefs(this).getString("user",""),j.optString("tag"),j.optString("title"),j.optString("body"),j.optString("logo"));
             break;
         case "print":
             getSystemService(PrintManager.class).print("MarkIt",web.createPrintDocumentAdapter("MarkIt"),new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build());

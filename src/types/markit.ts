@@ -1,10 +1,124 @@
-export type UserRole = 'student' | 'teacher' | 'admin' | 'superadmin' | 'coordinator';
+export type UserRole =
+  | 'student'
+  | 'teacher'
+  | 'admin'
+  | 'superadmin'
+  | 'coordinator'
+  | 'finance'
+  | 'vice_principal';
+
+export function isCoordinationStaffRole(role?: string | null): boolean {
+  return role === 'coordinator' || role === 'finance' || role === 'vice_principal';
+}
 
 export type SchoolPlanType = 'monthly' | 'yearly' | 'custom' | 'lifetime';
 
 export type ThemeMode = 'light' | 'dark';
 
 export type AttendanceStatus = 'P' | 'A' | 'L';
+
+export type SchoolModuleKey =
+  | 'attendance'
+  | 'exams'
+  | 'courses'
+  | 'fees'
+  | 'incharges'
+  | 'coordination'
+  | 'leaves';
+
+export interface SchoolModuleCatalogEntry {
+  key: SchoolModuleKey;
+  label: string;
+  description: string;
+  defaultMonthlyPrice: number;
+  defaultYearlyPrice: number;
+}
+
+export const SCHOOL_MODULE_CATALOG: SchoolModuleCatalogEntry[] = [
+  {
+    key: 'attendance',
+    label: 'Daily Attendance & Analytics',
+    description: 'Student & teacher roll call, reports, exports & attendance insights',
+    defaultMonthlyPrice: 1500,
+    defaultYearlyPrice: 12000,
+  },
+  {
+    key: 'exams',
+    label: 'Exams, Seating & OCR Results',
+    description: 'Exam cycles, room seating plan, teacher duty & marks approval',
+    defaultMonthlyPrice: 1200,
+    defaultYearlyPrice: 10000,
+  },
+  {
+    key: 'courses',
+    label: 'Courses, Voice Diary & Homework',
+    description: 'Syllabus uploads, student submissions & assignment grading',
+    defaultMonthlyPrice: 1200,
+    defaultYearlyPrice: 10000,
+  },
+  {
+    key: 'fees',
+    label: 'Fees, Challans & Bank Slips',
+    description: 'Monthly fee vouchers, scholarships & payment receipt verification',
+    defaultMonthlyPrice: 1500,
+    defaultYearlyPrice: 12000,
+  },
+  {
+    key: 'incharges',
+    label: 'Faculty, Sections & Timetable',
+    description: 'Teacher allocations, classes/sections A–C & weekly timetable',
+    defaultMonthlyPrice: 1000,
+    defaultYearlyPrice: 8000,
+  },
+  {
+    key: 'coordination',
+    label: 'Staff, Coordination & Directory',
+    description: 'Staff accounts, student/teacher IDs, passwords & support desk',
+    defaultMonthlyPrice: 1000,
+    defaultYearlyPrice: 8000,
+  },
+  {
+    key: 'leaves',
+    label: 'Leaves, Notices & Announcements',
+    description: 'Leave requests, annual quotas, broadcasts & school circulars',
+    defaultMonthlyPrice: 800,
+    defaultYearlyPrice: 6000,
+  },
+];
+
+export const ALL_SCHOOL_MODULE_KEYS: SchoolModuleKey[] = SCHOOL_MODULE_CATALOG.map((m) => m.key);
+
+export function isSchoolModuleEnabled(
+  enabledModules: SchoolModuleKey[] | null | undefined,
+  mod: SchoolModuleKey
+): boolean {
+  if (!enabledModules) return true;
+  return enabledModules.includes(mod);
+}
+
+export function mapSelectedModulesToKeys(selectedModules?: string[] | null): SchoolModuleKey[] {
+  if (!Array.isArray(selectedModules)) return [...ALL_SCHOOL_MODULE_KEYS];
+  const keys = new Set<SchoolModuleKey>();
+  for (const raw of selectedModules) {
+    const val = String(raw || '').trim().toLowerCase();
+    if (!val) continue;
+    const direct = SCHOOL_MODULE_CATALOG.find(
+      (m) => m.key === val || m.label.toLowerCase() === val
+    );
+    if (direct) {
+      keys.add(direct.key);
+      continue;
+    }
+    if (val.includes('attendance') || val.includes('analytics') || val.includes('backup')) keys.add('attendance');
+    if (val.includes('exam') || val.includes('seating') || val.includes('ocr')) keys.add('exams');
+    if (val.includes('course') || val.includes('diary') || val.includes('homework')) keys.add('courses');
+    if (val.includes('fee') || val.includes('challan') || val.includes('bank')) keys.add('fees');
+    if (val.includes('timetable') || val.includes('section') || val.includes('faculty') || val.includes('incharge')) keys.add('incharges');
+    if (val.includes('staff') || val.includes('coord') || val.includes('directory') || val.includes('document') || val.includes('id')) keys.add('coordination');
+    if (val.includes('leave') || val.includes('sms') || val.includes('whatsapp') || val.includes('announcement') || val.includes('notice')) keys.add('leaves');
+  }
+  return Array.from(keys);
+}
 
 export interface GradeCatalogEntry {
   index: number; // 0..12
@@ -248,6 +362,7 @@ export interface UserProfile {
   schoolPrefix?: string;
   schoolLogo?: string;
   schoolExpiresAt?: string | null;
+  enabledModules?: SchoolModuleKey[];
   mustSetupProfile?: boolean;
   email?: string;
   customAnswers?: Record<string, UserProfileCustomAnswer>;
@@ -395,6 +510,7 @@ export interface SchoolTenant {
   studentCount?: number;
   activeSessions?: number;
   factoryResetDone?: boolean;
+  enabledModules?: SchoolModuleKey[];
   customFirebaseConfig?: SchoolFirebaseConfig;
   cloudDbConfig?: SchoolCloudDbConfig;
 }
@@ -490,7 +606,7 @@ export interface SaasLandingConfig {
 }
 
 export interface SaasPricingFormula {
-  pricingMode: 'formula' | 'fixed';
+  pricingMode: 'formula' | 'fixed' | 'per_module';
   monthlyUnder2kPrice?: number;
   monthlyUnder5kPrice: number;
   monthlyAround5kPrice: number;
@@ -502,6 +618,8 @@ export interface SaasPricingFormula {
   yearlyAbove5kPrice: number;
   yearlyAbove10kPrice: number;
   incrementPerExtra5k: number;
+  modulePricesMonthly?: Partial<Record<SchoolModuleKey, number>>;
+  modulePricesYearly?: Partial<Record<SchoolModuleKey, number>>;
 }
 
 export const DEFAULT_SAAS_LANDING_CONFIG: SaasLandingConfig = {
@@ -556,7 +674,25 @@ export const DEFAULT_SAAS_PRICING_FORMULA: SaasPricingFormula = {
   yearlyAbove5kPrice: 45000,
   yearlyAbove10kPrice: 60000,
   incrementPerExtra5k: 5000,
+  modulePricesMonthly: Object.fromEntries(
+    SCHOOL_MODULE_CATALOG.map((m) => [m.key, m.defaultMonthlyPrice])
+  ) as Record<SchoolModuleKey, number>,
+  modulePricesYearly: Object.fromEntries(
+    SCHOOL_MODULE_CATALOG.map((m) => [m.key, m.defaultYearlyPrice])
+  ) as Record<SchoolModuleKey, number>,
 };
+
+export function getModuleUnitPrice(
+  moduleKey: SchoolModuleKey,
+  planType: 'monthly' | 'yearly',
+  formula?: SaasPricingFormula
+): number {
+  const entry = SCHOOL_MODULE_CATALOG.find((m) => m.key === moduleKey);
+  const fallback = entry ? (planType === 'yearly' ? entry.defaultYearlyPrice : entry.defaultMonthlyPrice) : 0;
+  const map = planType === 'yearly' ? formula?.modulePricesYearly : formula?.modulePricesMonthly;
+  const raw = map?.[moduleKey];
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : fallback;
+}
 
 export function calculateSaasSubscriptionQuote(
   planType: 'monthly' | 'yearly',
@@ -564,7 +700,8 @@ export function calculateSaasSubscriptionQuote(
   formula: SaasPricingFormula = DEFAULT_SAAS_PRICING_FORMULA,
   includeHxAI: boolean = false,
   teacherCountInput: number = 0,
-  discountPercentInput: number = 0
+  discountPercentInput: number = 0,
+  selectedModuleKeys?: SchoolModuleKey[]
 ): {
   price: number;
   originalPrice: number;
@@ -590,7 +727,14 @@ export function calculateSaasSubscriptionQuote(
   let tierLabel = 'Starter Campus (< 2,000 Users)';
   let isFormulaApplied = f.pricingMode === 'formula';
 
-  if (f.pricingMode === 'fixed' || totalUsers <= 0) {
+  if (f.pricingMode === 'per_module') {
+    const keys = Array.isArray(selectedModuleKeys)
+      ? Array.from(new Set(selectedModuleKeys))
+      : ALL_SCHOOL_MODULE_KEYS;
+    base = keys.reduce((sum, key) => sum + getModuleUnitPrice(key, planType, f), 0);
+    tierLabel = `Per-Module Plan (${keys.length} Module${keys.length === 1 ? '' : 's'} Selected)`;
+    isFormulaApplied = false;
+  } else if (f.pricingMode === 'fixed' || totalUsers <= 0) {
     base = planType === 'yearly' ? yearlyUnder2k : monthlyUnder2k;
     tierLabel = f.pricingMode === 'fixed' ? 'Standard Fixed Plan' : 'Starter Campus (< 2,000 Users)';
   } else if (totalUsers < 2000) {

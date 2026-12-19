@@ -43,6 +43,7 @@ import {
   getGradeBlockBounds,
   getTodayDateKey,
   GRADE_CATALOG,
+  isCoordinationStaffRole,
   type HxAITeacherToolType,
   type HxAITeacherUsageLog,
   type MonthlyCatalogPoint,
@@ -1341,8 +1342,8 @@ export class MarkItStore {
       }
     }
 
-    if (user?.role==='coordinator' && user.isActive===false) return null;
     if (!user) return null;
+    if (isCoordinationStaffRole(user.role) && user.isActive === false) return null;
     if (!verifyPassword(passwordInput, user.passwordHash)) return null;
 
     let changed = lazyCreated;
@@ -2427,15 +2428,17 @@ export class MarkItStore {
   }
 
   private staffLabel(id:string){
-    return (this.getUserById(id)?.role==='coordinator'?'Coordinator':'Admin')+' ('+id+')';
+    const r = this.getUserById(id)?.role;
+    const label = r==='vice_principal'?'Vice Principal':r==='finance'?'Finance':r==='coordinator'?'Coordinator':'Principal';
+    return label+' ('+id+')';
   }
 
   public can(user: StoredUserRecord, grant: Grant) {
-    return user.role === 'admin' || (user.role === 'coordinator' && user.isActive !== false && !!user.grants?.includes(grant));
+    return user.role === 'admin' || (isCoordinationStaffRole(user.role) && user.isActive !== false && !!user.grants?.includes(grant));
   }
 
   public recipients(grant: Grant, privileged = false) {
-    const ids = privileged ? [] : this.state.users.filter(u => u.role === 'coordinator' && this.can(u, grant)).map(u => u.id);
+    const ids = privileged ? [] : this.state.users.filter(u => isCoordinationStaffRole(u.role) && this.can(u, grant)).map(u => u.id);
     return ids.length ? { targetUserIds: ids } : { targetRole: 'admin' as const };
   }
 
@@ -2463,7 +2466,7 @@ export class MarkItStore {
       this.state.notifications.unshift({id:'ESC-'+item.id+'-'+item.opened, targetUserId:'admin', type:'system',
         senderRole:'system',
         title:'Coordinator request overdue ('+elapsed+')',
-        message:'Pending '+elapsed+' — escalated to Admin. Open Finance & Coordination to review '+item.id+'.',
+        message:'Pending '+elapsed+' — escalated to Principal. Open Finance & Coordination to review '+item.id+'.',
         createdAt:new Date(now).toISOString(), read:false});
     }
     if (count) this.save();
@@ -2471,7 +2474,7 @@ export class MarkItStore {
   }
 
   public recordCoordinatorActivity(actor: StoredUserRecord, title: string, detail: string) {
-    if (actor.role !== 'coordinator') return;
+    if (!isCoordinationStaffRole(actor.role)) return;
     const at = new Date().toISOString();
     actor.lastActiveAt = at;
     actor.actionCount = (actor.actionCount || 0) + 1;
@@ -2594,10 +2597,15 @@ export class MarkItStore {
 
   private desk(user: StoredUserRecord): Desk {
     const admin = user.role === 'admin';
+    const canMonitorStaff = admin || this.can(user, 'monitor_staff');
+    const monitoredRoles = admin ? ['coordinator', 'finance', 'vice_principal'] : ['coordinator', 'finance'];
+    const monitoredStaff = canMonitorStaff
+      ? this.state.users.filter(u => monitoredRoles.includes(u.role))
+      : [];
     const people = this.state.users.filter(u => u.role === 'student' || u.role === 'teacher');
     const self = people.filter(u => u === user);
-    const coordIds = new Set(this.state.users.filter(u => u.role === 'coordinator').map(u => u.id.toLowerCase()));
-    const coordinatorLogs = admin
+    const coordIds = new Set(monitoredStaff.map(u => u.id.toLowerCase()));
+    const coordinatorLogs = canMonitorStaff
       ? (this.state.auditEvents || [])
           .filter(a => {
             const actLower = (a.actor || '').toLowerCase();
@@ -2609,7 +2617,7 @@ export class MarkItStore {
     return {
       grants: user.grants,
       cvMandatory: this.state.cvMandatoryForTeachers === true,
-      accounts: admin ? this.state.users.filter(u=>['coordinator','finance','vice_principal'].includes(u.role)).map(u=>({
+      accounts: canMonitorStaff ? monitoredStaff.map(u=>({
         id:u.id,
         name:u.name,
         role:u.role,
@@ -2767,7 +2775,7 @@ export class MarkItStore {
         ticket.reply=value('reply',1500); ticket.by=actor.name;
         audit('Query resolved',id,ticket.id);
         alert={title:'School query answered',body:'View the reply in My Profile.',targetUserIds:[id]};
-        this.state.notifications.unshift({id:ticket.id+'-reply',targetUserId:id,type:'system',senderRole:actor.role==='coordinator'?'coordinator':'admin',senderId:actor.id,title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
+        this.state.notifications.unshift({id:ticket.id+'-reply',targetUserId:id,type:'system',senderRole:isCoordinationStaffRole(actor.role)?'coordinator':'admin',senderId:actor.id,title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
         break;
       }
       case 'paid': {
@@ -2879,7 +2887,7 @@ export class MarkItStore {
       };
     };
 
-    if (user.role === 'coordinator') {
+    if (isCoordinationStaffRole(user.role)) {
       const allowed = (key:Grant) => this.can(user,key);
       const fees = allowed('fees'), timetable = allowed('timetable'), attendance = allowed('attendance');
       return {
@@ -4545,7 +4553,7 @@ export class MarkItStore {
     if (!m || !rawDataUrl) {
       return { error: 'Course attachment not found.', status: 404 };
     }
-    if(user.role==='coordinator')return {error:'Course access denied.',status:403};
+    if(isCoordinationStaffRole(user.role))return {error:'Course access denied.',status:403};
     if (user.role === 'student') {
       const uidLower = user.id.toLowerCase();
       const inClass = m.className === user.className;
@@ -6327,25 +6335,35 @@ export class MarkItStore {
 
     const lateNotificationTargetIds: string[] = [];
     if (isLate) {
-      this.state.notifications.unshift({
-        id: `NTF-${Date.now()}-TLATE-ADM-${teacher.id}`,
-        targetUserId: 'admin',
-        type: 'attendance',
-        title: `Late Teacher Alert · ${teacher.name}`,
-        message: `${teacher.name} (${teacher.id}) marked Late for ${key} at ${nowTime}${record.note ? ` · Note: ${record.note}` : ''}.`,
-        createdAt: `${nowTime} · Today`,
-        read: false,
-      });
-      this.state.notifications.unshift({
-        id: `NTF-${Date.now()}-TLATE-${teacher.id}`,
-        targetUserId: teacher.id,
-        type: 'attendance',
-        title: `Late Arrival Logged · ${key}`,
-        message: `Your attendance for ${key} was recorded as Late (${nowTime}). Admin has been notified.`,
-        createdAt: `${nowTime} · Today`,
-        read: false,
-      });
-      lateNotificationTargetIds.push('admin', teacher.id);
+      if (params.markedBy === 'self') {
+        this.state.notifications.unshift({
+          id: `NTF-${Date.now()}-TLATE-ADM-${teacher.id}`,
+          targetUserId: 'admin',
+          type: 'attendance',
+          senderRole: 'teacher',
+          senderId: teacher.id,
+          title: `Late Teacher Alert · ${teacher.name}`,
+          message: `${teacher.name} (${teacher.id}) marked Late for ${key} at ${nowTime}${record.note ? ` · Note: ${record.note}` : ''}.`,
+          createdAt: `${nowTime} · Today`,
+          read: false,
+        });
+        lateNotificationTargetIds.push('admin');
+      } else {
+        this.state.notifications.unshift({
+          id: `NTF-${Date.now()}-TLATE-${teacher.id}`,
+          targetUserId: teacher.id,
+          type: 'attendance',
+          senderRole: 'admin',
+          senderId: params.actorId,
+          title: `Late Arrival Alert · Admin Office (${key})`,
+          message:
+            record.note ||
+            `You have been marked Late by Admin at ${nowTime} (${key}). Please report to class immediately.`,
+          createdAt: `${nowTime} · Today`,
+          read: false,
+        });
+        lateNotificationTargetIds.push(teacher.id);
+      }
     } else if (params.markedBy === 'self') {
       this.state.notifications.unshift({
         id: `NTF-${Date.now()}-TATT-ADM-${teacher.id}`,
@@ -6923,6 +6941,22 @@ export class MarkItStore {
     return target;
   }
 
+  public deleteNotification(userId: string, isAdmin: boolean, notifId: string): boolean {
+    const idx = this.state.notifications.findIndex((n) => {
+      if (n.id !== notifId) return false;
+      const matchesAdmin = isAdmin && (n.targetUserId === 'admin' || n.targetUserId === 'principal');
+      return (
+        n.targetUserId.toLowerCase() === userId.toLowerCase() ||
+        n.targetUserId === 'ALL' ||
+        matchesAdmin
+      );
+    });
+    if (idx === -1) return false;
+    this.state.notifications.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
   public isUserIdTaken(candidateId: string, excludeUserId?: string): boolean {
     const targetLower = candidateId.trim().toLowerCase();
     const excludeLower = (excludeUserId || '').trim().toLowerCase();
@@ -7368,7 +7402,7 @@ export class MarkItStore {
     const resolver = this.getUserById(actorId);
     const subject = this.getUserById(reqItem.userId);
     if (!subject || !resolver || !this.can(resolver,'requests') ||
-        (resolver.role==='coordinator' && !['teacher','student'].includes(subject.role))) return null;
+        (isCoordinationStaffRole(resolver.role) && !['teacher','student'].includes(subject.role))) return null;
 
     const nowTime = formatNowTime();
     reqItem.resolvedAt = `${nowTime} · Today`;

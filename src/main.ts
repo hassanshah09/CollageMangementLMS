@@ -45,12 +45,17 @@ import {
   getTodayDateKey,
   HxAIChatMessage,
   HxAIPendingAction,
+  isCoordinationStaffRole,
+  isSchoolModuleEnabled,
   LOCKED_MODULES,
+  mapSelectedModulesToKeys,
   PAKISTANI_BANKS_CATALOG,
   PhotoOriginalMeta,
   PLATFORM_LAUNCH_DATE,
+  SCHOOL_MODULE_CATALOG,
   SchoolCloudDbConfig,
   SchoolFirebaseConfig,
+  SchoolModuleKey,
   SchoolPlanType,
   StudentFeeLockNotice,
   SubmissionFileMeta,
@@ -69,6 +74,7 @@ import {
   getNotificationPermissionState,
   registerNotificationServiceWorker,
   requestPushPermission,
+  resolveSchoolLogoIconUrl,
   subscribeToWebPush,
   syncDeviceUserToServiceWorker,
   triggerDeviceNotification,
@@ -136,10 +142,42 @@ const EMPTY_PROFILE: UserProfile = {
 const STORAGE_TOKEN_KEY = 'markit_auth_token';
 const STORAGE_DEVICE_ID_KEY = 'markit_device_id';
 const STORAGE_ACTIVE_USER_KEY = 'markit_active_user_id';
+const STORAGE_REMEMBERED_LOGIN_KEY = 'markit_remembered_login';
 const STORAGE_OFFLINE_QUEUE_KEY = 'markit_offline_queue';
 const STORAGE_CACHED_WS_PREFIX = 'markit_cached_ws_';
 const STORAGE_API_BASE_KEY = 'markit_api_base_url';
 const STORAGE_LAST_CUSTOMER_REQ_KEY = 'markit_last_customer_request';
+
+function readRememberedLogin(): PortalState['rememberedLogin'] {
+  try {
+    const raw = localStorage.getItem(STORAGE_REMEMBERED_LOGIN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as NonNullable<PortalState['rememberedLogin']>;
+    if (!parsed || !parsed.userId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveRememberedLogin(info: NonNullable<PortalState['rememberedLogin']>) {
+  try {
+    localStorage.setItem(STORAGE_REMEMBERED_LOGIN_KEY, JSON.stringify(info));
+    state.rememberedLogin = info;
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearRememberedLogin() {
+  try {
+    localStorage.removeItem(STORAGE_REMEMBERED_LOGIN_KEY);
+    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  } catch {
+    // ignore
+  }
+  state.rememberedLogin = null;
+}
 
 function loadLastCustomerRequest(): CustomerSubscriptionRequest | null {
   try {
@@ -244,6 +282,7 @@ function saveOfflineQueue(queue: OfflineQueuedAction[]) {
 }
 
 const deviceId = getOrCreateDeviceId();
+const initialRememberedLogin = typeof localStorage !== 'undefined' ? readRememberedLogin() : null;
 
 const state: PortalState = {
   showSplash: false,
@@ -261,6 +300,7 @@ const state: PortalState = {
   deviceId,
   busyAction: null,
   currentUser: EMPTY_PROFILE,
+  enabledModules: null,
   selectedDate: getTodayDateKey(),
   selectedYear: new Date().getFullYear(),
   annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
@@ -407,9 +447,13 @@ const state: PortalState = {
   appUpdateMeta: undefined,
   backendUnreachable: false,
   toast: null,
-  loginUserId: '',
+  loginUserId:
+    typeof localStorage !== 'undefined' && !localStorage.getItem(STORAGE_TOKEN_KEY)
+      ? initialRememberedLogin?.userId || ''
+      : '',
   loginPassword: '',
   showLoginPassword: false,
+  rememberedLogin: initialRememberedLogin,
   setupAdminId: 'admin',
   setupAdminName: 'Tariq Mahmood',
   setupAdminPassword: '',
@@ -468,6 +512,8 @@ const state: PortalState = {
   hxaiQuizInstruction: '',
   hxaiUsageTeacherFilter: 'all',
   hxaiTeacherUsageLogs: [],
+  hxaiChatAttachedFile: null,
+  hxaiPendingFileQuiz: null,
   examRooms: [],
   examCycles: [],
   examPapers: [],
@@ -707,7 +753,7 @@ function handleAccountResetForced(reason?: string) {
   state.adminLaunchPopupOpen = false;
   state.feeLockNotice = null;
   state.schoolLockNotice = null;
-  state.loginError = reason || 'Your account was reset by School Admin.';
+  state.loginError = reason || 'Your account was reset by School Principal.';
   void clearDeviceUserInServiceWorker();
   render();
 }
@@ -853,16 +899,33 @@ async function downloadRestoredPhoto(
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   if (state.isDemoMode) return;
   try {
-    if(payload.user.role==='coordinator'){
+    if (isCoordinationStaffRole(payload.user.role)) {
       localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
       return;
     }
     localStorage.setItem(
       `${STORAGE_CACHED_WS_PREFIX}${payload.user.id.toLowerCase()}`,
-      JSON.stringify({...payload,workspace:{...payload.workspace,desk:undefined}})
+      JSON.stringify({ ...payload, workspace: { ...payload.workspace, desk: undefined } })
     );
     if (payload.user.role !== 'superadmin') {
       localStorage.setItem(STORAGE_ACTIVE_USER_KEY, payload.user.id);
+      const rawLogo =
+        (payload.workspace?.schoolLogo as string | undefined) ??
+        payload.user.schoolLogo ??
+        state.schoolLogo;
+      const logoIcon = resolveSchoolLogoIconUrl(
+        payload.user.schoolId,
+        rawLogo,
+        getConfiguredApiBaseUrl()
+      );
+      saveRememberedLogin({
+        userId: payload.user.id,
+        name: payload.user.name,
+        role: payload.user.role,
+        schoolId: payload.user.schoolId,
+        schoolName: payload.user.schoolName || payload.user.campusName,
+        schoolLogo: logoIcon,
+      });
     }
   } catch {
     // ignore storage quota errors
@@ -1030,10 +1093,58 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   }
   if (w.hxaiAccess !== undefined) state.hxaiAccess = w.hxaiAccess || null;
   if (w.hxaiConfig !== undefined) state.hxaiConfig = w.hxaiConfig || null;
+  state.enabledModules =
+    (w as { enabledModules?: SchoolModuleKey[] | null }).enabledModules !== undefined
+      ? (w as { enabledModules?: SchoolModuleKey[] | null }).enabledModules ?? null
+      : payload.user?.enabledModules ?? null;
   if (!state.hxaiAccess?.enabled) {
-    if (state.adminTab === 'hxai') state.adminTab = 'overview';
     if (state.teacherTab === 'hxai') state.teacherTab = 'today';
     if (state.studentTab === 'hxai') state.studentTab = 'today';
+  }
+  const hasMod = (m: SchoolModuleKey) => isSchoolModuleEnabled(state.enabledModules, m);
+  if (payload.user.role === 'admin' || isCoordinationStaffRole(payload.user.role)) {
+    const adminBlocked =
+      (state.adminTab === 'coordination' && !hasMod('coordination')) ||
+      (state.adminTab === 'directory' && !hasMod('coordination')) ||
+      ((state.adminTab === 'registry' || state.adminTab === 'analytics') && !hasMod('attendance')) ||
+      (state.adminTab === 'exams' && !hasMod('exams')) ||
+      (state.adminTab === 'courses' && !hasMod('courses')) ||
+      (state.adminTab === 'fees' && !hasMod('fees')) ||
+      (state.adminTab === 'incharges' && !hasMod('incharges')) ||
+      (state.adminTab === 'reports' && !hasMod('leaves')) ||
+      (state.adminTab === 'modules' && payload.user.role !== 'admin');
+    if (adminBlocked) state.adminTab = 'overview';
+  } else if (payload.user.role === 'teacher') {
+    const teacherAllowed = (t: TeacherTab): boolean => {
+      if (t === 'today') return hasMod('attendance');
+      if (t === 'courses') return hasMod('courses');
+      if (t === 'exams') return hasMod('exams');
+      if (t === 'leaves') return hasMod('leaves');
+      if (t === 'subjects') return hasMod('incharges');
+      if (t === 'hxai') return Boolean(state.hxaiAccess?.enabled);
+      if (t === 'modules') return false;
+      return true;
+    };
+    if (!teacherAllowed(state.teacherTab)) {
+      const order: TeacherTab[] = ['today', 'courses', 'exams', 'leaves', 'subjects', 'alerts', 'profile'];
+      state.teacherTab = order.find(teacherAllowed) || 'profile';
+    }
+  } else if (payload.user.role === 'student') {
+    const studentAllowed = (t: StudentTab): boolean => {
+      if (t === 'today') return hasMod('attendance');
+      if (t === 'courses') return hasMod('courses');
+      if (t === 'exams') return hasMod('exams');
+      if (t === 'fees') return hasMod('fees');
+      if (t === 'classes') return hasMod('incharges');
+      if (t === 'leave') return hasMod('leaves');
+      if (t === 'hxai') return Boolean(state.hxaiAccess?.enabled);
+      if (t === 'modules') return false;
+      return true;
+    };
+    if (!studentAllowed(state.studentTab)) {
+      const order: StudentTab[] = ['today', 'courses', 'exams', 'fees', 'classes', 'leave', 'profile'];
+      state.studentTab = order.find(studentAllowed) || 'profile';
+    }
   }
   if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
     state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
@@ -1230,6 +1341,22 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
     alertedNotifIds.clear();
     localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
     await clearDeviceUserInServiceWorker();
+    const desktopBridge = (window as unknown as {
+      markitDesktop?: {
+        registerDeviceNotifications?: (payload: {
+          deviceId: string;
+          userId: string;
+          apiBaseUrl: string;
+          schoolLogoUrl?: string;
+        }) => Promise<void>;
+      };
+    }).markitDesktop;
+    void desktopBridge?.registerDeviceNotifications?.({
+      deviceId: state.deviceId,
+      userId: '',
+      apiBaseUrl: getConfiguredApiBaseUrl(),
+      schoolLogoUrl: '',
+    });
     if (authToken && state.isOnline) {
       await api('/api/device/register', {
         method: 'POST',
@@ -1243,16 +1370,28 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
     alertedNotifIds.clear();
   }
   localStorage.setItem(STORAGE_ACTIVE_USER_KEY, userId);
-  await syncDeviceUserToServiceWorker(state.deviceId, userId, getConfiguredApiBaseUrl());
+  const apiBase = getConfiguredApiBaseUrl();
+  const schoolLogoUrl = resolveSchoolLogoIconUrl(
+    state.currentUser.schoolId || state.rememberedLogin?.schoolId,
+    state.schoolLogo || state.currentUser.schoolLogo || state.rememberedLogin?.schoolLogo,
+    apiBase
+  );
+  await syncDeviceUserToServiceWorker(state.deviceId, userId, apiBase, schoolLogoUrl);
   const desktopBridge = (window as unknown as {
     markitDesktop?: {
-      registerDeviceNotifications?: (payload: { deviceId: string; userId: string; apiBaseUrl: string }) => Promise<void>;
+      registerDeviceNotifications?: (payload: {
+        deviceId: string;
+        userId: string;
+        apiBaseUrl: string;
+        schoolLogoUrl?: string;
+      }) => Promise<void>;
     };
   }).markitDesktop;
   void desktopBridge?.registerDeviceNotifications?.({
     deviceId: state.deviceId,
     userId,
-    apiBaseUrl: getConfiguredApiBaseUrl(),
+    apiBaseUrl: apiBase,
+    schoolLogoUrl,
   });
   if (authToken && state.isOnline) {
     await api('/api/device/register', {
@@ -1260,7 +1399,7 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
       body: JSON.stringify({ deviceId: state.deviceId }),
     });
     if (getNotificationPermissionState() === 'granted') {
-      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+      void subscribeToWebPush(apiBase, authToken, state.deviceId);
     }
   }
 }
@@ -1273,7 +1412,7 @@ async function pollDeviceNotifications() {
   if (state.isAuthenticated && state.currentUser.role === 'superadmin') return;
   const activeId = state.isAuthenticated
     ? state.currentUser.id
-    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || '';
+    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId || '';
   if (!activeId) return;
 
   const res = await api(
@@ -1281,7 +1420,10 @@ async function pollDeviceNotifications() {
   );
   if (!res.ok) return;
   if (res.data?.authorized === false) {
-    if (!res.data.activeUserId) {
+    if (
+      res.data.activeUserId &&
+      String(res.data.activeUserId).toLowerCase() !== activeId.toLowerCase()
+    ) {
       localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
       void clearDeviceUserInServiceWorker();
     }
@@ -1289,14 +1431,27 @@ async function pollDeviceNotifications() {
   }
   const currentTarget = state.isAuthenticated
     ? state.currentUser.id
-    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || '';
+    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId || '';
   if (!currentTarget || currentTarget.toLowerCase() !== activeId.toLowerCase()) return;
+
+  const serverLogo = typeof res.data?.schoolLogoUrl === 'string' && res.data.schoolLogoUrl
+    ? (res.data.schoolLogoUrl.startsWith('/') ? buildApiUrl(res.data.schoolLogoUrl) : res.data.schoolLogoUrl)
+    : resolveSchoolLogoIconUrl(
+        state.currentUser.schoolId || state.rememberedLogin?.schoolId,
+        state.schoolLogo || state.rememberedLogin?.schoolLogo,
+        getConfiguredApiBaseUrl()
+      );
 
   const list = Array.isArray(res.data.notifications) ? res.data.notifications : [];
   for (const n of list) {
     if (!n.read && n.id && !alertedNotifIds.has(n.id)) {
       alertedNotifIds.add(n.id);
-      void triggerDeviceNotification(n.title || 'MarkIt Alert', n.message || '', `markit-${activeId}-${n.id}`);
+      void triggerDeviceNotification(
+        n.title || 'MarkIt Alert',
+        n.message || '',
+        `markit-${activeId}-${n.id}`,
+        serverLogo
+      );
     }
   }
 }
@@ -1336,7 +1491,7 @@ function connectWs() {
         return;
       }
       if (msg.type === 'account:reset') {
-        handleAccountResetForced(msg.error || 'Your account was reset by School Admin.');
+        handleAccountResetForced(msg.error || 'Your account was reset by School Principal.');
         return;
       }
       if (msg.type === 'school:locked') {
@@ -1374,7 +1529,17 @@ function connectWs() {
           const shouldAlert =
             (!hasRoleTarget && !hasUserTargets) || roleMatch || userMatch;
           if (shouldAlert) {
-            void triggerDeviceNotification(msg.pushAlert.title, msg.pushAlert.body, msg.pushAlert.tag);
+            const wsLogoIcon = resolveSchoolLogoIconUrl(
+              state.currentUser.schoolId,
+              state.schoolLogo || state.currentUser.schoolLogo,
+              getConfiguredApiBaseUrl()
+            );
+            void triggerDeviceNotification(
+              msg.pushAlert.title,
+              msg.pushAlert.body,
+              msg.pushAlert.tag,
+              wsLogoIcon
+            );
             showToast(`${msg.pushAlert.title}: ${msg.pushAlert.body}`);
           }
         }
@@ -1398,10 +1563,13 @@ async function reloadWorkspace() {
   } else if (!state.isDemoMode && res.status === 401) {
     authToken = null;
     localStorage.removeItem(STORAGE_TOKEN_KEY);
-    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
     state.isAuthenticated = false;
     state.sessionRestoring = false;
     state.currentUser = EMPTY_PROFILE;
+    state.rememberedLogin = readRememberedLogin();
+    if (state.rememberedLogin?.userId && !state.loginUserId) {
+      state.loginUserId = state.rememberedLogin.userId;
+    }
     render();
   } else if (!state.isDemoMode && res.networkError) {
     const cached = loadCachedWorkspaceForRememberedUser();
@@ -1496,7 +1664,7 @@ function render() {
   root.innerHTML =
     content +
     (state.toast
-      ? `<div class="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(state.toast)}</span></div>`
+      ? `<div class="fixed bottom-36 md:bottom-24 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(state.toast)}</span></div>`
       : '');
   if(draft&&!draft.dataset.discard){
     const fresh=document.getElementById(draft.id) as HTMLFormElement|null;
@@ -1599,6 +1767,8 @@ async function handleSignOut() {
   state.notifPanelOpen = false;
   state.activeClassId = null;
   state.teacherReviewStage = false;
+  state.rememberedLogin = wasDemo ? null : readRememberedLogin();
+  state.loginUserId = !wasDemo && state.rememberedLogin?.userId ? state.rememberedLogin.userId : '';
   state.loginPassword = '';
   state.loginError = null;
   state.schoolLockNotice = null;
@@ -1637,6 +1807,7 @@ async function handleSignOut() {
   state.customProfileFields = [];
   state.viewingUserProfileUser = null;
   state.schoolFirebaseConfig = null;
+  state.enabledModules = null;
   state.hxaiAccess = null;
   state.hxaiConfig = null;
   state.hxaiMessages = [];
@@ -1651,6 +1822,8 @@ async function handleSignOut() {
   state.hxaiQuizInstruction = '';
   state.hxaiUsageTeacherFilter = 'all';
   state.hxaiTeacherUsageLogs = [];
+  state.hxaiChatAttachedFile = null;
+  state.hxaiPendingFileQuiz = null;
   annotationStates.clear();
   if (!wasDemo) {
     // Keep active device user binding & Web Push subscription after Sign Out
@@ -1970,7 +2143,7 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok) {
-      state.forgotStatusText = `Request sent to Admin (from Login Screen) for ${userId}. Status: Pending Approval.`;
+      state.forgotStatusText = `Request sent to Principal (from Login Screen) for ${userId}. Status: Pending Approval.`;
       render();
     } else {
       state.forgotStatusText = res.data?.error || 'Could not send reset request';
@@ -2212,7 +2385,7 @@ function bindEvents() {
     state.busyAction = null;
     if (!out.queued && out.ok) {
       await reloadWorkspace();
-      showToast('Leave request sent to Class Teacher & Admin');
+      showToast('Leave request sent to Class Teacher & Principal');
     } else if (!out.ok) {
       render();
       showToast(out.data?.error || 'Could not submit leave');
@@ -2264,7 +2437,7 @@ function bindEvents() {
         newPassword
           ? 'Profile, ID & new password saved!'
           : loginId && state.currentUser.role === 'admin'
-          ? `Profile & Admin ID (${state.currentUser.id}) updated!`
+          ? `Profile & Principal ID (${state.currentUser.id}) updated!`
           : 'Profile updated!'
       );
     } else if (!out.ok) {
@@ -2280,7 +2453,7 @@ function bindEvents() {
       const tab = el.dataset.navTab!;
       if (state.currentUser.role === 'superadmin') {
         state.superAdminTab = tab as SuperAdminTab;
-      } else if (state.currentUser.role === 'admin'||state.currentUser.role==='coordinator') {
+      } else if (state.currentUser.role === 'admin' || isCoordinationStaffRole(state.currentUser.role)) {
         state.adminTab = tab as AdminTab;
       } else if (state.currentUser.role === 'teacher') {
         state.teacherTab = tab as TeacherTab;
@@ -2554,7 +2727,8 @@ function bindEvents() {
         formula,
         Boolean(state.subIncludeHxAI),
         teachersNum,
-        discountPct
+        discountPct,
+        mapSelectedModulesToKeys(state.subSelectedModules)
       ),
     };
   };
@@ -2911,6 +3085,7 @@ function bindEvents() {
         planType: req.planType,
         studentCount: req.studentCount,
         teacherCount: req.teacherCount,
+        selectedModules: req.selectedModules,
       };
       state.createSchoolPlanType = req.planType;
       state.superAdminTab = 'create';
@@ -3271,7 +3446,7 @@ function bindEvents() {
             reason: 'Requested from My Profile screen',
           }),
         });
-        showToast(res.ok ? 'Reset request sent to Admin (from Inside App)!' : res.data?.error || 'Could not send request');
+        showToast(res.ok ? 'Reset request sent to Principal (from Inside App)!' : res.data?.error || 'Could not send request');
       };
     } else if (act === 'change-date') {
       el.onchange = async () => {
@@ -3577,6 +3752,7 @@ function bindEvents() {
             state.schoolLogo = res.data.schoolLogo;
             state.currentUser = { ...state.currentUser, schoolLogo: res.data.schoolLogo };
             await reloadWorkspace();
+            void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
             showToast('Custom school logo saved!');
           } else {
             showToast(res.data?.error || 'Could not save school logo');
@@ -3601,7 +3777,13 @@ function bindEvents() {
         if (res.ok) {
           state.schoolLogo = undefined;
           state.currentUser = { ...state.currentUser, schoolLogo: undefined };
+          try {
+            localStorage.removeItem('markit_custom_school_logo');
+          } catch {
+            // ignore
+          }
           await reloadWorkspace();
+          void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
           showToast('School logo reset to default');
         } else {
           render();
@@ -3671,7 +3853,8 @@ function bindEvents() {
           formula,
           Boolean(state.subIncludeHxAI),
           teachersNum,
-          discountPct
+          discountPct,
+          mapSelectedModulesToKeys(state.subSelectedModules)
         );
         const priceEl = document.querySelector('[data-sub-live-price]');
         const studEl = document.querySelector('[data-sub-live-students]');
@@ -4361,6 +4544,36 @@ function bindEvents() {
     };
   });
 
+  const deleteNotificationWithSlide = async (id: string) => {
+    if (!id) return;
+    const row = document.querySelector<HTMLElement>(`[data-notif-row="${CSS.escape(id)}"]`);
+    const card = document.querySelector<HTMLElement>(`[data-notif-swipe-card="${CSS.escape(id)}"]`);
+    if (card) {
+      card.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease';
+      card.style.transform = 'translateX(-112%)';
+      card.style.opacity = '0';
+    }
+    if (row) {
+      row.classList.add('is-deleting');
+    }
+    window.setTimeout(() => {
+      state.notifications = state.notifications.filter((n) => n.id !== id);
+      if (state.isAuthenticated && !state.isDemoMode) {
+        try {
+          const cached = loadCachedWorkspaceForRememberedUser();
+          if (cached?.workspace) {
+            cached.workspace.notifications = state.notifications;
+            cacheWorkspaceLocally(cached);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      render();
+    }, 220);
+    await api(`/api/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  };
+
   document.querySelectorAll<HTMLElement>('[data-mark-notif-read]').forEach((el) => {
     el.onclick = async (e) => {
       e.stopPropagation();
@@ -4371,9 +4584,115 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-delete-notif]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const id = el.dataset.deleteNotif!;
+      void deleteNotificationWithSlide(id);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-notif-swipe-card]').forEach((card) => {
+    const id = card.dataset.notifSwipeCard || '';
+    if (!id) return;
+    let startX = 0;
+    let startY = 0;
+    let deltaX = 0;
+    let dragging = false;
+    let horizontalLocked = false;
+
+    const onStart = (x: number, y: number) => {
+      startX = x;
+      startY = y;
+      deltaX = 0;
+      dragging = true;
+      horizontalLocked = false;
+      card.classList.add('is-dragging');
+    };
+
+    const onMove = (x: number, y: number, preventDefault?: () => void) => {
+      if (!dragging) return;
+      const dx = x - startX;
+      const dy = y - startY;
+      if (!horizontalLocked) {
+        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+          dragging = false;
+          card.classList.remove('is-dragging');
+          return;
+        }
+        if (dx < -8 && Math.abs(dx) > Math.abs(dy)) {
+          horizontalLocked = true;
+        }
+      }
+      if (horizontalLocked) {
+        preventDefault?.();
+        deltaX = Math.min(0, dx);
+        card.style.transform = `translateX(${deltaX}px)`;
+        card.style.opacity = String(Math.max(0.35, 1 + deltaX / 240));
+      }
+    };
+
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      card.classList.remove('is-dragging');
+      if (deltaX <= -72) {
+        card.dataset.swiped = '1';
+        void deleteNotificationWithSlide(id);
+      } else {
+        if (Math.abs(deltaX) > 10) {
+          card.dataset.swiped = '1';
+          window.setTimeout(() => {
+            delete card.dataset.swiped;
+          }, 260);
+        }
+        card.style.transform = '';
+        card.style.opacity = '';
+      }
+    };
+
+    card.addEventListener(
+      'touchstart',
+      (e) => {
+        if ((e.target as HTMLElement)?.closest('button')) return;
+        const t = e.touches[0];
+        if (t) onStart(t.clientX, t.clientY);
+      },
+      { passive: true }
+    );
+    card.addEventListener(
+      'touchmove',
+      (e) => {
+        const t = e.touches[0];
+        if (t) onMove(t.clientX, t.clientY, () => e.preventDefault());
+      },
+      { passive: false }
+    );
+    card.addEventListener('touchend', onEnd);
+    card.addEventListener('touchcancel', onEnd);
+
+    card.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement)?.closest('button')) return;
+      onStart(e.clientX, e.clientY);
+      const handleWinMove = (me: MouseEvent) => onMove(me.clientX, me.clientY);
+      const handleWinUp = () => {
+        window.removeEventListener('mousemove', handleWinMove);
+        window.removeEventListener('mouseup', handleWinUp);
+        onEnd();
+      };
+      window.addEventListener('mousemove', handleWinMove);
+      window.addEventListener('mouseup', handleWinUp);
+    });
+  });
+
   document.querySelectorAll<HTMLElement>('[data-open-notif-tab]').forEach((card) => {
     card.onclick = async (e) => {
-      if ((e.target as HTMLElement)?.closest('[data-mark-notif-read]')) return;
+      if (
+        card.dataset.swiped === '1' ||
+        (e.target as HTMLElement)?.closest('[data-mark-notif-read],[data-delete-notif]')
+      ) {
+        return;
+      }
       const id = card.dataset.openNotifId || '';
       const tab = card.dataset.openNotifTab || '';
       if (id) {
@@ -4393,6 +4712,70 @@ function bindEvents() {
       }
       render();
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="clear-remembered-login"]').forEach((el) => {
+    el.onclick = () => {
+      clearRememberedLogin();
+      void clearDeviceUserInServiceWorker();
+      const desktopBridge = (window as unknown as {
+        markitDesktop?: {
+          registerDeviceNotifications?: (payload: {
+            deviceId: string;
+            userId: string;
+            apiBaseUrl: string;
+            schoolLogoUrl?: string;
+          }) => Promise<void>;
+        };
+      }).markitDesktop;
+      void desktopBridge?.registerDeviceNotifications?.({
+        deviceId: state.deviceId,
+        userId: '',
+        apiBaseUrl: getConfiguredApiBaseUrl(),
+        schoolLogoUrl: '',
+      });
+      state.loginUserId = '';
+      render();
+      showToast('Switched account — enter a new ID to sign in.');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="enable-device-push"]').forEach((el) => {
+    el.onclick = async () => {
+      const res = await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+      if (state.isAuthenticated) {
+        await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+      }
+      render();
+      showToast(
+        res.ok
+          ? 'Device notifications & vibration enabled!'
+          : res.error || 'Could not enable browser push.'
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="test-device-push"]').forEach((el) => {
+    el.onclick = async () => {
+      const logoIcon = resolveSchoolLogoIconUrl(
+        state.currentUser.schoolId,
+        state.schoolLogo || state.currentUser.schoolLogo,
+        getConfiguredApiBaseUrl()
+      );
+      await triggerDeviceNotification(
+        `${state.currentUser.schoolName || state.currentUser.campusName || 'School'} · Test Alert`,
+        'Alerts, school logo icon & vibration are active on this device.',
+        `markit-test-${Date.now()}`,
+        logoIcon
+      );
+      if (authToken && state.isOnline && !state.isDemoMode) {
+        void api('/api/push/test', {
+          method: 'POST',
+          body: JSON.stringify({ deviceId: state.deviceId }),
+        });
+      }
+      showToast('Test notification sent with vibration & school logo!');
     };
   });
 
@@ -4813,7 +5196,7 @@ function bindEvents() {
         state.activeClassId = null;
         state.teacherReviewStage = false;
         await reloadWorkspace();
-        showToast(`Attendance saved at ${clientLocalTime} & Admin notified!`);
+        showToast(`Attendance saved at ${clientLocalTime} & Principal notified!`);
       } else {
         if (!out.queued && !out.ok && out.data?.error) showToast(out.data.error);
         render();
@@ -5703,6 +6086,12 @@ function bindEvents() {
           }
         : null;
 
+    const enabledModules = fd.getAll('enabledModule').map(String) as SchoolModuleKey[];
+    if (enabledModules.length === 0) {
+      showToast('Select at least one module for this school.');
+      return;
+    }
+
     state.busyAction = 'create-school';
     render();
     const res = await api('/api/superadmin/schools', {
@@ -5720,6 +6109,7 @@ function bindEvents() {
         customDays,
         maxStudents,
         maxTeachers,
+        enabledModules,
         customFirebaseConfig,
       }),
     });
@@ -5812,6 +6202,12 @@ function bindEvents() {
         }
       : null;
 
+    const enabledModules = fd.getAll('enabledModule').map(String) as SchoolModuleKey[];
+    if (enabledModules.length === 0) {
+      showToast('Keep at least one module enabled for this school.');
+      return;
+    }
+
     const saRechargePhone = String(fd.get('rechargePhone') || '').trim();
     const sendEmail = fd.get('sendEmail') === 'on';
     state.busyAction = 'edit-school';
@@ -5832,6 +6228,7 @@ function bindEvents() {
         ...(maxStudents !== undefined && !Number.isNaN(maxStudents) ? { maxStudents } : {}),
         ...(maxTeachers !== undefined && !Number.isNaN(maxTeachers) ? { maxTeachers } : {}),
         ...(storageLimitMb !== undefined && !Number.isNaN(storageLimitMb) ? { storageLimitMb } : {}),
+        enabledModules,
         customFirebaseConfig,
         hxaiOverride,
         sendEmail,
@@ -6303,8 +6700,20 @@ function bindEvents() {
       platformBank: existingBank,
     };
 
+    const pricingModeRaw = String(fd.get('pricingMode') || 'formula');
+    const pricingMode: 'formula' | 'fixed' | 'per_module' =
+      pricingModeRaw === 'fixed' ? 'fixed' : pricingModeRaw === 'per_module' ? 'per_module' : 'formula';
+    const modulePricesMonthly: Record<SchoolModuleKey, number> = {} as Record<SchoolModuleKey, number>;
+    const modulePricesYearly: Record<SchoolModuleKey, number> = {} as Record<SchoolModuleKey, number>;
+    for (const mod of SCHOOL_MODULE_CATALOG) {
+      const mVal = Number(fd.get(`modMonthly_${mod.key}`));
+      const yVal = Number(fd.get(`modYearly_${mod.key}`));
+      modulePricesMonthly[mod.key] = Number.isFinite(mVal) && mVal >= 0 ? Math.round(mVal) : mod.defaultMonthlyPrice;
+      modulePricesYearly[mod.key] = Number.isFinite(yVal) && yVal >= 0 ? Math.round(yVal) : mod.defaultYearlyPrice;
+    }
+
     const pricingFormula = {
-      pricingMode: String(fd.get('pricingMode') || 'formula') === 'fixed' ? 'fixed' : 'formula',
+      pricingMode,
       monthlyUnder2kPrice: Number(fd.get('monthlyUnder2kPrice') ?? 6000),
       monthlyUnder5kPrice: Number(fd.get('monthlyUnder5kPrice') ?? 7500),
       monthlyAround5kPrice: Number(fd.get('monthlyAround5kPrice') ?? 9000),
@@ -6316,6 +6725,8 @@ function bindEvents() {
       yearlyAbove5kPrice: Number(fd.get('yearlyAbove5kPrice') ?? 45000),
       yearlyAbove10kPrice: Number(fd.get('yearlyAbove10kPrice') ?? 60000),
       incrementPerExtra5k: Number(fd.get('incrementPerExtra5k') ?? 5000),
+      modulePricesMonthly,
+      modulePricesYearly,
     };
 
     state.busyAction = 'superadmin-saas';
@@ -8056,10 +8467,10 @@ function bindEvents() {
         const endedCount = Array.isArray(res.data?.endedSubstitutions) ? res.data.endedSubstitutions.length : 0;
         showToast(
           status === 'Late'
-            ? `Late attendance logged at ${clientLocalTime} & Admin notified!`
+            ? `Late attendance logged at ${clientLocalTime} & Principal notified!`
             : endedCount > 0
-            ? 'Attendance sent to Admin — active substitution completed!'
-            : `Teacher attendance sent to Admin (${clientLocalTime})!`
+            ? 'Attendance sent to Principal — active substitution completed!'
+            : `Teacher attendance sent to Principal (${clientLocalTime})!`
         );
       } else {
         render();
@@ -8276,7 +8687,7 @@ function bindEvents() {
       showToast(
         coverTeacherId
           ? 'Teacher leave submitted & substitute teacher assigned!'
-          : 'Teacher leave request sent to Admin!'
+          : 'Teacher leave request sent to Principal!'
       );
     } else {
       render();
@@ -8285,6 +8696,82 @@ function bindEvents() {
   });
 
   // ==================== HxAI GOVERNANCE & ASSISTANT HANDLERS ====================
+  const detectQuizDifficulty = (txt: string): 'Easy' | 'Standard' | 'Hard' | undefined => {
+    if (/(?:\beasy\b|\bsimple\b|\bbasic\b|آسان|آسان)/i.test(txt)) return 'Easy';
+    if (/(?:\bhard\b|\bdifficult\b|\btough\b|\badvanced\b|مشکل|سخت)/i.test(txt)) return 'Hard';
+    if (/(?:\bstandard\b|\bmedium\b|\bmoderate\b|\bnormal\b|درمیانہ|نارمل)/i.test(txt)) return 'Standard';
+    return undefined;
+  };
+
+  const generateQuizFromPendingFile = async (
+    difficulty: 'Easy' | 'Standard' | 'Hard',
+    extraInstruction = ''
+  ) => {
+    const pending = state.hxaiPendingFileQuiz;
+    if (!pending || state.busyAction === 'hxai-chat') return;
+    const subjectId = pending.subjectId || state.subjectClasses[0]?.id || '';
+    if (!subjectId) {
+      showToast('No assigned subject found. Assign a subject first to build a quiz.');
+      return;
+    }
+    state.busyAction = 'hxai-chat';
+    render();
+    const instruction = [
+      `Analyze uploaded file "${pending.fileName}" and generate a complete quiz with MCQs & short questions.`,
+      extraInstruction.trim(),
+      `Difficulty: ${difficulty}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const generated = await api('/api/hxai/teacher/quiz', {
+      method: 'POST',
+      body: JSON.stringify({
+        subjectId,
+        materialIds: [],
+        instruction,
+        referenceText: pending.extractedText.slice(0, 30000),
+      }),
+    });
+    state.busyAction = null;
+    const quiz = generated.data?.quiz;
+    if (generated.ok && quiz) {
+      quiz.durationMinutes = Math.max(
+        1,
+        Math.min(360, Number(extraInstruction.match(/(\d+)\s*(?:min|منٹ)/i)?.[1] || 30))
+      );
+      state.hxaiTeacherMode = 'quiz_builder';
+      state.hxaiQuizResult = quiz;
+      state.hxaiQuizSubjectId = subjectId;
+      state.hxaiQuizInstruction = instruction;
+      state.hxaiPendingFileQuiz = null;
+      state.hxaiChatAttachedFile = null;
+      state.hxaiMessages = [
+        ...state.hxaiMessages,
+        {
+          id: `quiz-${Date.now()}`,
+          role: 'assistant',
+          text: `${quiz.title} (${difficulty}) · ${quiz.questions.length} questions · ${quiz.durationMinutes} min ready in Quiz & Outline Builder.`,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ];
+      render();
+      await openQuiz(state);
+    } else {
+      const errMsg = generated.data?.error || 'Could not build quiz from this file.';
+      state.hxaiMessages = [
+        ...state.hxaiMessages,
+        {
+          id: `quiz-err-${Date.now()}`,
+          role: 'assistant',
+          text: errMsg,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ];
+      render();
+      showToast(errMsg);
+    }
+  };
+
   const submitHxAIChatPrompt = async (promptText: string) => {
     const clean = promptText.trim();
     if (!clean || state.busyAction === 'hxai-chat') return;
@@ -8299,46 +8786,161 @@ function bindEvents() {
       text: m.text,
     }));
     state.hxaiMessages = [...state.hxaiMessages, userMsg];
-    state.busyAction = 'hxai-chat';
-    render();
-    const isQuiz=/(?:\b(?:quiz|quizzes|mcqs?|outline|question paper)\b|کوئز|کویز|پرچہ|آؤٹ لائن)/i.test(clean);
-    if(state.currentUser.role==='teacher'&&(isQuiz||quizRequest)){
-      if(/^(cancel|stop|exit)$/i.test(clean)){quizRequest='';quizFollowups=0;state.busyAction=null;render();return}
-      if(isQuiz&&!quizRequest)quizFollowups=0;
-      const request=[quizRequest,clean].filter(Boolean).join('\n');
-      const materials=selectLessons(state,request);
-      const ids=[...new Map(materials.map(m=>[m.className+' / '+m.subjectName,m.subjectClassId])).values()];
-      const choices=state.subjectClasses.filter(sub=>request.toLowerCase().includes(sub.className.toLowerCase())&&request.toLowerCase().includes(sub.subjectName.toLowerCase()));
-      const id=choices.length===1?choices[0].id:ids.length===1?ids[0]:state.subjectClasses.length===1?state.subjectClasses[0].id:'';
-      let message='';
-      try{
-        if(!id)throw Error('Which class and subject? Include the chapter or link if needed. Example: Class 9 Maths, fractions, 5 easy MCQs, 15 minutes.');
-        const link=request.match(/https:\/\/[^\s<>]+/i)?.[0]||materials.find(m=>m.externalUrl&&!m.textContent)?.externalUrl;
-        const referenceText=link?await readReference(link):undefined;
-        if(link&&!referenceText)throw Error('No readable text in that reference. Paste the section using Topic: or attach the book in Quiz Builder.');
-        const generated=await api('/api/hxai/teacher/quiz',{method:'POST',body:JSON.stringify({
-          subjectId:id,materialIds:materials.map(m=>m.id),instruction:request.replace(/https:\/\/[^\s<>]+/ig,'reference'),referenceText
-        })});
-        const quiz=generated.data?.quiz;
-        if(!generated.ok||!quiz)throw Error(generated.data?.error||'Could not build the quiz.');
-        quiz.durationMinutes=Math.max(1,Math.min(360,Number(request.match(/(\d+)\s*(?:min|منٹ)/i)?.[1]||30)));
-        state.hxaiTeacherMode='quiz_builder';state.hxaiQuizResult=quiz;state.hxaiQuizSubjectId=id;state.hxaiQuizInstruction=request;
-        message=quiz.questions.length?quiz.title+' · '+quiz.questions.length+' questions · '+quiz.durationMinutes+' min. Review before saving.':'Outline ready in Quiz & Outline Builder.';
-        quizRequest='';quizFollowups=0;
-      }catch(err){
-        if(quizFollowups<2){quizRequest=request.slice(-2000);quizFollowups++;message=(err as Error).message+' Type cancel to exit.'}
-        else {quizRequest='';quizFollowups=0;message='Open Quiz Builder to select your subject and source.'}
+
+    const isQuiz = /(?:\b(?:quiz|quizzes|mcqs?|outline|question paper|test)\b|کوئز|کویز|پرچہ|آؤٹ لائن|بنا دو)/i.test(
+      clean
+    );
+
+    if (state.currentUser.role === 'teacher' && state.hxaiPendingFileQuiz) {
+      if (/^(cancel|stop|exit)$/i.test(clean)) {
+        state.hxaiPendingFileQuiz = null;
+        render();
+        return;
       }
-      state.busyAction=null;
-      state.hxaiMessages.push({role:'assistant',id:'quiz-'+Date.now(),text:message,createdAt:new Date().toLocaleTimeString()});
+      const pickedDifficulty = detectQuizDifficulty(clean);
+      if (pickedDifficulty) {
+        await generateQuizFromPendingFile(pickedDifficulty, clean);
+        return;
+      }
+    }
+
+    if (state.currentUser.role === 'teacher' && state.hxaiChatAttachedFile && isQuiz) {
+      const attached = state.hxaiChatAttachedFile;
+      const pickedDifficulty = detectQuizDifficulty(clean);
+      const matchedSubject =
+        state.subjectClasses.find(
+          (sub) =>
+            clean.toLowerCase().includes(sub.subjectName.toLowerCase()) ||
+            clean.toLowerCase().includes(sub.className.toLowerCase())
+        ) || state.subjectClasses[0];
+      state.hxaiPendingFileQuiz = {
+        fileName: attached.name,
+        extractedText: attached.extractedText,
+        subjectId: matchedSubject?.id || '',
+      };
+      if (pickedDifficulty) {
+        await generateQuizFromPendingFile(pickedDifficulty, clean);
+        return;
+      }
+      state.hxaiMessages = [
+        ...state.hxaiMessages,
+        {
+          id: `hxai-diff-${Date.now()}`,
+          role: 'assistant',
+          text: `I analyzed "${attached.name}". What difficulty level do you want for this quiz — Easy, Standard, or Hard? Pick a button below or reply with Easy / Standard / Hard.`,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ];
       render();
-      if(message.endsWith('Review before saving.'))await openQuiz(state);
+      const scrollBox = document.querySelector<HTMLElement>('[data-scroll-box="hxai-chat"]');
+      if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
       return;
     }
+
+    state.busyAction = 'hxai-chat';
+    render();
+    if (state.currentUser.role === 'teacher' && (isQuiz || quizRequest)) {
+      if (/^(cancel|stop|exit)$/i.test(clean)) {
+        quizRequest = '';
+        quizFollowups = 0;
+        state.busyAction = null;
+        render();
+        return;
+      }
+      if (isQuiz && !quizRequest) quizFollowups = 0;
+      const request = [quizRequest, clean].filter(Boolean).join('\n');
+      const materials = selectLessons(state, request);
+      const ids = [
+        ...new Map(materials.map((m) => [m.className + ' / ' + m.subjectName, m.subjectClassId])).values(),
+      ];
+      const choices = state.subjectClasses.filter(
+        (sub) =>
+          request.toLowerCase().includes(sub.className.toLowerCase()) &&
+          request.toLowerCase().includes(sub.subjectName.toLowerCase())
+      );
+      const id =
+        choices.length === 1
+          ? choices[0].id
+          : ids.length === 1
+          ? ids[0]
+          : state.subjectClasses.length === 1
+          ? state.subjectClasses[0].id
+          : '';
+      let message = '';
+      try {
+        if (!id)
+          throw Error(
+            'Which class and subject? Include the chapter or link if needed. Example: Class 9 Maths, fractions, 5 easy MCQs, 15 minutes.'
+          );
+        const link =
+          request.match(/https:\/\/[^\s<>]+/i)?.[0] ||
+          materials.find((m) => m.externalUrl && !m.textContent)?.externalUrl;
+        const referenceText = link ? await readReference(link) : undefined;
+        if (link && !referenceText)
+          throw Error(
+            'No readable text in that reference. Paste the section using Topic: or attach the book in Quiz Builder.'
+          );
+        const generated = await api('/api/hxai/teacher/quiz', {
+          method: 'POST',
+          body: JSON.stringify({
+            subjectId: id,
+            materialIds: materials.map((m) => m.id),
+            instruction: request.replace(/https:\/\/[^\s<>]+/gi, 'reference'),
+            referenceText,
+          }),
+        });
+        const quiz = generated.data?.quiz;
+        if (!generated.ok || !quiz) throw Error(generated.data?.error || 'Could not build the quiz.');
+        quiz.durationMinutes = Math.max(
+          1,
+          Math.min(360, Number(request.match(/(\d+)\s*(?:min|منٹ)/i)?.[1] || 30))
+        );
+        state.hxaiTeacherMode = 'quiz_builder';
+        state.hxaiQuizResult = quiz;
+        state.hxaiQuizSubjectId = id;
+        state.hxaiQuizInstruction = request;
+        message = quiz.questions.length
+          ? quiz.title +
+            ' · ' +
+            quiz.questions.length +
+            ' questions · ' +
+            quiz.durationMinutes +
+            ' min. Review before saving.'
+          : 'Outline ready in Quiz & Outline Builder.';
+        quizRequest = '';
+        quizFollowups = 0;
+      } catch (err) {
+        if (quizFollowups < 2) {
+          quizRequest = request.slice(-2000);
+          quizFollowups++;
+          message = (err as Error).message + ' Type cancel to exit.';
+        } else {
+          quizRequest = '';
+          quizFollowups = 0;
+          message = 'Open Quiz Builder to select your subject and source.';
+        }
+      }
+      state.busyAction = null;
+      state.hxaiMessages.push({
+        role: 'assistant',
+        id: 'quiz-' + Date.now(),
+        text: message,
+        createdAt: new Date().toLocaleTimeString(),
+      });
+      render();
+      if (message.endsWith('Review before saving.')) await openQuiz(state);
+      return;
+    }
+
+    const attachedText =
+      state.currentUser.role === 'teacher' && state.hxaiChatAttachedFile
+        ? `\n\n[Uploaded File: ${state.hxaiChatAttachedFile.name}]\n${state.hxaiChatAttachedFile.extractedText.slice(0, 12000)}`
+        : '';
+
     const res = await api('/api/hxai/chat', {
       method: 'POST',
       body: JSON.stringify({
-        message: clean,
+        message: `${clean}${attachedText}`,
         history,
         dateKey: state.selectedDate,
       }),
@@ -8368,6 +8970,65 @@ function bindEvents() {
     }
   };
 
+  const hxaiChatFileInput = document.getElementById('hxai-chat-file-input') as HTMLInputElement | null;
+  if (hxaiChatFileInput) {
+    hxaiChatFileInput.onchange = async () => {
+      const file = hxaiChatFileInput.files?.[0];
+      if (!file) return;
+      hxaiChatFileInput.value = '';
+      showToast(`Analyzing "${file.name}"...`);
+      try {
+        const extractedText = await readReference(file, 1, 20);
+        if (!extractedText || !extractedText.trim()) {
+          showToast('Could not extract readable text from that file. Try PDF, DOCX, TXT, or a clear photo.');
+          return;
+        }
+        state.hxaiChatAttachedFile = {
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          extractedText: extractedText.slice(0, 30000),
+        };
+        render();
+        showToast('File analyzed — ask HxAI to build a quiz or summarize it!');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to analyze file.');
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-chat-clear-file"]').forEach((el) => {
+    el.onclick = () => {
+      state.hxaiChatAttachedFile = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-cancel-file-quiz"]').forEach((el) => {
+    el.onclick = () => {
+      state.hxaiPendingFileQuiz = null;
+      render();
+    };
+  });
+
+  const hxaiPendingSubjSel = document.querySelector<HTMLSelectElement>('[data-hxai-pending-subject]');
+  if (hxaiPendingSubjSel) {
+    hxaiPendingSubjSel.onchange = () => {
+      if (state.hxaiPendingFileQuiz) {
+        state.hxaiPendingFileQuiz.subjectId = hxaiPendingSubjSel.value;
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-file-quiz-difficulty]').forEach((el) => {
+    el.onclick = () => {
+      const diffRaw = el.dataset.hxaiFileQuizDifficulty;
+      const diff: 'Easy' | 'Standard' | 'Hard' =
+        diffRaw === 'Easy' || diffRaw === 'Hard' ? diffRaw : 'Standard';
+      void generateQuizFromPendingFile(diff);
+    };
+  });
+
   document.getElementById('hxai-chat-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target as HTMLFormElement;
@@ -8375,6 +9036,52 @@ function bindEvents() {
     const message = String(fd.get('message') || '').trim();
     if (!message) return;
     await submitHxAIChatPrompt(message);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-voice-input"]').forEach((el) => {
+    el.onclick = () => {
+      const executeVoicePrompt = (transcript: string) => {
+        const clean = transcript.trim();
+        if (!clean) {
+          showToast('No speech detected. Try speaking again.');
+          return;
+        }
+        const inputEl = document.querySelector<HTMLInputElement>('#hxai-chat-form input[name="message"]');
+        if (inputEl) inputEl.value = clean;
+        showToast(`Voice command: "${clean}"`);
+        void submitHxAIChatPrompt(clean);
+      };
+
+      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (!SpeechRecognition) {
+        if (startAndroidVoice(navigator.language || 'en-PK', executeVoicePrompt)) {
+          showToast('Listening via Android voice mic... Speak your command.');
+          return;
+        }
+        showToast('Speech recognition is not supported in this browser.');
+        return;
+      }
+
+      const recognition = new SpeechRecognition();
+      recognition.lang = navigator.language && /^(ur|en)/i.test(navigator.language) ? navigator.language : 'en-PK';
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      el.classList.add('animate-pulse', 'ring-2', 'ring-amber-400');
+      showToast('Listening... Speak your command to HxAI now.');
+      recognition.onresult = (event: any) => {
+        el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
+        const speechText = String(event?.results?.[0]?.[0]?.transcript || '');
+        executeVoicePrompt(speechText);
+      };
+      recognition.onerror = (err: any) => {
+        el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
+        showToast(`Voice recognition error: ${err.error || 'Try again'}`);
+      };
+      recognition.onend = () => {
+        el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
+      };
+      recognition.start();
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-hxai-prompt]').forEach((el) => {
@@ -8387,6 +9094,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="hxai-clear-chat"]').forEach((el) => {
     el.onclick = () => {
       state.hxaiMessages = [];
+      state.hxaiPendingFileQuiz = null;
       render();
     };
   });
@@ -9498,7 +10206,7 @@ function bindEvents() {
         who.value='';score.value='';
         if(quickPreviewEl){quickPreviewEl.textContent='';quickPreviewEl.classList.add('hidden');}
         await reloadWorkspace();
-        showToast(`Sent ${rows[0].studentName} (${rows[0].studentId}) · ${marks}/${context.maxMarks} to Admin for approval!`);
+        showToast(`Sent ${rows[0].studentName} (${rows[0].studentId}) · ${marks}/${context.maxMarks} to Principal for approval!`);
       }else showToast(result.data?.error||'Result not sent.');
     }finally{sendOne.disabled=false}
   };
@@ -9577,18 +10285,18 @@ function bindEvents() {
           state.ocrTranscript = '';
           state.ocrResultNote = '';
           await reloadWorkspace();
-          showToast(`Sent ${rows.length} student mark(s) to Admin for approval!`);
+          showToast(`Sent ${rows.length} student mark(s) to Principal for approval!`);
           render();
           return;
         }
         state.ocrMarksRows = rows;
-        state.ocrResultNote = submitRes.data?.error || 'Parsed marks — tap Send Marks List to Admin to retry.';
-        showToast(submitRes.data?.error || 'Could not submit marks to Admin.');
+        state.ocrResultNote = submitRes.data?.error || 'Parsed marks — tap Send Marks List to Principal to retry.';
+        showToast(submitRes.data?.error || 'Could not submit marks to Principal.');
       } else {
         state.busyAction = null;
         state.ocrMarksRows = rows;
         state.ocrResultNote =
-          'Please confirm the highlighted unclear student row(s) below, then tap Send Marks List to Admin.';
+          'Please confirm the highlighted unclear student row(s) below, then tap Send Marks List to Principal.';
         showToast('Some student IDs need quick confirmation below before sending.');
       }
     } else {
@@ -10085,9 +10793,36 @@ async function bootstrap() {
       }
     }
   } else {
-    const lastUserId = localStorage.getItem(STORAGE_ACTIVE_USER_KEY);
+    const lastUserId =
+      localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId || '';
     if (lastUserId) {
-      void syncDeviceUserToServiceWorker(state.deviceId, lastUserId, getConfiguredApiBaseUrl());
+      const rememberedLogo = resolveSchoolLogoIconUrl(
+        state.rememberedLogin?.schoolId,
+        state.rememberedLogin?.schoolLogo,
+        getConfiguredApiBaseUrl()
+      );
+      void syncDeviceUserToServiceWorker(
+        state.deviceId,
+        lastUserId,
+        getConfiguredApiBaseUrl(),
+        rememberedLogo
+      );
+      const desktopBridge = (window as unknown as {
+        markitDesktop?: {
+          registerDeviceNotifications?: (payload: {
+            deviceId: string;
+            userId: string;
+            apiBaseUrl: string;
+            schoolLogoUrl?: string;
+          }) => Promise<void>;
+        };
+      }).markitDesktop;
+      void desktopBridge?.registerDeviceNotifications?.({
+        deviceId: state.deviceId,
+        userId: lastUserId,
+        apiBaseUrl: getConfiguredApiBaseUrl(),
+        schoolLogoUrl: rememberedLogo,
+      });
       if (state.isOnline) {
         void pollDeviceNotifications();
       }
@@ -10098,7 +10833,8 @@ async function bootstrap() {
     if (
       !state.isDemoMode &&
       state.isOnline &&
-      (state.isAuthenticated || Boolean(localStorage.getItem(STORAGE_ACTIVE_USER_KEY)))
+      (state.isAuthenticated ||
+        Boolean(localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId))
     ) {
       void pollDeviceNotifications();
     }

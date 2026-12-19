@@ -72,6 +72,12 @@ async function checkDeviceNotifications() {
       // Previous user is no longer active on this device
       return;
     }
+    const serverLogoRaw = typeof data.schoolLogoUrl === 'string' && data.schoolLogoUrl.trim()
+      ? data.schoolLogoUrl.trim()
+      : (typeof binding.schoolLogoUrl === 'string' && binding.schoolLogoUrl.trim() ? binding.schoolLogoUrl.trim() : '/assets/markit-logo.jpg');
+    const resolvedIcon = /^https?:\/\//i.test(serverLogoRaw) || /^data:image\//i.test(serverLogoRaw)
+      ? serverLogoRaw
+      : `${base || self.location.origin}${serverLogoRaw.startsWith('/') ? '' : '/'}${serverLogoRaw}`;
     const shown = await self.registration.getNotifications();
     const activeTags = new Set(shown.map((n) => n.tag));
     for (const item of data.notifications) {
@@ -80,8 +86,8 @@ async function checkDeviceNotifications() {
         await self.registration.showNotification(item.title, {
           body: item.message,
           tag,
-          icon: '/assets/markit-logo.jpg',
-          badge: '/assets/markit-logo.jpg',
+          icon: resolvedIcon,
+          badge: resolvedIcon,
           requireInteraction: true,
           renotify: true,
           vibrate: [600, 200, 600, 200, 800, 200, 600],
@@ -122,8 +128,10 @@ self.addEventListener('message', (event) => {
           deviceId: data.deviceId,
           userId: data.userId,
           apiBaseUrl: typeof data.apiBaseUrl === 'string' ? data.apiBaseUrl : '',
+          schoolLogoUrl: typeof data.schoolLogoUrl === 'string' ? data.schoolLogoUrl : '',
           updatedAt: Date.now(),
         });
+        await checkDeviceNotifications();
       })()
     );
   } else if (data.type === 'CLEAR_DEVICE_USER') {
@@ -196,11 +204,16 @@ self.addEventListener('push', (event) => {
           if (txt) data.body = txt;
         }
       }
+      const toAbsIcon = (raw) => {
+        const val = typeof raw === 'string' && raw.trim() ? raw.trim() : '/assets/markit-logo.jpg';
+        if (/^https?:\/\//i.test(val) || /^data:image\//i.test(val)) return val;
+        return `${self.location.origin}${val.startsWith('/') ? '' : '/'}${val}`;
+      };
       await self.registration.showNotification(data.title, {
         body: data.body,
         tag: data.tag || `markit-push-${Date.now()}`,
-        icon: data.icon,
-        badge: data.badge,
+        icon: toAbsIcon(data.icon),
+        badge: toAbsIcon(data.badge),
         requireInteraction: true,
         renotify: true,
         vibrate: [600, 200, 600, 200, 800, 200, 600],

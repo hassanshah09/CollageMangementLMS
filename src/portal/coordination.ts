@@ -340,7 +340,7 @@ function queries(s: PortalState, staff: boolean) {
       const statusBadge = t.reply
         ? 'Closed'
         : over24
-          ? `ESCALATED TO ADMIN · Pending ${elapsed || '>24h'}`
+          ? `ESCALATED TO PRINCIPAL · Pending ${elapsed || '>24h'}`
           : `Pending ${elapsed || 'now'}`;
       return `<details class="rounded-xl border ${over24 ? 'border-rose-400 bg-rose-50/40 dark:bg-rose-950/20' : 'border-slate-200 dark:border-slate-700'} p-3.5 text-xs" ${!t.reply ? 'open' : ''}>
         <summary class="cursor-pointer font-bold flex flex-wrap items-center justify-between gap-2">
@@ -511,9 +511,56 @@ export function desk(s: PortalState, date: string, resets: string) {
         : ''
     }
 
+    ${
+      !admin && can('monitor_staff')
+        ? (() => {
+            const monitorCard = (a: Account, labelRole: string) => {
+              const lastSeen = a.lastActiveAt ? new Date(a.lastActiveAt).toLocaleString() : 'No actions yet';
+              const badge = a.active
+                ? '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold">Active</span>'
+                : '<span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 text-[10px] font-bold">Disabled</span>';
+              return `<div class="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 p-3.5 space-y-2.5">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-8 h-8 rounded-lg bg-[#081A42] text-[#FFBA05] font-bold text-xs flex items-center justify-center shrink-0">${e((a.name || a.id).slice(0, 2).toUpperCase())}</span>
+                    <div class="min-w-0">
+                      <p class="font-bold text-xs text-[#081A42] dark:text-white truncate">${e(a.name)} <span class="font-mono text-[11px] text-slate-500">· ${e(a.id)}</span></p>
+                      <p class="text-[11px] text-slate-500 dark:text-slate-400">${e(labelRole)} · Actions: <strong>${a.actionCount || 0}</strong> · Last Active: ${e(lastSeen)}</p>
+                    </div>
+                  </div>
+                  ${badge}
+                </div>
+                <div class="flex flex-wrap gap-1 text-[10px]">
+                  ${(a.grants || []).map((g) => `<span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-medium">${e(modules[g] || g)}</span>`).join('')}
+                </div>
+                ${
+                  a.recentActions && a.recentActions.length > 0
+                    ? `<div class="rounded-lg border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 max-h-36 overflow-y-auto text-[11px]">
+                        ${a.recentActions.map((act) => `<div class="px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-1"><span><strong class="text-[#081A42] dark:text-white">${e(act.title)}</strong> · ${e(act.detail)}</span><span class="font-mono text-slate-400">${e(new Date(act.at).toLocaleString())}</span></div>`).join('')}
+                      </div>`
+                    : `<p class="text-[11px] text-slate-400">No recorded activity yet.</p>`
+                }
+              </div>`;
+            };
+            return `<div class="space-y-4">
+              ${section(
+                `Monitor Coordinators Activity (${coords.length} total · ${coords.filter(c=>c.active).length} active)`,
+                coords.length ? coords.map(c => monitorCard(c, 'Coordinator')).join('') : '<p class="text-xs text-slate-500">No coordinator accounts created yet.</p>',
+                true
+              )}
+              ${section(
+                `Monitor Finance Officers Activity (${finances.length} total · ${finances.filter(c=>c.active).length} active)`,
+                finances.length ? finances.map(c => monitorCard(c, 'Finance')).join('') : '<p class="text-xs text-slate-500">No finance accounts created yet.</p>',
+                true
+              )}
+            </div>`;
+          })()
+        : ''
+    }
+
     ${section(
       `Request Inbox & 24h Escalations${totalOverdue ? ` · ${totalOverdue} Overdue!` : ''}`,
-      `<p class="text-xs text-slate-500 dark:text-slate-400">Requests go to assigned Coordinators first. Any request pending <strong>24 hours</strong> automatically escalates to Admin with exact elapsed time. Leave stays with Admin.</p>
+      `<p class="text-xs text-slate-500 dark:text-slate-400">Requests go to assigned Coordinators first. Any request pending <strong>24 hours</strong> automatically escalates to Principal with exact elapsed time. Leave stays with Principal.</p>
       ${pending.length ? `<button class="${btn}" data-nav-tab="fees">Review payment proofs (${pending.length})</button>` : ''}
       ${pending
         .filter((c) => c.escalated || isOver24Hours(c.opened))
@@ -566,21 +613,23 @@ export function desk(s: PortalState, date: string, resets: string) {
     ${can('attendance') ? section('Daily attendance', attendance()) : ''}
 
     ${
-      admin
+      admin || can('monitor_staff')
         ? section(
-            `Coordinator & School Activity Log (${(d.coordinatorLogs || []).length} coordinator actions)`,
+            `${admin ? 'Coordinator, Finance & School Activity Log' : 'Finance & Coordinators Activity Log'} (${(d.coordinatorLogs || []).length} actions)`,
             ((d.coordinatorLogs || []).length
-              ? `<div class="space-y-1.5 text-xs"><p class="font-bold text-[#081A42] dark:text-[#FFBA05]">Recent Coordinator Actions</p>${(d.coordinatorLogs || [])
+              ? `<div class="space-y-1.5 text-xs"><p class="font-bold text-[#081A42] dark:text-[#FFBA05]">Recent Finance &amp; Coordinator Actions</p>${(d.coordinatorLogs || [])
                   .map(
                     (a) =>
                       `<p class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70"><strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)} <span class="text-slate-400 font-mono">(${e(a.dateLabel)})</span></p>`
                   )
                   .join('')}</div>`
-              : `<p class="text-xs text-slate-500">No coordinator actions logged yet.</p>`) +
-              `<hr class="border-slate-200 dark:border-slate-700 my-2"><div class="space-y-1 text-xs max-h-64 overflow-y-auto">${s.auditEvents
-                .slice(0, 40)
-                .map((a) => `<p>${e(a.dateLabel)} · <strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)}</p>`)
-                .join('')}</div>`
+              : `<p class="text-xs text-slate-500">No finance or coordinator actions logged yet.</p>`) +
+              (admin
+                ? `<hr class="border-slate-200 dark:border-slate-700 my-2"><div class="space-y-1 text-xs max-h-64 overflow-y-auto">${s.auditEvents
+                    .slice(0, 40)
+                    .map((a) => `<p>${e(a.dateLabel)} · <strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)}</p>`)
+                    .join('')}</div>`
+                : '')
           )
         : ''
     }

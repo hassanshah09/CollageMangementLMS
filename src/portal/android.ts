@@ -1,7 +1,7 @@
 // MainActivity delivers this port to the top-level school origin on page load.
 let port: MessagePort | undefined;
 let callback: ((text: string) => void) | undefined;
-let pendingBind: { userId: string; deviceId: string } | null = null;
+let pendingBind: { userId: string; deviceId: string; logoUrl?: string; baseUrl?: string } | null = null;
 
 function post(data: object) {
   if (!port) return false;
@@ -13,13 +13,23 @@ export function isAndroidApp(): boolean {
   return Boolean(port) || (typeof navigator !== 'undefined' && /MarkItAndroid/i.test(navigator.userAgent || ''));
 }
 
-export function bindAndroidAlerts(userId: string, deviceId: string): boolean {
-  pendingBind = { userId, deviceId };
-  return post({ type: 'bind', userId, deviceId });
+export function bindAndroidAlerts(
+  userId: string,
+  deviceId: string,
+  logoUrl = '',
+  baseUrl = ''
+): boolean {
+  pendingBind = { userId, deviceId, logoUrl, baseUrl };
+  return post({ type: 'bind', userId, deviceId, logo: logoUrl, baseUrl });
 }
 
-export function showAndroidAlert(tag: string, title: string, body: string): boolean {
-  return post({ type: 'alert', tag, title, body });
+export function showAndroidAlert(
+  tag: string,
+  title: string,
+  body: string,
+  logoUrl = ''
+): boolean {
+  return post({ type: 'alert', tag, title, body, logo: logoUrl });
 }
 
 export function startAndroidVoice(lang: string, done: (text: string) => void) {
@@ -46,7 +56,13 @@ window.addEventListener('message', (event) => {
   const send = (data: object) => port?.postMessage(JSON.stringify(data));
   // Flush any bind call that ran before the WebMessagePort handshake completed
   if (pendingBind) {
-    send({ type: 'bind', userId: pendingBind.userId, deviceId: pendingBind.deviceId });
+    send({
+      type: 'bind',
+      userId: pendingBind.userId,
+      deviceId: pendingBind.deviceId,
+      logo: pendingBind.logoUrl || '',
+      baseUrl: pendingBind.baseUrl || '',
+    });
   }
   window.print = () => send({ type: 'print' });
   document.addEventListener(

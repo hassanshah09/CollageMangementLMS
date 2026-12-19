@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  ALL_SCHOOL_MODULE_KEYS,
   calculateSaasSubscriptionQuote,
   type CloudDbProvider,
   type CustomerPaymentMethod,
@@ -14,6 +15,8 @@ import {
   type HxAIEngineMode,
   type HxAIResolvedAccess,
   type HxAISchoolOverride,
+  isCoordinationStaffRole,
+  mapSelectedModulesToKeys,
   type ModuleLaunchAnnouncement,
   PLATFORM_LAUNCH_DATE,
   type PlatformQuotaOverview,
@@ -21,8 +24,10 @@ import {
   type SaasDiscountVoucher,
   type SaasLandingConfig,
   type SaasPricingFormula,
+  SCHOOL_MODULE_CATALOG,
   type SchoolCloudDbConfig,
   type SchoolFirebaseConfig,
+  type SchoolModuleKey,
   type SchoolPlanType,
   type SchoolStorageStats,
   type SchoolTenant,
@@ -119,7 +124,7 @@ interface TenantRegistryState {
 
 export function createDefaultHxAIConfig(): HxAIConfig {
   return {
-    globalEnabled: false,
+    globalEnabled: true,
     engineMode: 'auto',
     allowAdminUrlAnalysis: true,
     roleAccess: {
@@ -601,7 +606,7 @@ export class MarkItMultiTenantManager {
         : cfg.globalEnabled;
 
     const roleAllowed =
-      role === 'coordinator' ? false :
+      isCoordinationStaffRole(role) ? false :
       role === 'admin'
         ? override?.roles?.admin ?? cfg.roleAccess.admin
         : role === 'teacher'
@@ -976,8 +981,29 @@ export class MarkItMultiTenantManager {
         const n = Number(val);
         return Number.isFinite(n) && n >= 0 ? Math.round(n) : fallback;
       };
+      const sanitizeModuleMap = (
+        incoming: Partial<Record<SchoolModuleKey, number>> | undefined,
+        currentMap: Partial<Record<SchoolModuleKey, number>> | undefined,
+        kind: 'monthly' | 'yearly'
+      ): Record<SchoolModuleKey, number> => {
+        const out = {} as Record<SchoolModuleKey, number>;
+        for (const m of SCHOOL_MODULE_CATALOG) {
+          const defVal = kind === 'yearly' ? m.defaultYearlyPrice : m.defaultMonthlyPrice;
+          const curVal = currentMap?.[m.key];
+          const fb = typeof curVal === 'number' && Number.isFinite(curVal) && curVal >= 0 ? Math.round(curVal) : defVal;
+          out[m.key] = numOr(incoming?.[m.key], fb);
+        }
+        return out;
+      };
       const updatedFormula: SaasPricingFormula = {
-        pricingMode: pf.pricingMode === 'fixed' ? 'fixed' : pf.pricingMode === 'formula' ? 'formula' : curF.pricingMode,
+        pricingMode:
+          pf.pricingMode === 'per_module'
+            ? 'per_module'
+            : pf.pricingMode === 'fixed'
+            ? 'fixed'
+            : pf.pricingMode === 'formula'
+            ? 'formula'
+            : curF.pricingMode,
         monthlyUnder2kPrice: numOr(pf.monthlyUnder2kPrice, Number(curF.monthlyUnder2kPrice ?? 6000)),
         monthlyUnder5kPrice: numOr(pf.monthlyUnder5kPrice, curF.monthlyUnder5kPrice),
         monthlyAround5kPrice: numOr(pf.monthlyAround5kPrice, curF.monthlyAround5kPrice),
@@ -989,6 +1015,8 @@ export class MarkItMultiTenantManager {
         yearlyAbove5kPrice: numOr(pf.yearlyAbove5kPrice, curF.yearlyAbove5kPrice),
         yearlyAbove10kPrice: numOr(pf.yearlyAbove10kPrice, curF.yearlyAbove10kPrice),
         incrementPerExtra5k: numOr(pf.incrementPerExtra5k, curF.incrementPerExtra5k),
+        modulePricesMonthly: sanitizeModuleMap(pf.modulePricesMonthly, curF.modulePricesMonthly, 'monthly'),
+        modulePricesYearly: sanitizeModuleMap(pf.modulePricesYearly, curF.modulePricesYearly, 'yearly'),
       };
       this.registry.pricingFormula = updatedFormula;
       this.registry.superAdmin.monthlyPrice = updatedFormula.monthlyUnder2kPrice;
@@ -1742,13 +1770,18 @@ export class MarkItMultiTenantManager {
       appliedVoucher = check.voucher;
     }
 
+    const selectedModuleKeys = mapSelectedModulesToKeys(
+      Array.isArray(params.selectedModules) ? params.selectedModules : []
+    );
+
     const quote = calculateSaasSubscriptionQuote(
       planType,
       studentCount,
       formula,
       includeHxAI,
       teacherCount,
-      appliedVoucher?.discountPercent || 0
+      appliedVoucher?.discountPercent || 0,
+      selectedModuleKeys
     );
 
     const paymentMethod: CustomerPaymentMethod =
@@ -2366,6 +2399,8 @@ export class MarkItMultiTenantManager {
       bio: user.bio,
       subjectDetails: user.subjectDetails,
       title:
+        user.role === 'vice_principal' ? 'Vice Principal Desk' :
+        user.role === 'finance' ? 'Finance & Accounts' :
         user.role === 'coordinator' ? 'Finance & Coordination' :
         user.role === 'admin'
           ? `Principal · ${tenant.name}`
@@ -2388,6 +2423,7 @@ export class MarkItMultiTenantManager {
       schoolName: tenant.name,
       schoolLogo: storeLogo,
       schoolExpiresAt: tenant.expiresAt,
+      enabledModules: tenant.enabledModules,
       mustSetupProfile: Boolean(user.mustSetupProfile),
       email: user.email || (user.role === 'admin' ? tenant.adminEmail : undefined),
       customAnswers: user.customAnswers,
@@ -2972,6 +3008,11 @@ export class MarkItMultiTenantManager {
     }
   }
 
+  public getDeviceBinding(deviceId: string) {
+    const cleanDev = deviceId.trim().slice(0, 128);
+    return cleanDev ? this.sessionsState.deviceBindings[cleanDev] || null : null;
+  }
+
   public registerDeviceUser(deviceId: string, userId: string, schoolId: string) {
     const cleanDev = deviceId.trim().slice(0, 128);
     if (!cleanDev || !userId || !schoolId || schoolId === SUPERADMIN_SCHOOL_ID) return;
@@ -3017,9 +3058,16 @@ export class MarkItMultiTenantManager {
       passwordHash: null,
     }, undefined, undefined, { includeYearAnalytics: false });
     const unread = (ws.notifications || []).filter((n) => !n.read).slice(0, 20);
+    const schoolLogoUrl = tenant.logoUrl
+      ? `/api/device/school-logo?schoolId=${encodeURIComponent(tenant.id)}&v=${tenant.logoUrl.length}`
+      : '/assets/markit-logo.jpg';
     return {
       authorized: true,
       activeUserId: binding.userId,
+      schoolId: tenant.id,
+      schoolName: tenant.name,
+      schoolLogoUrl,
+      hasCustomLogo: Boolean(tenant.logoUrl),
       notifications: unread,
     };
   }
@@ -3125,6 +3173,7 @@ export class MarkItMultiTenantManager {
     maxTeachers?: number;
     seedMode?: 'empty' | 'demo';
     storageLimitMb?: number;
+    enabledModules?: SchoolModuleKey[];
     customFirebaseConfig?: SchoolFirebaseConfig | null;
     cloudDbConfig?: SchoolCloudDbConfig | null;
     gmailAccessToken?: string;
@@ -3180,6 +3229,19 @@ export class MarkItMultiTenantManager {
 
     const nowIso = new Date().toISOString();
     const expiresAt = computePlanExpiresAt(params.planType, params.customDays);
+    const validModSet = new Set(ALL_SCHOOL_MODULE_KEYS);
+    const normalizedModules = Array.isArray(params.enabledModules)
+      ? Array.from(
+          new Set(
+            params.enabledModules
+              .map((m) => String(m || '').trim() as SchoolModuleKey)
+              .filter((m) => validModSet.has(m))
+          )
+        )
+      : undefined;
+    if (normalizedModules && normalizedModules.length === 0) {
+      return { error: 'Select at least one active module for this school.' };
+    }
 
     const tenant: SchoolTenant = {
       id: schoolId,
@@ -3210,6 +3272,7 @@ export class MarkItMultiTenantManager {
           ? Math.round(Number(params.storageLimitMb))
           : 250,
       createdAt: nowIso,
+      ...(normalizedModules ? { enabledModules: normalizedModules } : {}),
     };
 
     const store = new MarkItStore({
@@ -3573,6 +3636,7 @@ export class MarkItMultiTenantManager {
       maxStudents?: number;
       maxTeachers?: number;
       storageLimitMb?: number;
+      enabledModules?: SchoolModuleKey[];
       customFirebaseConfig?: SchoolFirebaseConfig | null;
       cloudDbConfig?: SchoolCloudDbConfig | null;
       sendEmail?: boolean;
@@ -3717,6 +3781,22 @@ export class MarkItMultiTenantManager {
     if (typeof updates.storageLimitMb === 'number' && Number.isFinite(updates.storageLimitMb) && updates.storageLimitMb >= 10) {
       tenant.storageLimitMb = Math.round(updates.storageLimitMb);
       changesSummary.push(`Campus Storage Limit: ${tenant.storageLimitMb} MB`);
+    }
+
+    if (Array.isArray(updates.enabledModules)) {
+      const validSet = new Set(ALL_SCHOOL_MODULE_KEYS);
+      const nextMods = Array.from(
+        new Set(
+          updates.enabledModules
+            .map((m) => String(m || '').trim() as SchoolModuleKey)
+            .filter((m) => validSet.has(m))
+        )
+      );
+      if (nextMods.length === 0) {
+        return { error: 'At least one module must remain enabled for the school.' };
+      }
+      tenant.enabledModules = nextMods;
+      changesSummary.push(`Active Modules (${nextMods.length}/${ALL_SCHOOL_MODULE_KEYS.length}): ${nextMods.join(', ')}`);
     }
 
     if (updates.expireNow) {

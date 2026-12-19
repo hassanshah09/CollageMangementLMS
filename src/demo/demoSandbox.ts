@@ -1120,14 +1120,16 @@ function buildDemoWorkspacePayload(dateKey: string, year: number): { user: UserP
       hxaiTeacherUsageLogs: [],
       schoolFirebaseConfig: null,
       hxaiAccess: {
-        enabled: false,
-        globalEnabled: false,
+        enabled: me.role !== 'student',
+        globalEnabled: true,
         schoolOverrideMode: 'inherit',
         roleAllowed: me.role !== 'student',
         engineMode: 'auto',
         allowAdminUrlAnalysis: true,
         geminiConfigured: false,
-        statusMessage: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+        statusMessage: me.role !== 'student'
+          ? 'HxAI Assistant is active in Live Demo mode.'
+          : 'Student HxAI access is controlled by Super Admin.',
         futureModules: {
           studentAssistant: false,
           smartTimetable: false,
@@ -1961,14 +1963,16 @@ export async function handleDemoApiRequest(
   if (pathname === '/api/hxai/status') {
     return okResp({
       hxaiAccess: {
-        enabled: false,
-        globalEnabled: false,
+        enabled: me.role !== 'student',
+        globalEnabled: true,
         schoolOverrideMode: 'inherit',
         roleAllowed: me.role !== 'student',
         engineMode: 'auto',
         allowAdminUrlAnalysis: true,
         geminiConfigured: false,
-        statusMessage: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+        statusMessage: me.role !== 'student'
+          ? 'HxAI Assistant is active in Live Demo mode.'
+          : 'Student HxAI access is controlled by Super Admin.',
         futureModules: {
           studentAssistant: false,
           smartTimetable: false,
@@ -1982,8 +1986,25 @@ export async function handleDemoApiRequest(
     return errResp('Own Firebase Cloud DB configuration is disabled in Live Demo Sandbox.', 403);
   }
 
+  if (pathname === '/api/hxai/chat' && method === 'POST') {
+    const prompt = String(body?.message || '').trim();
+    const totalStudents = demo.users.filter((u) => u.role === 'student').length;
+    const totalTeachers = demo.users.filter((u) => u.role === 'teacher').length;
+    const pendingChallans = demo.feeChallans.filter((c) => c.status !== 'Paid').length;
+    const activeSections = demo.enabledSections.length;
+    return okResp({
+      ok: true,
+      message: {
+        id: `hxai-demo-${Date.now()}`,
+        role: 'assistant',
+        text: `Demo Campus Summary for "${prompt.slice(0, 80)}":\n• Active Class Sections: ${activeSections} · Subjects: ${demo.subjectClasses.length}\n• Students: ${totalStudents} · Teachers: ${totalTeachers}\n• Unpaid / Pending Fee Challans: ${pendingChallans}\n\nSign in with a live school account to generate full PDF/Word/Excel reports and live AI grading.`,
+        createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      },
+    });
+  }
+
   if (pathname.startsWith('/api/hxai/')) {
-    return errResp('HxAI is coming soon. Your intelligent school assistant is under development.', 403);
+    return errResp('Advanced HxAI actions require a live school account.', 403);
   }
 
   // Fallback success for benign notification/audit/broadcast clicks inside demo

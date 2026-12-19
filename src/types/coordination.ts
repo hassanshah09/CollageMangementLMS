@@ -6,6 +6,7 @@ export const modules = {
   fees: 'Fees, banks & payment proofs',
   results: 'Review & publish results',
   announcements: 'Announcements',
+  monitor_staff: 'Monitor Finance & Coordinators Activity',
 };
 export type Grant = keyof typeof modules;
 export const defaults: Grant[] = ['records','attendance','timetable','requests'];

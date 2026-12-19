@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage, session, shell } = require('electron');
 app.commandLine.appendSwitch('disable-quic');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -133,15 +133,68 @@ function resolveWindowIcon() {
   return undefined;
 }
 
-function showOsNotification(title, body) {
+let cachedLogoKey = '';
+let cachedLogoImage = null;
+
+async function resolveSchoolNotificationIcon(logoUrl, baseUrl) {
   const cfg = readConfig();
-  if (!cfg.notificationsOptIn) return;
+  const raw = String(logoUrl || cfg.schoolLogoUrl || '').trim();
+  const fallbackPath = path.join(__dirname, 'assets', 'markit_logo.jpg');
+  if (!raw || raw === '/assets/markit-logo.jpg') {
+    return fs.existsSync(fallbackPath) ? fallbackPath : undefined;
+  }
+  const resolved = raw.startsWith('data:image/')
+    ? raw
+    : /^https?:\/\//i.test(raw)
+    ? raw
+    : `${String(baseUrl || readServerUrl()).replace(/\/+$/, '')}${raw.startsWith('/') ? '' : '/'}${raw}`;
+  if (cachedLogoKey === resolved && cachedLogoImage && !cachedLogoImage.isEmpty()) {
+    return cachedLogoImage;
+  }
+  try {
+    if (resolved.startsWith('data:image/')) {
+      const img = nativeImage.createFromDataURL(resolved);
+      if (img && !img.isEmpty()) {
+        cachedLogoKey = resolved;
+        cachedLogoImage = img;
+        return img;
+      }
+    } else if (isValidHttpUrl(resolved)) {
+      const resp = await fetch(resolved);
+      if (resp.ok) {
+        const buf = Buffer.from(await resp.arrayBuffer());
+        const img = nativeImage.createFromBuffer(buf);
+        if (img && !img.isEmpty()) {
+          cachedLogoKey = resolved;
+          cachedLogoImage = img;
+          return img;
+        }
+      }
+    }
+  } catch {
+    // fallback to MarkIt icon
+  }
+  return fs.existsSync(fallbackPath) ? fallbackPath : undefined;
+}
+
+async function showOsNotification(title, body, iconUrl, tag) {
+  const cfg = readConfig();
+  if (cfg.notificationsOptIn === false) return;
   if (!Notification.isSupported()) return;
-  const jpgPath = path.join(__dirname, 'assets', 'markit_logo.jpg');
+  if (tag && alertedBgNotifIds.has(tag)) return;
+  if (tag) {
+    alertedBgNotifIds.add(tag);
+    if (alertedBgNotifIds.size > 300) {
+      const first = alertedBgNotifIds.values().next().value;
+      if (first) alertedBgNotifIds.delete(first);
+    }
+  }
+  const resolvedIcon = await resolveSchoolNotificationIcon(iconUrl, cfg.notifBaseUrl || readServerUrl());
   const notif = new Notification({
     title: String(title || 'MarkIt Alert'),
     body: String(body || ''),
-    icon: fs.existsSync(jpgPath) ? jpgPath : undefined,
+    icon: resolvedIcon,
+    urgency: 'critical',
   });
   notif.on('click', () => {
     if (mainWindow) {
@@ -155,7 +208,7 @@ function showOsNotification(title, body) {
 
 async function pollBackgroundDeviceNotifications() {
   const cfg = readConfig();
-  if (!cfg.notificationsOptIn || !cfg.deviceId || !cfg.userId) return;
+  if (cfg.notificationsOptIn === false || !cfg.deviceId || !cfg.userId) return;
   const activeUrl = readServerUrl();
   const baseUrl =
     cfg.notifBaseUrl && isTrustedOrigin(cfg.notifBaseUrl)
@@ -168,15 +221,23 @@ async function pollBackgroundDeviceNotifications() {
     const data = await resp.json();
     if (!data || !data.authorized) return;
     if (String(data.activeUserId || '').toLowerCase() !== String(cfg.userId).toLowerCase()) return;
+    if (data.schoolLogoUrl && data.schoolLogoUrl !== cfg.schoolLogoUrl) {
+      writeConfig({ schoolLogoUrl: String(data.schoolLogoUrl) });
+    }
+    const iconForSchool = data.schoolLogoUrl || cfg.schoolLogoUrl || '';
     const list = Array.isArray(data.notifications) ? data.notifications : [];
     for (const n of list) {
-      if (!n.read && n.id && !alertedBgNotifIds.has(n.id)) {
-        alertedBgNotifIds.add(n.id);
-        if (alertedBgNotifIds.size > 200) {
-          const first = alertedBgNotifIds.values().next().value;
-          if (first) alertedBgNotifIds.delete(first);
+      if (!n.read && n.id) {
+        const tag = `markit-${cfg.userId}-${n.id}`;
+        if (!alertedBgNotifIds.has(tag) && !alertedBgNotifIds.has(n.id)) {
+          alertedBgNotifIds.add(n.id);
+          await showOsNotification(
+            n.title || `${data.schoolName || 'MarkIt'} Alert`,
+            n.message || '',
+            iconForSchool,
+            tag
+          );
         }
-        showOsNotification(n.title || 'MarkIt School Alert', n.message || '');
       }
     }
   } catch {
@@ -275,7 +336,7 @@ function createWindow() {
 
   mainWindow.on('close', (event) => {
     const cfg = readConfig();
-    if (!app.isQuitting && cfg.closeToTray && tray) {
+    if (!app.isQuitting && cfg.closeToTray !== false && tray) {
       event.preventDefault();
       mainWindow.hide();
     }
@@ -378,15 +439,15 @@ function rebuildAppMenu() {
         {
           label: 'Close Window to Tray',
           type: 'checkbox',
-          checked: Boolean(cfg.closeToTray),
+          checked: cfg.closeToTray !== false,
           click: (item) => {
             writeConfig({ closeToTray: item.checked });
           },
         },
         {
-          label: 'Desktop Notifications (Personal Device Opt-In)',
+          label: 'Desktop Notifications (Background Alerts)',
           type: 'checkbox',
-          checked: Boolean(cfg.notificationsOptIn),
+          checked: cfg.notificationsOptIn !== false,
           click: (item) => {
             writeConfig({ notificationsOptIn: item.checked });
           },
@@ -479,11 +540,11 @@ ipcMain.handle('open-website', (event) => {
   shell.openExternal(`${DEFAULT_CLOUD_URL}/`);
 });
 ipcMain.handle('get-preferences', (event) => {
-  if (!validateIpcSender(event)) return { closeToTray: false, notificationsOptIn: false };
+  if (!validateIpcSender(event)) return { closeToTray: true, notificationsOptIn: true };
   const cfg = readConfig();
   return {
-    closeToTray: Boolean(cfg.closeToTray),
-    notificationsOptIn: Boolean(cfg.notificationsOptIn),
+    closeToTray: cfg.closeToTray !== false,
+    notificationsOptIn: cfg.notificationsOptIn !== false,
   };
 });
 ipcMain.handle('set-preferences', (event, prefs) => {
@@ -502,24 +563,28 @@ ipcMain.handle('register-device-notifications', (event, payload) => {
     payload.apiBaseUrl && isTrustedOrigin(payload.apiBaseUrl)
       ? String(payload.apiBaseUrl).replace(/\/+$/, '')
       : readServerUrl();
+  const nextLogo = typeof payload.schoolLogoUrl === 'string' ? payload.schoolLogoUrl.trim() : '';
   writeConfig({
     deviceId: String(payload.deviceId),
     userId: String(payload.userId),
     notifBaseUrl: candidateBase,
+    ...(nextLogo ? { schoolLogoUrl: nextLogo } : {}),
   });
-  if (cfg.notificationsOptIn) {
+  if (cfg.notificationsOptIn !== false) {
     void pollBackgroundDeviceNotifications();
   }
 });
 ipcMain.handle('clear-device-notifications', (event) => {
   if (!validateIpcSender(event)) return;
-  writeConfig({ deviceId: '', userId: '', notifBaseUrl: '' });
+  writeConfig({ deviceId: '', userId: '', notifBaseUrl: '', schoolLogoUrl: '' });
+  cachedLogoKey = '';
+  cachedLogoImage = null;
   alertedBgNotifIds.clear();
 });
 ipcMain.handle('show-notification', (event, payload) => {
   if (!validateIpcSender(event)) return;
   if (payload && payload.title) {
-    showOsNotification(payload.title, payload.body || '');
+    void showOsNotification(payload.title, payload.body || '', payload.icon || '', payload.tag || '');
   }
 });
 ipcMain.handle('complete-onboarding', (event, skipNextTime) => {
@@ -575,7 +640,7 @@ app.on('before-quit', () => {
 
 app.on('window-all-closed', () => {
   const cfg = readConfig();
-  if (process.platform !== 'darwin' && (!cfg.closeToTray || !tray)) {
+  if (process.platform !== 'darwin' && (cfg.closeToTray === false || !tray)) {
     app.quit();
   }
 });
