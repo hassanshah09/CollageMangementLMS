@@ -10326,18 +10326,24 @@ function renderHxAIChatThread(state: PortalState): string {
           }
 
           return `
-            <div class="card-surface p-4 sm:p-5 space-y-3.5 bg-slate-50/70 dark:bg-slate-900/80 border-slate-200 dark:border-slate-700">
+            <div class="flex justify-start">
+            <div class="w-full max-w-[94%] rounded-2xl rounded-tl-sm p-4 sm:p-5 space-y-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 shadow-sm">
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2">
-                  <span class="w-7 h-7 rounded-lg bg-[#0a2463] text-amber-400 flex items-center justify-center shrink-0">
+                  <span class="w-7 h-7 rounded-xl bg-gradient-to-tr from-[#081A42] to-[#1d4ed8] text-[#FFBA05] flex items-center justify-center shrink-0 shadow-xs">
                     ${icon('hxai', 'w-3.5 h-3.5')}
                   </span>
-                  <span class="font-display text-xs font-bold text-slate-900 dark:text-white">HxAI Assistant</span>
+                  <span class="font-display text-xs font-bold text-[#081A42] dark:text-white">HxAI Assistant</span>
                 </div>
-                <span class="text-[10px] font-mono text-slate-400 tabular-nums">${esc(msg.createdAt.slice(11, 16))}</span>
+                <div class="flex items-center gap-2">
+                  <button type="button" data-hxai-speak="${esc(msg.text.slice(0, 600))}" title="Listen aloud" class="h-7 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-amber-400/20 text-[10px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer">
+                    <span>🔊</span><span class="hidden sm:inline">Listen</span>
+                  </button>
+                  <span class="text-[10px] font-mono text-slate-400 tabular-nums">${esc(msg.createdAt.slice(11, 16))}</span>
+                </div>
               </div>
 
-              <div class="text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed break-words">${esc(msg.text)}</div>
+              <div dir="auto" class="text-xs sm:text-sm text-slate-800 dark:text-slate-100 whitespace-pre-wrap leading-relaxed break-words">${esc(msg.text)}</div>
 
               ${
                 msg.summaryMetrics && msg.summaryMetrics.length > 0
@@ -10473,6 +10479,7 @@ function renderHxAIChatThread(state: PortalState): string {
                     </div>`
                   : ''
               }
+            </div>
             </div>
           `;
         })
@@ -10989,15 +10996,16 @@ function renderHxAIAssistantScreen(state: PortalState): string {
   const quickPrompts =
     role === 'admin'
       ? [
-          'How do I use Attendance, Fee Challans, Exam Scheduler & Multi-School setup in School Markaz?',
+          'Assalam-o-Alaikum, kaise ho?',
+          'نرسری کی اٹینڈنس دکھاؤ',
+          'Show absent students today',
           'Show school overview and class-wise enrollment',
           'Prepare a formal PDF/Word report of absent students today',
           'Find students below 75% attendance',
-          'Find students with incomplete profiles',
-          'Teacher course & assignment uploads today',
+          'How do I use Attendance, Fee Challans & Exam Scheduler in MarkIt Campus?',
         ]
       : [
-          'How do I check my daily Voice Diary syllabus, Exam DateSheet & Results?',
+          'Hello, how can you help me?',
           'Show my upcoming assignments & deadlines',
           'Summarize my subject attendance rate',
         ];
@@ -11040,66 +11048,77 @@ function renderHxAIAssistantScreen(state: PortalState): string {
 
   return `
     <div class="space-y-4">
-      <div class="card-surface p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div class="rounded-2xl overflow-hidden bg-gradient-to-r from-[#081A42] via-[#102c70] to-[#173f9a] text-white p-4 sm:p-5 shadow-lg border border-amber-400/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div class="flex items-center gap-3 min-w-0">
-          <div class="w-11 h-11 rounded-2xl bg-[#0a2463] text-amber-400 flex items-center justify-center shrink-0">
-            ${icon('hxai', 'w-5 h-5')}
+          <div class="w-12 h-12 rounded-2xl bg-amber-400/15 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0 shadow-inner">
+            ${icon('hxai', 'w-6 h-6')}
           </div>
           <div class="min-w-0">
-            <h2 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white">HxAI · Intelligent School Assistant</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400">
+            <div class="flex items-center gap-2 flex-wrap">
+              <h2 class="font-display text-lg sm:text-xl font-bold text-white">HxAI · Voice &amp; Smart Campus Assistant</h2>
+              <span class="px-2 py-0.5 rounded-md bg-emerald-400/20 text-emerald-200 border border-emerald-400/30 text-[10px] font-bold">Urdu · Roman · English</span>
+            </div>
+            <p class="text-xs text-slate-200/90 mt-0.5">
               ${
                 role === 'admin'
-                  ? `MarkIt-only Principal assistant · Query records, ${
-                      access.allowAdminUrlAnalysis !== false
-                        ? 'analyze any shared web link (https://...), '
-                        : ''
-                    }generate PDF / Word / Excel / PNG documents, and confirm school actions.`
-                  : 'Student companion · View your MarkIt classes, attendance, and deadlines (strictly no homework solving or outside info).'
+                  ? `Speak or type naturally — e.g. "مجھے نرسری کی اٹینڈنس دیکھنی ہے", open any module, or generate PDF / Word / Excel reports.`
+                  : 'Ask naturally in Urdu or English about your classes, attendance, and deadlines.'
               }
             </p>
           </div>
         </div>
-        ${
-          state.hxaiMessages.length > 0
-            ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">New Chat</button>`
-            : ''
-        }
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" data-action="open-voice-command" class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#081A42] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('mic', 'w-4 h-4')}
+            <span>Voice Hub</span>
+          </button>
+          ${
+            state.hxaiMessages.length > 0
+              ? `<button type="button" data-action="hxai-clear-chat" class="h-9 px-3 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold text-white cursor-pointer">New Chat</button>`
+              : ''
+          }
+        </div>
       </div>
 
-      <div class="flex flex-wrap gap-2">
+      <div class="flex flex-wrap gap-1.5">
         ${quickPrompts
           .map(
             (p) => `
-          <button type="button" data-hxai-prompt="${esc(p)}" class="min-h-9 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0a2463] dark:hover:border-amber-400 text-[11px] sm:text-xs font-medium text-slate-700 dark:text-slate-200 text-left cursor-pointer">
+          <button type="button" data-hxai-prompt="${esc(p)}" class="min-h-8 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#FFBA05] hover:bg-amber-50/60 dark:hover:bg-slate-800 text-[11px] sm:text-xs font-medium text-slate-700 dark:text-slate-200 text-left cursor-pointer transition">
             ${esc(p)}
           </button>`
           )
           .join('')}
       </div>
 
-      <div class="card-surface p-4 sm:p-5 space-y-4">
-        ${renderHxAIChatThread(state)}
+      <div class="rounded-2xl bg-slate-50/80 dark:bg-[#0b1326] border border-slate-200 dark:border-slate-800 p-3.5 sm:p-5 space-y-4 shadow-sm">
+        <div class="max-h-[58vh] overflow-y-auto pr-1 space-y-3" data-scroll-box="hxai-thread">
+          ${renderHxAIChatThread(state)}
+        </div>
 
-        <form id="hxai-chat-form" class="flex flex-col sm:flex-row gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <form id="hxai-chat-form" class="flex flex-col sm:flex-row gap-2 pt-3 border-t border-slate-200 dark:border-slate-800">
           <input
             name="message"
+            id="hxai-chat-input"
+            dir="auto"
             required
             autocomplete="off"
             placeholder="${
               role === 'admin'
-                ? 'Ask HxAI: e.g. "Make a PDF report of incomplete profiles" or "Show absent students today"'
-                : 'Ask HxAI about your classes or assignment deadlines...'
+                ? 'Write or speak in Urdu/English: e.g. "نرسری کی اٹینڈنس دکھاؤ" or "Hello"'
+                : 'Speak or type your question in Urdu or English...'
             }"
-            class="flex-1 h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs sm:text-sm"
+            class="flex-1 h-11 px-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-amber-400/50 focus:border-amber-400"
           />
-          <button type="button" data-action="hxai-voice-input" title="Voice Command / Speak to HxAI" class="h-11 px-3.5 sm:px-4 rounded-xl border-2 border-amber-400 bg-amber-400/20 hover:bg-amber-400/30 text-[#0a2463] dark:text-amber-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-transform hover:scale-[1.02]">
-            ${icon('mic', 'w-4 h-4 text-amber-500')}
-            <span>Voice Command</span>
-          </button>
-          <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="h-11 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shrink-0">
-            ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Send`)}
-          </button>
+          <div class="flex gap-2 shrink-0">
+            <button type="button" data-action="hxai-voice-input" title="Speak Urdu or English (auto-converts to text &amp; sends)" class="flex-1 sm:flex-none h-11 px-4 rounded-xl border-2 border-amber-400 bg-amber-400/20 hover:bg-amber-400/30 text-[#081A42] dark:text-amber-300 text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-transform active:scale-95">
+              ${icon('mic', 'w-4 h-4 text-amber-600 dark:text-amber-400')}
+              <span>Speak</span>
+            </button>
+            <button type="submit" ${state.busyAction === 'hxai-chat' ? 'disabled' : ''} class="flex-1 sm:flex-none h-11 px-5 rounded-xl bg-[#081A42] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
+              ${busyBtnContent(state, 'hxai-chat', `${icon('send', 'w-4 h-4 text-amber-300')} Send`)}
+            </button>
+          </div>
         </form>
       </div>
 

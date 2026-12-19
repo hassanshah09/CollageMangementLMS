@@ -9050,59 +9050,116 @@ function bindEvents() {
     const fd = new FormData(form);
     const message = String(fd.get('message') || '').trim();
     if (!message) return;
+    if (trySmartCommandInline(message)) {
+      form.reset();
+      return;
+    }
     await submitHxAIChatPrompt(message);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-speak]').forEach((el) => {
+    el.onclick = () => {
+      const txt = el.dataset.hxaiSpeak || '';
+      if (!txt) return;
+      speakVoiceReply(txt, /[\u0600-\u06FF]/.test(txt) ? 'ur-PK' : 'en-US');
+      showToast('Reading HxAI reply aloud...');
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-action="hxai-voice-input"]').forEach((el) => {
     el.onclick = () => {
-      const executeVoicePrompt = (transcript: string) => {
+      let autoFinalizeTimer: number | undefined;
+      let latestText = '';
+      let done = false;
+      const inputEl = document.querySelector<HTMLInputElement>('#hxai-chat-form input[name="message"]');
+      const finish = (transcript: string) => {
+        if (done) return;
+        done = true;
+        if (autoFinalizeTimer) window.clearTimeout(autoFinalizeTimer);
+        el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
         const clean = transcript.trim();
         if (!clean) {
-          showToast('No speech detected. Try speaking again.');
+          showToast('No speech detected. Please speak again or type.');
           return;
         }
-        const inputEl = document.querySelector<HTMLInputElement>('#hxai-chat-form input[name="message"]');
         if (inputEl) inputEl.value = clean;
-        showToast(`Voice command: "${clean}"`);
-        void submitHxAIChatPrompt(clean);
+        showToast(`Voice captured: "${clean}"`);
+        const handled = trySmartCommandInline(clean);
+        if (!handled) {
+          void submitHxAIChatPrompt(clean);
+        }
       };
 
       const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
       if (!SpeechRecognition) {
-        if (startAndroidVoice(navigator.language || 'en-PK', executeVoicePrompt)) {
-          showToast('Listening via Android voice mic... Speak your command.');
+        if (startAndroidVoice(navigator.language && /^ur/i.test(navigator.language) ? 'ur-PK' : 'en-PK', finish)) {
+          el.classList.add('animate-pulse', 'ring-2', 'ring-amber-400');
+          showToast('Listening via Android mic... Speak clearly.');
+          window.setTimeout(() => {
+            if (!done) {
+              cancelAndroidVoice();
+              finish(latestText);
+            }
+          }, 12000);
           return;
         }
-        showToast('Speech recognition is not supported in this browser.');
+        openVoiceCommandModal();
         return;
       }
 
       const recognition = new SpeechRecognition();
       recognition.lang = navigator.language && /^(ur|en)/i.test(navigator.language) ? navigator.language : 'en-PK';
-      recognition.interimResults = false;
+      recognition.interimResults = true;
       recognition.maxAlternatives = 1;
       el.classList.add('animate-pulse', 'ring-2', 'ring-amber-400');
-      showToast('Listening... Speak your command to HxAI now.');
+      showToast('Listening... Speak in Urdu or English!');
       recognition.onresult = (event: any) => {
-        el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
-        const speechText = String(event?.results?.[0]?.[0]?.transcript || '');
-        executeVoicePrompt(speechText);
+        let combined = '';
+        for (let i = 0; i < (event?.results?.length || 0); i++) {
+          combined += event.results[i]?.[0]?.transcript || '';
+        }
+        latestText = combined.trim();
+        if (inputEl && latestText) inputEl.value = latestText;
+        const lastRes = event?.results?.[event.results.length - 1];
+        if (lastRes?.isFinal) {
+          try { recognition.stop(); } catch {}
+          finish(latestText);
+          return;
+        }
+        if (autoFinalizeTimer) window.clearTimeout(autoFinalizeTimer);
+        autoFinalizeTimer = window.setTimeout(() => {
+          try { recognition.stop(); } catch {}
+          finish(latestText);
+        }, 1600);
       };
       recognition.onerror = (err: any) => {
-        el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
-        showToast(`Voice recognition error: ${err.error || 'Try again'}`);
+        if (done) return;
+        if (err?.error === 'no-speech') {
+          finish('');
+        } else {
+          done = true;
+          el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
+          showToast(`Voice error: ${err?.error || 'Try again or type below.'}`);
+        }
       };
       recognition.onend = () => {
-        el.classList.remove('animate-pulse', 'ring-2', 'ring-amber-400');
+        if (!done) finish(latestText);
       };
-      recognition.start();
+      try {
+        recognition.start();
+      } catch {
+        finish('');
+      }
     };
   });
 
   document.querySelectorAll<HTMLElement>('[data-hxai-prompt]').forEach((el) => {
     el.onclick = () => {
       const prompt = el.dataset.hxaiPrompt || '';
-      if (prompt) void submitHxAIChatPrompt(prompt);
+      if (prompt) {
+        const handled = trySmartCommandInline(prompt);
+        if (!handled) void submitHxAIChatPrompt(prompt);
+      }
     };
   });
 
@@ -10908,6 +10965,248 @@ async function bootstrap() {
   render();
 }
 
+function findClassMention(q: string) {
+  const classes = state.classes || [];
+  if (!classes.length) return null;
+  const aliases: Array<{ match: RegExp; key: string }> = [
+    { match: /(play\s*group|\bpg\b|پلے\s*گروپ|پی\s*جی)/i, key: 'pg' },
+    { match: /(nursery|nursary|نرسری)/i, key: 'nursery' },
+    { match: /(prep|pre-?primary|\bkg\b|پریپ|کے\s*جی)/i, key: 'prep' },
+    { match: /(class\s*10|grade\s*10|\b10th\b|tenth|دسویں|جماعت\s*دہم|میٹرک)/i, key: '10' },
+    { match: /(class\s*9|grade\s*9|\b9th\b|ninth|نویں|جماعت\s*نہم)/i, key: '9' },
+    { match: /(class\s*8|grade\s*8|\b8th\b|eighth|آٹھویں|جماعت\s*ہشتم)/i, key: '8' },
+    { match: /(class\s*7|grade\s*7|\b7th\b|seventh|ساتویں|جماعت\s*ہفتم)/i, key: '7' },
+    { match: /(class\s*6|grade\s*6|\b6th\b|sixth|چھٹی\s*کلاس|جماعت\s*ششم)/i, key: '6' },
+    { match: /(class\s*5|grade\s*5|\b5th\b|fifth|پانچویں|جماعت\s*پنجم)/i, key: '5' },
+    { match: /(class\s*4|grade\s*4|\b4th\b|fourth|چوتھی|جماعت\s*چہارم)/i, key: '4' },
+    { match: /(class\s*3|grade\s*3|\b3rd\b|third|تیسری|جماعت\s*سوم)/i, key: '3' },
+    { match: /(class\s*2|grade\s*2|\b2nd\b|second|دوسری|جماعت\s*دوم)/i, key: '2' },
+    { match: /(class\s*1\b|grade\s*1\b|\b1st\b|first|پہلی|جماعت\s*اول)/i, key: '1' },
+  ];
+  for (const a of aliases) {
+    if (a.match.test(q)) {
+      const hit = classes.find((c) => {
+        const hay = `${c.gradeLabel || ''} ${c.code || ''} ${c.sectionLabel || ''}`.toLowerCase();
+        if (a.key === 'pg') return /\bpg\b|play\s*group/.test(hay);
+        if (a.key === 'nursery') return /nursery/.test(hay);
+        if (a.key === 'prep') return /prep|kg/.test(hay);
+        return new RegExp(`(^|\\D)${a.key}(\\D|$)`).test(hay);
+      });
+      if (hit) return hit;
+    }
+  }
+  return classes.find((c) => c.gradeLabel && q.includes(c.gradeLabel.toLowerCase())) || null;
+}
+
+function interpretVoiceCommand(raw: string): {
+  reply: string;
+  lang: 'ur-PK' | 'en-US';
+  action?: () => void;
+  fallbackToHxAI?: boolean;
+  label?: string;
+} {
+  const text = raw.trim();
+  const q = text.toLowerCase();
+  const isUrdu = /[\u0600-\u06FF]/.test(text) || /(salam|kaise|kya|dikhao|kholo|dekhni|mujhe|yaar|hazri|chutti|kitne|batao)/i.test(text);
+  const lang: 'ur-PK' | 'en-US' = isUrdu ? 'ur-PK' : 'en-US';
+  const role = state.currentUser.role;
+  const isStaff = role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal';
+
+  const makeNav = (adminTab: AdminTab, teacherTab: TeacherTab, studentTab: StudentTab, extra?: () => void) => () => {
+    if (isStaff) state.adminTab = adminTab;
+    else if (role === 'teacher') state.teacherTab = teacherTab;
+    else if (role === 'student') state.studentTab = studentTab;
+    extra?.();
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // 1. Friendly Greetings (Testing / Hello / Hi / Salam)
+  if (/^(\s*(hi+|hello+|hey+|salam|salaam|assalam[- ]?o?[- ]?alaikum|aoa|ہیلو|ہائے|سلام|السلام\s*علیکم)\b|.*(kaise\s*ho|kya\s*haal|how\s*are\s*you|کیسے\s*ہو|کیا\s*حال))/i.test(q) && q.length < 48) {
+    const reply = isUrdu
+      ? `وعلیکم السلام ${state.currentUser.name || ''}! میں بالکل ٹھیک ہوں۔ آپ مجھ سے اردو یا انگلش میں کچھ بھی کہہ سکتے ہیں، جیسے "نرسری کی اٹینڈنس دکھاؤ"، "غیر حاضر طلباء"، یا "فیس چالان کھولو"۔`
+      : `Hello ${state.currentUser.name || ''}! I'm doing great and ready to help. You can say things like "Show Nursery attendance", "Absent students", "Open Fees", or ask any school question.`;
+    return { reply, lang };
+  }
+
+  // 2. Class-specific Attendance (e.g. "نرسری کی اٹینڈنس دیکھنی ہے")
+  const matchedClass = findClassMention(q);
+  if (matchedClass && /(attendance|hazri|حاضری|اٹینڈنس|absent|present|غیر\s*حاضر|دیکھنی|دکھاؤ|open|show|check)/i.test(q)) {
+    const p = matchedClass.students.filter((s) => s.status === 'P').length;
+    const a = matchedClass.students.filter((s) => s.status === 'A').length;
+    const l = matchedClass.students.filter((s) => s.status === 'L').length;
+    const name = `${matchedClass.gradeLabel || matchedClass.code} ${matchedClass.sectionLabel || ''}`.trim();
+    const reply = isUrdu
+      ? `${name} کی حاضری کھول رہا ہوں۔ اس وقت ${p} حاضر، ${a} غیر حاضر، اور ${l} چھٹی پر ہیں۔`
+      : `Opening ${name} attendance. Currently ${p} Present, ${a} Absent, and ${l} on Leave.`;
+    return {
+      reply,
+      lang,
+      label: `Open ${name}`,
+      action: makeNav('registry', 'today', 'today', () => {
+        state.activeClassId = matchedClass.id;
+      }),
+    };
+  }
+
+  // 3. Notifications / Alerts
+  if (/(notif|alert|نوٹیفکیشن|الرٹ|پیغام)/i.test(q)) {
+    const unread = (state.notifications || []).filter((n) => !n.read).length;
+    return {
+      reply: isUrdu ? `نوٹیفکیشنز کھول رہا ہوں۔ آپ کے ${unread} ان پڑھے الرٹس ہیں۔` : `Opening notifications. You have ${unread} unread alerts.`,
+      lang,
+      label: 'Open Notifications',
+      action: () => {
+        state.notifPanelOpen = true;
+        render();
+      },
+    };
+  }
+
+  // 4. Absent Students summary
+  if (/(absent|ghair\s*hazir|غیر\s*حاضر|ایبسنٹ)/i.test(q)) {
+    let absent = 0;
+    let present = 0;
+    for (const c of state.classes || []) {
+      for (const s of c.students || []) {
+        if (s.status === 'A') absent++;
+        if (s.status === 'P') present++;
+      }
+    }
+    return {
+      reply: isUrdu
+        ? `آج کل ${absent} طلباء غیر حاضر اور ${present} حاضر ہیں۔ میں اٹینڈنس پیج کھول رہا ہوں۔`
+        : `Today there are ${absent} absent and ${present} present students. Opening Attendance.`,
+      lang,
+      label: 'Open Attendance',
+      action: makeNav('registry', 'today', 'today'),
+    };
+  }
+
+  // 5. General Attendance
+  if (/(attendance|hazri|حاضری|اٹینڈنس|roll\s*call)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'جی بالکل، میں آپ کے لیے ڈیلی اٹینڈنس کھول رہا ہوں۔' : 'Sure, opening Daily Attendance for you.',
+      lang,
+      label: 'Open Attendance',
+      action: makeNav('registry', 'today', 'today'),
+    };
+  }
+
+  // 6. Fees & Challans
+  if (/(fee|challan|voucher|فیس|چالان|وؤچر|payment|پیمنٹ)/i.test(q)) {
+    const pendingCount = (state.feeChallans || []).filter((c) => c.status !== 'Paid').length;
+    return {
+      reply: isUrdu ? `فیس اور چالان سیکشن کھول رہا ہوں۔ اس وقت ${pendingCount} چالان پینڈنگ ہیں۔` : `Opening Fees & Challans. There are ${pendingCount} unpaid challans.`,
+      lang,
+      label: 'Open Fees',
+      action: makeNav('fees', 'today', 'fees'),
+    };
+  }
+
+  // 7. Exams & Results
+  if (/(exam|result|marks|paper|امتحان|نتیجہ|رزلٹ|پیپر)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'امتحانات اور رزلٹ ماڈیول کھول رہا ہوں۔' : 'Opening Exams & Results.',
+      lang,
+      label: 'Open Exams',
+      action: makeNav('exams', 'exams', 'exams'),
+    };
+  }
+
+  // 8. Timetable & Teachers
+  if (/(timetable|schedule|period|teacher|ٹائم\s*ٹیبل|کلاس|ٹیچر|اساتذہ)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'ٹائم ٹیبل اور اساتذہ کا سیکشن کھول رہا ہوں۔' : 'Opening Timetable & Faculty Schedule.',
+      lang,
+      label: 'Open Timetable',
+      action: makeNav('incharges', 'subjects', 'classes'),
+    };
+  }
+
+  // 9. Leaves
+  if (/(leave|chutti|چھٹی|لیو)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'چھٹیوں کی درخواستیں کھول رہا ہوں۔' : 'Opening Leave Requests.',
+      lang,
+      label: 'Open Leaves',
+      action: makeNav('reports', 'leaves', 'leave'),
+    };
+  }
+
+  // 10. Staff / Coordination / VP Tasks
+  if (/(staff|coordinator|vice\s*principal|task|سٹاف|ٹاسک|وائس\s*پرنسپل|کوآرڈینیٹر)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'سٹاف اور کوآرڈینیشن ہب کھول رہا ہوں۔' : 'Opening Staff & Coordination Hub.',
+      lang,
+      label: 'Open Coordination Hub',
+      action: makeNav('coordination', 'today', 'today'),
+    };
+  }
+
+  // 11. Courses & Homework
+  if (/(course|homework|diary|ہوم\s*ورک|ڈائری|کورس|سلیبس)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'کورسز اور ڈائری سیکشن کھول رہا ہوں۔' : 'Opening Courses & Diary.',
+      lang,
+      label: 'Open Courses',
+      action: makeNav('courses', 'courses', 'courses'),
+    };
+  }
+
+  // 12. Users / Passwords / Directory
+  if (/(user|password|login|directory|یوزر|پاسورڈ|آئی\s*ڈی)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'یوزرز اور پاسورڈ ڈائریکٹری کھول رہا ہوں۔' : 'Opening Users & Passwords Directory.',
+      lang,
+      label: 'Open Users',
+      action: makeNav('directory', 'profile', 'profile'),
+    };
+  }
+
+  // Fallback: send to full HxAI Assistant
+  return {
+    reply: isUrdu ? 'میں یہ سوال HxAI اسسٹنٹ کو بھیج رہا ہوں تاکہ آپ کو مکمل جواب مل سکے۔' : 'Sending your request to HxAI Assistant for a detailed answer.',
+    lang,
+    fallbackToHxAI: true,
+    action: () => {
+      if (isStaff) state.adminTab = 'hxai';
+      else if (role === 'teacher') state.teacherTab = 'hxai';
+      else if (role === 'student') state.studentTab = 'hxai';
+      state.hxaiCustomText = text;
+      render();
+      window.setTimeout(() => {
+        const inputEl = document.querySelector<HTMLInputElement>('#hxai-chat-form input[name="message"]');
+        if (inputEl) {
+          inputEl.value = text;
+          const formEl = document.getElementById('hxai-chat-form') as HTMLFormElement | null;
+          formEl?.requestSubmit();
+        }
+      }, 150);
+    },
+  };
+}
+
+function trySmartCommandInline(raw: string): boolean {
+  const res = interpretVoiceCommand(raw);
+  if (res.fallbackToHxAI) return false;
+  // Push conversational exchange into HxAI messages thread
+  const nowIso = new Date().toISOString();
+  state.hxaiMessages = [
+    ...state.hxaiMessages,
+    { id: `u-${Date.now()}`, role: 'user', text: raw.trim(), createdAt: nowIso },
+    { id: `a-${Date.now() + 1}`, role: 'assistant', text: res.reply, createdAt: nowIso },
+  ];
+  speakVoiceReply(res.reply, res.lang);
+  if (res.action) {
+    showToast(res.reply);
+    window.setTimeout(() => res.action?.(), 600);
+  } else {
+    render();
+  }
+  return true;
+}
+
 function speakVoiceReply(text: string, lang: 'ur-PK' | 'en-US' = 'en-US') {
   try {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -10921,93 +11220,6 @@ function speakVoiceReply(text: string, lang: 'ur-PK' | 'en-US' = 'en-US') {
   }
 }
 
-function handleSpokenCommand(raw: string, closeModal: () => void) {
-  const text = raw.trim();
-  if (!text) return;
-  const q = text.toLowerCase();
-  const role = state.currentUser.role;
-  const goTab = (adminTab: AdminTab, teacherTab: TeacherTab, studentTab: StudentTab, reply: string) => {
-    closeModal();
-    if (role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal') {
-      state.adminTab = adminTab;
-    } else if (role === 'teacher') {
-      state.teacherTab = teacherTab;
-    } else if (role === 'student') {
-      state.studentTab = studentTab;
-    }
-    showToast(reply);
-    speakVoiceReply(reply, /[\u0600-\u06FF]/.test(text) ? 'ur-PK' : 'en-US');
-    render();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  if (/(notif|alert|نوٹیفکیشن|الرٹ)/.test(q)) {
-    closeModal();
-    state.notifPanelOpen = true;
-    showToast('Opening notifications');
-    speakVoiceReply('Opening notifications');
-    render();
-    return;
-  }
-  if (/(absent|ghair\s*hazir|غیر\s*حاضر)/.test(q)) {
-    let absentCount = 0;
-    for (const c of state.classes || []) {
-      for (const s of c.students || []) {
-        if (s.status === 'A') absentCount++;
-      }
-    }
-    goTab(
-      'registry',
-      'today',
-      'today',
-      `Opening attendance. Currently ${absentCount} absent students.`
-    );
-    return;
-  }
-  if (/(attendance|hazri|حاضری|roll\s*call)/.test(q)) {
-    goTab('registry', 'today', 'today', 'Opening Attendance.');
-    return;
-  }
-  if (/(fee|challan|voucher|فیس|چالان)/.test(q)) {
-    goTab('fees', 'today', 'fees', 'Opening Fees & Challans.');
-    return;
-  }
-  if (/(exam|result|marks|paper|امتحان|نتیجہ)/.test(q)) {
-    goTab('exams', 'exams', 'exams', 'Opening Exams & Results.');
-    return;
-  }
-  if (/(timetable|schedule|period|ٹائم\s*ٹیبل|کلاس)/.test(q)) {
-    goTab('incharges', 'subjects', 'classes', 'Opening Timetable & Schedule.');
-    return;
-  }
-  if (/(leave|chutti|چھٹی)/.test(q)) {
-    goTab('overview', 'leaves', 'leave', 'Opening Leave Requests.');
-    return;
-  }
-  if (/(staff|coordinator|vice\s*principal|task|ٹاسک|کوآرڈینیٹر)/.test(q)) {
-    goTab('coordination', 'today', 'today', 'Opening Staff & Coordination Hub.');
-    return;
-  }
-  if (/(course|homework|diary|ہوم\s*ورک|ڈائری)/.test(q)) {
-    goTab('courses', 'courses', 'courses', 'Opening Courses & Diary.');
-    return;
-  }
-
-  // Fallback: open HxAI Assistant and pre-fill prompt
-  closeModal();
-  if (role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal') {
-    state.adminTab = 'hxai';
-  } else if (role === 'teacher') {
-    state.teacherTab = 'hxai';
-  } else if (role === 'student') {
-    state.studentTab = 'hxai';
-  }
-  state.hxaiCustomText = text;
-  showToast(`Voice query sent to HxAI: "${text}"`);
-  speakVoiceReply('Opening HxAI Assistant for your question.');
-  render();
-}
-
 function openVoiceCommandModal() {
   const existing = document.getElementById('markit-voice-modal');
   if (existing) existing.remove();
@@ -11015,19 +11227,26 @@ function openVoiceCommandModal() {
   let listening = false;
   let activeLang: 'ur-PK' | 'en-US' = 'ur-PK';
   let recognition: any = null;
+  let silenceTimer: number | undefined;
+  let safetyTimer: number | undefined;
+  let latestTranscript = '';
 
   const overlay = document.createElement('div');
   overlay.id = 'markit-voice-modal';
-  overlay.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4';
+  overlay.className = 'fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4';
+
+  const stopListening = () => {
+    listening = false;
+    if (silenceTimer) window.clearTimeout(silenceTimer);
+    if (safetyTimer) window.clearTimeout(safetyTimer);
+    try { recognition?.stop?.(); } catch {}
+    try { cancelAndroidVoice(); } catch {}
+    const micBtn = overlay.querySelector<HTMLButtonElement>('#vc-mic-btn');
+    micBtn?.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+  };
 
   const closeModal = () => {
-    try {
-      listening = false;
-      recognition?.stop?.();
-      cancelAndroidVoice();
-    } catch {
-      // ignore
-    }
+    stopListening();
     overlay.remove();
   };
 
@@ -11038,7 +11257,7 @@ function openVoiceCommandModal() {
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display font-bold text-base text-[#081A42] dark:text-white">Voice Command &amp; HxAI</h3>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400">Speak in Urdu, Roman Urdu, or English</p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Speak naturally or type in Urdu, Roman Urdu &amp; English</p>
           </div>
           <button type="button" id="vc-close" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">✕</button>
         </div>
@@ -11048,22 +11267,32 @@ function openVoiceCommandModal() {
           <button type="button" id="vc-lang-en" class="px-3 py-1 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer">English</button>
         </div>
 
-        <div class="flex flex-col items-center gap-3 py-2">
-          <button type="button" id="vc-mic-btn" class="w-20 h-20 rounded-full bg-gradient-to-tr from-[#081A42] to-[#1d4ed8] text-[#FFBA05] border-4 border-[#FFBA05]/40 shadow-xl flex items-center justify-center cursor-pointer transition-transform active:scale-95">
-            <svg viewBox="0 0 24 24" class="w-9 h-9" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+        <div class="flex flex-col items-center gap-2.5">
+          <button type="button" id="vc-mic-btn" class="w-16 h-16 rounded-full bg-gradient-to-tr from-[#081A42] to-[#1d4ed8] text-[#FFBA05] border-4 border-[#FFBA05]/40 shadow-xl flex items-center justify-center cursor-pointer transition-transform active:scale-95">
+            <svg viewBox="0 0 24 24" class="w-7 h-7" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
           </button>
-          <p id="vc-status" class="text-xs font-semibold text-slate-600 dark:text-slate-300 text-center">Tap mic and say e.g. "Open Attendance" or "حاضری کھولو"</p>
-          <div id="vc-transcript" class="w-full min-h-[40px] px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-white text-center flex items-center justify-center"></div>
+          <p id="vc-status" class="text-xs font-semibold text-slate-600 dark:text-slate-300 text-center">Tap mic to speak — or type your command below</p>
+        </div>
+
+        <form id="vc-form" class="flex gap-2">
+          <input id="vc-input" dir="auto" autocomplete="off" placeholder='e.g. "Hello" or "نرسری کی اٹینڈنس دکھاؤ"' class="flex-1 h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400" />
+          <button type="submit" class="h-10 px-4 rounded-xl bg-[#081A42] hover:bg-[#13368a] text-[#FFBA05] text-xs font-bold cursor-pointer shrink-0">Send</button>
+        </form>
+
+        <div id="vc-reply-box" class="hidden p-3.5 rounded-xl bg-blue-50/90 dark:bg-slate-800 border border-blue-200 dark:border-amber-400/30 text-xs text-slate-800 dark:text-slate-100 space-y-2">
+          <p id="vc-reply-text" dir="auto" class="leading-relaxed font-medium"></p>
+          <button type="button" id="vc-reply-go" class="hidden h-8 px-3 rounded-lg bg-[#081A42] text-[#FFBA05] text-[11px] font-bold cursor-pointer"></button>
         </div>
 
         <div class="flex flex-wrap gap-1.5 justify-center">
           ${[
+            ['ہیلو / Hello', 'Hello'],
+            ['نرسری حاضری', 'نرسری کی اٹینڈنس دکھاؤ'],
             ['Attendance', 'Open Attendance'],
-            ['Absent Count', 'Absent students'],
+            ['Absent', 'Absent students'],
             ['Fees', 'Open Fees'],
             ['Exams', 'Open Exams'],
             ['Timetable', 'Open Timetable'],
-            ['Leaves', 'Open Leaves'],
             ['Alerts', 'Open Notifications'],
           ]
             .map(
@@ -11086,10 +11315,48 @@ function openVoiceCommandModal() {
   };
 
   const statusEl = overlay.querySelector<HTMLElement>('#vc-status')!;
-  const transcriptEl = overlay.querySelector<HTMLElement>('#vc-transcript')!;
+  const inputEl = overlay.querySelector<HTMLInputElement>('#vc-input')!;
+  const formEl = overlay.querySelector<HTMLFormElement>('#vc-form')!;
+  const replyBox = overlay.querySelector<HTMLElement>('#vc-reply-box')!;
+  const replyText = overlay.querySelector<HTMLElement>('#vc-reply-text')!;
+  const replyGoBtn = overlay.querySelector<HTMLButtonElement>('#vc-reply-go')!;
   const micBtn = overlay.querySelector<HTMLButtonElement>('#vc-mic-btn')!;
   const urBtn = overlay.querySelector<HTMLButtonElement>('#vc-lang-ur')!;
   const enBtn = overlay.querySelector<HTMLButtonElement>('#vc-lang-en')!;
+
+  const runCommand = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    stopListening();
+    inputEl.value = clean;
+    const res = interpretVoiceCommand(clean);
+    replyBox.classList.remove('hidden');
+    replyText.textContent = res.reply;
+    statusEl.textContent = 'Command processed!';
+    speakVoiceReply(res.reply, res.lang);
+
+    if (res.fallbackToHxAI) {
+      replyGoBtn.classList.add('hidden');
+      window.setTimeout(() => {
+        closeModal();
+        res.action?.();
+      }, 650);
+      return;
+    }
+
+    if (res.action) {
+      replyGoBtn.classList.remove('hidden');
+      replyGoBtn.textContent = `${res.label || 'Open'} →`;
+      const doGo = () => {
+        closeModal();
+        res.action?.();
+      };
+      replyGoBtn.onclick = doGo;
+      window.setTimeout(doGo, 1100);
+    } else {
+      replyGoBtn.classList.add('hidden');
+    }
+  };
 
   const updateLangUi = () => {
     urBtn.className = `px-3 py-1 rounded-lg text-xs font-bold cursor-pointer ${activeLang === 'ur-PK' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`;
@@ -11102,6 +11369,11 @@ function openVoiceCommandModal() {
   enBtn.onclick = () => {
     activeLang = 'en-US';
     updateLangUi();
+  };
+
+  formEl.onsubmit = (e) => {
+    e.preventDefault();
+    runCommand(inputEl.value);
   };
 
   overlay.querySelector('#vc-close')?.addEventListener('click', closeModal);
@@ -11119,78 +11391,98 @@ function openVoiceCommandModal() {
   });
 
   overlay.querySelectorAll<HTMLButtonElement>('[data-vc-chip]').forEach((chip) => {
-    chip.onclick = () => handleSpokenCommand(chip.dataset.vcChip || '', closeModal);
+    chip.onclick = () => runCommand(chip.dataset.vcChip || '');
   });
 
   micBtn.onclick = () => {
     if (listening) {
-      listening = false;
-      micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
-      statusEl.textContent = 'Stopped listening.';
-      try {
-        recognition?.stop?.();
-        cancelAndroidVoice();
-      } catch {
-        // ignore
+      const captured = latestTranscript || inputEl.value;
+      stopListening();
+      if (captured.trim()) {
+        runCommand(captured);
+      } else {
+        statusEl.textContent = 'Stopped. Tap mic or type a command.';
       }
       return;
     }
 
     listening = true;
+    latestTranscript = '';
+    inputEl.value = '';
     micBtn.classList.add('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
     statusEl.textContent = activeLang === 'ur-PK' ? 'سن رہا ہوں… بولیں!' : 'Listening… Speak now!';
-    transcriptEl.textContent = '';
 
-    // 1. Prefer native Android APK voice bridge
-    const usedAndroid = startAndroidVoice(activeLang, (spoken) => {
-      listening = false;
-      micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
-      if (spoken && spoken.trim()) {
-        transcriptEl.textContent = spoken;
-        handleSpokenCommand(spoken, closeModal);
+    // Safety timeout so it never hangs forever
+    safetyTimer = window.setTimeout(() => {
+      if (!listening) return;
+      const captured = latestTranscript || inputEl.value;
+      stopListening();
+      if (captured.trim()) {
+        runCommand(captured);
       } else {
-        statusEl.textContent = 'No voice detected. Tap mic to try again.';
+        statusEl.textContent = 'No voice detected. Tap mic again or type your command below.';
       }
-    });
-    if (usedAndroid) return;
+    }, 12000);
 
-    // 2. Fallback to browser Web Speech Recognition
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SR) {
-      listening = false;
-      micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
-      statusEl.textContent = 'Speech recognition unavailable on this device. Tap a quick command below.';
+      const usedAndroid = startAndroidVoice(activeLang, (spoken) => {
+        if (!listening) return;
+        stopListening();
+        if (spoken && spoken.trim()) {
+          runCommand(spoken);
+        } else {
+          statusEl.textContent = 'No voice detected. Tap mic again or type below.';
+        }
+      });
+      if (!usedAndroid) {
+        stopListening();
+        statusEl.textContent = 'Mic unavailable in this browser. Type your command or tap a chip below.';
+        inputEl.focus();
+      }
       return;
     }
+
     try {
       recognition = new SR();
       recognition.lang = activeLang;
       recognition.interimResults = true;
       recognition.maxAlternatives = 1;
       recognition.onresult = (event: any) => {
-        const res = event.results?.[event.results.length - 1];
-        const text = res?.[0]?.transcript || '';
-        transcriptEl.textContent = text;
-        if (res?.isFinal) {
-          listening = false;
-          micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
-          handleSpokenCommand(text, closeModal);
+        let combined = '';
+        for (let i = 0; i < (event?.results?.length || 0); i++) {
+          combined += event.results[i]?.[0]?.transcript || '';
         }
+        latestTranscript = combined.trim();
+        inputEl.value = latestTranscript;
+        const last = event?.results?.[event.results.length - 1];
+        if (last?.isFinal && latestTranscript) {
+          runCommand(latestTranscript);
+          return;
+        }
+        if (silenceTimer) window.clearTimeout(silenceTimer);
+        silenceTimer = window.setTimeout(() => {
+          if (listening && latestTranscript) runCommand(latestTranscript);
+        }, 1500);
       };
       recognition.onerror = () => {
-        listening = false;
-        micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
-        statusEl.textContent = 'Could not hear clearly. Tap mic to try again.';
+        if (!listening) return;
+        const captured = latestTranscript || inputEl.value;
+        stopListening();
+        if (captured.trim()) runCommand(captured);
+        else statusEl.textContent = 'Could not hear clearly. Try again or type below.';
       };
       recognition.onend = () => {
-        listening = false;
-        micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
+        if (!listening) return;
+        const captured = latestTranscript || inputEl.value;
+        stopListening();
+        if (captured.trim()) runCommand(captured);
       };
       recognition.start();
     } catch {
-      listening = false;
-      micBtn.classList.remove('animate-pulse', 'ring-4', 'ring-[#FFBA05]');
-      statusEl.textContent = 'Microphone permission blocked or unavailable.';
+      stopListening();
+      statusEl.textContent = 'Microphone blocked. Type your command or tap a chip below.';
+      inputEl.focus();
     }
   };
 }
