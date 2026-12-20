@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'markit-shell-v3';
+const SHELL_CACHE = 'markit-shell-v5';
 const DB_NAME = 'markit-sw-db';
 const STORE_NAME = 'device_state';
 

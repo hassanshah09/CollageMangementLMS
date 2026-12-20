@@ -3016,17 +3016,28 @@ function renderDemoAdModal(state: PortalState): string {
       : 'Featured Campus Partner Offer';
 
   return `
-    <div id="markit-demo-ad-overlay" class="fixed inset-0 w-screen h-[100dvh] z-[120] bg-gradient-to-br from-[#07132c] via-[#050b18] to-[#0a1428] text-white flex flex-col overflow-hidden" role="dialog" aria-modal="true" aria-label="Sponsored Ad">
-      <!-- App-style Floating Top Control Bar (always above ad frames for reliable Desktop & APK taps) -->
-      <div class="relative z-[150] pointer-events-auto h-14 px-3.5 sm:px-6 bg-slate-950/95 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+    <div id="markit-demo-ad-overlay" class="fixed inset-0 w-screen h-[100dvh] z-[200] bg-gradient-to-br from-[#07132c] via-[#050b18] to-[#0a1428] text-white flex flex-col overflow-hidden" role="dialog" aria-modal="true" aria-label="Sponsored Ad">
+      <!-- App-style Floating Top Control Bar (always above all frames & floating widgets for reliable Desktop & APK taps) -->
+      <div class="relative z-[220] pointer-events-auto h-14 px-3 sm:px-6 bg-slate-950/95 border-b border-white/10 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-black uppercase tracking-wider shrink-0">Ad</span>
           <span class="text-xs sm:text-sm font-semibold text-slate-200 truncate">${videoUrl ? 'Sponsored Video Showcase' : 'Full-Screen Sponsor Showcase'}</span>
         </div>
 
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <button
+            type="button"
+            id="demo-ad-retry-btn"
+            data-action="retry-demo-ad-units"
+            title="Reload sponsor ads"
+            class="relative z-[230] h-9 px-2.5 sm:px-3 rounded-full bg-amber-400/20 hover:bg-amber-400/35 border border-amber-400/45 text-amber-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer pointer-events-auto touch-manipulation shrink-0"
+          >
+            <span>↻</span>
+            <span>Retry Ad</span>
+          </button>
+
           <!-- Countdown pill visible ONLY while timer is running -->
-          <span id="demo-ad-skip-pill" class="${canClose ? 'hidden' : 'inline-flex'} items-center gap-1.5 h-9 px-3.5 rounded-full bg-white/15 border border-white/25 backdrop-blur-md text-white text-xs font-bold font-mono">
+          <span id="demo-ad-skip-pill" class="${canClose ? 'hidden' : 'inline-flex'} items-center gap-1.5 h-9 px-3 rounded-full bg-white/15 border border-white/25 backdrop-blur-md text-white text-xs font-bold font-mono">
             <span>Skip in</span>
             <span id="demo-ad-top-timer">${remaining}s</span>
           </span>
@@ -3038,7 +3049,7 @@ function renderDemoAdModal(state: PortalState): string {
             data-action="close-demo-ad-modal"
             aria-label="Close ad"
             title="Cancel and close ad"
-            class="${canClose ? 'hidden' : 'inline-flex'} relative z-[160] items-center justify-center w-10 h-10 min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 active:scale-95 border border-white/25 text-white transition-all cursor-pointer pointer-events-auto touch-manipulation font-bold text-base"
+            class="${canClose ? 'hidden' : 'inline-flex'} relative z-[230] items-center justify-center w-10 h-10 min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 active:scale-95 border border-white/30 text-white transition-all cursor-pointer pointer-events-auto touch-manipulation font-bold text-base"
           >✕</button>
 
           <!-- Unlocked Continue + Close X button appears when timer reaches 0s -->
@@ -3049,7 +3060,7 @@ function renderDemoAdModal(state: PortalState): string {
             ${!canClose || state.busyAction === 'demo-ad-complete' ? 'disabled' : ''}
             aria-label="Close ad and continue"
             title="${esc(readyHint)}"
-            class="${canClose ? 'inline-flex' : 'hidden'} relative z-[160] items-center justify-center gap-1.5 h-10 min-w-[44px] min-h-[44px] px-3.5 rounded-full bg-white text-slate-950 hover:bg-amber-300 active:scale-95 shadow-lg shadow-white/25 transition-all cursor-pointer pointer-events-auto touch-manipulation font-extrabold text-xs sm:text-sm"
+            class="${canClose ? 'inline-flex' : 'hidden'} relative z-[230] items-center justify-center gap-1.5 h-10 min-w-[44px] min-h-[44px] px-3.5 rounded-full bg-white text-slate-950 hover:bg-amber-300 active:scale-95 shadow-lg shadow-white/25 transition-all cursor-pointer pointer-events-auto touch-manipulation font-extrabold text-xs sm:text-sm"
           >
             <span id="demo-ad-btn-label" class="leading-none pointer-events-none">Continue ✓</span>
             <span class="w-6 h-6 rounded-full bg-slate-900 text-white inline-flex items-center justify-center text-xs font-black pointer-events-none">✕</span>
@@ -3058,7 +3069,7 @@ function renderDemoAdModal(state: PortalState): string {
       </div>
 
       <!-- Razor-thin Edge-to-Edge Reward Progress Bar -->
-      <div class="relative z-[145] h-1 w-full bg-white/15 shrink-0">
+      <div class="relative z-[215] h-1 w-full bg-white/15 shrink-0">
         <div id="demo-ad-progress-bar" class="h-full bg-amber-400 transition-all duration-300" style="width:${progressPct}%"></div>
       </div>
 

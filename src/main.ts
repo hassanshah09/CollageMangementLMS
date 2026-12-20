@@ -1046,21 +1046,15 @@ function renderPartnerDirectFallbackIntoSlot(
   darkTone = false
 ) {
   const directUrl = getSafeDirectAdUrl();
-  if (!directUrl) {
-    if (!darkTone) slot.style.display = 'none';
-    return;
-  }
   slot.innerHTML = '';
-  const a = document.createElement('a');
-  a.href = directUrl;
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer sponsored';
-  a.className = darkTone
-    ? 'w-full h-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-[#0f2557] via-[#132d6b] to-slate-900 hover:brightness-110 transition-all text-white no-underline'
-    : 'w-full h-full min-h-[54px] px-3.5 py-2 flex items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-slate-50 via-blue-50/70 to-amber-50/60 dark:from-slate-900 dark:via-[#0f2147] dark:to-slate-900 hover:brightness-[0.98] dark:hover:brightness-110 transition-all text-slate-900 dark:text-white no-underline';
+
+  const wrap = document.createElement('div');
+  wrap.className = darkTone
+    ? 'w-full h-full min-h-[64px] px-3.5 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-[#0f2557] via-[#132d6b] to-slate-900 border border-amber-400/35 text-white'
+    : 'w-full h-full min-h-[54px] px-3.5 py-2 flex items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-slate-50 via-blue-50/70 to-amber-50/60 dark:from-slate-900 dark:via-[#0f2147] dark:to-slate-900 text-slate-900 dark:text-white';
 
   const left = document.createElement('div');
-  left.className = 'min-w-0 flex items-center gap-2.5';
+  left.className = 'min-w-0 flex items-center gap-2.5 flex-1';
 
   const badge = document.createElement('span');
   badge.className =
@@ -1074,29 +1068,51 @@ function renderPartnerDirectFallbackIntoSlot(
   titleEl.className = darkTone
     ? 'text-xs font-bold text-white truncate'
     : 'text-xs font-bold text-[#0a2463] dark:text-amber-300 truncate';
-  titleEl.textContent = compact
-    ? 'Explore Verified Education Partner'
-    : 'Sponsored Partner — Education Tools & Student Services';
+  titleEl.textContent = darkTone
+    ? 'Ad did not load — tap Retry Ad or open sponsor offer'
+    : compact
+      ? 'Explore Verified Education Partner'
+      : 'Sponsored Partner — Education Tools & Student Services';
 
   const subEl = document.createElement('p');
   subEl.className = darkTone
     ? 'text-[10px] text-slate-300 truncate'
     : 'text-[10px] text-slate-500 dark:text-slate-400 truncate';
-  subEl.textContent = 'Family-safe sponsor · Tap to view offer';
+  subEl.textContent = darkTone
+    ? 'Tap Retry ↻ to reload network ads or continue safely'
+    : 'Family-safe sponsor · Tap to view offer';
 
   copyWrap.appendChild(titleEl);
-  if (!compact) copyWrap.appendChild(subEl);
+  if (!compact || darkTone) copyWrap.appendChild(subEl);
   left.appendChild(badge);
   left.appendChild(copyWrap);
+  wrap.appendChild(left);
 
-  const cta = document.createElement('span');
-  cta.className =
-    'px-2.5 py-1 rounded-lg bg-[#0a2463] dark:bg-amber-400 text-white dark:text-[#071947] text-[10px] font-extrabold shrink-0 whitespace-nowrap';
-  cta.textContent = 'View ↗';
+  const actions = document.createElement('div');
+  actions.className = 'flex items-center gap-1.5 shrink-0';
 
-  a.appendChild(left);
-  a.appendChild(cta);
-  slot.appendChild(a);
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.setAttribute('data-action', 'retry-demo-ad-units');
+  retryBtn.className = darkTone
+    ? 'h-8 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer touch-manipulation'
+    : 'h-8 px-2.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer touch-manipulation';
+  retryBtn.textContent = '↻ Retry';
+  actions.appendChild(retryBtn);
+
+  if (directUrl) {
+    const a = document.createElement('a');
+    a.href = directUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer sponsored';
+    a.className =
+      'h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap no-underline';
+    a.textContent = 'Open Offer ↗';
+    actions.appendChild(a);
+  }
+
+  wrap.appendChild(actions);
+  slot.appendChild(wrap);
 }
 
 function scheduleEmptyAdSlotFallback(
@@ -1114,15 +1130,15 @@ function scheduleEmptyAdSlotFallback(
       const hasVisual = Boolean(
         body &&
           (body.querySelector('img, iframe, ins, video, canvas, svg, a[href]') ||
-            (body.innerText.trim().length > 4 && body.scrollHeight >= 24))
+            (body.innerText.trim().length > 8 && body.scrollHeight >= 28))
       );
       if (!hasVisual) {
         renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
       }
     } catch {
-      // ignore cross-origin check errors
+      renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
     }
-  }, 3200);
+  }, 1900);
 }
 
 function mountDemoInlineBanner() {
@@ -1739,6 +1755,51 @@ async function handleCompleteDemoAdWatch(nativeRewarded = false) {
   }
 }
 
+async function retryAllDemoAdUnits() {
+  const slotIds = [
+    'markit-admob-web-rewarded-slot',
+    'markit-adsterra-top-slot',
+    'markit-adsterra-slot',
+    'markit-adsterra-native-slot',
+    'markit-adsterra-bottom-slot',
+    'markit-adsterra-rail-left',
+    'markit-adsterra-rail-right',
+    'markit-saas-mix-slot-mobile-hero',
+    'markit-login-mix-slot',
+    'markit-saas-mix-slot-1',
+    'markit-saas-mix-slot-2a',
+    'markit-saas-mix-slot-2b',
+    'markit-saas-mix-slot-3',
+    'markit-demo-inline-ad',
+  ];
+  for (const id of slotIds) {
+    const el = document.getElementById(id);
+    if (el) {
+      delete el.dataset.loaded;
+      delete el.dataset.configSig;
+      if (id.startsWith('markit-adsterra-') || id === 'markit-admob-web-rewarded-slot') {
+        el.innerHTML = '<span class="text-[11px] text-amber-200">Retrying sponsor ad...</span>';
+      }
+    }
+  }
+  showToast('↻ Retrying sponsor ads...');
+  try {
+    await fetchPublicAdsterraConfig();
+  } catch {
+    // ignore fetch error on retry
+  }
+  if (state.demoAdModalOpen && !state.demoAdBlockerDetected && !state.demoAdUnavailable) {
+    if (state.adsterraConfig?.scriptUrl) {
+      mountAdsterraBannerInSlot();
+    }
+    mountAdsterraNativeInSlot();
+    mountAdsterraExtraSlots();
+  } else {
+    mountDemoInlineBanner();
+    mountSaasLandingMixedAds();
+  }
+}
+
 function ensureDemoAdDelegatedListeners() {
   if (demoAdDelegatedBound) return;
   demoAdDelegatedBound = true;
@@ -1748,7 +1809,8 @@ function ensureDemoAdDelegatedListeners() {
     if (!target || !target.closest) return;
     const closeBtn = target.closest('[data-action="close-demo-ad-modal"]') as HTMLElement | null;
     const completeBtn = target.closest('[data-action="complete-demo-ad-watch"]') as HTMLButtonElement | null;
-    if (!closeBtn && !completeBtn) return;
+    const retryBtn = target.closest('[data-action="retry-demo-ad-units"]') as HTMLElement | null;
+    if (!closeBtn && !completeBtn && !retryBtn) return;
 
     const now = Date.now();
     if (now - lastDemoAdActionTs < 280) return;
@@ -1758,6 +1820,13 @@ function ensureDemoAdDelegatedListeners() {
       e.preventDefault();
       e.stopPropagation();
       handleCloseDemoAdModal();
+      return;
+    }
+
+    if (retryBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      void retryAllDemoAdUnits();
       return;
     }
 
