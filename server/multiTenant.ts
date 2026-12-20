@@ -170,23 +170,38 @@ function validateAdsterraUrl(
 function validateAdMobAppId(raw: string): { ok: true; value: string } | { error: string } {
   const clean = raw.trim();
   if (!clean) return { ok: true, value: '' };
-  if (!/^ca-app-pub-\d{10,20}~\d{6,16}$/.test(clean)) {
-    return {
-      error: 'AdMob App ID must look like ca-app-pub-1234567890123456~1234567890 (with a ~ tilde).',
-    };
+  const parts = clean
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return { ok: true, value: '' };
+  for (const part of parts) {
+    if (!/^ca-app-pub-\d{10,20}~\d{6,16}$/.test(part)) {
+      return {
+        error:
+          'AdMob App ID(s) must look like ca-app-pub-1234567890123456~1234567890 (separated by commas if multiple).',
+      };
+    }
   }
-  return { ok: true, value: clean };
+  return { ok: true, value: parts.join(', ') };
 }
 
 function validateAdMobUnitId(raw: string, label: string): { ok: true; value: string } | { error: string } {
   const clean = raw.trim();
   if (!clean) return { ok: true, value: '' };
-  if (!/^ca-app-pub-\d{10,20}\/\d{6,16}$/.test(clean)) {
-    return {
-      error: `${label} must look like ca-app-pub-1234567890123456/1234567890 (with a / slash).`,
-    };
+  const parts = clean
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return { ok: true, value: '' };
+  for (const part of parts) {
+    if (!/^ca-app-pub-\d{10,20}\/\d{6,16}$/.test(part)) {
+      return {
+        error: `${label} entries must look like ca-app-pub-1234567890123456/1234567890 (separated by commas for backup waterfall).`,
+      };
+    }
   }
-  return { ok: true, value: clean };
+  return { ok: true, value: parts.join(', ') };
 }
 
 function validateAdSensePublisherId(raw: string): { ok: true; value: string } | { error: string } {
@@ -220,10 +235,10 @@ export function createDefaultAdsterraConfig(): AdsterraConfig {
     scriptKey: DEMO_ADSTERRA_UNITS.banners.rect300x250.key,
     scriptUrl: DEMO_ADSTERRA_UNITS.banners.rect300x250.scriptUrl,
     watchDurationSec: 15,
-    admobEnabled: false,
-    admobAppId: '',
-    admobRewardedUnitId: '',
-    admobBannerUnitId: '',
+    admobEnabled: true,
+    admobAppId: 'ca-app-pub-7139692476555096~6322559248, ca-app-pub-7139692476555096~4067046511',
+    admobRewardedUnitId: 'ca-app-pub-7139692476555096/4276889953',
+    admobBannerUnitId: 'ca-app-pub-7139692476555096/3835285604',
     admobNativeUnitId: '',
     admobWebPublisherId: '',
     admobWebRewardedSlot: '',
@@ -3595,9 +3610,22 @@ export class MarkItMultiTenantManager {
     const storedScript = typeof raw.scriptUrl === 'string' ? raw.scriptUrl.trim() : '';
     const storedKey = typeof raw.scriptKey === 'string' ? raw.scriptKey.trim() : '';
     const storedVideo = typeof raw.videoAdUrl === 'string' ? raw.videoAdUrl.trim() : '';
-    const admobAppId = typeof raw.admobAppId === 'string' ? raw.admobAppId.trim() : '';
-    const admobRewardedUnitId = typeof raw.admobRewardedUnitId === 'string' ? raw.admobRewardedUnitId.trim() : '';
-    const admobBannerUnitId = typeof raw.admobBannerUnitId === 'string' ? raw.admobBannerUnitId.trim() : '';
+    const admobSectionUninitialized = raw.admobAppId === undefined && raw.admobEnabled === undefined;
+    const admobAppId = admobSectionUninitialized
+      ? def.admobAppId || ''
+      : typeof raw.admobAppId === 'string'
+        ? raw.admobAppId.trim()
+        : '';
+    const admobRewardedUnitId = admobSectionUninitialized
+      ? def.admobRewardedUnitId || ''
+      : typeof raw.admobRewardedUnitId === 'string'
+        ? raw.admobRewardedUnitId.trim()
+        : '';
+    const admobBannerUnitId = admobSectionUninitialized
+      ? def.admobBannerUnitId || ''
+      : typeof raw.admobBannerUnitId === 'string'
+        ? raw.admobBannerUnitId.trim()
+        : '';
     const admobNativeUnitId = typeof raw.admobNativeUnitId === 'string' ? raw.admobNativeUnitId.trim() : '';
     const admobWebPublisherId = typeof raw.admobWebPublisherId === 'string' ? raw.admobWebPublisherId.trim() : '';
     const admobWebRewardedSlot = typeof raw.admobWebRewardedSlot === 'string' ? raw.admobWebRewardedSlot.trim() : '';
@@ -3628,7 +3656,7 @@ export class MarkItMultiTenantManager {
       videoAdUrl: storedVideo,
       watchDurationSec: Number.isFinite(dur) ? Math.min(180, Math.max(5, Math.round(dur))) : 15,
       videoWatchDurationSec: Number.isFinite(vDur) ? Math.min(180, Math.max(5, Math.round(vDur))) : 15,
-      admobEnabled: Boolean(raw.admobEnabled),
+      admobEnabled: admobSectionUninitialized ? Boolean(def.admobEnabled) : Boolean(raw.admobEnabled),
       admobAppId,
       admobRewardedUnitId,
       admobBannerUnitId,

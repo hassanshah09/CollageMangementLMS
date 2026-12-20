@@ -304,6 +304,17 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     })
   );
 
+  // AdMob Seller Verification (/app-ads.txt)
+  app.get('/app-ads.txt', (_req, res) => {
+    const cfg = manager.getAdsterraConfig();
+    const rawPubSource = cfg.admobAppId || cfg.admobRewardedUnitId || cfg.admobWebPublisherId || '';
+    const pubMatch = rawPubSource.match(/pub-\d{10,20}/);
+    const pubId = pubMatch ? pubMatch[0] : 'pub-7139692476555096';
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.send(`google.com, ${pubId}, DIRECT, f08c47fec0942fa0\n`);
+  });
+
   // Frontend Hosting
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

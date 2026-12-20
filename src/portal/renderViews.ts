@@ -3009,23 +3009,39 @@ function renderDemoAdModal(state: PortalState): string {
     `;
   }
 
+  const directLinkUrl = safeHttpsAdUrl(cfg?.directLinkUrl);
+  const directOfferTitle =
+    cfg?.adNetworkMixMode === 'admob_first'
+      ? 'Google AdMob & Verified Education Partner'
+      : 'Featured Campus Partner Offer';
+
   return `
-    <div class="fixed inset-0 z-[120] bg-black text-white flex flex-col" role="dialog" aria-modal="true" aria-label="Sponsored Ad">
+    <div id="markit-demo-ad-overlay" class="fixed inset-0 z-[120] bg-gradient-to-b from-[#071128] via-[#050b19] to-slate-950 text-white flex flex-col" role="dialog" aria-modal="true" aria-label="Sponsored Ad">
       <!-- App-style Floating Top Control Bar (always above ad frames for reliable APK taps) -->
-      <div class="relative z-[135] pointer-events-auto h-14 px-3.5 sm:px-5 bg-gradient-to-b from-black via-black/95 to-black/85 flex items-center justify-between gap-3 shrink-0">
+      <div class="relative z-[150] pointer-events-auto h-14 px-3.5 sm:px-5 bg-slate-950/95 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-black uppercase tracking-wider shrink-0">Ad</span>
-          <span class="text-xs font-semibold text-slate-200 truncate">${videoUrl ? 'Sponsored Video' : 'Sponsored'}</span>
+          <span class="text-xs font-semibold text-slate-200 truncate">${videoUrl ? 'Sponsored Video' : 'Sponsored Partner'}</span>
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
-          <!-- Countdown pill visible while timer is running -->
+          <!-- Countdown pill visible ONLY while timer is running -->
           <span id="demo-ad-skip-pill" class="${canClose ? 'hidden' : 'inline-flex'} items-center gap-1.5 h-9 px-3.5 rounded-full bg-white/15 border border-white/25 backdrop-blur-md text-white text-xs font-bold font-mono">
             <span>Skip in</span>
             <span id="demo-ad-top-timer">${remaining}s</span>
           </span>
 
-          <!-- Crisp X close/continue button appears exactly when Super Admin timer finishes -->
+          <!-- Always-clickable X cancel button while countdown is running so APK users are never trapped -->
+          <button
+            type="button"
+            id="demo-ad-cancel-x"
+            data-action="close-demo-ad-modal"
+            aria-label="Close ad"
+            title="Cancel and close ad"
+            class="${canClose ? 'hidden' : 'inline-flex'} relative z-[160] items-center justify-center w-10 h-10 min-w-[40px] min-h-[40px] rounded-full bg-white/15 hover:bg-white/25 active:scale-95 border border-white/25 text-white transition-all cursor-pointer pointer-events-auto touch-manipulation font-bold text-base"
+          >✕</button>
+
+          <!-- Unlocked Continue + Close X button appears when timer reaches 0s -->
           <button
             type="button"
             id="demo-ad-verify-btn"
@@ -3033,80 +3049,99 @@ function renderDemoAdModal(state: PortalState): string {
             ${!canClose || state.busyAction === 'demo-ad-complete' ? 'disabled' : ''}
             aria-label="Close ad and continue"
             title="${esc(readyHint)}"
-            class="${canClose ? 'inline-flex' : 'hidden'} relative z-[140] items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-white text-slate-950 hover:bg-amber-300 active:scale-95 shadow-lg shadow-white/25 transition-all cursor-pointer pointer-events-auto touch-manipulation font-black text-lg"
+            class="${canClose ? 'inline-flex' : 'hidden'} relative z-[160] items-center justify-center gap-1.5 h-10 min-w-[44px] min-h-[44px] px-3.5 rounded-full bg-white text-slate-950 hover:bg-amber-300 active:scale-95 shadow-lg shadow-white/25 transition-all cursor-pointer pointer-events-auto touch-manipulation font-extrabold text-xs sm:text-sm"
           >
-            <span id="demo-ad-btn-label" class="leading-none pointer-events-none">✕</span>
+            <span id="demo-ad-btn-label" class="leading-none pointer-events-none">Continue ✓</span>
+            <span class="w-6 h-6 rounded-full bg-slate-900 text-white inline-flex items-center justify-center text-xs font-black pointer-events-none">✕</span>
           </button>
         </div>
       </div>
 
       <!-- Razor-thin Edge-to-Edge Reward Progress Bar -->
-      <div class="relative z-[135] h-1 w-full bg-white/15 shrink-0">
+      <div class="relative z-[145] h-1 w-full bg-white/15 shrink-0">
         <div id="demo-ad-progress-bar" class="h-full bg-amber-400 transition-all duration-300" style="width:${progressPct}%"></div>
       </div>
 
       <!-- Full-Stage Immersive Multi-Slot Ad Canvas -->
-      <div class="relative z-[121] flex-1 w-full overflow-y-auto flex items-stretch justify-center p-3 sm:p-5 gap-4 bg-radial from-slate-900 to-black">
+      <div class="relative z-[121] flex-1 w-full overflow-y-auto flex items-stretch justify-center p-3 sm:p-5 gap-4">
         <!-- Desktop Left Skyscraper Rail (160x600) -->
         <aside class="hidden xl:flex flex-col items-center justify-center shrink-0 w-[168px]">
-          <div id="markit-adsterra-rail-left" class="w-[160px] min-h-[600px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/60 border border-white/10">
-            <span class="text-[10px] text-slate-500">Sponsor</span>
+          <div id="markit-adsterra-rail-left" class="w-[160px] min-h-[600px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-900/70 border border-white/15">
+            <span class="text-[10px] text-slate-400">Sponsor</span>
           </div>
         </aside>
 
-        <!-- Center Video + 300x250 + Native + Responsive Bottom Banner -->
-        <div class="flex-1 min-w-0 flex flex-col items-center justify-center gap-3.5 max-w-3xl">
+        <!-- Center Video + 300x250 + Native + Responsive Bottom Banner + Direct Sponsor Spotlight -->
+        <div class="flex-1 min-w-0 flex flex-col items-center justify-center gap-3 max-w-3xl mx-auto">
           ${
             videoUrl
               ? isDirectVideo
-                ? `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
+                ? `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-slate-900 shadow-2xl border border-white/15">
                     <video id="markit-sponsor-video" src="${esc(videoUrl)}" autoplay playsinline muted loop preload="auto" controlslist="nodownload noremoteplayback" class="w-full h-full object-contain"></video>
                     <button type="button" data-action="toggle-demo-ad-mute" aria-label="Toggle video sound" class="absolute z-10 bottom-3 right-3 h-9 px-3 rounded-full bg-black/75 hover:bg-black text-white border border-white/25 text-xs font-bold backdrop-blur-md cursor-pointer touch-manipulation">🔇 Unmute</button>
                   </div>`
-                : `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
-                    <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+                : `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-slate-900 shadow-2xl border border-white/15">
+                    <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
                   </div>`
               : ''
           }
 
           ${
-            cfg?.admobEnabled && cfg?.admobWebPublisherId && cfg?.admobWebRewardedSlot
-              ? `<div id="markit-admob-web-rewarded-slot" class="min-h-[90px] w-full max-w-[728px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/75 border border-indigo-400/25">
-                  <span class="text-[11px] text-slate-400">Loading AdMob sponsor unit...</span>
+            cfg?.admobEnabled && cfg?.admobWebPublisherId && (cfg?.admobWebRewardedSlot || cfg?.admobWebBannerSlot)
+              ? `<div id="markit-admob-web-rewarded-slot" class="min-h-[90px] w-full max-w-[728px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-900/75 border border-indigo-400/30 p-1">
+                  <span class="text-[11px] text-slate-300">Loading AdMob sponsor unit...</span>
                 </div>`
               : ''
           }
 
           ${
             scriptUrl
-              ? `<div id="markit-adsterra-slot" class="min-h-[250px] w-full max-w-[320px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/70 border border-white/10">
-                  <span class="text-[11px] text-slate-400">Loading sponsor ad...</span>
+              ? `<div id="markit-adsterra-slot" class="min-h-[250px] w-full max-w-[320px] flex items-center justify-center overflow-hidden rounded-2xl bg-slate-900/80 border border-white/15 shadow-xl">
+                  <span class="text-[11px] text-slate-300">Loading sponsor ad...</span>
                 </div>`
               : ''
           }
 
-          <div id="markit-adsterra-native-slot" class="min-h-[100px] w-full max-w-2xl flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/50 border border-white/10">
-            <span class="text-[11px] text-slate-500">Loading sponsored content...</span>
+          <div id="markit-adsterra-native-slot" class="min-h-[100px] w-full max-w-2xl flex items-center justify-center overflow-hidden rounded-2xl bg-slate-900/70 border border-white/15">
+            <span class="text-[11px] text-slate-300">Loading sponsored offer...</span>
           </div>
 
-          <div id="markit-adsterra-bottom-slot" class="min-h-[50px] md:min-h-[90px] w-full max-w-[728px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/50">
-            <span class="text-[10px] text-slate-500">Loading banner ad...</span>
+          <div id="markit-adsterra-bottom-slot" class="min-h-[54px] md:min-h-[90px] w-full max-w-[728px] flex items-center justify-center overflow-hidden rounded-2xl bg-slate-900/70 border border-white/15">
+            <span class="text-[10px] text-slate-400">Loading sponsor banner...</span>
           </div>
+
+          ${
+            directLinkUrl
+              ? `<div class="w-full max-w-2xl rounded-2xl bg-gradient-to-r from-[#0f2557] via-[#132d6b] to-slate-900 border border-amber-400/35 p-3.5 sm:p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-lg">
+                  <div class="min-w-0 space-y-0.5">
+                    <div class="flex items-center gap-2">
+                      <span class="px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[9px] font-extrabold uppercase tracking-wider">Verified Partner</span>
+                      <span class="text-xs font-bold text-white truncate">${esc(directOfferTitle)}</span>
+                    </div>
+                    <p class="text-[11px] text-slate-300 leading-relaxed">Demo access stays 100% free via our verified education sponsors (18+ strictly blocked).</p>
+                  </div>
+                  <a href="${esc(directLinkUrl)}" target="_blank" rel="noopener noreferrer sponsored" class="h-9 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center gap-1.5 shrink-0 shadow-sm cursor-pointer">
+                    <span>Open Offer</span>
+                    <span>↗</span>
+                  </a>
+                </div>`
+              : ''
+          }
 
           <p id="demo-ad-status-line" class="text-[11px] text-amber-300 text-center max-w-md ${state.demoAdStatusText ? '' : 'hidden'}">${esc(state.demoAdStatusText || '')}</p>
         </div>
 
         <!-- Desktop Right Skyscraper Rail (160x300) -->
         <aside class="hidden xl:flex flex-col items-center justify-center shrink-0 w-[168px]">
-          <div id="markit-adsterra-rail-right" class="w-[160px] min-h-[300px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/60 border border-white/10">
-            <span class="text-[10px] text-slate-500">Sponsor</span>
+          <div id="markit-adsterra-rail-right" class="w-[160px] min-h-[300px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-900/70 border border-white/15">
+            <span class="text-[10px] text-slate-400">Sponsor</span>
           </div>
         </aside>
       </div>
 
       <!-- Subtle Minimal App-Ad Footer -->
-      <div class="relative z-[135] pointer-events-auto h-12 px-4 sm:px-6 bg-black/95 border-t border-white/10 flex items-center justify-between gap-3 text-[11px] shrink-0">
-        <button type="button" data-action="close-demo-ad-modal" class="min-h-[40px] px-3 -ml-2 text-slate-300 hover:text-white font-semibold cursor-pointer pointer-events-auto touch-manipulation">Cancel</button>
+      <div class="relative z-[150] pointer-events-auto min-h-12 pb-[env(safe-area-inset-bottom)] px-4 sm:px-6 bg-slate-950/95 border-t border-white/10 flex items-center justify-between gap-3 text-[11px] shrink-0">
+        <button type="button" data-action="close-demo-ad-modal" class="min-h-[40px] px-3 -ml-2 text-slate-200 hover:text-white font-semibold cursor-pointer pointer-events-auto touch-manipulation">Cancel</button>
         <span id="demo-ad-timer-label" class="${canClose ? 'text-emerald-400 font-bold' : 'text-slate-300'}">${
           canClose ? `✓ ${readyHint}` : `Please wait ${remaining}s to close`
         }</span>
@@ -4168,6 +4203,19 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
               </button>
             </div>
 
+            ${
+              !state.isAuthenticated &&
+              (!state.adsterraConfig ||
+                (state.adsterraConfig.enabled !== false && state.adsterraConfig.saasMixAdsEnabled !== false))
+                ? `<div class="md:hidden pt-1 no-print" aria-label="Sponsored">
+                    <div class="flex items-center justify-between px-1 mb-1 text-[10px] text-slate-400 dark:text-slate-500">
+                      <span>Sponsored</span>
+                    </div>
+                    <div id="markit-saas-mix-slot-mobile-hero" class="min-h-[54px] w-full max-w-[360px] mx-auto flex items-center justify-center overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/80 dark:bg-slate-900/60 shadow-2xs"></div>
+                  </div>`
+                : ''
+            }
+
             <div class="p-3.5 rounded-2xl bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-white/15 shadow-xs space-y-1.5 text-xs">
               <p class="font-bold text-[#0a2463] dark:text-amber-300 flex items-center gap-1.5">
                 ${icon('key', 'w-4 h-4 shrink-0')}
@@ -4798,6 +4846,19 @@ export function renderLoginScreen(state: PortalState): string {
             }
           </div>
         </div>
+
+        ${
+          !state.isAuthenticated &&
+          (!state.adsterraConfig ||
+            (state.adsterraConfig.enabled !== false && state.adsterraConfig.saasMixAdsEnabled !== false))
+            ? `<div class="w-full no-print pt-1" aria-label="Sponsored">
+                <div class="flex items-center justify-between px-1 mb-1 text-[10px] text-slate-400 dark:text-slate-500">
+                  <span>Sponsored</span>
+                </div>
+                <div id="markit-login-mix-slot" class="min-h-[54px] w-full flex items-center justify-center overflow-hidden rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white/85 dark:bg-slate-900/75 shadow-2xs"></div>
+              </div>`
+            : ''
+        }
 
         </div>
       </main>
@@ -13381,10 +13442,10 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
     videoAdUrl: '',
     watchDurationSec: 15,
     videoWatchDurationSec: 15,
-    admobEnabled: false,
-    admobAppId: '',
-    admobRewardedUnitId: '',
-    admobBannerUnitId: '',
+    admobEnabled: true,
+    admobAppId: 'ca-app-pub-7139692476555096~6322559248, ca-app-pub-7139692476555096~4067046511',
+    admobRewardedUnitId: 'ca-app-pub-7139692476555096/4276889953',
+    admobBannerUnitId: 'ca-app-pub-7139692476555096/3835285604',
     admobNativeUnitId: '',
     admobWebPublisherId: '',
     admobWebRewardedSlot: '',
@@ -13461,22 +13522,25 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <div>
-            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob App ID (with ~ tilde)</label>
-            <input name="admobAppId" type="text" value="${esc(cfg.admobAppId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob App ID(s) (with ~ tilde)</label>
+            <input name="admobAppId" type="text" value="${esc(cfg.admobAppId || '')}" placeholder="ca-app-pub-...~app1, ca-app-pub-...~app2" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
           </div>
           <div>
-            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Rewarded Ad Unit ID (Highest RPM)</label>
-            <input name="admobRewardedUnitId" type="text" value="${esc(cfg.admobRewardedUnitId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Rewarded Unit ID(s) (comma-separate for waterfall)</label>
+            <input name="admobRewardedUnitId" type="text" value="${esc(cfg.admobRewardedUnitId || '')}" placeholder="ca-app-pub-.../unit1, ca-app-pub-.../unit2" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
           </div>
           <div>
-            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Banner Unit ID (Optional)</label>
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Banner / Backup Unit ID(s)</label>
             <input name="admobBannerUnitId" type="text" value="${esc(cfg.admobBannerUnitId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
           </div>
           <div>
-            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Native Unit ID (Optional)</label>
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Native Unit ID(s) (Optional)</label>
             <input name="admobNativeUnitId" type="text" value="${esc(cfg.admobNativeUnitId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
           </div>
         </div>
+        <p class="text-[10px] text-indigo-800 dark:text-indigo-200/90 leading-relaxed">
+          Android Package ID: <strong class="font-mono select-all">com.markit.campus</strong> &middot; Seller file <strong class="font-mono">/app-ads.txt</strong> auto-active. Multiple comma-separated Unit IDs run in waterfall order with automatic Adsterra fallback so ads never stop.
+        </p>
 
         <details class="rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 bg-white/70 dark:bg-slate-900/50 px-3 py-2">
           <summary class="text-[11px] font-semibold text-indigo-900 dark:text-indigo-200 cursor-pointer select-none">

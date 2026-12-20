@@ -50,12 +50,23 @@ export function showAndroidAlert(
 }
 
 export function requestAndroidRewardedAd(
-  appId: string,
-  rewardedUnitId: string,
+  appIdRaw: string,
+  rewardedUnitIdsRaw: string,
   sessionId: string,
-  onDone: (res: { supported: boolean; rewarded: boolean; error?: string }) => void
+  onDone: (res: { supported: boolean; rewarded: boolean; error?: string }) => void,
+  blockAdultAds = true
 ): boolean {
-  if (typeof window === 'undefined' || !rewardedUnitId) return false;
+  const appIds = appIdRaw
+    .split(',')
+    .map((a) => a.trim())
+    .filter(Boolean);
+  const appId = appIds[0] || '';
+  const unitIds = rewardedUnitIdsRaw
+    .split(',')
+    .map((u) => u.trim())
+    .filter(Boolean);
+  const primaryUnitId = unitIds[0] || '';
+  if (typeof window === 'undefined' || !primaryUnitId) return false;
   const win = window as any;
   const finish = (res: { supported: boolean; rewarded: boolean; error?: string }) => {
     if (admobRewardTimeout) {
@@ -84,7 +95,7 @@ export function requestAndroidRewardedAd(
 
   if (typeof win.AndroidBridge?.showRewardedAd === 'function') {
     try {
-      win.AndroidBridge.showRewardedAd(appId, rewardedUnitId, sessionId);
+      win.AndroidBridge.showRewardedAd(appId, primaryUnitId, sessionId);
       return true;
     } catch {
       // fall through to MessagePort or fallback
@@ -92,7 +103,7 @@ export function requestAndroidRewardedAd(
   }
   if (typeof win.markitAndroid?.showRewardedAd === 'function') {
     try {
-      win.markitAndroid.showRewardedAd(appId, rewardedUnitId, sessionId);
+      win.markitAndroid.showRewardedAd(appId, primaryUnitId, sessionId);
       return true;
     } catch {
       // fall through
@@ -107,12 +118,33 @@ export function requestAndroidRewardedAd(
   admobRewardTimeout = window.setTimeout(() => {
     finish({ supported: false, rewarded: false });
   }, 1800);
-  port.postMessage(JSON.stringify({ type: 'admob_rewarded', appId, unitId: rewardedUnitId, sessionId }));
+  port.postMessage(
+    JSON.stringify({
+      type: 'admob_rewarded',
+      appId,
+      appIds,
+      unitId: primaryUnitId,
+      unitIds,
+      blockAdultAds,
+      maxAdContentRating: blockAdultAds ? 'G' : 'MA',
+      sessionId,
+    })
+  );
   return true;
 }
 
-export function syncAndroidAdMobConfig(appId: string, bannerUnitId: string, enabled: boolean): boolean {
+export function syncAndroidAdMobConfig(
+  appIdRaw: string,
+  bannerUnitId: string,
+  enabled: boolean,
+  blockAdultAds = true
+): boolean {
   if (typeof window === 'undefined') return false;
+  const appIds = appIdRaw
+    .split(',')
+    .map((a) => a.trim())
+    .filter(Boolean);
+  const appId = appIds[0] || '';
   const win = window as any;
   if (typeof win.AndroidBridge?.configureAdMob === 'function') {
     try {
@@ -121,7 +153,15 @@ export function syncAndroidAdMobConfig(appId: string, bannerUnitId: string, enab
       // ignore
     }
   }
-  return post({ type: 'admob_config', appId, bannerUnitId, enabled });
+  return post({
+    type: 'admob_config',
+    appId,
+    appIds,
+    bannerUnitId,
+    enabled,
+    blockAdultAds,
+    maxAdContentRating: blockAdultAds ? 'G' : 'MA',
+  });
 }
 
 export function startAndroidVoice(lang: string, done: (text: string) => void) {

@@ -11,6 +11,9 @@ android {
     }
     sourceSets.main.assets.srcDirs = ['../web/dist']
 }
+dependencies {
+    implementation 'com.google.android.gms:play-services-ads:23.6.0'
+}
 tasks.register('buildPortal', Exec) {
     workingDir '../web'
     commandLine 'npm.cmd', 'run', 'build'

@@ -638,7 +638,8 @@ async function fetchPublicAdsterraConfig() {
       syncAndroidAdMobConfig(
         state.adsterraConfig.admobAppId || '',
         state.adsterraConfig.admobBannerUnitId || '',
-        Boolean(state.adsterraConfig.enabled)
+        Boolean(state.adsterraConfig.enabled),
+        state.adsterraConfig.blockAdultAds !== false
       );
     }
     if (state.schoolMarkazDemoModalOpen || state.routePath === '/demo') {
@@ -752,27 +753,43 @@ function syncDemoAdCountdownUI() {
   if (barEl) barEl.style.width = `${remaining > 0 ? progressPct : 100}%`;
 
   const skipPill = document.getElementById('demo-ad-skip-pill');
+  const cancelXBtn = document.getElementById('demo-ad-cancel-x') as HTMLButtonElement | null;
   const btn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
   const btnLabel = document.getElementById('demo-ad-btn-label');
   if (remaining <= 0) {
     state.demoAdStatusText = null;
-    if (skipPill) skipPill.classList.add('hidden');
+    if (skipPill) {
+      skipPill.classList.remove('inline-flex');
+      skipPill.classList.add('hidden');
+    }
+    if (cancelXBtn) {
+      cancelXBtn.classList.remove('inline-flex');
+      cancelXBtn.classList.add('hidden');
+    }
     if (btn && state.busyAction !== 'demo-ad-complete') {
       btn.disabled = false;
+      btn.removeAttribute('disabled');
       btn.classList.remove('hidden');
       btn.classList.add('inline-flex');
       btn.title = readyHint;
     }
     if (btnLabel && state.busyAction !== 'demo-ad-complete') {
-      btnLabel.textContent = '✕';
+      btnLabel.textContent = 'Continue ✓';
     }
     stopDemoAdCountdown();
   } else {
-    if (skipPill) skipPill.classList.remove('hidden');
+    if (skipPill) {
+      skipPill.classList.remove('hidden');
+      skipPill.classList.add('inline-flex');
+    }
+    if (cancelXBtn) {
+      cancelXBtn.classList.remove('hidden');
+      cancelXBtn.classList.add('inline-flex');
+    }
     if (btn) {
       btn.disabled = true;
-      btn.classList.add('hidden');
       btn.classList.remove('inline-flex');
+      btn.classList.add('hidden');
     }
   }
 }
@@ -1012,6 +1029,102 @@ function startDemoAdBlockMonitor() {
   }, 25000);
 }
 
+function getSafeDirectAdUrl(): string | null {
+  const raw = (state.adsterraConfig?.directLinkUrl || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function renderPartnerDirectFallbackIntoSlot(
+  slot: HTMLElement,
+  compact = true,
+  darkTone = false
+) {
+  const directUrl = getSafeDirectAdUrl();
+  if (!directUrl) {
+    if (!darkTone) slot.style.display = 'none';
+    return;
+  }
+  slot.innerHTML = '';
+  const a = document.createElement('a');
+  a.href = directUrl;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer sponsored';
+  a.className = darkTone
+    ? 'w-full h-full min-h-[54px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-[#0f2557] via-[#132d6b] to-slate-900 hover:brightness-110 transition-all text-white no-underline'
+    : 'w-full h-full min-h-[54px] px-3.5 py-2 flex items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-slate-50 via-blue-50/70 to-amber-50/60 dark:from-slate-900 dark:via-[#0f2147] dark:to-slate-900 hover:brightness-[0.98] dark:hover:brightness-110 transition-all text-slate-900 dark:text-white no-underline';
+
+  const left = document.createElement('div');
+  left.className = 'min-w-0 flex items-center gap-2.5';
+
+  const badge = document.createElement('span');
+  badge.className =
+    'px-1.5 py-0.5 rounded bg-amber-400 text-[#071947] text-[9px] font-black uppercase tracking-wider shrink-0';
+  badge.textContent = 'Sponsor';
+
+  const copyWrap = document.createElement('div');
+  copyWrap.className = 'min-w-0';
+
+  const titleEl = document.createElement('p');
+  titleEl.className = darkTone
+    ? 'text-xs font-bold text-white truncate'
+    : 'text-xs font-bold text-[#0a2463] dark:text-amber-300 truncate';
+  titleEl.textContent = compact
+    ? 'Explore Verified Education Partner'
+    : 'Sponsored Partner — Education Tools & Student Services';
+
+  const subEl = document.createElement('p');
+  subEl.className = darkTone
+    ? 'text-[10px] text-slate-300 truncate'
+    : 'text-[10px] text-slate-500 dark:text-slate-400 truncate';
+  subEl.textContent = 'Family-safe sponsor · Tap to view offer';
+
+  copyWrap.appendChild(titleEl);
+  if (!compact) copyWrap.appendChild(subEl);
+  left.appendChild(badge);
+  left.appendChild(copyWrap);
+
+  const cta = document.createElement('span');
+  cta.className =
+    'px-2.5 py-1 rounded-lg bg-[#0a2463] dark:bg-amber-400 text-white dark:text-[#071947] text-[10px] font-extrabold shrink-0 whitespace-nowrap';
+  cta.textContent = 'View ↗';
+
+  a.appendChild(left);
+  a.appendChild(cta);
+  slot.appendChild(a);
+}
+
+function scheduleEmptyAdSlotFallback(
+  slotId: string,
+  iframe: HTMLIFrameElement,
+  compact = true,
+  darkTone = false
+) {
+  window.setTimeout(() => {
+    const slot = document.getElementById(slotId);
+    if (!slot || !slot.contains(iframe)) return;
+    try {
+      const doc = iframe.contentDocument;
+      const body = doc?.body;
+      const hasVisual = Boolean(
+        body &&
+          (body.querySelector('img, iframe, ins, video, canvas, svg, a[href]') ||
+            (body.innerText.trim().length > 4 && body.scrollHeight >= 24))
+      );
+      if (!hasVisual) {
+        renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
+      }
+    } catch {
+      // ignore cross-origin check errors
+    }
+  }, 3200);
+}
+
 function mountDemoInlineBanner() {
   if (!state.isDemoMode || state.demoAdBlockGuardActive || state.demoAdModalOpen) return;
   if (state.adsterraConfig && !state.adsterraConfig.enabled) return;
@@ -1025,6 +1138,7 @@ function mountDemoInlineBanner() {
   slot.dataset.loaded = '1';
   slot.innerHTML = '';
 
+  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
   const iframe = document.createElement('iframe');
   iframe.width = String(unit.width);
   iframe.height = String(unit.height);
@@ -1032,15 +1146,18 @@ function mountDemoInlineBanner() {
   iframe.scrolling = 'no';
   iframe.title = 'Sponsored Demo Banner';
   iframe.style.border = '0';
-  iframe.style.maxWidth = '100%';
+  iframe.style.width = '100%';
+  iframe.style.maxWidth = `${unit.width}px`;
   iframe.style.display = 'block';
+  iframe.style.margin = '0 auto';
   iframe.setAttribute(
     'sandbox',
     'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
   );
-  iframe.referrerPolicy = 'no-referrer';
-  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>atOptions={'key':'${unit.key}','format':'iframe','height':${unit.height},'width':${unit.width},'params':{}};</script><script data-cfasync="false" src="${unit.scriptUrl}"></script></body></html>`;
+  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>atOptions={'key':'${unit.key}','format':'iframe','height':${unit.height},'width':${unit.width},'params':{}};</script><script data-cfasync="false" src="${unit.scriptUrl}"></script></body></html>`;
   slot.appendChild(iframe);
+  scheduleEmptyAdSlotFallback('markit-demo-inline-ad', iframe, true, false);
 }
 
 function mountAdsterraBannerInSlot() {
@@ -1059,6 +1176,7 @@ function mountAdsterraBannerInSlot() {
 
   const key = (state.adsterraConfig?.scriptKey || '').trim();
   const safeKey = key && /^[a-zA-Z0-9_-]{4,120}$/.test(key) ? key : DEMO_ADSTERRA_UNITS.banners.rect300x250.key;
+  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
   const iframe = document.createElement('iframe');
   iframe.width = '300';
   iframe.height = '250';
@@ -1066,15 +1184,17 @@ function mountAdsterraBannerInSlot() {
   iframe.scrolling = 'no';
   iframe.title = 'Sponsor Ad';
   iframe.style.border = '0';
-  iframe.style.maxWidth = '100%';
+  iframe.style.width = '100%';
+  iframe.style.maxWidth = '300px';
   iframe.style.margin = '0 auto';
   iframe.setAttribute(
     'sandbox',
     'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
   );
-  iframe.referrerPolicy = 'no-referrer';
-  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:#0f172a;overflow:hidden;"><script>atOptions={'key':'${safeKey}','format':'iframe','height':250,'width':300,'params':{}};</script><script data-cfasync="false" src="${parsed.toString()}"></script></body></html>`;
+  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>atOptions={'key':'${safeKey}','format':'iframe','height':250,'width':300,'params':{}};</script><script data-cfasync="false" src="${parsed.toString()}"></script></body></html>`;
   slot.appendChild(iframe);
+  scheduleEmptyAdSlotFallback('markit-adsterra-slot', iframe, false, true);
 }
 
 function mountAdsterraNativeInSlot() {
@@ -1085,6 +1205,7 @@ function mountAdsterraNativeInSlot() {
   slot.dataset.loaded = '1';
   slot.innerHTML = '';
 
+  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
   const iframe = document.createElement('iframe');
   iframe.style.width = '100%';
   iframe.style.minHeight = '100px';
@@ -1098,15 +1219,17 @@ function mountAdsterraNativeInSlot() {
     'sandbox',
     'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
   );
-  iframe.referrerPolicy = 'no-referrer';
-  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:4px;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;overflow:hidden;"><script async fetchpriority="high" data-cfasync="false" src="${scriptUrl}"></script><div id="${containerId}"></div></body></html>`;
+  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:4px;background:transparent;color:#e2e8f0;font-family:system-ui,sans-serif;overflow:hidden;"><script async fetchpriority="high" data-cfasync="false" src="${scriptUrl}"></script><div id="${containerId}"></div></body></html>`;
   slot.appendChild(iframe);
+  scheduleEmptyAdSlotFallback('markit-adsterra-native-slot', iframe, false, true);
 }
 
 function mountAdsterraIframeUnit(
   slotId: string,
   unit: { key: string; scriptUrl: string; width: number; height: number },
-  title = 'Sponsor Ad'
+  title = 'Sponsor Ad',
+  darkTone = false
 ) {
   const slot = document.getElementById(slotId);
   if (!slot || slot.dataset.loaded === '1') return;
@@ -1114,6 +1237,7 @@ function mountAdsterraIframeUnit(
   slot.dataset.loaded = '1';
   slot.innerHTML = '';
 
+  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
   const iframe = document.createElement('iframe');
   iframe.width = String(unit.width);
   iframe.height = String(unit.height);
@@ -1121,16 +1245,18 @@ function mountAdsterraIframeUnit(
   iframe.scrolling = 'no';
   iframe.title = title;
   iframe.style.border = '0';
-  iframe.style.maxWidth = '100%';
+  iframe.style.width = '100%';
+  iframe.style.maxWidth = `${unit.width}px`;
   iframe.style.display = 'block';
   iframe.style.margin = '0 auto';
   iframe.setAttribute(
     'sandbox',
     'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
   );
-  iframe.referrerPolicy = 'no-referrer';
-  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:#020617;overflow:hidden;"><script>atOptions={'key':'${unit.key}','format':'iframe','height':${unit.height},'width':${unit.width},'params':{}};</script><script data-cfasync="false" src="${unit.scriptUrl}"></script></body></html>`;
+  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>atOptions={'key':'${unit.key}','format':'iframe','height':${unit.height},'width':${unit.width},'params':{}};</script><script data-cfasync="false" src="${unit.scriptUrl}"></script></body></html>`;
   slot.appendChild(iframe);
+  scheduleEmptyAdSlotFallback(slotId, iframe, unit.height <= 90, darkTone);
 }
 
 function ensureAdSenseScriptLoaded(pubId: string): boolean {
@@ -1169,13 +1295,29 @@ function mountGoogleWebAdInSlot(
   pubId: string,
   slotOrPath: string,
   width: number,
-  height: number
+  height: number,
+  onUnfilled?: () => void
 ): boolean {
   const host = document.getElementById(slotId);
   if (!host || host.dataset.loaded === '1') return false;
   const cleanPub = pubId.trim();
   const cleanSlot = slotOrPath.trim();
   if (!cleanSlot) return false;
+  const enforceFamilySafe = !state.adsterraConfig || state.adsterraConfig.blockAdultAds !== false;
+
+  const scheduleFallbackCheck = (insEl?: HTMLElement) => {
+    if (!onUnfilled) return;
+    window.setTimeout(() => {
+      const currentHost = document.getElementById(slotId);
+      if (!currentHost) return;
+      const status = insEl?.getAttribute('data-ad-status') || '';
+      const hasContent = currentHost.querySelector('iframe') && currentHost.offsetHeight >= 24;
+      if (status === 'unfilled' || !hasContent) {
+        delete currentHost.dataset.loaded;
+        onUnfilled();
+      }
+    }, 2400);
+  };
 
   // GPT / Google Ad Manager Ad Unit Path (e.g. /1234567/rewarded)
   if (/^\/[a-zA-Z0-9_.,/-]{3,160}$/.test(cleanSlot)) {
@@ -1195,7 +1337,11 @@ function mountGoogleWebAdInSlot(
       googletag?: {
         cmd: Array<() => void>;
         defineSlot?: (path: string, size: [number, number], id: string) => { addService: (svc: unknown) => void } | null;
-        pubads?: () => { enableSingleRequest: () => void };
+        pubads?: () => {
+          enableSingleRequest: () => void;
+          setTargeting?: (key: string, val: string) => void;
+          setTagForChildDirectedTreatment?: (val: number) => void;
+        };
         enableServices?: () => void;
         display?: (id: string) => void;
       };
@@ -1205,14 +1351,20 @@ function mountGoogleWebAdInSlot(
         const gt = win.googletag;
         if (!gt?.defineSlot || !gt.pubads || !gt.enableServices || !gt.display) return;
         const defined = gt.defineSlot(cleanSlot, [width, height], divId);
-        if (defined) defined.addService(gt.pubads());
-        gt.pubads().enableSingleRequest();
+        const pubads = gt.pubads();
+        if (defined) defined.addService(pubads);
+        if (enforceFamilySafe) {
+          pubads.setTargeting?.('max_ad_content_rating', 'G');
+          pubads.setTargeting?.('safe_family', '1');
+        }
+        pubads.enableSingleRequest();
         gt.enableServices();
         gt.display(divId);
       } catch {
         // ignore GPT init errors
       }
     });
+    scheduleFallbackCheck(container);
     return true;
   }
 
@@ -1234,6 +1386,9 @@ function mountGoogleWebAdInSlot(
   ins.setAttribute('data-ad-slot', cleanSlot);
   ins.setAttribute('data-ad-format', 'horizontal');
   ins.setAttribute('data-full-width-responsive', 'true');
+  if (enforceFamilySafe) {
+    ins.setAttribute('data-max-ad-content-rating', 'G');
+  }
   host.appendChild(ins);
   try {
     const win = window as unknown as { adsbygoogle?: unknown[] };
@@ -1242,6 +1397,7 @@ function mountGoogleWebAdInSlot(
   } catch {
     // ignore push errors
   }
+  scheduleFallbackCheck(ins);
   return true;
 }
 
@@ -1250,11 +1406,13 @@ function mountSaasLandingMixedAds() {
   const cfg = state.adsterraConfig;
   if (cfg && (cfg.enabled === false || cfg.saasMixAdsEnabled === false)) return;
 
+  const sMobileHero = document.getElementById('markit-saas-mix-slot-mobile-hero');
+  const sLogin = document.getElementById('markit-login-mix-slot');
   const s1 = document.getElementById('markit-saas-mix-slot-1');
   const s2a = document.getElementById('markit-saas-mix-slot-2a');
   const s2b = document.getElementById('markit-saas-mix-slot-2b');
   const s3 = document.getElementById('markit-saas-mix-slot-3');
-  if (!s1 && !s2a && !s2b && !s3) return;
+  if (!sMobileHero && !sLogin && !s1 && !s2a && !s2b && !s3) return;
 
   const isMobile = window.innerWidth < 768;
   const horizUnit = isMobile
@@ -1263,6 +1421,7 @@ function mountSaasLandingMixedAds() {
   const compactUnit = isMobile
     ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
     : DEMO_ADSTERRA_UNITS.banners.banner468x60;
+  const mobileUnit = DEMO_ADSTERRA_UNITS.banners.mobile320x50;
 
   const hasWebAdMob = Boolean(
     cfg?.admobEnabled &&
@@ -1270,30 +1429,70 @@ function mountSaasLandingMixedAds() {
         (cfg.admobWebBannerSlot && cfg.admobWebBannerSlot.startsWith('/')))
   );
   const mixMode = cfg?.adNetworkMixMode || 'smart_pk_yield';
+  const configSig = `${mixMode}|${hasWebAdMob ? '1' : '0'}|${cfg?.admobWebPublisherId || ''}|${cfg?.admobWebBannerSlot || ''}|${cfg?.directLinkUrl || ''}`;
 
-  // Slot 1 (Hero -> Features divider): AdMob Web when admob_first or mix; Adsterra high-fill leaderboard in smart_pk_yield/adsterra_first
-  if (s1 && s1.dataset.loaded !== '1') {
-    const useAdMobHere = hasWebAdMob && (mixMode === 'admob_first' || mixMode === 'mix');
+  const mountSmartHorizSlot = (
+    el: HTMLElement | null,
+    slotId: string,
+    unit: { key: string; scriptUrl: string; width: number; height: number },
+    title: string,
+    preferAdMob: boolean
+  ) => {
+    if (!el) return;
+    if (el.dataset.loaded === '1' && el.dataset.configSig === configSig) return;
+    delete el.dataset.loaded;
+    el.dataset.configSig = configSig;
+    const mountFallback = () => mountAdsterraIframeUnit(slotId, unit, title, false);
     if (
-      !useAdMobHere ||
+      !preferAdMob ||
       !mountGoogleWebAdInSlot(
-        'markit-saas-mix-slot-1',
+        slotId,
         cfg?.admobWebPublisherId || '',
         cfg?.admobWebBannerSlot || '',
-        horizUnit.width,
-        horizUnit.height
+        unit.width,
+        unit.height,
+        mountFallback
       )
     ) {
-      mountAdsterraIframeUnit('markit-saas-mix-slot-1', horizUnit, 'Sponsored Partner');
+      mountFallback();
     }
-  }
+  };
+
+  // Mobile Hero slot (visible right away on phones without long scrolling)
+  mountSmartHorizSlot(
+    sMobileHero,
+    'markit-saas-mix-slot-mobile-hero',
+    mobileUnit,
+    'Sponsored Mobile Partner',
+    hasWebAdMob && (mixMode === 'admob_first' || mixMode === 'mix')
+  );
+
+  // Login / Android APK Entry slot (below login card, never covers inputs)
+  mountSmartHorizSlot(
+    sLogin,
+    'markit-login-mix-slot',
+    mobileUnit,
+    'Sponsored Partner',
+    hasWebAdMob && mixMode !== 'adsterra_first'
+  );
+
+  // Slot 1 (Hero -> Features divider): Waterfall between Google Web Ad and Adsterra Leaderboard
+  mountSmartHorizSlot(
+    s1,
+    'markit-saas-mix-slot-1',
+    horizUnit,
+    'Sponsored Partner',
+    hasWebAdMob && (mixMode === 'admob_first' || mixMode === 'mix')
+  );
 
   // Slot 2a (Modules -> Subscribe left card): High-CPM Adsterra Native Banner blends with card UI
-  if (s2a && s2a.dataset.loaded !== '1') {
+  if (s2a && (s2a.dataset.loaded !== '1' || s2a.dataset.configSig !== configSig)) {
     const { containerId, scriptUrl } = DEMO_ADSTERRA_UNITS.nativeBanner;
     if (containerId && scriptUrl) {
       s2a.dataset.loaded = '1';
+      s2a.dataset.configSig = configSig;
       s2a.innerHTML = '';
+      const originBase = typeof window !== 'undefined' ? window.location.origin : '';
       const iframe = document.createElement('iframe');
       iframe.style.width = '100%';
       iframe.style.height = '112px';
@@ -1306,46 +1505,32 @@ function mountSaasLandingMixedAds() {
         'sandbox',
         'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
       );
-      iframe.referrerPolicy = 'no-referrer';
-      iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:4px;background:transparent;font-family:system-ui,sans-serif;overflow:hidden;"><script async data-cfasync="false" src="${scriptUrl}"></script><div id="${containerId}"></div></body></html>`;
+      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+      iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:4px;background:transparent;font-family:system-ui,sans-serif;overflow:hidden;"><script async data-cfasync="false" src="${scriptUrl}"></script><div id="${containerId}"></div></body></html>`;
       s2a.appendChild(iframe);
+      scheduleEmptyAdSlotFallback('markit-saas-mix-slot-2a', iframe, false, false);
     }
   }
 
-  // Slot 2b (Desktop right complement): AdMob Web when configured (smart_pk_yield / mix / admob_first), else Adsterra 468x60
-  if (s2b && !isMobile && s2b.dataset.loaded !== '1') {
-    const preferAdMobRight = hasWebAdMob && mixMode !== 'adsterra_first';
-    if (
-      !preferAdMobRight ||
-      !mountGoogleWebAdInSlot(
-        'markit-saas-mix-slot-2b',
-        cfg?.admobWebPublisherId || '',
-        cfg?.admobWebBannerSlot || '',
-        468,
-        90
-      )
-    ) {
-      mountAdsterraIframeUnit('markit-saas-mix-slot-2b', compactUnit, 'Sponsored Feature');
-    }
+  // Slot 2b (Desktop right complement): AdMob Web when configured with instant Adsterra 468x60 fallback
+  if (s2b && !isMobile) {
+    mountSmartHorizSlot(
+      s2b,
+      'markit-saas-mix-slot-2b',
+      compactUnit,
+      'Sponsored Feature',
+      hasWebAdMob && mixMode !== 'adsterra_first'
+    );
   }
 
-  // Slot 3 (Reviews -> Contact divider): Alternate network vs Slot 1 for true mixed coverage
-  if (s3 && s3.dataset.loaded !== '1') {
-    const useAdMobSlot3 =
-      hasWebAdMob && (mixMode === 'smart_pk_yield' || mixMode === 'admob_first' || mixMode === 'adsterra_first');
-    if (
-      !useAdMobSlot3 ||
-      !mountGoogleWebAdInSlot(
-        'markit-saas-mix-slot-3',
-        cfg?.admobWebPublisherId || '',
-        cfg?.admobWebBannerSlot || '',
-        horizUnit.width,
-        horizUnit.height
-      )
-    ) {
-      mountAdsterraIframeUnit('markit-saas-mix-slot-3', horizUnit, 'Sponsored Banner');
-    }
-  }
+  // Slot 3 (Reviews -> Contact divider): Waterfall alternate network vs Slot 1
+  mountSmartHorizSlot(
+    s3,
+    'markit-saas-mix-slot-3',
+    horizUnit,
+    'Sponsored Banner',
+    hasWebAdMob && (mixMode === 'smart_pk_yield' || mixMode === 'admob_first' || mixMode === 'adsterra_first')
+  );
 }
 
 function mountAdsterraExtraSlots() {
@@ -1365,19 +1550,21 @@ function mountAdsterraExtraSlots() {
     mountAdsterraIframeUnit(
       'markit-adsterra-rail-left',
       DEMO_ADSTERRA_UNITS.banners.skyscraper160x600,
-      'Sponsor Skyscraper Left'
+      'Sponsor Skyscraper Left',
+      true
     );
     mountAdsterraIframeUnit(
       'markit-adsterra-rail-right',
       DEMO_ADSTERRA_UNITS.banners.skyscraper160x300,
-      'Sponsor Skyscraper Right'
+      'Sponsor Skyscraper Right',
+      true
     );
   }
   const bottomUnit =
     window.innerWidth >= 768
       ? DEMO_ADSTERRA_UNITS.banners.leaderboard728x90
       : DEMO_ADSTERRA_UNITS.banners.mobile320x50;
-  mountAdsterraIframeUnit('markit-adsterra-bottom-slot', bottomUnit, 'Sponsor Bottom Banner');
+  mountAdsterraIframeUnit('markit-adsterra-bottom-slot', bottomUnit, 'Sponsor Bottom Banner', true);
 }
 
 function syncDemoSocialBar() {
@@ -1403,6 +1590,7 @@ function syncDemoSocialBar() {
     host = document.createElement('div');
     host.id = hostId;
     host.setAttribute('aria-label', 'Sponsored');
+    const originBase = typeof window !== 'undefined' ? window.location.origin : '';
     const iframe = document.createElement('iframe');
     iframe.title = 'Sponsored Social Bar';
     iframe.style.width = '100%';
@@ -1414,14 +1602,14 @@ function syncDemoSocialBar() {
       'sandbox',
       'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
     );
-    iframe.referrerPolicy = 'no-referrer';
-    iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:0;background:transparent;overflow:hidden;"><script data-cfasync="false" src="${DEMO_ADSTERRA_UNITS.socialBarScriptUrl}"></script></body></html>`;
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:0;background:transparent;overflow:hidden;"><script data-cfasync="false" src="${DEMO_ADSTERRA_UNITS.socialBarScriptUrl}"></script></body></html>`;
     host.appendChild(iframe);
     document.body.appendChild(host);
   }
 
   if (inDemoModalDesktop) {
-    // Strictly below the z-[135] top bar & z-[140] X close button so it can never block taps
+    // Strictly below the z-[150] top bar & z-[160] X close button so it can never block taps
     host.style.cssText =
       'position:fixed;bottom:54px;left:12px;width:300px;height:80px;z-index:124;border-radius:12px;overflow:hidden;background:transparent;';
   } else {
@@ -1457,93 +1645,99 @@ async function handleCompleteDemoAdWatch(nativeRewarded = false) {
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
   if (activeBtn) activeBtn.disabled = true;
-  if (activeLbl) activeLbl.textContent = '…';
+  if (activeLbl) activeLbl.textContent = 'Verifying…';
 
-  const res = await api('/api/public/demo-ad-complete', {
-    method: 'POST',
-    body: JSON.stringify({
-      sessionId: state.demoAdSessionId,
-      nativeRewarded: Boolean(nativeRewarded),
-    }),
-  });
-  state.busyAction = null;
+  try {
+    const res = await api('/api/public/demo-ad-complete', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionId: state.demoAdSessionId,
+        nativeRewarded: Boolean(nativeRewarded),
+      }),
+    });
+    state.busyAction = null;
 
-  if (res.ok && res.data?.adToken) {
-    const freshToken = String(res.data.adToken);
-    stopDemoAdCountdown();
-    state.demoAdModalOpen = false;
-    state.demoAdSessionId = null;
-    state.demoAdStatusText = null;
-    state.demoAdStartedAtMs = 0;
-    syncDemoSocialBar();
+    if (res.ok && res.data?.adToken) {
+      const freshToken = String(res.data.adToken);
+      stopDemoAdCountdown();
+      state.demoAdModalOpen = false;
+      state.demoAdSessionId = null;
+      state.demoAdStatusText = null;
+      state.demoAdStartedAtMs = 0;
+      syncDemoSocialBar();
 
-    if (isLoginPurpose) {
-      const unlockRes = await api('/api/public/demo-login-unlock', {
-        method: 'POST',
-        body: JSON.stringify({ adToken: freshToken }),
-      });
-      if (unlockRes.ok && unlockRes.data?.unlocked) {
-        state.demoAccessUnlocked = true;
-        state.demoLoginOtpRequired = false;
-        state.demoLoginExpired = false;
-        state.demoStatusBanner = null;
-        showToast('✓ Sponsor ad verified! Choose a demo role to enter.');
-      } else {
-        showToast(unlockRes.data?.error || 'Could not unlock demo workspace. Please retry the ad.');
+      if (isLoginPurpose) {
+        const unlockRes = await api('/api/public/demo-login-unlock', {
+          method: 'POST',
+          body: JSON.stringify({ adToken: freshToken }),
+        });
+        if (unlockRes.ok && unlockRes.data?.unlocked) {
+          state.demoAccessUnlocked = true;
+          state.demoLoginOtpRequired = false;
+          state.demoLoginExpired = false;
+          state.demoStatusBanner = null;
+          showToast('✓ Sponsor ad verified! Choose a demo role to enter.');
+        } else {
+          showToast(unlockRes.data?.error || 'Could not unlock demo workspace. Please retry the ad.');
+        }
+        render();
+        return;
       }
-      render();
+
+      if (isAnotherPurpose) {
+        clearSubmittedDemoRecord();
+        state.demoSubmittedRecord = null;
+        state.demoAllowAnotherRequest = true;
+        state.demoAdVerified = false;
+        state.demoAdToken = null;
+        state.demoAccessEmail = '';
+        state.demoAccessSchoolName = '';
+        state.demoAccessPassword = '';
+        state.demoStatusBanner = null;
+        state.demoGateTab = 'request';
+        showToast('✓ Sponsor ad complete! You can now fill out another demo request.');
+        render();
+        return;
+      }
+
+      // Automatically submit the demo request to Super Admin right after ad verification!
+      state.demoAdVerified = true;
+      state.demoAdToken = freshToken;
+      await submitDemoAccessRequest(freshToken);
       return;
     }
 
-    if (isAnotherPurpose) {
-      clearSubmittedDemoRecord();
-      state.demoSubmittedRecord = null;
-      state.demoAllowAnotherRequest = true;
-      state.demoAdVerified = false;
-      state.demoAdToken = null;
-      state.demoAccessEmail = '';
-      state.demoAccessSchoolName = '';
-      state.demoAccessPassword = '';
-      state.demoStatusBanner = null;
-      state.demoGateTab = 'request';
-      showToast('✓ Sponsor ad complete! You can now fill out another demo request.');
-      render();
+    if (typeof res.data?.remainingSec === 'number' && res.data.remainingSec > 0) {
+      const reqSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
+      state.demoAdStartedAtMs = Date.now() - Math.max(0, reqSec - res.data.remainingSec) * 1000;
+      if (activeLbl) activeLbl.textContent = 'Continue ✓';
+      startDemoAdCountdown();
+      const errMsg = res.data?.error || `Please wait ${res.data.remainingSec}s more.`;
+      state.demoAdStatusText = errMsg;
+      const statusLine = document.getElementById('demo-ad-status-line');
+      if (statusLine) {
+        statusLine.textContent = errMsg;
+        statusLine.classList.remove('hidden');
+      }
+      showToast(errMsg);
       return;
     }
 
-    // Automatically submit the demo request to Super Admin right after ad verification!
-    state.demoAdVerified = true;
-    state.demoAdToken = freshToken;
-    await submitDemoAccessRequest(freshToken);
-    return;
-  }
-
-  if (typeof res.data?.remainingSec === 'number') {
-    const reqSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
-    state.demoAdStartedAtMs = Date.now() - Math.max(0, reqSec - res.data.remainingSec) * 1000;
-    startDemoAdCountdown();
-    const errMsg = res.data?.error || `Please wait ${res.data.remainingSec}s more.`;
-    state.demoAdStatusText = errMsg;
-    const statusLine = document.getElementById('demo-ad-status-line');
-    if (statusLine) {
-      statusLine.textContent = errMsg;
-      statusLine.classList.remove('hidden');
-    }
+    const errMsg = res.data?.error || 'Ad closed cleanly.';
     showToast(errMsg);
-    return;
+    handleCloseDemoAdModal();
+  } catch {
+    state.busyAction = null;
+    showToast('Ad closed.');
+    handleCloseDemoAdModal();
   }
-
-  // Never trap the user inside an uncloseable ad on APK/WebView when session expired or network dropped
-  const errMsg = res.data?.error || 'Ad session expired. Please tap again to retry.';
-  showToast(errMsg);
-  handleCloseDemoAdModal();
 }
 
 function ensureDemoAdDelegatedListeners() {
   if (demoAdDelegatedBound) return;
   demoAdDelegatedBound = true;
 
-  const dispatch = (e: Event) => {
+  const dispatchClick = (e: Event) => {
     const target = e.target as HTMLElement | null;
     if (!target || !target.closest) return;
     const closeBtn = target.closest('[data-action="close-demo-ad-modal"]') as HTMLElement | null;
@@ -1551,7 +1745,7 @@ function ensureDemoAdDelegatedListeners() {
     if (!closeBtn && !completeBtn) return;
 
     const now = Date.now();
-    if (now - lastDemoAdActionTs < 350) return;
+    if (now - lastDemoAdActionTs < 280) return;
     lastDemoAdActionTs = now;
 
     if (closeBtn) {
@@ -1568,8 +1762,20 @@ function ensureDemoAdDelegatedListeners() {
     }
   };
 
-  document.addEventListener('click', dispatch, true);
-  document.addEventListener('touchend', dispatch, { capture: true, passive: false });
+  document.addEventListener('click', dispatchClick, true);
+  document.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && state.demoAdModalOpen) {
+      handleCloseDemoAdModal();
+    }
+  });
+  window.addEventListener('markit-android-back', () => {
+    if (state.demoAdModalOpen) {
+      handleCloseDemoAdModal();
+    } else if (state.schoolMarkazDemoModalOpen) {
+      state.schoolMarkazDemoModalOpen = false;
+      render();
+    }
+  });
 }
 
 async function submitDemoAccessRequest(adToken?: string): Promise<boolean> {
@@ -1820,9 +2026,13 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = '
 
   if (shouldTryNativeAdMob) {
     let handedOff = false;
+    // Pass both Rewarded + Banner/Backup IDs so Android tries backup unit if primary has no fill
+    const combinedUnitWaterfall = [cfg.admobRewardedUnitId, cfg.admobBannerUnitId]
+      .filter(Boolean)
+      .join(', ');
     const dispatched = requestAndroidRewardedAd(
       cfg.admobAppId || '',
-      cfg.admobRewardedUnitId || '',
+      combinedUnitWaterfall,
       state.demoAdSessionId,
       (admobRes) => {
         if (handedOff) return;
@@ -1832,7 +2042,7 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = '
           return;
         }
         if (admobRes.supported && !admobRes.rewarded) {
-          showToast(admobRes.error || 'AdMob Rewarded ad closed early. Please watch completely.');
+          showToast(admobRes.error || 'AdMob Rewarded ad closed early. Switching to sponsor countdown...');
           state.demoAdModalOpen = true;
           render();
           startDemoAdCountdown();
@@ -1842,7 +2052,8 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = '
         state.demoAdModalOpen = true;
         render();
         startDemoAdCountdown();
-      }
+      },
+      cfg.blockAdultAds !== false
     );
     if (dispatched) {
       return;
@@ -3820,6 +4031,29 @@ function bindEvents() {
   });
 
   ensureDemoAdDelegatedListeners();
+
+  document.querySelectorAll<HTMLElement>('[data-action="close-demo-ad-modal"]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - lastDemoAdActionTs < 280) return;
+      lastDemoAdActionTs = now;
+      handleCloseDemoAdModal();
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-action="complete-demo-ad-watch"]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (btn.disabled) return;
+      const now = Date.now();
+      if (now - lastDemoAdActionTs < 280) return;
+      lastDemoAdActionTs = now;
+      void handleCompleteDemoAdWatch();
+    };
+  });
 
   document.querySelectorAll<HTMLElement>('[data-action="request-another-demo"]').forEach((btn) => {
     btn.onclick = () => {

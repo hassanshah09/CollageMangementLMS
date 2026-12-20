@@ -77,7 +77,11 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         web.setWebViewClient(new WebViewClient(){
             private String resolveMimeType(String path,boolean mainFrame,String contentType){
                 if(mainFrame||"/".equals(path)||"/login".equals(path)||"/demo".equals(path)||"/subscribe".equals(path))
@@ -266,6 +270,12 @@ public class MainActivity extends Activity {
             voice(words==null||words.isEmpty()?"":words.get(0));
         }
     }
-    public void onBackPressed(){if(web.canGoBack())web.goBack();else moveTaskToBack(true);}
+    public void onBackPressed(){
+        web.evaluateJavascript("(function(){var open=!!document.getElementById('markit-demo-ad-overlay');window.dispatchEvent(new CustomEvent('markit-android-back'));return open?'closed':'none'})()",val->{
+            if("\"closed\"".equals(val))return;
+            if(web.canGoBack())web.goBack();
+            else moveTaskToBack(true);
+        });
+    }
     protected void onDestroy(){if(channel!=null)channel.close();web.destroy();super.onDestroy();}
 }
