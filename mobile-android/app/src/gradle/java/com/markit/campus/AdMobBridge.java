@@ -4,9 +4,17 @@ import android.app.Activity;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.webkit.WebView;
+import android.widget.FrameLayout;
 import com.google.android.gms.ads.AdError;
+import com.google.android.gms.ads.AdListener;
 import com.google.android.gms.ads.AdRequest;
+import com.google.android.gms.ads.AdSize;
+import com.google.android.gms.ads.AdView;
 import com.google.android.gms.ads.FullScreenContentCallback;
 import com.google.android.gms.ads.LoadAdError;
 import com.google.android.gms.ads.MobileAds;
@@ -25,8 +33,24 @@ public final class AdMobBridge {
     private static AppOpenAd preloadedAppOpen = null;
     private static boolean loadingAppOpen = false;
     private static long lastAppOpenShownMs = 0L;
+    private static AdView bannerView = null;
+    private static String activeBannerUnit = "";
 
     private AdMobBridge() {}
+
+    private static void removeBannerView() {
+        if (bannerView != null) {
+            try {
+                ViewParent parent = bannerView.getParent();
+                if (parent instanceof ViewGroup) {
+                    ((ViewGroup) parent).removeView(bannerView);
+                }
+                bannerView.destroy();
+            } catch (Throwable ignored) {}
+            bannerView = null;
+            activeBannerUnit = "";
+        }
+    }
 
     private static void ensureInit(Activity activity, boolean blockAdultAds) {
         RequestConfiguration.Builder cfg = new RequestConfiguration.Builder();
@@ -58,9 +82,53 @@ public final class AdMobBridge {
         boolean enabled,
         boolean blockAdultAds
     ) {
-        if (activity == null || activity.isFinishing() || activity.isDestroyed() || !enabled) return;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
         new Handler(Looper.getMainLooper()).post(() -> {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            if (!enabled) {
+                removeBannerView();
+                return;
+            }
             ensureInit(activity, blockAdultAds);
+
+            String primaryBannerId = bannerUnitId != null ? bannerUnitId.split(",")[0].trim() : "";
+            if (primaryBannerId.isEmpty()) {
+                removeBannerView();
+            } else if (bannerView == null || !primaryBannerId.equals(activeBannerUnit)) {
+                ViewGroup root = activity.findViewById(android.R.id.content);
+                if (root != null) {
+                    removeBannerView();
+                    final AdView adView = new AdView(activity);
+                    adView.setAdUnitId(primaryBannerId);
+                    adView.setAdSize(AdSize.BANNER);
+                    adView.setVisibility(View.GONE);
+                    adView.setAdListener(new AdListener() {
+                        @Override
+                        public void onAdLoaded() {
+                            if (bannerView == adView) {
+                                adView.setVisibility(View.VISIBLE);
+                            }
+                        }
+                        @Override
+                        public void onAdFailedToLoad(LoadAdError err) {
+                            Log.w(TAG, "Banner failed (" + primaryBannerId + "): " + err.getMessage());
+                            if (bannerView == adView) {
+                                adView.setVisibility(View.GONE);
+                            }
+                        }
+                    });
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
+                    );
+                    root.addView(adView, lp);
+                    bannerView = adView;
+                    activeBannerUnit = primaryBannerId;
+                    adView.loadAd(buildRequest(blockAdultAds));
+                }
+            }
+
             if (appOpenUnitId != null && !appOpenUnitId.trim().isEmpty() && preloadedAppOpen == null && !loadingAppOpen) {
                 String primaryOpenId = appOpenUnitId.split(",")[0].trim();
                 if (!primaryOpenId.isEmpty()) {

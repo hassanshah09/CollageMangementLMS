@@ -68,6 +68,7 @@ export function handleAdFrameRequest(request: Request, blockAdultDefault = true)
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="markit-ad-frame" content="1">
 <base target="_blank">
 <style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;}</style>
 </head>
@@ -101,6 +102,7 @@ export function handleAdFrameRequest(request: Request, blockAdultDefault = true)
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="markit-ad-frame" content="1">
 <base target="_blank">
 <style>html,body{margin:0;padding:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;}</style>
 </head>

@@ -40,6 +40,7 @@ import {
   type UserProfile,
   type UserRole,
 } from '../src/types/markit.ts';
+import { handleAdFrameRequest } from './adFrame.ts';
 import {
   computeExamGrade,
   convertVoiceTranscriptToBullets,
@@ -519,6 +520,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
 
   if (method === 'GET' && path === '/api/public/adsterra-config') {
     return jsonResponse({ ok: true, config: manager.getPublicAdsterraConfig() }, 200, cors);
+  }
+
+  if (method === 'GET' && path === '/api/public/ad-frame') {
+    const cfg = manager.getAdsterraConfig();
+    return handleAdFrameRequest(req, cfg.blockAdultAds !== false);
   }
 
   if (method === 'POST' && path === '/api/public/demo-ad-start') {

@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'markit-shell-v5';
+const SHELL_CACHE = 'markit-shell-v6';
 const DB_NAME = 'markit-sw-db';
 const STORE_NAME = 'device_state';
 
@@ -163,7 +163,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.pathname.startsWith('/downloads/')) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws')) return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws') || url.pathname === '/ad-frame') return;
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req,{cache:'no-store'})

@@ -627,6 +627,24 @@ let demoAdBlockMonitorId: number | null = null;
 let demoAdGuardVisibilityBound = false;
 let lastRenderedAuth = false;
 
+function syncNativeAndroidAdMobState() {
+  if (!isAndroidApp() || !state.adsterraConfig?.admobEnabled) return;
+  const cfg = state.adsterraConfig;
+  const allowNativeBanner = Boolean(
+    cfg.enabled &&
+      cfg.admobBannerUnitId &&
+      !state.isAuthenticated &&
+      !state.installApkModalOpen
+  );
+  syncAndroidAdMobConfig(
+    cfg.admobAppId || '',
+    cfg.admobBannerUnitId || '',
+    allowNativeBanner,
+    cfg.blockAdultAds !== false,
+    cfg.admobAppOpenUnitId || ''
+  );
+}
+
 async function fetchPublicAdsterraConfig() {
   const res = await api('/api/public/adsterra-config');
   if (res.ok && res.data?.config) {
@@ -634,15 +652,7 @@ async function fetchPublicAdsterraConfig() {
     if (!state.adsterraConfig?.activeGate) {
       state.demoAdBlockerDetected = false;
     }
-    if (isAndroidApp() && state.adsterraConfig?.admobEnabled) {
-      syncAndroidAdMobConfig(
-        state.adsterraConfig.admobAppId || '',
-        state.adsterraConfig.admobBannerUnitId || '',
-        Boolean(state.adsterraConfig.enabled),
-        state.adsterraConfig.blockAdultAds !== false,
-        state.adsterraConfig.admobAppOpenUnitId || ''
-      );
-    }
+    syncNativeAndroidAdMobState();
     if (state.schoolMarkazDemoModalOpen || state.routePath === '/demo') {
       render();
     } else if (!state.isAuthenticated) {
@@ -1046,7 +1056,24 @@ function buildAdFrameUrl(params: Record<string, string | number>): string {
   for (const [k, v] of Object.entries(params)) {
     qs.set(k, String(v));
   }
-  return buildApiUrl(`/ad-frame?${qs.toString()}`);
+  return buildApiUrl(`/api/public/ad-frame?${qs.toString()}`);
+}
+
+function buildAdsterraFallbackSrcDoc(
+  key: string,
+  width: number,
+  height: number,
+  scriptUrl: string
+): string {
+  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
+  const safeAtOptions = JSON.stringify({
+    key,
+    format: 'iframe',
+    height,
+    width,
+    params: {},
+  }).replace(/</g, '\\u003c');
+  return `<!doctype html><html><head>${originBase ? `<base href="${escapeHtml(originBase)}/" target="_blank">` : '<base target="_blank">'}<meta name="markit-ad-frame" content="1"><meta name="referrer" content="strict-origin-when-cross-origin"></head><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>var atOptions=${safeAtOptions};</script><script data-cfasync="false" src="${escapeHtml(scriptUrl)}"></script></body></html>`;
 }
 
 function mountDirectNativeAdIntoSlot(
@@ -1192,6 +1219,22 @@ function renderPartnerDirectFallbackIntoSlot(
   slot.appendChild(wrap);
 }
 
+function isSelfAppLoadedInIframe(iframe: HTMLIFrameElement): boolean {
+  try {
+    const doc = iframe.contentDocument;
+    if (!doc) return false;
+    if (doc.getElementById('app')) return true;
+    if (/\bMarkIt\b/i.test(doc.title || '')) return true;
+    if (!doc.querySelector('meta[name="markit-ad-frame"]')) {
+      const txt = (doc.body?.innerText || '').trim();
+      if (!txt || txt.startsWith('{') || txt.includes('MarkIt')) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 function scheduleEmptyAdSlotFallback(
   slotId: string,
   iframe: HTMLIFrameElement,
@@ -1203,6 +1246,10 @@ function scheduleEmptyAdSlotFallback(
     if (!slot || !slot.contains(iframe)) return;
     try {
       const doc = iframe.contentDocument;
+      if (isSelfAppLoadedInIframe(iframe)) {
+        renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
+        return;
+      }
       const body = doc?.body;
       const hasVisual = Boolean(
         body &&
@@ -1219,16 +1266,14 @@ function scheduleEmptyAdSlotFallback(
   }, 6500);
 }
 
-function mountDemoInlineBanner() {
-  if (!state.isDemoMode || state.demoAdBlockGuardActive || state.demoAdModalOpen) return;
-  if (state.adsterraConfig && !state.adsterraConfig.enabled) return;
-  const slot = document.getElementById('markit-demo-inline-ad');
-  if (!slot || slot.dataset.loaded === '1') return;
-
-  const isMobile = window.innerWidth < 768;
-  const unit = isMobile
-    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
-    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+function mountProtectedAdsterraIframe(
+  slot: HTMLElement,
+  slotId: string,
+  unit: { key: string; scriptUrl: string; width: number; height: number },
+  title: string,
+  compact: boolean,
+  darkTone: boolean
+) {
   slot.dataset.loaded = '1';
   slot.innerHTML = '';
 
@@ -1237,7 +1282,7 @@ function mountDemoInlineBanner() {
   iframe.height = String(unit.height);
   iframe.frameBorder = '0';
   iframe.scrolling = 'no';
-  iframe.title = 'Sponsored Demo Banner';
+  iframe.title = title;
   iframe.style.border = '0';
   iframe.style.width = '100%';
   iframe.style.maxWidth = `${unit.width}px`;
@@ -1248,6 +1293,18 @@ function mountDemoInlineBanner() {
     'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
   );
   iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  iframe.addEventListener('load', () => {
+    if (!iframe.dataset.srcdocFallback && isSelfAppLoadedInIframe(iframe)) {
+      iframe.dataset.srcdocFallback = '1';
+      iframe.removeAttribute('src');
+      iframe.srcdoc = buildAdsterraFallbackSrcDoc(
+        unit.key,
+        unit.width,
+        unit.height,
+        unit.scriptUrl
+      );
+    }
+  });
   iframe.src = buildAdFrameUrl({
     mode: 'banner',
     key: unit.key,
@@ -1257,7 +1314,27 @@ function mountDemoInlineBanner() {
     safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
   });
   slot.appendChild(iframe);
-  scheduleEmptyAdSlotFallback('markit-demo-inline-ad', iframe, true, false);
+  scheduleEmptyAdSlotFallback(slotId, iframe, compact, darkTone);
+}
+
+function mountDemoInlineBanner() {
+  if (!state.isDemoMode || state.demoAdBlockGuardActive || state.demoAdModalOpen) return;
+  if (state.adsterraConfig && !state.adsterraConfig.enabled) return;
+  const slot = document.getElementById('markit-demo-inline-ad');
+  if (!slot || slot.dataset.loaded === '1') return;
+
+  const isMobile = window.innerWidth < 768;
+  const unit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+  mountProtectedAdsterraIframe(
+    slot,
+    'markit-demo-inline-ad',
+    unit,
+    'Sponsored Demo Banner',
+    true,
+    false
+  );
 }
 
 function mountAdsterraBannerInSlot() {
@@ -1271,36 +1348,17 @@ function mountAdsterraBannerInSlot() {
     return;
   }
   if (parsed.protocol !== 'https:') return;
-  slot.dataset.loaded = '1';
-  slot.innerHTML = '';
 
   const key = (state.adsterraConfig?.scriptKey || '').trim();
   const safeKey = key && /^[a-zA-Z0-9_-]{4,120}$/.test(key) ? key : DEMO_ADSTERRA_UNITS.banners.rect300x250.key;
-  const iframe = document.createElement('iframe');
-  iframe.width = '300';
-  iframe.height = '250';
-  iframe.frameBorder = '0';
-  iframe.scrolling = 'no';
-  iframe.title = 'Sponsor Ad';
-  iframe.style.border = '0';
-  iframe.style.width = '100%';
-  iframe.style.maxWidth = '300px';
-  iframe.style.margin = '0 auto';
-  iframe.setAttribute(
-    'sandbox',
-    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
+  mountProtectedAdsterraIframe(
+    slot,
+    'markit-adsterra-slot',
+    { key: safeKey, scriptUrl: parsed.toString(), width: 300, height: 250 },
+    'Sponsor Ad',
+    false,
+    true
   );
-  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-  iframe.src = buildAdFrameUrl({
-    mode: 'banner',
-    key: safeKey,
-    w: 300,
-    h: 250,
-    src: parsed.toString(),
-    safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
-  });
-  slot.appendChild(iframe);
-  scheduleEmptyAdSlotFallback('markit-adsterra-slot', iframe, false, true);
 }
 
 function mountAdsterraNativeInSlot() {
@@ -1321,35 +1379,7 @@ function mountAdsterraIframeUnit(
   const slot = document.getElementById(slotId);
   if (!slot || slot.dataset.loaded === '1') return;
   if (!unit.scriptUrl || !unit.scriptUrl.startsWith('https://')) return;
-  slot.dataset.loaded = '1';
-  slot.innerHTML = '';
-
-  const iframe = document.createElement('iframe');
-  iframe.width = String(unit.width);
-  iframe.height = String(unit.height);
-  iframe.frameBorder = '0';
-  iframe.scrolling = 'no';
-  iframe.title = title;
-  iframe.style.border = '0';
-  iframe.style.width = '100%';
-  iframe.style.maxWidth = `${unit.width}px`;
-  iframe.style.display = 'block';
-  iframe.style.margin = '0 auto';
-  iframe.setAttribute(
-    'sandbox',
-    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
-  );
-  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-  iframe.src = buildAdFrameUrl({
-    mode: 'banner',
-    key: unit.key,
-    w: unit.width,
-    h: unit.height,
-    src: unit.scriptUrl,
-    safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
-  });
-  slot.appendChild(iframe);
-  scheduleEmptyAdSlotFallback(slotId, iframe, unit.height <= 90, darkTone);
+  mountProtectedAdsterraIframe(slot, slotId, unit, title, unit.height <= 90, darkTone);
 }
 
 function ensureAdSenseScriptLoaded(pubId: string): boolean {
@@ -1681,6 +1711,14 @@ function syncDemoSocialBar() {
       'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
     );
     iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.addEventListener('load', () => {
+      if (!iframe.dataset.srcdocFallback && isSelfAppLoadedInIframe(iframe)) {
+        iframe.dataset.srcdocFallback = '1';
+        iframe.removeAttribute('src');
+        const originBase = typeof window !== 'undefined' ? window.location.origin : '';
+        iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${escapeHtml(originBase)}/" target="_blank">` : '<base target="_blank">'}<meta name="markit-ad-frame" content="1"></head><body style="margin:0;padding:0;background:transparent;overflow:hidden;"><script data-cfasync="false" src="${escapeHtml(DEMO_ADSTERRA_UNITS.socialBarScriptUrl)}"></script></body></html>`;
+      }
+    });
     iframe.src = buildAdFrameUrl({
       mode: 'socialbar',
       src: DEMO_ADSTERRA_UNITS.socialBarScriptUrl,
@@ -4256,6 +4294,8 @@ function bindEvents() {
   mountSaasLandingMixedAds();
 
   syncDemoSocialBar();
+
+  syncNativeAndroidAdMobState();
 
   document.getElementById('demo-approved-login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
