@@ -702,6 +702,7 @@ function syncDemoAdCountdownUI() {
   const progressPct = Math.min(100, Math.max(0, Math.round((elapsedSec / requiredSec) * 100)));
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
+  const isInstallPurpose = state.demoAdPurpose === 'install';
   state.demoAdCountdown = remaining;
 
   const topTimer = document.getElementById('demo-ad-top-timer');
@@ -711,7 +712,9 @@ function syncDemoAdCountdownUI() {
     ? 'Tap ✕ to enter demo'
     : isAnotherPurpose
       ? 'Tap ✕ to open new form'
-      : 'Tap ✕ to submit request';
+      : isInstallPurpose
+        ? 'Tap ✕ to open download'
+        : 'Tap ✕ to submit request';
 
   const timerLabel = document.getElementById('demo-ad-timer-label');
   if (timerLabel) {
@@ -1203,6 +1206,7 @@ async function handleCompleteDemoAdWatch() {
   const activeLbl = document.getElementById('demo-ad-btn-label');
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
+  const isInstallPurpose = state.demoAdPurpose === 'install';
   if (activeBtn) activeBtn.disabled = true;
   if (activeLbl) activeLbl.textContent = '…';
 
@@ -1252,6 +1256,12 @@ async function handleCompleteDemoAdWatch() {
       state.demoGateTab = 'request';
       showToast('✓ Sponsor ad complete! You can now fill out another demo request.');
       render();
+      return;
+    }
+
+    if (isInstallPurpose) {
+      showToast('✓ Sponsor ad complete! Opening download popup...');
+      void openInstallApkModalNow();
       return;
     }
 
@@ -1385,7 +1395,76 @@ async function submitDemoAccessRequest(adToken?: string): Promise<boolean> {
   return false;
 }
 
-async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = 'request') {
+async function openInstallApkModalNow() {
+  if (isMobileOrAndroidClient()) return;
+  const isWinDefault = !/Android/i.test(navigator.userAgent || '');
+  state.installApkModalOpen = true;
+  state.installDownloadState = {
+    ...state.installDownloadState,
+    activeTarget: null,
+    progress: 0,
+    statusText: '',
+    animateOpenOnce: true,
+    desktopNotice: undefined,
+    wizardStep: 1,
+    wizardPlatform: isWinDefault ? 'windows' : 'android',
+    bytesLoaded: 0,
+    bytesTotal: isWinDefault ? state.installDownloadState.desktopSizeBytes || 467080 : state.apkReleaseInfo.sizeBytes || 2578281,
+    downloadDone: false,
+    downloadError: undefined,
+    backendCheckStatus: state.isOnline ? 'ok' : 'offline',
+  };
+  render();
+  requestAnimationFrame(() => {
+    state.installDownloadState.animateOpenOnce = false;
+  });
+  const tryVer = async (url: string) => {
+    const r = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' } });
+    if (r.ok && (r.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+      return (await r.json()) as {
+        sizeBytes?: number;
+        sha256?: string;
+        downloadUrl?: string;
+        desktopUrl?: string;
+        desktopFilename?: string;
+        desktopAvailable?: boolean;
+        desktopSizeBytes?: number;
+        desktopSha256?: string;
+      };
+    }
+    return null;
+  };
+  try {
+    const meta = (await tryVer('/downloads/version.json')) || (await tryVer(buildApiUrl('/downloads/version.json')));
+    if (meta) {
+      state.apkReleaseInfo = {
+        ...state.apkReleaseInfo,
+        loading: false,
+        checked: true,
+        available: true,
+        sizeBytes: meta.sizeBytes || state.apkReleaseInfo.sizeBytes,
+        sha256: meta.sha256 || state.apkReleaseInfo.sha256,
+        downloadUrl: meta.downloadUrl || '/downloads/MarkIt.apk',
+      };
+      state.installDownloadState = {
+        ...state.installDownloadState,
+        animateOpenOnce: false,
+        desktopAvailable: Boolean(meta.desktopAvailable ?? true),
+        desktopFilename: meta.desktopFilename || 'MarkIt-Setup-x64.exe',
+        desktopSizeBytes: meta.desktopSizeBytes || state.installDownloadState.desktopSizeBytes,
+        desktopSha256: meta.desktopSha256 || state.installDownloadState.desktopSha256,
+        backendCheckStatus: 'ok',
+      };
+      if (state.installApkModalOpen && !state.installDownloadState.activeTarget) {
+        render();
+      }
+    }
+  } catch {
+    // keep local defaults
+  }
+}
+
+async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' | 'install' = 'request') {
   const email = (state.demoAccessEmail || '').trim();
   if (purpose === 'request' && (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     showToast('Please enter a valid Gmail / email address first.');
@@ -1408,6 +1487,8 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = '
       state.demoStatusBanner = null;
       state.demoGateTab = 'request';
       render();
+    } else if (purpose === 'install') {
+      await openInstallApkModalNow();
     } else {
       state.demoAccessUnlocked = true;
       render();
@@ -1468,6 +1549,8 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = '
       state.demoStatusBanner = null;
       state.demoGateTab = 'request';
       render();
+    } else if (purpose === 'install') {
+      await openInstallApkModalNow();
     } else {
       state.demoAccessUnlocked = true;
       render();
@@ -5041,73 +5124,9 @@ function bindEvents() {
         render();
       };
     } else if (act === 'open-install-apk-modal') {
-      el.onclick = async () => {
+      el.onclick = () => {
         if (isMobileOrAndroidClient()) return;
-        const isWinDefault = !/Android/i.test(navigator.userAgent || '');
-        state.installApkModalOpen = true;
-        state.installDownloadState = {
-          ...state.installDownloadState,
-          activeTarget: null,
-          progress: 0,
-          statusText: '',
-          animateOpenOnce: true,
-          desktopNotice: undefined,
-          wizardStep: 1,
-          wizardPlatform: isWinDefault ? 'windows' : 'android',
-          bytesLoaded: 0,
-          bytesTotal: isWinDefault ? state.installDownloadState.desktopSizeBytes || 467080 : state.apkReleaseInfo.sizeBytes || 2578281,
-          downloadDone: false,
-          downloadError: undefined,
-          backendCheckStatus: state.isOnline ? 'ok' : 'offline',
-        };
-        render();
-        requestAnimationFrame(() => {
-          state.installDownloadState.animateOpenOnce = false;
-        });
-        const tryVer = async (url: string) => {
-          const r = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' } });
-          if (r.ok && (r.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
-            return (await r.json()) as {
-              sizeBytes?: number;
-              sha256?: string;
-              downloadUrl?: string;
-              desktopUrl?: string;
-              desktopFilename?: string;
-              desktopAvailable?: boolean;
-              desktopSizeBytes?: number;
-              desktopSha256?: string;
-            };
-          }
-          return null;
-        };
-        try {
-          const meta = (await tryVer('/downloads/version.json')) || (await tryVer(buildApiUrl('/downloads/version.json')));
-          if (meta) {
-            state.apkReleaseInfo = {
-              ...state.apkReleaseInfo,
-              loading: false,
-              checked: true,
-              available: true,
-              sizeBytes: meta.sizeBytes || state.apkReleaseInfo.sizeBytes,
-              sha256: meta.sha256 || state.apkReleaseInfo.sha256,
-              downloadUrl: meta.downloadUrl || '/downloads/MarkIt.apk',
-            };
-            state.installDownloadState = {
-              ...state.installDownloadState,
-              animateOpenOnce: false,
-              desktopAvailable: Boolean(meta.desktopAvailable ?? true),
-              desktopFilename: meta.desktopFilename || 'MarkIt-Setup-x64.exe',
-              desktopSizeBytes: meta.desktopSizeBytes || state.installDownloadState.desktopSizeBytes,
-              desktopSha256: meta.desktopSha256 || state.installDownloadState.desktopSha256,
-              backendCheckStatus: 'ok',
-            };
-            if (state.installApkModalOpen && !state.installDownloadState.activeTarget) {
-              render();
-            }
-          }
-        } catch {
-          // keep local defaults
-        }
+        void beginDemoAdWatchFlow('install');
       };
     } else if (act === 'close-install-apk-modal') {
       el.onclick = () => {
