@@ -1180,10 +1180,7 @@ export class MarkItMultiTenantManager {
       return { error: 'Please enter a valid Gmail or email address.' };
     }
     const cleanWa = normalizeWhatsAppPhone(params.whatsappNumber);
-    const preferredChannel: 'email' | 'whatsapp' = params.otpChannel === 'whatsapp' ? 'whatsapp' : 'email';
-    if (preferredChannel === 'whatsapp' && (!cleanWa || cleanWa.length < 10)) {
-      return { error: 'Please enter a valid WhatsApp number (e.g. 03001234567 or 923001234567) for WhatsApp OTP delivery.' };
-    }
+    const preferredChannel: 'email' = 'email';
     this.recordDemoAccessLead(cleanEmail, params.schoolName);
     if (!Array.isArray(this.registry.demoRequests)) this.registry.demoRequests = [];
 
@@ -1446,7 +1443,7 @@ export class MarkItMultiTenantManager {
     gmailAccessToken?: string;
     gmailFromEmail?: string;
   }): Promise<
-    | { ok: true; deliveredLive: boolean; provider: string; channel: 'email' | 'whatsapp'; deliveryNote?: string }
+    | { ok: true; deliveredLive: boolean; provider: string; channel: 'email'; deliveryNote?: string }
     | { error: string }
   > {
     const cleanEmail = params.email.trim().toLowerCase();
@@ -1454,96 +1451,13 @@ export class MarkItMultiTenantManager {
     if (!target || target.status !== 'approved') {
       return { error: 'Approved demo account not found for this email.' };
     }
-    const cleanWa = normalizeWhatsAppPhone(params.whatsappNumber) || target.whatsappNumber;
-    const channel: 'email' | 'whatsapp' =
-      (params.otpChannel || target.otpChannel) === 'whatsapp' ? 'whatsapp' : 'email';
-    if (channel === 'whatsapp' && (!cleanWa || cleanWa.length < 10)) {
-      return { error: 'Enter a valid WhatsApp number to send OTP via WhatsApp.' };
-    }
-    if (cleanWa) target.whatsappNumber = cleanWa;
-    target.otpChannel = channel;
+    target.otpChannel = 'email';
 
     const otpCode = this.generateOtpCode();
     target.otpHash = hashPassword(otpCode);
     target.otpExpiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
     target.updatedAt = new Date().toISOString();
     const brandName = this.getEmailBrandName();
-
-    if (channel === 'whatsapp' && cleanWa) {
-      const waText = `${brandName} Demo Verification OTP: *${otpCode}* (valid 24 hours).`;
-      const waLog = await this.sendAutomatedWhatsApp({
-        toPhone: cleanWa,
-        recipientName: target.requesterName || target.schoolName || 'Demo User',
-        schoolName: target.schoolName || brandName,
-        messageText: waText,
-        messageType: 'otp',
-      });
-      if (waLog.deliveredLive) {
-        this.saveRegistry();
-        return {
-          ok: true,
-          deliveredLive: true,
-          provider: waLog.provider,
-          channel: 'whatsapp',
-          deliveryNote: waLog.deliveryNote,
-        };
-      }
-      if (!target.email || !target.email.includes('@')) {
-        this.saveRegistry();
-        return {
-          ok: true,
-          deliveredLive: false,
-          provider: waLog.provider,
-          channel: 'whatsapp',
-          deliveryNote: waLog.deliveryNote,
-        };
-      }
-      // Automatic live email fallback if WhatsApp sender is not registered on Brevo yet
-      const tplFb = buildDemoApprovalOtpEmailHtml({
-        brandName,
-        schoolName: target.schoolName || brandName,
-        email: target.email,
-        temporaryPassword: '(Your approved demo password)',
-        otpCode,
-        daysGranted: target.approvedDays || 3,
-        expiresAt: target.expiresAt || new Date(Date.now() + 86_400_000).toISOString(),
-      });
-      const fbRes = await sendEmailViaProvider({
-        toEmail: target.email,
-        toName: target.requesterName || target.schoolName,
-        subject: tplFb.subject,
-        htmlBody: tplFb.htmlBody,
-        textBody: tplFb.textBody,
-        senderName: brandName,
-        gmailAccessToken: params.gmailAccessToken,
-        gmailFromEmail: params.gmailFromEmail,
-      });
-      const fbNote = fbRes.deliveredLive
-        ? `WhatsApp unavailable (${waLog.deliveryNote}) — backup OTP sent to ${target.email}`
-        : waLog.deliveryNote;
-      this.dispatchAccessEmail({
-        toEmail: target.email,
-        recipientName: target.requesterName || target.schoolName || 'Demo User',
-        recipientRole: 'admin',
-        schoolName: target.schoolName || brandName,
-        schoolCode: 'DEMO',
-        subject: tplFb.subject,
-        bodySnippet: `Resent Demo Verification OTP (WA fallback): ${otpCode}`,
-        loginUrl: '/demo',
-        credentials: { loginIdOrEmail: target.email, otpCode },
-        provider: fbRes.provider,
-        deliveredLive: fbRes.deliveredLive,
-        deliveryNote: fbNote,
-      });
-      this.saveRegistry();
-      return {
-        ok: true,
-        deliveredLive: fbRes.deliveredLive,
-        provider: fbRes.provider,
-        channel: fbRes.deliveredLive ? 'email' : 'whatsapp',
-        deliveryNote: fbNote,
-      };
-    }
 
     const tpl = buildDemoApprovalOtpEmailHtml({
       brandName,
@@ -1572,7 +1486,7 @@ export class MarkItMultiTenantManager {
       schoolName: target.schoolName || brandName,
       schoolCode: 'DEMO',
       subject: tpl.subject,
-      bodySnippet: `Resent Demo Verification OTP: ${otpCode}`,
+      bodySnippet: `Resent Demo Verification OTP (valid 24h): ${otpCode}`,
       loginUrl: '/demo',
       credentials: { loginIdOrEmail: target.email, otpCode },
       provider: sendRes.provider,
@@ -1583,15 +1497,18 @@ export class MarkItMultiTenantManager {
     return { ok: true, deliveredLive: sendRes.deliveredLive, provider: sendRes.provider, channel: 'email', deliveryNote: note };
   }
 
-  public verifyDemoLogin(params: {
+  public async verifyDemoLogin(params: {
     email: string;
     password?: string;
     otp?: string;
-  }):
+    gmailAccessToken?: string;
+    gmailFromEmail?: string;
+  }): Promise<
     | { ok: true; request: DemoAccessRequest }
-    | { requiresOtp: true; request: DemoAccessRequest; error: string }
+    | { requiresOtp: true; emailSent: boolean; deliveredLive: boolean; request: DemoAccessRequest; error: string }
     | { expired: true; request: DemoAccessRequest; error: string }
-    | { error: string } {
+    | { error: string }
+  > {
     const cleanEmail = params.email.trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return { error: 'Enter a valid Gmail / email address.' };
@@ -1601,10 +1518,10 @@ export class MarkItMultiTenantManager {
       return { error: 'No approved demo found for this email. Submit a demo request to Super Admin first.' };
     }
     if (target.status === 'pending') {
-      return { error: 'Your demo request is awaiting Super Admin approval. You will receive your OTP & credentials once approved.' };
+      return { error: 'Your demo request is awaiting Super Admin approval. You will receive your password by email once approved.' };
     }
     if (target.status === 'rejected') {
-      return { error: 'Your demo request was declined by Super Admin.' };
+      return { error: 'Your demo request was declined by Super Admin. Please apply again for a demo.' };
     }
     const expMs = target.expiresAt ? Date.parse(target.expiresAt) : NaN;
     if (Number.isFinite(expMs) && Date.now() > expMs) {
@@ -1613,7 +1530,7 @@ export class MarkItMultiTenantManager {
       return {
         expired: true,
         request: this.sanitizeDemoRequest(target),
-        error: 'Your interactive demo access has expired. Submit an extension request to Super Admin below.',
+        error: 'Your interactive demo access has expired. Please apply again for a demo or request an extension below.',
       };
     }
     const cleanPwd = (params.password || '').trim();
@@ -1622,23 +1539,74 @@ export class MarkItMultiTenantManager {
     }
 
     const otpBypass = this.getOtpBypassEnabled();
-    if (!otpBypass && !target.otpVerified) {
+    if (!otpBypass) {
       const cleanOtp = (params.otp || '').trim();
       if (!cleanOtp) {
+        // Automatically generate a fresh random 6-digit OTP valid for 24 hours and send via email only.
+        // Never return the OTP code in the API response.
+        const otpCode = this.generateOtpCode();
+        target.otpHash = hashPassword(otpCode);
+        target.otpExpiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
+        target.otpChannel = 'email';
+        target.updatedAt = new Date().toISOString();
+        const brandName = this.getEmailBrandName();
+        const tpl = buildDemoApprovalOtpEmailHtml({
+          brandName,
+          schoolName: target.schoolName || brandName,
+          email: target.email,
+          temporaryPassword: '(Your approved demo password)',
+          otpCode,
+          daysGranted: target.approvedDays || 3,
+          expiresAt: target.expiresAt || new Date(Date.now() + 86_400_000).toISOString(),
+        });
+        const sendRes = await sendEmailViaProvider({
+          toEmail: target.email,
+          toName: target.requesterName || target.schoolName,
+          subject: tpl.subject,
+          htmlBody: tpl.htmlBody,
+          textBody: tpl.textBody,
+          senderName: brandName,
+          gmailAccessToken: params.gmailAccessToken,
+          gmailFromEmail: params.gmailFromEmail,
+        });
+        const note = sendRes.error || (sendRes.deliveredLive ? `Delivered via ${sendRes.provider}` : 'Outbox');
+        this.dispatchAccessEmail({
+          toEmail: target.email,
+          recipientName: target.requesterName || target.schoolName || 'Demo User',
+          recipientRole: 'admin',
+          schoolName: target.schoolName || brandName,
+          schoolCode: 'DEMO',
+          subject: tpl.subject,
+          bodySnippet: `Auto-sent Demo Login OTP (valid 24h): ${otpCode}`,
+          loginUrl: '/demo',
+          credentials: { loginIdOrEmail: target.email, otpCode },
+          provider: sendRes.provider,
+          deliveredLive: sendRes.deliveredLive,
+          deliveryNote: note,
+        });
+        this.saveRegistry();
         return {
           requiresOtp: true,
+          emailSent: true,
+          deliveredLive: sendRes.deliveredLive,
           request: this.sanitizeDemoRequest(target),
-          error: 'First-time demo login requires the 6-digit OTP sent to your email.',
+          error: sendRes.deliveredLive
+            ? 'A fresh 6-digit OTP has been sent to your email (valid for 24 hours). Enter it below to continue.'
+            : 'A fresh 6-digit OTP was generated (valid for 24 hours). Please check your email inbox / spam folder.',
         };
       }
       if (!target.otpHash || !target.otpExpiresAtMs || Date.now() > target.otpExpiresAtMs) {
-        return { error: 'Demo OTP expired. Click Resend OTP to receive a fresh code.' };
+        return { error: 'Demo OTP expired (24h limit). Submit your email & password again to receive a fresh email OTP.' };
       }
       if (!verifyPassword(cleanOtp, target.otpHash)) {
         return { error: 'Incorrect 6-digit demo OTP code.' };
       }
+      // Consume OTP immediately so every sign-in requires a fresh emailed OTP.
+      target.otpHash = undefined;
+      target.otpExpiresAtMs = undefined;
       target.otpVerified = true;
       target.otpRequired = false;
+      target.updatedAt = new Date().toISOString();
       this.saveRegistry();
     }
 

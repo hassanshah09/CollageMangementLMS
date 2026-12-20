@@ -305,6 +305,8 @@ export interface PortalState {
   demoAdSessionId?: string | null;
   demoAdLinkOpened?: boolean;
   demoAdStatusText?: string | null;
+  demoAdPurpose?: 'request' | 'login';
+  demoAdStartedAtMs?: number;
   demoAdBlockGuardActive?: boolean;
   demoAdBlockGuardChecking?: boolean;
   demoAdBlockReason?: 'extension' | 'dns' | 'both' | null;
@@ -2609,19 +2611,6 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
                           <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Valid Gmail / Email Address *</label>
                           <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="e.g. principal@gmail.com" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
                         </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <div class="space-y-1">
-                            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">WhatsApp Number (Optional)</label>
-                            <input type="tel" name="whatsappNumber" value="${esc(state.demoAccessWhatsapp || '')}" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
-                          </div>
-                          <div class="space-y-1">
-                            <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Deliver OTP Via</label>
-                            <select name="otpChannel" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold">
-                              <option value="email" ${(state.demoOtpChannel || 'email') === 'email' ? 'selected' : ''}>Email / Gmail</option>
-                              <option value="whatsapp" ${state.demoOtpChannel === 'whatsapp' ? 'selected' : ''}>WhatsApp</option>
-                            </select>
-                          </div>
-                        </div>
                         <div class="space-y-1">
                           <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">School / Academy Name</label>
                           <input type="text" name="schoolName" value="${esc(state.demoAccessSchoolName)}" placeholder="e.g. Al-Madina Public School" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
@@ -2639,20 +2628,16 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
                         </div>
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                           <input type="password" name="password" required placeholder="Demo Password *" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
-                          <input type="text" name="otp" maxlength="6" placeholder="6-Digit OTP" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tracking-widest" />
+                          <input type="text" name="otp" maxlength="6" placeholder="Email OTP (auto-sent)" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tracking-widest" />
                         </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          <select id="demo-resend-channel" class="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-semibold">
-                            <option value="email" ${(state.demoOtpChannel || 'email') === 'email' ? 'selected' : ''}>OTP via Email / Gmail</option>
-                            <option value="whatsapp" ${state.demoOtpChannel === 'whatsapp' ? 'selected' : ''}>OTP via WhatsApp</option>
-                          </select>
-                          <input id="demo-resend-whatsapp" type="tel" value="${esc(state.demoAccessWhatsapp || '')}" placeholder="WhatsApp # (if WhatsApp OTP)" class="h-9 px-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
-                        </div>
+                        <p class="text-[10px] text-slate-500 dark:text-slate-400">
+                          A fresh 6-digit OTP (valid 24 hours) is emailed automatically when you submit your email &amp; password.
+                        </p>
                         <div class="flex flex-wrap items-center gap-2">
                           <button type="submit" ${state.busyAction === 'demo-login' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs cursor-pointer">
-                            ${state.busyAction === 'demo-login' ? 'Verifying...' : 'Verify OTP & Open Demo'}
+                            ${state.busyAction === 'demo-login' ? 'Please wait...' : state.demoLoginOtpRequired ? 'Verify OTP & Watch Ad' : 'Send Email OTP & Continue'}
                           </button>
-                          <button type="button" data-action="demo-resend-otp" class="h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-[11px] font-bold cursor-pointer">Resend OTP</button>
+                          <button type="button" data-action="demo-resend-otp" class="h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-[11px] font-bold cursor-pointer">Resend Email OTP</button>
                         </div>
                         ${
                           state.demoLoginExpired
@@ -2777,10 +2762,10 @@ function renderDemoAdGateControls(state: PortalState, size: 'compact' | 'full'):
     ${blockedBanner}
     <button type="button" data-action="start-demo-ad-watch" ${state.busyAction === 'demo-ad-start' ? 'disabled' : ''} class="w-full ${hClass} rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
       ${icon('shield', 'w-4 h-4 shrink-0')}
-      <span>${state.busyAction === 'demo-ad-start' ? 'Checking Ad...' : `Watch Ad to Submit (${cfg?.watchDurationSec || 15}s)`}</span>
+      <span>${state.busyAction === 'demo-ad-start' ? 'Loading Sponsor Ad...' : `Watch Sponsor Ad & Submit (${cfg?.watchDurationSec || 15}s)`}</span>
     </button>
     <p class="text-[10px] text-center text-slate-500 dark:text-slate-400 leading-snug">
-      Demo access is free and supported by family-safe ads only (18+ &amp; Gaming ads blocked).
+      Demo access is free and supported by a quick sponsor ad.
     </p>
   `;
 }
@@ -2788,23 +2773,23 @@ function renderDemoAdGateControls(state: PortalState, size: 'compact' | 'full'):
 function renderDemoAdModal(state: PortalState): string {
   if (!state.demoAdModalOpen) return '';
   const cfg = state.adsterraConfig;
-  const directUrl = safeHttpsAdUrl(cfg?.directLinkUrl);
   const scriptUrl = safeHttpsAdUrl(cfg?.scriptUrl);
   const requiredSec = Math.max(5, state.demoAdRequiredSec || cfg?.watchDurationSec || 15);
   const remaining = Math.max(0, state.demoAdCountdown ?? requiredSec);
-  const progressPct = Math.min(100, Math.round(((requiredSec - remaining) / requiredSec) * 100));
-  const needsLinkClick = Boolean(directUrl) && !state.demoAdLinkOpened;
-  const canVerify = !state.demoAdBlockerDetected && remaining <= 0 && !needsLinkClick;
+  const progressPct = Math.min(100, Math.max(0, Math.round(((requiredSec - remaining) / requiredSec) * 100)));
+  const isLoginPurpose = state.demoAdPurpose === 'login';
+  const canVerify = !state.demoAdBlockerDetected && !state.demoAdUnavailable && remaining <= 0;
+  const readyLabel = isLoginPurpose ? '✓ Open Demo Workspace' : '✓ Submit Demo Request';
 
   return `
-    <div class="fixed inset-0 z-[120] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <div role="dialog" aria-modal="true" aria-label="Educational Sponsor Ad" class="w-full max-w-md rounded-2xl bg-slate-900 text-white border border-indigo-400/30 shadow-2xl overflow-hidden">
-        <div class="px-5 py-4 bg-gradient-to-r from-[#0a2463] to-indigo-900 border-b border-white/10 flex items-center justify-between gap-3">
+    <div class="fixed inset-0 z-[120] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
+      <div role="dialog" aria-modal="true" aria-label="Sponsor Ad" class="w-full max-w-lg rounded-2xl bg-slate-900 text-white border border-indigo-400/30 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+        <div class="px-5 py-3.5 bg-gradient-to-r from-[#0a2463] to-indigo-900 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
           <div class="flex items-center gap-2.5 min-w-0">
             <img src="${ASSETS.logo}" alt="MarkIt" class="w-8 h-8 rounded-lg object-cover border border-white/20 shrink-0" />
             <div class="min-w-0">
-              <h3 class="font-display text-sm font-extrabold leading-tight">Watch Sponsor Ad to Unlock Demo</h3>
-              <p class="text-[11px] text-cyan-200">Educational Safe Mode · 18+ Ads Blocked</p>
+              <h3 class="font-display text-sm font-extrabold leading-tight">${isLoginPurpose ? 'Quick Sponsor Ad to Enter Demo' : 'Quick Sponsor Ad to Submit Request'}</h3>
+              <p class="text-[11px] text-cyan-200">Stay on this screen until the timer finishes</p>
             </div>
           </div>
           <button type="button" data-action="close-demo-ad-modal" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center cursor-pointer" aria-label="Close sponsor ad modal">
@@ -2812,7 +2797,7 @@ function renderDemoAdModal(state: PortalState): string {
           </button>
         </div>
 
-        <div class="p-5 space-y-4 text-xs">
+        <div class="p-4 sm:p-5 space-y-3.5 text-xs overflow-y-auto">
           ${
             state.demoAdBlockerDetected
               ? `<div class="p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-100 space-y-2">
@@ -2820,7 +2805,7 @@ function renderDemoAdModal(state: PortalState): string {
                   <p class="leading-relaxed">${
                     state.demoAdBlockReason === 'dns'
                       ? 'Your device DNS is blocking sponsor ad domains. Set <strong>Private DNS</strong> (AdGuard / NextDNS) to <strong>Off / Automatic</strong>, then tap Retry.'
-                      : 'Please disable your <strong>Ad Blocker / Brave Shields</strong> for this site, then tap Retry. Free demo requests require watching the sponsor ad.'
+                      : 'Please disable your <strong>Ad Blocker / Brave Shields</strong> for this site, then tap Retry. Free demo access requires viewing the sponsor ad.'
                   }</p>
                   <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer">Retry After Disabling</button>
                 </div>`
@@ -2832,54 +2817,44 @@ function renderDemoAdModal(state: PortalState): string {
                       <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-extrabold text-xs cursor-pointer">Retry Ad</button>
                       <button type="button" data-action="close-demo-ad-modal" class="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs cursor-pointer">Close</button>
                     </div>
-                    <p class="text-[10px] text-amber-200/80">Tip: If you have Private DNS (AdGuard/NextDNS) enabled on your phone/router, turning it Off also fixes unreachable ads.</p>
                   </div>`
                 : `
-                <div class="p-4 rounded-xl bg-slate-950/70 border border-white/10 text-center space-y-3">
-                  ${
-                    directUrl
-                      ? `<div class="space-y-2">
-                          <p class="text-[11px] text-slate-300 leading-relaxed">
-                            ${needsLinkClick ? 'Step 1: Open the family-safe sponsor ad page in a new tab to start the verification timer.' : 'Sponsor page opened! Keep this tab active until the timer reaches 0.'}
-                          </p>
-                          <a href="${esc(directUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-action="open-demo-ad-link" class="w-full h-11 px-4 rounded-xl ${needsLinkClick ? 'bg-amber-400 hover:bg-amber-300 text-[#071947]' : 'bg-white/10 hover:bg-white/20 text-cyan-200 border border-cyan-400/30'} font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-colors">
-                            ${icon('link', 'w-4 h-4')}
-                            <span>${needsLinkClick ? 'Open Sponsor Ad Page' : 'Re-open Sponsor Ad Page'}</span>
-                          </a>
-                        </div>`
-                      : ''
-                  }
+                <div class="p-3 rounded-xl bg-slate-950/70 border border-white/10 space-y-2.5">
+                  <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">
+                    <span>Sponsored</span>
+                    <span class="text-cyan-300" id="demo-ad-top-timer">${remaining > 0 ? `${remaining}s remaining` : 'Ready'}</span>
+                  </div>
                   ${
                     scriptUrl
-                      ? `<div id="markit-adsterra-slot" class="min-h-[90px] w-full rounded-xl border border-dashed border-white/15 bg-slate-900/60 flex items-center justify-center overflow-hidden p-2 text-[11px] text-slate-400">
-                          Loading family-safe sponsor banner...
+                      ? `<div id="markit-adsterra-slot" class="min-h-[252px] w-full rounded-xl bg-slate-900/80 flex items-center justify-center overflow-hidden p-1 text-[11px] text-slate-400">
+                          Loading sponsor ad...
                         </div>`
                       : ''
                   }
+                  <div id="markit-adsterra-native-slot" class="min-h-[84px] w-full rounded-xl bg-slate-900/60 border border-white/5 flex items-center justify-center overflow-hidden p-1 text-[11px] text-slate-400">
+                    Loading sponsored content...
+                  </div>
                 </div>
 
                 <div class="space-y-2">
                   <div class="flex items-center justify-between text-[11px] font-semibold">
-                    <span class="text-slate-300">${needsLinkClick ? 'Waiting to open sponsor ad...' : remaining > 0 ? `Please watch ad: ${remaining}s left` : '✓ Watch complete!'}</span>
-                    <span class="font-mono text-cyan-300">${progressPct}%</span>
+                    <span id="demo-ad-timer-label" class="text-slate-200">${remaining > 0 ? `Sponsor ad running: ${remaining}s left` : '✓ Completed! Click below to continue.'}</span>
+                    <span id="demo-ad-pct" class="font-mono text-cyan-300 font-bold">${progressPct}%</span>
                   </div>
-                  <div class="h-2 w-full rounded-full bg-slate-800 overflow-hidden">
-                    <div class="h-full bg-gradient-to-r from-cyan-400 to-emerald-400 transition-all duration-300" style="width:${progressPct}%"></div>
+                  <div class="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div id="demo-ad-progress-bar" class="h-full bg-gradient-to-r from-cyan-400 via-blue-400 to-emerald-400 transition-all duration-300" style="width:${progressPct}%"></div>
                   </div>
-                  ${state.demoAdStatusText ? `<p class="text-[11px] text-amber-300">${esc(state.demoAdStatusText)}</p>` : ''}
+                  <p id="demo-ad-status-line" class="text-[11px] text-amber-300 ${state.demoAdStatusText ? '' : 'hidden'}">${esc(state.demoAdStatusText || '')}</p>
                 </div>
 
                 <div class="flex items-center gap-2.5 pt-1">
-                  <button type="button" data-action="close-demo-ad-modal" class="h-10 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs cursor-pointer">Cancel</button>
-                  <button type="button" data-action="complete-demo-ad-watch" ${!canVerify || state.busyAction === 'demo-ad-complete' ? 'disabled' : ''} class="flex-1 h-10 px-4 rounded-xl ${canVerify ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950' : 'bg-slate-700 text-slate-400 cursor-not-allowed'} font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer">
-                    <span>${state.busyAction === 'demo-ad-complete' ? 'Verifying...' : canVerify ? '✓ Verify & Unlock Demo Submit' : needsLinkClick ? 'Open Ad First' : `Wait ${remaining}s...`}</span>
+                  <button type="button" data-action="close-demo-ad-modal" class="h-11 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs cursor-pointer">Cancel</button>
+                  <button type="button" id="demo-ad-verify-btn" data-action="complete-demo-ad-watch" ${!canVerify || state.busyAction === 'demo-ad-complete' ? 'disabled' : ''} class="flex-1 h-11 px-4 rounded-xl ${canVerify ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20' : 'bg-slate-700 text-slate-300 cursor-not-allowed'} font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+                    <span id="demo-ad-btn-label">${state.busyAction === 'demo-ad-complete' ? (isLoginPurpose ? 'Unlocking Demo...' : 'Submitting Request...') : canVerify ? readyLabel : `Please wait ${remaining}s...`}</span>
                   </button>
                 </div>
               `
           }
-          <p class="text-[10px] text-slate-400 text-center leading-relaxed">
-            If you ever see an inappropriate or 18+ ad, close it immediately and report to the school administrator.
-          </p>
         </div>
       </div>
     </div>
@@ -12643,8 +12618,8 @@ function renderDemoSponsorBanner(state: PortalState): string {
   return `
     <div class="w-full bg-slate-950/90 border-b border-indigo-500/20 px-2 py-1.5 flex flex-col items-center justify-center gap-1 no-print">
       <div class="w-full max-w-[760px] flex items-center justify-between text-[10px] text-slate-400 px-1">
-        <span>Sponsored (Free Demo Mode)</span>
-        <span>18+ &amp; Gaming Blocked</span>
+        <span>Sponsored</span>
+        <span>Demo Mode</span>
       </div>
       <div id="markit-demo-inline-ad" class="min-h-[50px] md:min-h-[90px] w-full max-w-[730px] flex items-center justify-center overflow-hidden rounded-lg bg-slate-900/60"></div>
     </div>
@@ -14594,13 +14569,16 @@ export function renderDemoSandboxPage(state: PortalState): string {
                               <input type="password" name="password" required placeholder="Password from email" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
                             </div>
                             <div class="space-y-1">
-                              <label class="block font-bold text-slate-700 dark:text-slate-200">6-Digit OTP (First Login)</label>
-                              <input type="text" name="otp" maxlength="6" placeholder="123456" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tracking-widest" />
+                              <label class="block font-bold text-slate-700 dark:text-slate-200">6-Digit Email OTP</label>
+                              <input type="text" name="otp" maxlength="6" placeholder="Auto-sent to email" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono tracking-widest" />
                             </div>
                           </div>
+                          <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                            A fresh 6-digit OTP (valid 24 hours) is sent automatically to your email when you submit your email &amp; password.
+                          </p>
                           <div class="flex flex-wrap items-center gap-2">
                             <button type="submit" ${state.busyAction === 'demo-login' ? 'disabled' : ''} class="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
-                              <span>${state.busyAction === 'demo-login' ? 'Verifying...' : 'Verify OTP & Open Demo'}</span>
+                              <span>${state.busyAction === 'demo-login' ? 'Please wait...' : state.demoLoginOtpRequired ? 'Verify OTP & Watch Ad' : 'Send Email OTP & Continue'}</span>
                             </button>
                             <button type="button" data-action="demo-resend-otp" class="h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold cursor-pointer">Resend Email OTP</button>
                           </div>

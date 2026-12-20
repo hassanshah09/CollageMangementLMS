@@ -556,7 +556,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         return jsonResponse(
           {
             error:
-              'Please disable your ad blocker and watch the educational sponsor ad before submitting your demo request.',
+              'Please disable your ad blocker and watch the sponsor ad before submitting your demo request.',
             adRequired: true,
           },
           400,
@@ -566,8 +566,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     }
     const res = manager.requestDemoAccess({
       email: String(body.email || ''),
-      whatsappNumber: typeof body.whatsappNumber === 'string' ? body.whatsappNumber : undefined,
-      otpChannel: body.otpChannel === 'whatsapp' ? 'whatsapp' : 'email',
+      otpChannel: 'email',
       schoolName: typeof body.schoolName === 'string' ? body.schoolName : undefined,
       requesterName: typeof body.requesterName === 'string' ? body.requesterName : undefined,
       password: typeof body.password === 'string' ? body.password : undefined,
@@ -580,13 +579,27 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
 
   if (method === 'POST' && path === '/api/public/demo-login') {
     const body = await readJsonBody<{ email?: string; password?: string; otp?: string }>(req);
-    const res = manager.verifyDemoLogin({
+    const gmail = extractGmailSenderHeaders(req);
+    const res = await manager.verifyDemoLogin({
       email: String(body.email || ''),
       password: typeof body.password === 'string' ? body.password : undefined,
       otp: typeof body.otp === 'string' ? body.otp : undefined,
+      gmailAccessToken: gmail.gmailAccessToken,
+      gmailFromEmail: gmail.gmailFromEmail,
     });
     if ('requiresOtp' in res) {
-      return jsonResponse({ requiresOtp: true, request: res.request, message: res.error }, 202, cors);
+      return jsonResponse(
+        {
+          requiresOtp: true,
+          emailSent: res.emailSent,
+          deliveredLive: res.deliveredLive,
+          request: res.request,
+          error: res.error,
+          message: res.error,
+        },
+        202,
+        cors
+      );
     }
     if ('expired' in res) {
       return jsonResponse({ expired: true, request: res.request, error: res.error }, 403, cors);
@@ -594,7 +607,27 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if ('error' in res) {
       return jsonResponse({ error: res.error }, 403, cors);
     }
-    return jsonResponse({ ok: true, request: res.request }, 200, cors);
+    const adCfg = manager.getPublicAdsterraConfig();
+    if (adCfg.activeGate) {
+      return jsonResponse({ ok: true, requiresAd: true, unlocked: false, request: res.request }, 200, cors);
+    }
+    return jsonResponse({ ok: true, requiresAd: false, unlocked: true, request: res.request }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/public/demo-login-unlock') {
+    const body = await readJsonBody<{ adToken?: string }>(req);
+    const adCfg = manager.getPublicAdsterraConfig();
+    if (adCfg.activeGate) {
+      const ok = manager.consumeDemoAdToken(typeof body.adToken === 'string' ? body.adToken : '');
+      if (!ok) {
+        return jsonResponse(
+          { error: 'Please complete the 15s sponsor ad watch to unlock the demo workspace.', adRequired: true },
+          400,
+          cors
+        );
+      }
+    }
+    return jsonResponse({ ok: true, unlocked: true }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/public/demo-extension') {
@@ -611,16 +644,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
   }
 
   if (method === 'POST' && path === '/api/public/demo-resend-otp') {
-    const body = await readJsonBody<{
-      email?: string;
-      otpChannel?: 'email' | 'whatsapp';
-      whatsappNumber?: string;
-    }>(req);
+    const body = await readJsonBody<{ email?: string }>(req);
     const gmail = extractGmailSenderHeaders(req);
     const res = await manager.resendDemoOtp({
       email: String(body.email || ''),
-      otpChannel: body.otpChannel === 'whatsapp' ? 'whatsapp' : body.otpChannel === 'email' ? 'email' : undefined,
-      whatsappNumber: typeof body.whatsappNumber === 'string' ? body.whatsappNumber : undefined,
+      otpChannel: 'email',
       gmailAccessToken: gmail.gmailAccessToken,
       gmailFromEmail: gmail.gmailFromEmail,
     });

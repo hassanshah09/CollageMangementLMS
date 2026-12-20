@@ -443,7 +443,10 @@ export function buildDemoApprovalOtpEmailHtml(params: {
         { label: 'Demo Password', value: params.temporaryPassword, mono: true, highlight: true },
         { label: 'Valid Until', value: params.expiresAt.slice(0, 10) },
       ])}
-      ${renderEmailOtpBox('First-Login Verification OTP', params.otpCode, 'Enter this code on your first demo sign-in.')}
+      ${renderEmailOtpBox('Verification OTP (Valid 24 Hours)', params.otpCode, 'Enter this 6-digit code to sign in to your demo. This OTP is valid for 24 hours.')}
+      <p style="margin:12px 0 0;font-size:12px;color:#64748b;line-height:1.5;">
+        Note: For your security, a fresh OTP is sent to your email every time you sign in with your ID &amp; password. If you face any issue or your demo access expires, please apply again for a demo.
+      </p>
       <div style="text-align:center;margin:18px 0 4px;">
         <a href="${escapeHtml(safeEmailHref(params.portalOrigin ? `${params.portalOrigin.replace(/\/+$/, '')}/demo` : '/demo'))}" style="display:inline-block;background-color:#071947;color:#ffffff;padding:12px 26px;border-radius:10px;font-weight:700;font-size:13px;text-decoration:none;">Launch Demo Sandbox</a>
       </div>
@@ -453,7 +456,8 @@ export function buildDemoApprovalOtpEmailHtml(params: {
     `${brand} Demo Approved (${params.daysGranted} Day(s), expires ${params.expiresAt.slice(0, 10)})`,
     `Demo Email: ${params.email}`,
     `Password: ${params.temporaryPassword}`,
-    `First-Login OTP: ${params.otpCode}`,
+    `Verification OTP (Valid 24 Hours): ${params.otpCode}`,
+    `If you face any issue or your access expires, please apply again for a demo.`,
   ].join('\n');
   return { subject, htmlBody, textBody };
 }

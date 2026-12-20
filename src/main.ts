@@ -344,8 +344,10 @@ const state: PortalState = {
   demoAdCountdown: 15,
   demoAdRequiredSec: 15,
   demoAdSessionId: null,
-  demoAdLinkOpened: false,
+  demoAdLinkOpened: true,
   demoAdStatusText: null,
+  demoAdPurpose: 'request',
+  demoAdStartedAtMs: 0,
   demoAdBlockGuardActive: false,
   demoAdBlockGuardChecking: false,
   demoAdBlockReason: null,
@@ -630,10 +632,7 @@ function syncDemoGateFormDraft() {
   if (!form) return;
   const fd = new FormData(form);
   state.demoAccessEmail = String(fd.get('email') || state.demoAccessEmail || '').trim();
-  const wa = fd.get('whatsappNumber');
-  if (wa !== null) state.demoAccessWhatsapp = String(wa || '').trim();
-  const ch = fd.get('otpChannel');
-  if (ch === 'whatsapp' || ch === 'email') state.demoOtpChannel = ch;
+  state.demoOtpChannel = 'email';
   const school = fd.get('schoolName');
   if (school !== null) state.demoAccessSchoolName = String(school || '').trim();
   const reqName = fd.get('requesterName');
@@ -649,30 +648,70 @@ function stopDemoAdCountdown() {
   }
 }
 
+function syncDemoAdCountdownUI() {
+  if (!state.demoAdModalOpen || state.demoAdBlockerDetected || state.demoAdUnavailable) return;
+  const requiredSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
+  const startedAt = state.demoAdStartedAtMs || Date.now();
+  const elapsedSec = Math.max(0, (Date.now() - startedAt) / 1000);
+  const remaining = Math.max(0, Math.ceil(requiredSec - elapsedSec));
+  const progressPct = Math.min(100, Math.max(0, Math.round((elapsedSec / requiredSec) * 100)));
+  const isLoginPurpose = state.demoAdPurpose === 'login';
+  state.demoAdCountdown = remaining;
+
+  const topTimer = document.getElementById('demo-ad-top-timer');
+  if (topTimer) topTimer.textContent = remaining > 0 ? `${remaining}s remaining` : 'Ready';
+
+  const timerLabel = document.getElementById('demo-ad-timer-label');
+  if (timerLabel) {
+    timerLabel.textContent =
+      remaining > 0 ? `Sponsor ad running: ${remaining}s left` : '✓ Completed! Click below to continue.';
+  }
+
+  const pctEl = document.getElementById('demo-ad-pct');
+  if (pctEl) pctEl.textContent = `${remaining > 0 ? progressPct : 100}%`;
+
+  const barEl = document.getElementById('demo-ad-progress-bar') as HTMLElement | null;
+  if (barEl) barEl.style.width = `${remaining > 0 ? progressPct : 100}%`;
+
+  const btn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
+  const btnLabel = document.getElementById('demo-ad-btn-label');
+  if (remaining <= 0) {
+    state.demoAdStatusText = isLoginPurpose
+      ? 'Sponsor ad complete! Tap "Open Demo Workspace" to enter.'
+      : 'Sponsor ad complete! Tap "Submit Demo Request" to send to Super Admin.';
+    if (btn && state.busyAction !== 'demo-ad-complete') {
+      btn.disabled = false;
+      btn.className =
+        'flex-1 h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors';
+    }
+    if (btnLabel && state.busyAction !== 'demo-ad-complete') {
+      btnLabel.textContent = isLoginPurpose ? '✓ Open Demo Workspace' : '✓ Submit Demo Request';
+    }
+    const statusLine = document.getElementById('demo-ad-status-line');
+    if (statusLine) {
+      statusLine.textContent = state.demoAdStatusText;
+      statusLine.classList.remove('hidden');
+    }
+    stopDemoAdCountdown();
+  } else {
+    if (btn) btn.disabled = true;
+    if (btnLabel && state.busyAction !== 'demo-ad-complete') {
+      btnLabel.textContent = `Please wait ${remaining}s...`;
+    }
+  }
+}
+
 function startDemoAdCountdown() {
   stopDemoAdCountdown();
+  if (!state.demoAdStartedAtMs) state.demoAdStartedAtMs = Date.now();
+  syncDemoAdCountdownUI();
   demoAdTimerId = window.setInterval(() => {
-    if (!state.demoAdModalOpen || state.demoAdBlockerDetected) {
+    if (!state.demoAdModalOpen || state.demoAdBlockerDetected || state.demoAdUnavailable) {
       stopDemoAdCountdown();
       return;
     }
-    const next = Math.max(0, (state.demoAdCountdown ?? 0) - 1);
-    state.demoAdCountdown = next;
-    if (next <= 0) {
-      state.demoAdStatusText = 'Ad watch complete! Click "Verify & Unlock Demo Submit".';
-      stopDemoAdCountdown();
-      render();
-      return;
-    }
-    // Keep any mounted Adsterra banner script intact while ticking the timer
-    const hasBannerSlot = Boolean(document.getElementById('markit-adsterra-slot')?.dataset.loaded === '1');
-    if (hasBannerSlot) {
-      const btn = document.querySelector<HTMLElement>('[data-action="complete-demo-ad-watch"] span');
-      if (btn) btn.textContent = `Wait ${next}s...`;
-      return;
-    }
-    render();
-  }, 1000);
+    syncDemoAdCountdownUI();
+  }, 250);
 }
 
 interface AdBlockCheckResult {
@@ -877,8 +916,13 @@ function startDemoAdBlockMonitor() {
   if (!demoAdGuardVisibilityBound) {
     demoAdGuardVisibilityBound = true;
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && state.isDemoMode) {
-        void runDemoAdBlockGuard(false);
+      if (document.visibilityState === 'visible') {
+        if (state.demoAdModalOpen && !state.demoAdBlockerDetected && !state.demoAdUnavailable) {
+          syncDemoAdCountdownUI();
+        }
+        if (state.isDemoMode) {
+          void runDemoAdBlockGuard(false);
+        }
       }
     });
   }
@@ -957,9 +1001,88 @@ function mountAdsterraBannerInSlot() {
   slot.appendChild(iframe);
 }
 
-async function beginDemoAdWatchFlow() {
+function mountAdsterraNativeInSlot() {
+  const slot = document.getElementById('markit-adsterra-native-slot');
+  if (!slot || slot.dataset.loaded === '1') return;
+  const { containerId, scriptUrl } = DEMO_ADSTERRA_UNITS.nativeBanner;
+  if (!containerId || !scriptUrl) return;
+  slot.dataset.loaded = '1';
+  slot.innerHTML = '';
+
+  const iframe = document.createElement('iframe');
+  iframe.style.width = '100%';
+  iframe.style.minHeight = '100px';
+  iframe.style.height = '120px';
+  iframe.frameBorder = '0';
+  iframe.scrolling = 'no';
+  iframe.title = 'Sponsored Content';
+  iframe.style.border = '0';
+  iframe.style.display = 'block';
+  iframe.setAttribute(
+    'sandbox',
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+  );
+  iframe.referrerPolicy = 'no-referrer';
+  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:4px;background:#0f172a;color:#e2e8f0;font-family:system-ui,sans-serif;overflow:hidden;"><script async fetchpriority="high" data-cfasync="false" src="${scriptUrl}"></script><div id="${containerId}"></div></body></html>`;
+  slot.appendChild(iframe);
+}
+
+async function submitDemoAccessRequest(adToken?: string): Promise<boolean> {
   const email = (state.demoAccessEmail || '').trim();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    showToast('Please enter a valid Gmail / email address.');
+    return false;
+  }
+  state.demoStatusBanner = null;
+  state.busyAction = 'demo-access';
+  render();
+  const res = await api('/api/public/demo-access', {
+    method: 'POST',
+    body: JSON.stringify({
+      email,
+      otpChannel: 'email',
+      schoolName: state.demoAccessSchoolName || undefined,
+      requesterName: state.demoAccessRequesterName || undefined,
+      password: state.demoAccessPassword || undefined,
+      adToken: adToken || state.demoAdToken || undefined,
+    }),
+  });
+  state.busyAction = null;
+  if (res.ok) {
+    state.demoAdVerified = false;
+    state.demoAdToken = null;
+    state.demoAccessPassword = '';
+    if (res.data?.unlocked) {
+      state.demoAccessUnlocked = true;
+      showToast('Interactive demo unlocked! Select a portal role to begin.');
+    } else if (res.data?.alreadyApproved) {
+      state.demoGateTab = 'login';
+      state.demoStatusBanner = 'Your email is already approved! Sign in with your demo password to receive an email OTP.';
+      showToast('Demo already approved — sign in via Approved Login tab.');
+    } else {
+      state.demoGateTab = 'login';
+      state.demoStatusBanner =
+        res.data?.message ||
+        '✓ Demo request submitted to Super Admin (max 3 days). Check your email for Password once approved.';
+      showToast('✓ Demo request submitted to Super Admin!');
+    }
+    render();
+    return true;
+  }
+  if (res.data?.adRequired) {
+    state.demoAdVerified = false;
+    state.demoAdToken = null;
+  }
+  const errMsg = res.data?.error || 'Could not submit demo request. Please try again.';
+  state.demoStatusBanner = errMsg;
+  showToast(errMsg);
+  render();
+  return false;
+}
+
+async function beginDemoAdWatchFlow(purpose: 'request' | 'login' = 'request') {
+  const email = (state.demoAccessEmail || '').trim();
+  if (purpose === 'request' && (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     showToast('Please enter a valid Gmail / email address first.');
     return;
   }
@@ -968,8 +1091,15 @@ async function beginDemoAdWatchFlow() {
   }
   const cfg = state.adsterraConfig;
   if (!cfg?.activeGate) {
+    if (purpose === 'request') {
+      await submitDemoAccessRequest();
+    } else {
+      state.demoAccessUnlocked = true;
+      render();
+    }
     return;
   }
+  state.demoAdPurpose = purpose;
   state.busyAction = 'demo-ad-start';
   render();
 
@@ -983,8 +1113,8 @@ async function beginDemoAdWatchFlow() {
     state.demoAdStatusText = null;
     showToast(
       check.reason === 'dns'
-        ? 'Private DNS / Ad-Block DNS detected! Disable it to request a demo account.'
-        : 'Ad blocker detected! Please disable it to request a demo account.'
+        ? 'Private DNS / Ad-Block DNS detected! Disable it to continue.'
+        : 'Ad blocker detected! Please disable it to continue.'
     );
     render();
     return;
@@ -1011,7 +1141,12 @@ async function beginDemoAdWatchFlow() {
   }
   if (!startRes.data?.required) {
     await fetchPublicAdsterraConfig();
-    render();
+    if (purpose === 'request') {
+      await submitDemoAccessRequest();
+    } else {
+      state.demoAccessUnlocked = true;
+      render();
+    }
     return;
   }
 
@@ -1022,15 +1157,12 @@ async function beginDemoAdWatchFlow() {
   state.demoAdSessionId = String(startRes.data.sessionId || '');
   state.demoAdRequiredSec = reqSec;
   state.demoAdCountdown = reqSec;
-  state.demoAdLinkOpened = !cfg.directLinkUrl;
-  state.demoAdStatusText = cfg.directLinkUrl
-    ? 'Click "Open Sponsor Ad Page" above to start the countdown timer.'
-    : 'Sponsor ad loaded. Please wait until the countdown reaches 0.';
+  state.demoAdStartedAtMs = Date.now();
+  state.demoAdLinkOpened = true;
+  state.demoAdStatusText = null;
   state.demoAdModalOpen = true;
   render();
-  if (!cfg.directLinkUrl) {
-    startDemoAdCountdown();
-  }
+  startDemoAdCountdown();
 }
 const alertedNotifIds = new Set<string>();
 type PenTool = 'red-pen' | 'red-marker' | 'green-pen' | 'eraser';
@@ -2966,115 +3098,95 @@ function bindEvents() {
     const email = String(fd.get('email') || '').trim();
     const schoolName = String(fd.get('schoolName') || '').trim();
     const requesterName = String(fd.get('requesterName') || '').trim();
-    const whatsappNumber = String(fd.get('whatsappNumber') || '').trim();
-    const otpChannel = String(fd.get('otpChannel') || 'email') === 'whatsapp' ? 'whatsapp' : 'email';
     const password = String(fd.get('password') || '').trim();
     if (!email) return;
     state.demoAccessEmail = email;
-    state.demoAccessWhatsapp = whatsappNumber;
-    state.demoOtpChannel = otpChannel;
+    state.demoOtpChannel = 'email';
     state.demoAccessSchoolName = schoolName;
     state.demoAccessRequesterName = requesterName;
     state.demoAccessPassword = password;
     if (state.adsterraConfig?.activeGate && (!state.demoAdVerified || !state.demoAdToken)) {
-      void beginDemoAdWatchFlow();
+      void beginDemoAdWatchFlow('request');
       return;
     }
-    state.demoStatusBanner = null;
-    state.busyAction = 'demo-access';
-    render();
-    const res = await api('/api/public/demo-access', {
-      method: 'POST',
-      body: JSON.stringify({
-        email,
-        whatsappNumber: whatsappNumber || undefined,
-        otpChannel,
-        schoolName: schoolName || undefined,
-        requesterName: requesterName || undefined,
-        password: password || undefined,
-        adToken: state.demoAdToken || undefined,
-      }),
-    });
-    state.busyAction = null;
-    if (res.ok) {
-      state.demoAdVerified = false;
-      state.demoAdToken = null;
-      state.demoAccessPassword = '';
-      if (res.data?.unlocked) {
-        state.demoAccessUnlocked = true;
-        showToast('Interactive demo unlocked! Select a portal role to begin.');
-      } else if (res.data?.alreadyApproved) {
-        state.demoGateTab = 'login';
-        state.demoStatusBanner = 'Your email is already approved! Sign in with your demo password & OTP.';
-        showToast('Demo already approved — sign in via Approved Login tab.');
-      } else {
-        state.demoGateTab = 'login';
-        state.demoStatusBanner =
-          res.data?.message ||
-          'Demo request submitted to Super Admin (max 3 days). Check your email for Password + OTP once approved.';
-        showToast('Demo request sent to Super Admin!');
-      }
-    } else {
-      if (res.data?.adRequired) {
-        state.demoAdVerified = false;
-        state.demoAdToken = null;
-      }
-      showToast(res.data?.error || 'Please enter a valid Gmail / email address.');
-    }
-    render();
+    await submitDemoAccessRequest();
   });
 
   document.querySelectorAll<HTMLElement>('[data-action="start-demo-ad-watch"]').forEach((btn) => {
     btn.onclick = () => {
       syncDemoGateFormDraft();
-      void beginDemoAdWatchFlow();
+      void beginDemoAdWatchFlow('request');
     };
   });
 
   document.querySelectorAll<HTMLElement>('[data-action="demo-ad-retry-blocker"]').forEach((btn) => {
     btn.onclick = () => {
       syncDemoGateFormDraft();
-      void beginDemoAdWatchFlow();
+      void beginDemoAdWatchFlow(state.demoAdPurpose || 'request');
     };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-action="open-demo-ad-link"]').forEach((link) => {
-    link.addEventListener('click', () => {
-      state.demoAdLinkOpened = true;
-      state.demoAdStatusText = 'Sponsor ad opened. Please keep waiting until the timer finishes.';
-      startDemoAdCountdown();
-      render();
-    });
   });
 
   document.querySelectorAll<HTMLElement>('[data-action="complete-demo-ad-watch"]').forEach((btn) => {
     btn.onclick = async () => {
       if (!state.demoAdSessionId || state.busyAction === 'demo-ad-complete') return;
       state.busyAction = 'demo-ad-complete';
-      render();
+      const activeBtn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
+      const activeLbl = document.getElementById('demo-ad-btn-label');
+      const isLoginPurpose = state.demoAdPurpose === 'login';
+      if (activeBtn) activeBtn.disabled = true;
+      if (activeLbl) activeLbl.textContent = isLoginPurpose ? 'Unlocking Demo...' : 'Submitting Request...';
+
       const res = await api('/api/public/demo-ad-complete', {
         method: 'POST',
         body: JSON.stringify({ sessionId: state.demoAdSessionId }),
       });
       state.busyAction = null;
       if (res.ok && res.data?.adToken) {
+        const freshToken = String(res.data.adToken);
         stopDemoAdCountdown();
         state.demoAdModalOpen = false;
-        state.demoAdVerified = true;
-        state.demoAdToken = String(res.data.adToken);
         state.demoAdSessionId = null;
         state.demoAdStatusText = null;
-        showToast('Sponsor ad verified! Now click Submit Demo Request.');
-      } else {
-        if (typeof res.data?.remainingSec === 'number') {
-          state.demoAdCountdown = Math.max(1, res.data.remainingSec);
-          startDemoAdCountdown();
+        state.demoAdStartedAtMs = 0;
+
+        if (isLoginPurpose) {
+          const unlockRes = await api('/api/public/demo-login-unlock', {
+            method: 'POST',
+            body: JSON.stringify({ adToken: freshToken }),
+          });
+          if (unlockRes.ok && unlockRes.data?.unlocked) {
+            state.demoAccessUnlocked = true;
+            state.demoLoginOtpRequired = false;
+            state.demoLoginExpired = false;
+            state.demoStatusBanner = null;
+            showToast('✓ Sponsor ad verified! Choose a demo role to enter.');
+          } else {
+            showToast(unlockRes.data?.error || 'Could not unlock demo workspace. Please retry the ad.');
+          }
+          render();
+          return;
         }
-        const errMsg = res.data?.error || 'Could not verify sponsor ad watch yet.';
-        state.demoAdStatusText = errMsg;
-        showToast(errMsg);
+
+        // Automatically submit the demo request to Super Admin right after ad verification!
+        state.demoAdVerified = true;
+        state.demoAdToken = freshToken;
+        await submitDemoAccessRequest(freshToken);
+        return;
       }
-      render();
+
+      if (typeof res.data?.remainingSec === 'number') {
+        const reqSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
+        state.demoAdStartedAtMs = Date.now() - Math.max(0, reqSec - res.data.remainingSec) * 1000;
+        startDemoAdCountdown();
+      }
+      const errMsg = res.data?.error || 'Could not verify sponsor ad watch yet.';
+      state.demoAdStatusText = errMsg;
+      const statusLine = document.getElementById('demo-ad-status-line');
+      if (statusLine) {
+        statusLine.textContent = errMsg;
+        statusLine.classList.remove('hidden');
+      }
+      showToast(errMsg);
     };
   });
 
@@ -3083,12 +3195,16 @@ function bindEvents() {
       stopDemoAdCountdown();
       state.demoAdModalOpen = false;
       state.demoAdStatusText = null;
+      state.demoAdStartedAtMs = 0;
       render();
     };
   });
 
-  if (state.demoAdModalOpen && state.adsterraConfig?.scriptUrl && !state.demoAdBlockerDetected) {
-    mountAdsterraBannerInSlot();
+  if (state.demoAdModalOpen && !state.demoAdBlockerDetected && !state.demoAdUnavailable) {
+    if (state.adsterraConfig?.scriptUrl) {
+      mountAdsterraBannerInSlot();
+    }
+    mountAdsterraNativeInSlot();
   }
 
   document.querySelectorAll<HTMLElement>('[data-action="recheck-demo-adblock"]').forEach((btn) => {
@@ -3121,6 +3237,14 @@ function bindEvents() {
       body: JSON.stringify({ email, password, otp: otp || undefined }),
     });
     state.busyAction = null;
+    if (res.ok && res.data?.requiresAd) {
+      state.demoLoginOtpRequired = false;
+      state.demoLoginExpired = false;
+      state.demoStatusBanner = null;
+      showToast('✓ OTP verified! Watch the quick sponsor ad to enter the demo.');
+      void beginDemoAdWatchFlow('login');
+      return;
+    }
     if (res.ok && res.data?.unlocked) {
       state.demoAccessUnlocked = true;
       state.demoLoginOtpRequired = false;
@@ -3130,7 +3254,7 @@ function bindEvents() {
     } else {
       state.demoLoginOtpRequired = Boolean(res.data?.requiresOtp);
       state.demoLoginExpired = Boolean(res.data?.expired);
-      const errMsg = String(res.data?.error || 'Could not verify demo login.');
+      const errMsg = String(res.data?.message || res.data?.error || 'Could not verify demo login.');
       state.demoStatusBanner = errMsg;
       showToast(errMsg);
     }
