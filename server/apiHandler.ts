@@ -1967,7 +1967,9 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       directLinkUrl?: string;
       scriptKey?: string;
       scriptUrl?: string;
+      videoAdUrl?: string;
       watchDurationSec?: number;
+      videoWatchDurationSec?: number;
     }>(req);
     const result = manager.updateAdsterraConfig({
       enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
@@ -1976,8 +1978,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       directLinkUrl: typeof body.directLinkUrl === 'string' ? body.directLinkUrl : undefined,
       scriptKey: typeof body.scriptKey === 'string' ? body.scriptKey : undefined,
       scriptUrl: typeof body.scriptUrl === 'string' ? body.scriptUrl : undefined,
+      videoAdUrl: typeof body.videoAdUrl === 'string' ? body.videoAdUrl : undefined,
       watchDurationSec:
         body.watchDurationSec !== undefined ? Number(body.watchDurationSec) : undefined,
+      videoWatchDurationSec:
+        body.videoWatchDurationSec !== undefined ? Number(body.videoWatchDurationSec) : undefined,
     });
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 400, cors);

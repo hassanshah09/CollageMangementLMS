@@ -305,8 +305,17 @@ export interface PortalState {
   demoAdSessionId?: string | null;
   demoAdLinkOpened?: boolean;
   demoAdStatusText?: string | null;
-  demoAdPurpose?: 'request' | 'login';
+  demoAdPurpose?: 'request' | 'login' | 'another';
   demoAdStartedAtMs?: number;
+  demoSubmittedRecord?: {
+    email: string;
+    schoolName?: string;
+    submittedAtMs: number;
+    expiresAtMs: number;
+    alreadyApproved?: boolean;
+  } | null;
+  demoSubmittedPopupOpen?: boolean;
+  demoAllowAnotherRequest?: boolean;
   demoAdBlockGuardActive?: boolean;
   demoAdBlockGuardChecking?: boolean;
   demoAdBlockReason?: 'extension' | 'dns' | 'both' | null;
@@ -2606,7 +2615,9 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
                 }
                 ${
                   (state.demoGateTab || 'request') === 'request'
-                    ? `<form id="demo-email-gate-form" class="space-y-3 text-xs">
+                    ? state.demoSubmittedRecord && !state.demoAllowAnotherRequest
+                      ? renderDemoAlreadySentCard(state, 'compact')
+                      : `<form id="demo-email-gate-form" class="space-y-3 text-xs">
                         <div class="space-y-1">
                           <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200">Valid Gmail / Email Address *</label>
                           <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="e.g. principal@gmail.com" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
@@ -2696,6 +2707,87 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
       </div>
     </div>
     ${renderDemoAdModal(state)}
+    ${renderDemoSubmittedPopup(state)}
+  `;
+}
+
+function renderDemoAlreadySentCard(state: PortalState, size: 'compact' | 'full'): string {
+  const rec = state.demoSubmittedRecord;
+  if (!rec) return '';
+  const remainingMs = Math.max(0, rec.expiresAtMs - Date.now());
+  const remainingHrs = Math.max(1, Math.ceil(remainingMs / 3_600_000));
+  const hClass = size === 'compact' ? 'h-10' : 'h-11';
+  const cfg = state.adsterraConfig;
+  const hasVideo = Boolean(safeHttpsAdUrl(cfg?.videoAdUrl));
+  const watchSec = hasVideo
+    ? Math.max(5, Number(cfg?.videoWatchDurationSec || cfg?.watchDurationSec || 15))
+    : Math.max(5, Number(cfg?.watchDurationSec || 15));
+
+  return `
+    <div class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700/80 space-y-3 text-xs">
+      <div class="flex items-start gap-2.5">
+        <div class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0 text-emerald-700 dark:text-emerald-300">
+          ${icon('check-circle', 'w-5 h-5')}
+        </div>
+        <div class="min-w-0 space-y-0.5">
+          <h4 class="font-display text-sm font-extrabold text-emerald-900 dark:text-emerald-200">Request Already Sent</h4>
+          <p class="text-[11px] text-emerald-800 dark:text-emerald-300/90 leading-relaxed">
+            Your demo request for <strong class="font-mono break-all">${esc(rec.email)}</strong> has already been submitted from this device.
+            Please wait up to <strong>24 hours</strong>${remainingMs > 0 ? ` (~${remainingHrs}h left)` : ''} for Super Admin approval &amp; email credentials.
+          </p>
+        </div>
+      </div>
+
+      <button type="button" data-demo-gate-tab="login" class="w-full ${hClass} rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer">
+        <span>Already Approved? Login &amp; OTP</span>
+        ${icon('chevron-right', 'w-4 h-4')}
+      </button>
+
+      <div class="pt-2.5 border-t border-emerald-200/80 dark:border-emerald-800/80 space-y-1.5">
+        <button type="button" data-action="request-another-demo" ${state.busyAction === 'demo-ad-start' ? 'disabled' : ''} class="w-full ${hClass} rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm">
+          ${icon('shield', 'w-4 h-4 shrink-0')}
+          <span>${state.busyAction === 'demo-ad-start' ? 'Loading Sponsor Ad...' : `Request Another Demo${cfg?.activeGate ? ` (Watch ${watchSec}s Ad)` : ''}`}</span>
+        </button>
+        <p class="text-[10px] text-center text-slate-600 dark:text-slate-400">
+          ${cfg?.activeGate ? 'Watch a short sponsor ad to unlock the form for another demo request.' : 'Click above to submit a new demo request.'}
+        </p>
+      </div>
+    </div>
+  `;
+}
+
+function renderDemoSubmittedPopup(state: PortalState): string {
+  if (!state.demoSubmittedPopupOpen || !state.demoSubmittedRecord) return '';
+  const rec = state.demoSubmittedRecord;
+  return `
+    <div class="fixed inset-0 z-[130] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Demo Request Submitted">
+      <div class="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 text-slate-900 dark:text-white border border-emerald-300 dark:border-emerald-700/70 shadow-2xl overflow-hidden animate-enter">
+        <div class="p-6 text-center space-y-4">
+          <div class="w-14 h-14 mx-auto rounded-2xl bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-300 dark:border-emerald-700 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+            ${icon('check-circle', 'w-8 h-8')}
+          </div>
+          <div class="space-y-1.5">
+            <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white">
+              ${rec.alreadyApproved ? 'Demo Already Approved!' : 'Demo Request Submitted!'}
+            </h3>
+            <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              ${
+                rec.alreadyApproved
+                  ? `Your email <strong class="font-mono">${esc(rec.email)}</strong> is already approved. Go to the <strong>Approved Login &amp; OTP</strong> tab to sign in.`
+                  : `Your request has been sent to <strong>Super Admin</strong> for <strong class="font-mono">${esc(rec.email)}</strong>. Please wait up to <strong>24 hours</strong> to receive your approval and login credentials by email.`
+              }
+            </p>
+          </div>
+          <div class="flex flex-col sm:flex-row gap-2 pt-1">
+            ${
+              rec.alreadyApproved
+                ? `<button type="button" data-action="close-demo-submitted-popup" data-switch-tab="login" class="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs cursor-pointer">Open Approved Login</button>`
+                : `<button type="button" data-action="close-demo-submitted-popup" class="flex-1 h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-extrabold text-xs cursor-pointer">OK, Wait 24 Hours</button>`
+            }
+          </div>
+        </div>
+      </div>
+    </div>
   `;
 }
 
@@ -2758,11 +2850,16 @@ function renderDemoAdGateControls(state: PortalState, size: 'compact' | 'full'):
         </div>`
       : '';
 
+  const hasVideo = Boolean(safeHttpsAdUrl(cfg?.videoAdUrl));
+  const activeSec = hasVideo
+    ? Math.max(5, Number(cfg?.videoWatchDurationSec || cfg?.watchDurationSec || 15))
+    : Math.max(5, Number(cfg?.watchDurationSec || 15));
+
   return `
     ${blockedBanner}
     <button type="button" data-action="start-demo-ad-watch" ${state.busyAction === 'demo-ad-start' ? 'disabled' : ''} class="w-full ${hClass} rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
       ${icon('shield', 'w-4 h-4 shrink-0')}
-      <span>${state.busyAction === 'demo-ad-start' ? 'Loading Sponsor Ad...' : `Watch Sponsor Ad & Submit (${cfg?.watchDurationSec || 15}s)`}</span>
+      <span>${state.busyAction === 'demo-ad-start' ? 'Loading Sponsor Ad...' : `${hasVideo ? 'Watch Video Ad & Submit' : 'Watch Sponsor Ad & Submit'} (${activeSec}s)`}</span>
     </button>
     <p class="text-[10px] text-center text-slate-500 dark:text-slate-400 leading-snug">
       Demo access is free and supported by a quick sponsor ad.
@@ -2770,16 +2867,33 @@ function renderDemoAdGateControls(state: PortalState, size: 'compact' | 'full'):
   `;
 }
 
+function isDirectVideoFileUrl(url: string): boolean {
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    return /\.(mp4|webm|ogg|ogv|m4v)(\?|#|$)/.test(pathname);
+  } catch {
+    return false;
+  }
+}
+
 function renderDemoAdModal(state: PortalState): string {
   if (!state.demoAdModalOpen) return '';
   const cfg = state.adsterraConfig;
   const scriptUrl = safeHttpsAdUrl(cfg?.scriptUrl);
-  const requiredSec = Math.max(5, state.demoAdRequiredSec || cfg?.watchDurationSec || 15);
+  const videoUrl = safeHttpsAdUrl(cfg?.videoAdUrl);
+  const isDirectVideo = Boolean(videoUrl && isDirectVideoFileUrl(videoUrl));
+  const defaultSec = videoUrl ? cfg?.videoWatchDurationSec || cfg?.watchDurationSec || 15 : cfg?.watchDurationSec || 15;
+  const requiredSec = Math.max(5, state.demoAdRequiredSec || defaultSec);
   const remaining = Math.max(0, state.demoAdCountdown ?? requiredSec);
   const progressPct = Math.min(100, Math.max(0, Math.round(((requiredSec - remaining) / requiredSec) * 100)));
   const isLoginPurpose = state.demoAdPurpose === 'login';
+  const isAnotherPurpose = state.demoAdPurpose === 'another';
   const canVerify = !state.demoAdBlockerDetected && !state.demoAdUnavailable && remaining <= 0;
-  const readyLabel = isLoginPurpose ? '✓ Open Demo Workspace' : '✓ Submit Demo Request';
+  const readyLabel = isLoginPurpose
+    ? '✓ Open Demo Workspace'
+    : isAnotherPurpose
+      ? '✓ Unlock New Request Form'
+      : '✓ Submit Demo Request';
 
   return `
     <div class="fixed inset-0 z-[120] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
@@ -2788,7 +2902,13 @@ function renderDemoAdModal(state: PortalState): string {
           <div class="flex items-center gap-2.5 min-w-0">
             <img src="${ASSETS.logo}" alt="MarkIt" class="w-8 h-8 rounded-lg object-cover border border-white/20 shrink-0" />
             <div class="min-w-0">
-              <h3 class="font-display text-sm font-extrabold leading-tight">${isLoginPurpose ? 'Quick Sponsor Ad to Enter Demo' : 'Quick Sponsor Ad to Submit Request'}</h3>
+              <h3 class="font-display text-sm font-extrabold leading-tight">${
+                isLoginPurpose
+                  ? 'Quick Sponsor Ad to Enter Demo'
+                  : isAnotherPurpose
+                    ? 'Quick Sponsor Ad for New Request'
+                    : 'Quick Sponsor Ad to Submit Request'
+              }</h3>
               <p class="text-[11px] text-cyan-200">Stay on this screen until the timer finishes</p>
             </div>
           </div>
@@ -2821,9 +2941,21 @@ function renderDemoAdModal(state: PortalState): string {
                 : `
                 <div class="p-3 rounded-xl bg-slate-950/70 border border-white/10 space-y-2.5">
                   <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">
-                    <span>Sponsored</span>
+                    <span>${videoUrl ? 'Sponsored Video' : 'Sponsored'}</span>
                     <span class="text-cyan-300" id="demo-ad-top-timer">${remaining > 0 ? `${remaining}s remaining` : 'Ready'}</span>
                   </div>
+                  ${
+                    videoUrl
+                      ? isDirectVideo
+                        ? `<div class="relative w-full aspect-video rounded-xl overflow-hidden bg-black border border-white/10">
+                            <video id="markit-sponsor-video" src="${esc(videoUrl)}" autoplay playsinline muted loop preload="auto" controlslist="nodownload noremoteplayback" class="w-full h-full object-contain"></video>
+                            <button type="button" data-action="toggle-demo-ad-mute" aria-label="Toggle video sound" class="absolute bottom-2.5 right-2.5 h-8 px-2.5 rounded-lg bg-slate-950/80 hover:bg-slate-900 text-white border border-white/20 text-[11px] font-bold cursor-pointer">🔇 Unmute</button>
+                          </div>`
+                        : `<div class="relative w-full aspect-video rounded-xl overflow-hidden bg-black border border-white/10">
+                            <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+                          </div>`
+                      : ''
+                  }
                   ${
                     scriptUrl
                       ? `<div id="markit-adsterra-slot" class="min-h-[252px] w-full rounded-xl bg-slate-900/80 flex items-center justify-center overflow-hidden p-1 text-[11px] text-slate-400">
@@ -12691,17 +12823,19 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
     directLinkUrl: DEMO_ADSTERRA_UNITS.directLinkUrl,
     scriptKey: DEMO_ADSTERRA_UNITS.banners.rect300x250.key,
     scriptUrl: DEMO_ADSTERRA_UNITS.banners.rect300x250.scriptUrl,
+    videoAdUrl: '',
     watchDurationSec: 15,
+    videoWatchDurationSec: 15,
   };
-  const gateLive = Boolean(cfg.enabled && cfg.requireAdForDemo && (cfg.directLinkUrl || cfg.scriptUrl));
+  const gateLive = Boolean(cfg.enabled && cfg.requireAdForDemo && (cfg.directLinkUrl || cfg.scriptUrl || cfg.videoAdUrl));
 
   return `
     <form id="superadmin-adsterra-config-form" class="card-surface p-4 sm:p-5 space-y-3.5 border-l-4 border-l-amber-500 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Adsterra (Demo Accounts Only)</h3>
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Ads &amp; Video Timer (Demo Accounts Only)</h3>
           <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Live paid schools &amp; Super Admin stay 100% ad-free. Ad blocker or Private DNS locks Demo access.
+            Applies across Web, Android APK &amp; Windows Desktop app. Live paid schools &amp; Super Admin stay 100% ad-free.
           </p>
         </div>
         <span class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wide shrink-0 ${
@@ -12728,14 +12862,26 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
         </label>
       </div>
 
-      <div class="flex flex-wrap items-end justify-between gap-3">
-        <div class="w-44">
-          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Watch Timer (sec)</label>
-          <input name="watchDurationSec" type="number" min="5" max="60" value="${Number(cfg.watchDurationSec || 15)}" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+        <div>
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Banner Watch Time (sec)</label>
+          <input name="watchDurationSec" type="number" min="5" max="180" value="${Number(cfg.watchDurationSec || 15)}" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Video Ad Time (sec)</label>
+          <input name="videoWatchDurationSec" type="number" min="5" max="180" value="${Number(cfg.videoWatchDurationSec || cfg.watchDurationSec || 15)}" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
         </div>
         <button type="submit" ${state.busyAction === 'adsterra-config' ? 'disabled' : ''} class="h-9 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071947] text-xs font-extrabold cursor-pointer">
-          ${busyBtnContent(state, 'adsterra-config', 'Save Adsterra Settings')}
+          ${busyBtnContent(state, 'adsterra-config', 'Save Ad & Video Settings')}
         </button>
+      </div>
+
+      <div>
+        <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Video Ad URL (Optional · HTTPS MP4 / WebM / Embed)</label>
+        <input name="videoAdUrl" type="url" value="${esc(cfg.videoAdUrl || '')}" placeholder="https://example.com/sponsor-video.mp4 or HTTPS video embed URL" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+        <p class="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+          When a video URL is saved, the modal automatically plays the video and enforces your <strong>Video Ad Time</strong> above on Web, APK &amp; Desktop EXE.
+        </p>
       </div>
 
       <details class="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/40 px-3 py-2">
@@ -13381,6 +13527,11 @@ function renderSuperAdminContent(state: PortalState): string {
               <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Demo Access &amp; Extension Requests (${demoReqs.length})</h3>
               <p class="text-[11px] text-slate-500 dark:text-slate-400">Approve max 3 days initially (sends OTP + Password), or extend dynamically.</p>
             </div>
+            ${
+              demoReqs.filter((d) => d.status === 'pending').length > 0
+                ? `<span class="px-2.5 py-1 rounded-lg bg-amber-400 text-[#071947] text-[10px] font-extrabold uppercase shrink-0">${demoReqs.filter((d) => d.status === 'pending').length} Pending</span>`
+                : ''
+            }
           </div>
           ${
             demoReqs.length === 0
@@ -14537,7 +14688,9 @@ export function renderDemoSandboxPage(state: PortalState): string {
                   }
                   ${
                     (state.demoGateTab || 'request') === 'request'
-                      ? `<form id="demo-email-gate-form" class="space-y-3 text-xs">
+                      ? state.demoSubmittedRecord && !state.demoAllowAnotherRequest
+                        ? renderDemoAlreadySentCard(state, 'full')
+                        : `<form id="demo-email-gate-form" class="space-y-3 text-xs">
                           <div class="space-y-1">
                             <label class="block font-bold text-slate-700 dark:text-slate-200">Valid Gmail / Email Address *</label>
                             <input type="email" name="email" required value="${esc(state.demoAccessEmail)}" placeholder="e.g. principal@gmail.com" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs" />
@@ -14647,6 +14800,7 @@ export function renderDemoSandboxPage(state: PortalState): string {
         </p>
       </div>
       ${renderDemoAdModal(state)}
+      ${renderDemoSubmittedPopup(state)}
     </div>
   `;
 }

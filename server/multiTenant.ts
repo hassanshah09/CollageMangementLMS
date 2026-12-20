@@ -3470,12 +3470,14 @@ export class MarkItMultiTenantManager {
   public getAdsterraConfig(): AdsterraConfig {
     const def = createDefaultAdsterraConfig();
     const raw = this.registry.adsterraConfig;
-    if (!raw) return def;
+    if (!raw) return { ...def, videoAdUrl: '', videoWatchDurationSec: 15 };
     const dur = Number(raw.watchDurationSec);
+    const vDur = Number(raw.videoWatchDurationSec);
     const storedDirect = typeof raw.directLinkUrl === 'string' ? raw.directLinkUrl.trim() : '';
     const storedScript = typeof raw.scriptUrl === 'string' ? raw.scriptUrl.trim() : '';
     const storedKey = typeof raw.scriptKey === 'string' ? raw.scriptKey.trim() : '';
-    const hasCustomSource = Boolean(storedDirect || storedScript);
+    const storedVideo = typeof raw.videoAdUrl === 'string' ? raw.videoAdUrl.trim() : '';
+    const hasCustomSource = Boolean(storedDirect || storedScript || storedVideo);
     return {
       enabled: Boolean(raw.enabled),
       requireAdForDemo: raw.requireAdForDemo !== false,
@@ -3483,14 +3485,16 @@ export class MarkItMultiTenantManager {
       directLinkUrl: hasCustomSource ? storedDirect : def.directLinkUrl,
       scriptKey: hasCustomSource ? storedKey : def.scriptKey,
       scriptUrl: hasCustomSource ? storedScript : def.scriptUrl,
-      watchDurationSec: Number.isFinite(dur) ? Math.min(60, Math.max(5, Math.round(dur))) : 15,
+      videoAdUrl: storedVideo,
+      watchDurationSec: Number.isFinite(dur) ? Math.min(180, Math.max(5, Math.round(dur))) : 15,
+      videoWatchDurationSec: Number.isFinite(vDur) ? Math.min(180, Math.max(5, Math.round(vDur))) : 15,
       updatedAt: raw.updatedAt,
     };
   }
 
   public getPublicAdsterraConfig(): PublicAdsterraConfig {
     const cfg = this.getAdsterraConfig();
-    const hasSource = Boolean(cfg.directLinkUrl || cfg.scriptUrl);
+    const hasSource = Boolean(cfg.directLinkUrl || cfg.scriptUrl || cfg.videoAdUrl);
     return {
       ...cfg,
       activeGate: Boolean(cfg.enabled && cfg.requireAdForDemo && hasSource),
@@ -3504,7 +3508,9 @@ export class MarkItMultiTenantManager {
     directLinkUrl?: string;
     scriptKey?: string;
     scriptUrl?: string;
+    videoAdUrl?: string;
     watchDurationSec?: number;
+    videoWatchDurationSec?: number;
   }): { ok: true; config: AdsterraConfig } | { error: string } {
     const prev = this.getAdsterraConfig();
     const blockAdultAds =
@@ -3513,10 +3519,14 @@ export class MarkItMultiTenantManager {
       typeof params.directLinkUrl === 'string' ? params.directLinkUrl : prev.directLinkUrl;
     const nextScriptRaw =
       typeof params.scriptUrl === 'string' ? params.scriptUrl : prev.scriptUrl || '';
+    const nextVideoRaw =
+      typeof params.videoAdUrl === 'string' ? params.videoAdUrl : prev.videoAdUrl || '';
     const directCheck = validateAdsterraUrl(nextDirectRaw, 'Adsterra Direct Link URL', blockAdultAds);
     if ('error' in directCheck) return directCheck;
     const scriptCheck = validateAdsterraUrl(nextScriptRaw, 'Adsterra Script URL', blockAdultAds);
     if ('error' in scriptCheck) return scriptCheck;
+    const videoCheck = validateAdsterraUrl(nextVideoRaw, 'Video Ad URL', blockAdultAds);
+    if ('error' in videoCheck) return videoCheck;
 
     const rawScriptKey =
       typeof params.scriptKey === 'string' ? params.scriptKey.trim() : prev.scriptKey || '';
@@ -3527,6 +3537,10 @@ export class MarkItMultiTenantManager {
       typeof params.watchDurationSec === 'number' && Number.isFinite(params.watchDurationSec)
         ? params.watchDurationSec
         : prev.watchDurationSec;
+    const rawVideoDur =
+      typeof params.videoWatchDurationSec === 'number' && Number.isFinite(params.videoWatchDurationSec)
+        ? params.videoWatchDurationSec
+        : prev.videoWatchDurationSec ?? prev.watchDurationSec;
     const next: AdsterraConfig = {
       enabled: typeof params.enabled === 'boolean' ? params.enabled : prev.enabled,
       requireAdForDemo:
@@ -3535,7 +3549,9 @@ export class MarkItMultiTenantManager {
       directLinkUrl: directCheck.url,
       scriptKey: rawScriptKey,
       scriptUrl: scriptCheck.url,
-      watchDurationSec: Math.min(60, Math.max(5, Math.round(rawDur || 15))),
+      videoAdUrl: videoCheck.url,
+      watchDurationSec: Math.min(180, Math.max(5, Math.round(rawDur || 15))),
+      videoWatchDurationSec: Math.min(180, Math.max(5, Math.round(rawVideoDur || 15))),
       updatedAt: new Date().toISOString(),
     };
     this.registry.adsterraConfig = next;
@@ -3543,15 +3559,19 @@ export class MarkItMultiTenantManager {
     return { ok: true, config: next };
   }
 
-  public startDemoAdWatch(): { sessionId: string; requiredSec: number; expiresAt: string } {
+  public startDemoAdWatch(): { sessionId: string; requiredSec: number; expiresAt: string; hasVideo: boolean } {
     this.pruneDemoAdStores();
     const cfg = this.getPublicAdsterraConfig();
-    const requiredSec = cfg.activeGate ? cfg.watchDurationSec : 5;
+    const hasVideo = Boolean(cfg.videoAdUrl && cfg.videoAdUrl.trim());
+    const activeDuration = hasVideo
+      ? Math.min(180, Math.max(5, Number(cfg.videoWatchDurationSec || cfg.watchDurationSec || 15)))
+      : Math.min(180, Math.max(5, Number(cfg.watchDurationSec || 15)));
+    const requiredSec = cfg.activeGate ? activeDuration : 5;
     const sessionId = crypto.randomBytes(18).toString('hex');
     const now = Date.now();
     const expiresAt = now + 10 * 60_000;
     this.demoAdSessions.set(sessionId, { startedAt: now, requiredSec, expiresAt });
-    return { sessionId, requiredSec, expiresAt: new Date(expiresAt).toISOString() };
+    return { sessionId, requiredSec, expiresAt: new Date(expiresAt).toISOString(), hasVideo };
   }
 
   public completeDemoAdWatch(

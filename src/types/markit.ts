@@ -859,7 +859,9 @@ export interface AdsterraConfig {
   directLinkUrl: string;
   scriptKey?: string;
   scriptUrl?: string;
+  videoAdUrl?: string;
   watchDurationSec: number;
+  videoWatchDurationSec?: number;
   updatedAt?: string;
 }
 

@@ -348,6 +348,9 @@ const state: PortalState = {
   demoAdStatusText: null,
   demoAdPurpose: 'request',
   demoAdStartedAtMs: 0,
+  demoSubmittedRecord: readSubmittedDemoRecord(),
+  demoSubmittedPopupOpen: false,
+  demoAllowAnotherRequest: false,
   demoAdBlockGuardActive: false,
   demoAdBlockGuardChecking: false,
   demoAdBlockReason: null,
@@ -627,6 +630,48 @@ async function fetchPublicAdsterraConfig() {
   }
 }
 
+function readSubmittedDemoRecord(): PortalState['demoSubmittedRecord'] {
+  try {
+    const raw = localStorage.getItem('markit_demo_req_submitted_v1');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      email?: string;
+      schoolName?: string;
+      submittedAtMs?: number;
+      expiresAtMs?: number;
+      alreadyApproved?: boolean;
+    };
+    if (!parsed || typeof parsed.email !== 'string' || !parsed.email.trim()) return null;
+    const submittedAtMs = Number(parsed.submittedAtMs || Date.now());
+    const expiresAtMs = Number(parsed.expiresAtMs || submittedAtMs + 24 * 60 * 60 * 1000);
+    return {
+      email: parsed.email.trim(),
+      schoolName: typeof parsed.schoolName === 'string' ? parsed.schoolName.trim() : undefined,
+      submittedAtMs,
+      expiresAtMs,
+      alreadyApproved: Boolean(parsed.alreadyApproved),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveSubmittedDemoRecord(rec: NonNullable<PortalState['demoSubmittedRecord']>) {
+  try {
+    localStorage.setItem('markit_demo_req_submitted_v1', JSON.stringify(rec));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearSubmittedDemoRecord() {
+  try {
+    localStorage.removeItem('markit_demo_req_submitted_v1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function syncDemoGateFormDraft() {
   const form = document.getElementById('demo-email-gate-form') as HTMLFormElement | null;
   if (!form) return;
@@ -656,6 +701,7 @@ function syncDemoAdCountdownUI() {
   const remaining = Math.max(0, Math.ceil(requiredSec - elapsedSec));
   const progressPct = Math.min(100, Math.max(0, Math.round((elapsedSec / requiredSec) * 100)));
   const isLoginPurpose = state.demoAdPurpose === 'login';
+  const isAnotherPurpose = state.demoAdPurpose === 'another';
   state.demoAdCountdown = remaining;
 
   const topTimer = document.getElementById('demo-ad-top-timer');
@@ -678,14 +724,20 @@ function syncDemoAdCountdownUI() {
   if (remaining <= 0) {
     state.demoAdStatusText = isLoginPurpose
       ? 'Sponsor ad complete! Tap "Open Demo Workspace" to enter.'
-      : 'Sponsor ad complete! Tap "Submit Demo Request" to send to Super Admin.';
+      : isAnotherPurpose
+        ? 'Sponsor ad complete! Tap "Unlock New Request Form" to submit another request.'
+        : 'Sponsor ad complete! Tap "Submit Demo Request" to send to Super Admin.';
     if (btn && state.busyAction !== 'demo-ad-complete') {
       btn.disabled = false;
       btn.className =
         'flex-1 h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors';
     }
     if (btnLabel && state.busyAction !== 'demo-ad-complete') {
-      btnLabel.textContent = isLoginPurpose ? '✓ Open Demo Workspace' : '✓ Submit Demo Request';
+      btnLabel.textContent = isLoginPurpose
+        ? '✓ Open Demo Workspace'
+        : isAnotherPurpose
+          ? '✓ Unlock New Request Form'
+          : '✓ Submit Demo Request';
     }
     const statusLine = document.getElementById('demo-ad-status-line');
     if (statusLine) {
@@ -1049,22 +1101,38 @@ async function submitDemoAccessRequest(adToken?: string): Promise<boolean> {
   });
   state.busyAction = null;
   if (res.ok) {
+    stopDemoAdCountdown();
+    state.demoAdModalOpen = false;
     state.demoAdVerified = false;
     state.demoAdToken = null;
+    state.demoAdSessionId = null;
+    state.demoAdStatusText = null;
+    state.demoAdStartedAtMs = 0;
     state.demoAccessPassword = '';
+
     if (res.data?.unlocked) {
       state.demoAccessUnlocked = true;
       showToast('Interactive demo unlocked! Select a portal role to begin.');
-    } else if (res.data?.alreadyApproved) {
-      state.demoGateTab = 'login';
-      state.demoStatusBanner = 'Your email is already approved! Sign in with your demo password to receive an email OTP.';
-      showToast('Demo already approved — sign in via Approved Login tab.');
     } else {
-      state.demoGateTab = 'login';
-      state.demoStatusBanner =
-        res.data?.message ||
-        '✓ Demo request submitted to Super Admin (max 3 days). Check your email for Password once approved.';
-      showToast('✓ Demo request submitted to Super Admin!');
+      const nowMs = Date.now();
+      const record: NonNullable<PortalState['demoSubmittedRecord']> = {
+        email,
+        schoolName: state.demoAccessSchoolName || undefined,
+        submittedAtMs: nowMs,
+        expiresAtMs: nowMs + 24 * 60 * 60 * 1000,
+        alreadyApproved: Boolean(res.data?.alreadyApproved),
+      };
+      saveSubmittedDemoRecord(record);
+      state.demoSubmittedRecord = record;
+      state.demoAllowAnotherRequest = false;
+      state.demoSubmittedPopupOpen = true;
+      state.demoGateTab = 'request';
+      state.demoStatusBanner = null;
+      showToast(
+        record.alreadyApproved
+          ? 'Your demo email is already approved — open Approved Login.'
+          : '✓ Demo request sent to Super Admin! Please wait up to 24 hours.'
+      );
     }
     render();
     return true;
@@ -1080,7 +1148,7 @@ async function submitDemoAccessRequest(adToken?: string): Promise<boolean> {
   return false;
 }
 
-async function beginDemoAdWatchFlow(purpose: 'request' | 'login' = 'request') {
+async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = 'request') {
   const email = (state.demoAccessEmail || '').trim();
   if (purpose === 'request' && (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     showToast('Please enter a valid Gmail / email address first.');
@@ -1093,6 +1161,16 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' = 'request') {
   if (!cfg?.activeGate) {
     if (purpose === 'request') {
       await submitDemoAccessRequest();
+    } else if (purpose === 'another') {
+      clearSubmittedDemoRecord();
+      state.demoSubmittedRecord = null;
+      state.demoAllowAnotherRequest = true;
+      state.demoAccessEmail = '';
+      state.demoAccessSchoolName = '';
+      state.demoAccessPassword = '';
+      state.demoStatusBanner = null;
+      state.demoGateTab = 'request';
+      render();
     } else {
       state.demoAccessUnlocked = true;
       render();
@@ -1143,6 +1221,16 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' = 'request') {
     await fetchPublicAdsterraConfig();
     if (purpose === 'request') {
       await submitDemoAccessRequest();
+    } else if (purpose === 'another') {
+      clearSubmittedDemoRecord();
+      state.demoSubmittedRecord = null;
+      state.demoAllowAnotherRequest = true;
+      state.demoAccessEmail = '';
+      state.demoAccessSchoolName = '';
+      state.demoAccessPassword = '';
+      state.demoStatusBanner = null;
+      state.demoGateTab = 'request';
+      render();
     } else {
       state.demoAccessUnlocked = true;
       render();
@@ -1150,7 +1238,8 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' = 'request') {
     return;
   }
 
-  const reqSec = Math.max(5, Number(startRes.data.requiredSec || cfg.watchDurationSec || 15));
+  const defaultSec = cfg.videoAdUrl ? cfg.videoWatchDurationSec || cfg.watchDurationSec || 15 : cfg.watchDurationSec || 15;
+  const reqSec = Math.max(5, Number(startRes.data.requiredSec || defaultSec));
   state.demoAdBlockerDetected = false;
   state.demoAdVerified = false;
   state.demoAdToken = null;
@@ -3133,8 +3222,15 @@ function bindEvents() {
       const activeBtn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
       const activeLbl = document.getElementById('demo-ad-btn-label');
       const isLoginPurpose = state.demoAdPurpose === 'login';
+      const isAnotherPurpose = state.demoAdPurpose === 'another';
       if (activeBtn) activeBtn.disabled = true;
-      if (activeLbl) activeLbl.textContent = isLoginPurpose ? 'Unlocking Demo...' : 'Submitting Request...';
+      if (activeLbl) {
+        activeLbl.textContent = isLoginPurpose
+          ? 'Unlocking Demo...'
+          : isAnotherPurpose
+            ? 'Unlocking Form...'
+            : 'Submitting Request...';
+      }
 
       const res = await api('/api/public/demo-ad-complete', {
         method: 'POST',
@@ -3167,6 +3263,22 @@ function bindEvents() {
           return;
         }
 
+        if (isAnotherPurpose) {
+          clearSubmittedDemoRecord();
+          state.demoSubmittedRecord = null;
+          state.demoAllowAnotherRequest = true;
+          state.demoAdVerified = false;
+          state.demoAdToken = null;
+          state.demoAccessEmail = '';
+          state.demoAccessSchoolName = '';
+          state.demoAccessPassword = '';
+          state.demoStatusBanner = null;
+          state.demoGateTab = 'request';
+          showToast('✓ Sponsor ad complete! You can now fill out another demo request.');
+          render();
+          return;
+        }
+
         // Automatically submit the demo request to Super Admin right after ad verification!
         state.demoAdVerified = true;
         state.demoAdToken = freshToken;
@@ -3178,6 +3290,13 @@ function bindEvents() {
         const reqSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
         state.demoAdStartedAtMs = Date.now() - Math.max(0, reqSec - res.data.remainingSec) * 1000;
         startDemoAdCountdown();
+      } else if (activeBtn && activeLbl) {
+        activeBtn.disabled = false;
+        activeLbl.textContent = isLoginPurpose
+          ? '✓ Open Demo Workspace'
+          : isAnotherPurpose
+            ? '✓ Unlock New Request Form'
+            : '✓ Submit Demo Request';
       }
       const errMsg = res.data?.error || 'Could not verify sponsor ad watch yet.';
       state.demoAdStatusText = errMsg;
@@ -3190,6 +3309,22 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-action="request-another-demo"]').forEach((btn) => {
+    btn.onclick = () => {
+      void beginDemoAdWatchFlow('another');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="close-demo-submitted-popup"]').forEach((btn) => {
+    btn.onclick = () => {
+      state.demoSubmittedPopupOpen = false;
+      if (btn.getAttribute('data-switch-tab') === 'login') {
+        state.demoGateTab = 'login';
+      }
+      render();
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-action="close-demo-ad-modal"]').forEach((btn) => {
     btn.onclick = () => {
       stopDemoAdCountdown();
@@ -3197,6 +3332,18 @@ function bindEvents() {
       state.demoAdStatusText = null;
       state.demoAdStartedAtMs = 0;
       render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="toggle-demo-ad-mute"]').forEach((btn) => {
+    btn.onclick = () => {
+      const vid = document.getElementById('markit-sponsor-video') as HTMLVideoElement | null;
+      if (!vid) return;
+      vid.muted = !vid.muted;
+      if (!vid.muted) {
+        void vid.play().catch(() => {});
+      }
+      btn.textContent = vid.muted ? '🔇 Unmute' : '🔊 Mute';
     };
   });
 
@@ -7198,7 +7345,9 @@ function bindEvents() {
     const directLinkUrl = String(fd.get('directLinkUrl') || '').trim();
     const scriptUrl = String(fd.get('scriptUrl') || '').trim();
     const scriptKey = String(fd.get('scriptKey') || '').trim();
+    const videoAdUrl = String(fd.get('videoAdUrl') || '').trim();
     const watchDurationSec = Number(fd.get('watchDurationSec') || 15);
+    const videoWatchDurationSec = Number(fd.get('videoWatchDurationSec') || watchDurationSec || 15);
     state.busyAction = 'adsterra-config';
     render();
     const res = await api('/api/superadmin/adsterra-config', {
@@ -7210,14 +7359,16 @@ function bindEvents() {
         directLinkUrl,
         scriptUrl,
         scriptKey,
+        videoAdUrl,
         watchDurationSec,
+        videoWatchDurationSec,
       }),
     });
     state.busyAction = null;
     if (res.ok) {
       if (res.data?.overview) state.superAdminOverview = res.data.overview;
       void fetchPublicAdsterraConfig();
-      showToast('Adsterra settings & educational safety filter saved!');
+      showToast('Ad & video timer settings saved!');
     } else {
       showToast(res.data?.error || 'Could not save Adsterra settings.');
     }

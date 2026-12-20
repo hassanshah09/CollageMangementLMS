@@ -1,4 +1,4 @@
-﻿# MarkIt Campus — Custom Dark-Mode GUI Installation Wizard (Windows 10/11 WPF)
+# MarkIt Campus — Custom Dark-Mode GUI Installation Wizard (Windows 10/11 WPF)
 # Replaces the plain white Win32/NSIS dialog with a modern glowing setup wizard.
 param(
   [string]$SourceDir = $PSScriptRoot,
@@ -342,9 +342,9 @@ if (!(Test-Path -LiteralPath $IcoPath)) {
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0" Margin="0,0,12,0" VerticalAlignment="Center">
-                  <TextBlock Text="SPONSORED · 18+ &amp; GAMING ADS BLOCKED" Foreground="#FCD34D" FontSize="9" FontWeight="ExtraBold" Margin="0,0,0,3"/>
+                  <TextBlock Text="SPONSORED" Foreground="#FCD34D" FontSize="9" FontWeight="ExtraBold" Margin="0,0,0,3"/>
                   <TextBlock x:Name="TxtSponsorTitle" Text="Free Desktop Setup — Supported by Sponsor" Foreground="White" FontSize="12" FontWeight="Bold" TextWrapping="Wrap"/>
-                  <TextBlock x:Name="TxtSponsorBody" Text="Open our family-safe sponsor page in your browser while setup finishes (no popups inside installer)." Foreground="#CBD5E1" FontSize="10.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                  <TextBlock x:Name="TxtSponsorBody" Text="Open our sponsor page in your browser while setup finishes." Foreground="#CBD5E1" FontSize="10.5" TextWrapping="Wrap" Margin="0,2,0,0"/>
                 </StackPanel>
                 <Button x:Name="BtnOpenSponsor" Grid.Column="1" Content="Open Sponsor" VerticalAlignment="Center" Padding="14,8" FontSize="11.5" FontWeight="Bold" Foreground="#071947" Cursor="Hand" BorderThickness="0">
                   <Button.Template>
