@@ -235,6 +235,13 @@ public class MainActivity extends Activity {
             export=buffer.toByteArray();buffer=null;
             try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE,name),11);}
             catch(Exception e){export=null;note("File picker unavailable");}
+            break;
+        case "admob_config":
+            android.util.Log.i("MarkIt","AdMob config synced: "+j.optString("appId"));
+            break;
+        case "admob_rewarded":
+            web.evaluateJavascript("window.admobRewardResult?.({\"supported\":false})",null);
+            break;
         }
     }
     private void voice(String text){web.evaluateJavascript("window.voiceResult?.("+JSONObject.quote(text)+")",null);}

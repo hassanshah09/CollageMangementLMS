@@ -813,6 +813,9 @@ export interface CustomerSubscriptionRequest {
   notes?: string;
   paymentMethod: CustomerPaymentMethod;
   paymentReference?: string;
+  paymentRefCode?: string;
+  paymentStatus?: 'pending_payment' | 'awaiting_verification' | 'received_processing' | 'rejected';
+  rejectionReason?: string;
   paymentVerified: boolean;
   paymentVerifiedAt?: string;
   receiptImageUrl?: string;
@@ -827,6 +830,8 @@ export interface CustomerSubscriptionRequest {
   includeHxAI?: boolean;
   provisionedSchoolId?: string;
   seenBySuperAdmin?: boolean;
+  lastEmailSentAt?: string;
+  lastEmailStatus?: string;
   createdAt: string;
 }
 
@@ -852,6 +857,8 @@ export interface DemoAccessRequest {
   lastDeliveryNote?: string;
 }
 
+export type AdNetworkMixMode = 'smart_pk_yield' | 'mix' | 'admob_first' | 'adsterra_first';
+
 export interface AdsterraConfig {
   enabled: boolean;
   requireAdForDemo: boolean;
@@ -862,11 +869,22 @@ export interface AdsterraConfig {
   videoAdUrl?: string;
   watchDurationSec: number;
   videoWatchDurationSec?: number;
+  admobEnabled?: boolean;
+  admobAppId?: string;
+  admobRewardedUnitId?: string;
+  admobBannerUnitId?: string;
+  admobNativeUnitId?: string;
+  admobWebPublisherId?: string;
+  admobWebRewardedSlot?: string;
+  admobWebBannerSlot?: string;
+  saasMixAdsEnabled?: boolean;
+  adNetworkMixMode?: AdNetworkMixMode;
   updatedAt?: string;
 }
 
 export interface PublicAdsterraConfig extends AdsterraConfig {
   activeGate: boolean;
+  hasAdMobRewarded?: boolean;
 }
 
 export const DEMO_ADSTERRA_UNITS = {

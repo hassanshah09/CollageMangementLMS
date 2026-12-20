@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  type AdNetworkMixMode,
   type AdsterraConfig,
   ALL_SCHOOL_MODULE_KEYS,
   calculateSaasSubscriptionQuote,
@@ -43,6 +44,7 @@ import {
 import {
   buildAdminAccessEmailHtml,
   buildAdminOtpEmailHtml,
+  buildCustomerPaymentStatusEmailHtml,
   buildDemoApprovalOtpEmailHtml,
   buildManualDispatchEmailHtml,
   buildSchoolSettingsUpdatedEmailHtml,
@@ -165,6 +167,50 @@ function validateAdsterraUrl(
   return { ok: true, url: parsed.toString() };
 }
 
+function validateAdMobAppId(raw: string): { ok: true; value: string } | { error: string } {
+  const clean = raw.trim();
+  if (!clean) return { ok: true, value: '' };
+  if (!/^ca-app-pub-\d{10,20}~\d{6,16}$/.test(clean)) {
+    return {
+      error: 'AdMob App ID must look like ca-app-pub-1234567890123456~1234567890 (with a ~ tilde).',
+    };
+  }
+  return { ok: true, value: clean };
+}
+
+function validateAdMobUnitId(raw: string, label: string): { ok: true; value: string } | { error: string } {
+  const clean = raw.trim();
+  if (!clean) return { ok: true, value: '' };
+  if (!/^ca-app-pub-\d{10,20}\/\d{6,16}$/.test(clean)) {
+    return {
+      error: `${label} must look like ca-app-pub-1234567890123456/1234567890 (with a / slash).`,
+    };
+  }
+  return { ok: true, value: clean };
+}
+
+function validateAdSensePublisherId(raw: string): { ok: true; value: string } | { error: string } {
+  const clean = raw.trim();
+  if (!clean) return { ok: true, value: '' };
+  if (!/^ca-pub-\d{10,20}$/.test(clean)) {
+    return {
+      error: 'Web Publisher ID must look like ca-pub-1234567890123456.',
+    };
+  }
+  return { ok: true, value: clean };
+}
+
+function validateWebAdSlot(raw: string, label: string): { ok: true; value: string } | { error: string } {
+  const clean = raw.trim();
+  if (!clean) return { ok: true, value: '' };
+  if (!/^\d{6,16}$/.test(clean) && !/^\/[a-zA-Z0-9_.,/-]{3,160}$/.test(clean)) {
+    return {
+      error: `${label} must be an AdSense numeric Slot ID (e.g. 1234567890) or GPT ad unit path (e.g. /1234567/rewarded).`,
+    };
+  }
+  return { ok: true, value: clean };
+}
+
 export function createDefaultAdsterraConfig(): AdsterraConfig {
   return {
     enabled: true,
@@ -174,6 +220,16 @@ export function createDefaultAdsterraConfig(): AdsterraConfig {
     scriptKey: DEMO_ADSTERRA_UNITS.banners.rect300x250.key,
     scriptUrl: DEMO_ADSTERRA_UNITS.banners.rect300x250.scriptUrl,
     watchDurationSec: 15,
+    admobEnabled: false,
+    admobAppId: '',
+    admobRewardedUnitId: '',
+    admobBannerUnitId: '',
+    admobNativeUnitId: '',
+    admobWebPublisherId: '',
+    admobWebRewardedSlot: '',
+    admobWebBannerSlot: '',
+    saasMixAdsEnabled: true,
+    adNetworkMixMode: 'smart_pk_yield',
   };
 }
 
@@ -1588,8 +1644,14 @@ export class MarkItMultiTenantManager {
     if (params.bankUsed?.trim()) target.bankUsed = params.bankUsed.trim();
     if (params.paymentReference?.trim()) target.paymentReference = params.paymentReference.trim();
     target.paymentMethod = 'bank_raast';
-    target.paymentVerified = true;
-    target.paymentVerifiedAt = new Date().toISOString();
+    if (!target.paymentRefCode) {
+      target.paymentRefCode = `MRK-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    }
+    target.paymentStatus = 'awaiting_verification';
+    target.rejectionReason = undefined;
+    // Payment is only verified once Super Admin confirms money arrived in the bank account.
+    target.paymentVerified = false;
+    target.paymentVerifiedAt = undefined;
     target.seenBySuperAdmin = false;
     this.saveRegistry();
     return { ok: true, request: target };
@@ -1762,10 +1824,13 @@ export class MarkItMultiTenantManager {
     const receiptImageUrl = (params.receiptImageUrl || '').trim();
     const bankUsed = (params.bankUsed || '').trim();
     const customBankName = (params.customBankName || '').trim();
-    const paymentVerified =
-      Boolean(params.paymentConfirmed) ||
+    const hasProof =
       Boolean(receiptImageUrl) ||
       (paymentReference.length >= 4 && paymentMethod !== 'direct_inquiry');
+    const paymentStatus: NonNullable<CustomerSubscriptionRequest['paymentStatus']> = hasProof
+      ? 'awaiting_verification'
+      : 'pending_payment';
+    const paymentRefCode = `MRK-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
 
     if (saas.requirePaymentVerification && (!receiptImageUrl || !paymentReference)) {
       return {
@@ -1799,13 +1864,16 @@ export class MarkItMultiTenantManager {
       notes: params.notes?.trim() || undefined,
       paymentMethod,
       paymentReference: paymentReference || undefined,
+      paymentRefCode,
+      paymentStatus,
       receiptImageUrl: receiptImageUrl || undefined,
       bankUsed: customBankName ? `${bankUsed || 'Other'} (${customBankName})` : bankUsed || undefined,
       customBankName: customBankName || undefined,
       scannedReceiptData: params.scannedReceiptData || undefined,
       includeHxAI,
-      paymentVerified,
-      paymentVerifiedAt: paymentVerified ? new Date().toISOString() : undefined,
+      // Payment stays unverified until Super Admin confirms funds arrived in bank account.
+      paymentVerified: false,
+      paymentVerifiedAt: undefined,
       seenBySuperAdmin: false,
       createdAt: new Date().toISOString(),
     };
@@ -1833,14 +1901,45 @@ export class MarkItMultiTenantManager {
 
   public updateCustomerRequestStatus(
     requestId: string,
-    updates: { paymentVerified?: boolean; provisionedSchoolId?: string }
+    updates: {
+      paymentVerified?: boolean;
+      paymentStatus?: CustomerSubscriptionRequest['paymentStatus'];
+      rejectionReason?: string;
+      provisionedSchoolId?: string;
+    }
   ): CustomerSubscriptionRequest | null {
     const list = this.getCustomerRequests();
     const target = list.find((r) => r.id === requestId);
     if (!target) return null;
-    if (typeof updates.paymentVerified === 'boolean') {
+    if (!target.paymentRefCode) {
+      target.paymentRefCode = `MRK-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    }
+    if (updates.paymentStatus) {
+      target.paymentStatus = updates.paymentStatus;
+      if (updates.paymentStatus === 'received_processing') {
+        target.paymentVerified = true;
+        target.paymentVerifiedAt = new Date().toISOString();
+        target.rejectionReason = undefined;
+      } else if (updates.paymentStatus === 'rejected') {
+        target.paymentVerified = false;
+        target.paymentVerifiedAt = undefined;
+        target.rejectionReason =
+          (updates.rejectionReason || '').trim() ||
+          'Transaction ID or transfer amount was not matched in our bank statement yet.';
+      } else {
+        target.paymentVerified = false;
+        target.paymentVerifiedAt = undefined;
+      }
+      target.seenBySuperAdmin = true;
+    } else if (typeof updates.paymentVerified === 'boolean') {
       target.paymentVerified = updates.paymentVerified;
       target.paymentVerifiedAt = updates.paymentVerified ? new Date().toISOString() : undefined;
+      target.paymentStatus = updates.paymentVerified
+        ? 'received_processing'
+        : target.receiptImageUrl || target.paymentReference
+          ? 'awaiting_verification'
+          : 'pending_payment';
+      if (updates.paymentVerified) target.rejectionReason = undefined;
       target.seenBySuperAdmin = true;
     }
     if (typeof updates.provisionedSchoolId === 'string' && updates.provisionedSchoolId.trim()) {
@@ -1849,6 +1948,89 @@ export class MarkItMultiTenantManager {
     }
     this.saveRegistry();
     return target;
+  }
+
+  public async sendCustomerPaymentStatusEmail(
+    requestId: string,
+    stage: 'submitted' | 'received_processing' | 'rejected',
+    options?: { portalOrigin?: string; gmailAccessToken?: string; gmailFromEmail?: string }
+  ): Promise<{ ok: boolean; deliveredLive: boolean; provider: string; error?: string }> {
+    const target = this.getCustomerRequests().find((r) => r.id === requestId);
+    if (!target) {
+      return { ok: false, deliveredLive: false, provider: 'none', error: 'Customer request not found.' };
+    }
+    const toEmail = (target.email || '').trim().toLowerCase();
+    if (!toEmail || !toEmail.includes('@')) {
+      return { ok: false, deliveredLive: false, provider: 'none', error: 'Customer email missing.' };
+    }
+    if (!target.paymentRefCode) {
+      target.paymentRefCode = `MRK-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    }
+
+    const brandName = this.getEmailBrandName();
+    const rechargePhone = this.getRechargePhone();
+    const tpl = buildCustomerPaymentStatusEmailHtml({
+      stage,
+      brandName,
+      schoolName: target.schoolName,
+      principalName: target.principalName,
+      email: toEmail,
+      refCode: target.paymentRefCode,
+      planType: target.planType,
+      amount: target.calculatedPrice,
+      bankUsed: target.bankUsed,
+      paymentReference: target.paymentReference,
+      rejectionReason: target.rejectionReason,
+      rechargePhone,
+      portalOrigin: options?.portalOrigin,
+    });
+
+    const sendRes = await sendEmailViaProvider({
+      toEmail,
+      subject: tpl.subject,
+      htmlBody: tpl.htmlBody,
+      textBody: tpl.textBody,
+      gmailAccessToken: options?.gmailAccessToken,
+      gmailFromEmail: options?.gmailFromEmail,
+    });
+
+    target.lastEmailSentAt = new Date().toISOString();
+    target.lastEmailStatus = sendRes.deliveredLive
+      ? `${stage} · sent via ${sendRes.provider}`
+      : `${stage} · logged (${sendRes.provider})`;
+    this.saveRegistry();
+
+    this.dispatchAccessEmail({
+      toEmail,
+      recipientName: target.principalName,
+      recipientRole: 'admin',
+      schoolName: target.schoolName,
+      schoolCode: target.paymentRefCode,
+      subject: tpl.subject,
+      bodySnippet:
+        stage === 'received_processing'
+          ? `Payment received and confirmed for ${target.schoolName} (${target.paymentRefCode}). Setup process is underway.`
+          : stage === 'rejected'
+            ? `Payment not matched yet for ${target.schoolName} (${target.paymentRefCode}). Asked customer to re-check TRX.`
+            : `Subscription request received for ${target.schoolName} (${target.paymentRefCode}). Pending bank verification.`,
+      loginUrl: '/subscribe',
+      credentials: {
+        loginIdOrEmail: toEmail,
+        schoolCode: target.paymentRefCode,
+      },
+      provider: sendRes.provider,
+      deliveredLive: sendRes.deliveredLive,
+      deliveryNote:
+        sendRes.error ||
+        (sendRes.deliveredLive ? `Delivered live via ${sendRes.provider}` : 'Logged in Super Admin Outbox'),
+    });
+
+    return {
+      ok: true,
+      deliveredLive: sendRes.deliveredLive,
+      provider: sendRes.provider,
+      error: sendRes.error,
+    };
   }
 
   public deleteCustomerRequest(requestId: string): boolean {
@@ -3413,7 +3595,29 @@ export class MarkItMultiTenantManager {
     const storedScript = typeof raw.scriptUrl === 'string' ? raw.scriptUrl.trim() : '';
     const storedKey = typeof raw.scriptKey === 'string' ? raw.scriptKey.trim() : '';
     const storedVideo = typeof raw.videoAdUrl === 'string' ? raw.videoAdUrl.trim() : '';
-    const hasCustomSource = Boolean(storedDirect || storedScript || storedVideo);
+    const admobAppId = typeof raw.admobAppId === 'string' ? raw.admobAppId.trim() : '';
+    const admobRewardedUnitId = typeof raw.admobRewardedUnitId === 'string' ? raw.admobRewardedUnitId.trim() : '';
+    const admobBannerUnitId = typeof raw.admobBannerUnitId === 'string' ? raw.admobBannerUnitId.trim() : '';
+    const admobNativeUnitId = typeof raw.admobNativeUnitId === 'string' ? raw.admobNativeUnitId.trim() : '';
+    const admobWebPublisherId = typeof raw.admobWebPublisherId === 'string' ? raw.admobWebPublisherId.trim() : '';
+    const admobWebRewardedSlot = typeof raw.admobWebRewardedSlot === 'string' ? raw.admobWebRewardedSlot.trim() : '';
+    const admobWebBannerSlot = typeof raw.admobWebBannerSlot === 'string' ? raw.admobWebBannerSlot.trim() : '';
+    const mixMode: AdNetworkMixMode =
+      raw.adNetworkMixMode === 'mix' ||
+      raw.adNetworkMixMode === 'admob_first' ||
+      raw.adNetworkMixMode === 'adsterra_first' ||
+      raw.adNetworkMixMode === 'smart_pk_yield'
+        ? raw.adNetworkMixMode
+        : 'smart_pk_yield';
+    const hasCustomSource = Boolean(
+      storedDirect ||
+        storedScript ||
+        storedVideo ||
+        admobRewardedUnitId ||
+        admobBannerUnitId ||
+        admobWebRewardedSlot ||
+        admobWebBannerSlot
+    );
     return {
       enabled: Boolean(raw.enabled),
       requireAdForDemo: raw.requireAdForDemo !== false,
@@ -3424,16 +3628,37 @@ export class MarkItMultiTenantManager {
       videoAdUrl: storedVideo,
       watchDurationSec: Number.isFinite(dur) ? Math.min(180, Math.max(5, Math.round(dur))) : 15,
       videoWatchDurationSec: Number.isFinite(vDur) ? Math.min(180, Math.max(5, Math.round(vDur))) : 15,
+      admobEnabled: Boolean(raw.admobEnabled),
+      admobAppId,
+      admobRewardedUnitId,
+      admobBannerUnitId,
+      admobNativeUnitId,
+      admobWebPublisherId,
+      admobWebRewardedSlot,
+      admobWebBannerSlot,
+      saasMixAdsEnabled: raw.saasMixAdsEnabled !== false,
+      adNetworkMixMode: mixMode,
       updatedAt: raw.updatedAt,
     };
   }
 
   public getPublicAdsterraConfig(): PublicAdsterraConfig {
     const cfg = this.getAdsterraConfig();
-    const hasSource = Boolean(cfg.directLinkUrl || cfg.scriptUrl || cfg.videoAdUrl);
+    const hasAdMobRewarded = Boolean(
+      cfg.admobEnabled && (cfg.admobRewardedUnitId || (cfg.admobWebPublisherId && cfg.admobWebRewardedSlot))
+    );
+    const hasAdMobAny = Boolean(
+      cfg.admobEnabled &&
+        (cfg.admobRewardedUnitId ||
+          cfg.admobBannerUnitId ||
+          cfg.admobNativeUnitId ||
+          (cfg.admobWebPublisherId && (cfg.admobWebBannerSlot || cfg.admobWebRewardedSlot)))
+    );
+    const hasSource = Boolean(cfg.directLinkUrl || cfg.scriptUrl || cfg.videoAdUrl || hasAdMobAny);
     return {
       ...cfg,
       activeGate: Boolean(cfg.enabled && cfg.requireAdForDemo && hasSource),
+      hasAdMobRewarded,
     };
   }
 
@@ -3447,6 +3672,16 @@ export class MarkItMultiTenantManager {
     videoAdUrl?: string;
     watchDurationSec?: number;
     videoWatchDurationSec?: number;
+    admobEnabled?: boolean;
+    admobAppId?: string;
+    admobRewardedUnitId?: string;
+    admobBannerUnitId?: string;
+    admobNativeUnitId?: string;
+    admobWebPublisherId?: string;
+    admobWebRewardedSlot?: string;
+    admobWebBannerSlot?: string;
+    saasMixAdsEnabled?: boolean;
+    adNetworkMixMode?: AdNetworkMixMode;
   }): { ok: true; config: AdsterraConfig } | { error: string } {
     const prev = this.getAdsterraConfig();
     const blockAdultAds =
@@ -3464,6 +3699,58 @@ export class MarkItMultiTenantManager {
     const videoCheck = validateAdsterraUrl(nextVideoRaw, 'Video Ad URL', blockAdultAds);
     if ('error' in videoCheck) return videoCheck;
 
+    const admobAppCheck = validateAdMobAppId(
+      typeof params.admobAppId === 'string' ? params.admobAppId : prev.admobAppId || ''
+    );
+    if ('error' in admobAppCheck) return admobAppCheck;
+
+    const admobRewardedCheck = validateAdMobUnitId(
+      typeof params.admobRewardedUnitId === 'string'
+        ? params.admobRewardedUnitId
+        : prev.admobRewardedUnitId || '',
+      'AdMob Rewarded Ad Unit ID'
+    );
+    if ('error' in admobRewardedCheck) return admobRewardedCheck;
+
+    const admobBannerCheck = validateAdMobUnitId(
+      typeof params.admobBannerUnitId === 'string'
+        ? params.admobBannerUnitId
+        : prev.admobBannerUnitId || '',
+      'AdMob Banner Ad Unit ID'
+    );
+    if ('error' in admobBannerCheck) return admobBannerCheck;
+
+    const admobNativeCheck = validateAdMobUnitId(
+      typeof params.admobNativeUnitId === 'string'
+        ? params.admobNativeUnitId
+        : prev.admobNativeUnitId || '',
+      'AdMob Native Ad Unit ID'
+    );
+    if ('error' in admobNativeCheck) return admobNativeCheck;
+
+    const webPubCheck = validateAdSensePublisherId(
+      typeof params.admobWebPublisherId === 'string'
+        ? params.admobWebPublisherId
+        : prev.admobWebPublisherId || ''
+    );
+    if ('error' in webPubCheck) return webPubCheck;
+
+    const webRewardedCheck = validateWebAdSlot(
+      typeof params.admobWebRewardedSlot === 'string'
+        ? params.admobWebRewardedSlot
+        : prev.admobWebRewardedSlot || '',
+      'Web Rewarded Slot / GPT Path'
+    );
+    if ('error' in webRewardedCheck) return webRewardedCheck;
+
+    const webBannerCheck = validateWebAdSlot(
+      typeof params.admobWebBannerSlot === 'string'
+        ? params.admobWebBannerSlot
+        : prev.admobWebBannerSlot || '',
+      'Web Banner Slot / GPT Path'
+    );
+    if ('error' in webBannerCheck) return webBannerCheck;
+
     const rawScriptKey =
       typeof params.scriptKey === 'string' ? params.scriptKey.trim() : prev.scriptKey || '';
     if (rawScriptKey && !/^[a-zA-Z0-9_-]{4,120}$/.test(rawScriptKey)) {
@@ -3477,6 +3764,14 @@ export class MarkItMultiTenantManager {
       typeof params.videoWatchDurationSec === 'number' && Number.isFinite(params.videoWatchDurationSec)
         ? params.videoWatchDurationSec
         : prev.videoWatchDurationSec ?? prev.watchDurationSec;
+    const nextMixMode: AdNetworkMixMode =
+      params.adNetworkMixMode === 'mix' ||
+      params.adNetworkMixMode === 'admob_first' ||
+      params.adNetworkMixMode === 'adsterra_first' ||
+      params.adNetworkMixMode === 'smart_pk_yield'
+        ? params.adNetworkMixMode
+        : prev.adNetworkMixMode || 'smart_pk_yield';
+
     const next: AdsterraConfig = {
       enabled: typeof params.enabled === 'boolean' ? params.enabled : prev.enabled,
       requireAdForDemo:
@@ -3488,6 +3783,20 @@ export class MarkItMultiTenantManager {
       videoAdUrl: videoCheck.url,
       watchDurationSec: Math.min(180, Math.max(5, Math.round(rawDur || 15))),
       videoWatchDurationSec: Math.min(180, Math.max(5, Math.round(rawVideoDur || 15))),
+      admobEnabled:
+        typeof params.admobEnabled === 'boolean' ? params.admobEnabled : Boolean(prev.admobEnabled),
+      admobAppId: admobAppCheck.value,
+      admobRewardedUnitId: admobRewardedCheck.value,
+      admobBannerUnitId: admobBannerCheck.value,
+      admobNativeUnitId: admobNativeCheck.value,
+      admobWebPublisherId: webPubCheck.value,
+      admobWebRewardedSlot: webRewardedCheck.value,
+      admobWebBannerSlot: webBannerCheck.value,
+      saasMixAdsEnabled:
+        typeof params.saasMixAdsEnabled === 'boolean'
+          ? params.saasMixAdsEnabled
+          : prev.saasMixAdsEnabled !== false,
+      adNetworkMixMode: nextMixMode,
       updatedAt: new Date().toISOString(),
     };
     this.registry.adsterraConfig = next;
@@ -3546,7 +3855,8 @@ export class MarkItMultiTenantManager {
   }
 
   public completeDemoAdWatch(
-    sessionId: string
+    sessionId: string,
+    nativeRewarded = false
   ): { ok: true; adToken: string; expiresAt: string } | { error: string; remainingSec?: number } {
     this.pruneDemoAdStores();
     const clean = sessionId.trim();
@@ -3584,8 +3894,10 @@ export class MarkItMultiTenantManager {
     if (!startedAt || expiresAt <= Date.now()) {
       return { error: 'Ad session expired. Please watch the sponsor ad again.' };
     }
+    const pubCfg = this.getPublicAdsterraConfig();
     const elapsedSec = (Date.now() - startedAt) / 1000;
-    const minRequired = Math.max(4, requiredSec - 1);
+    const minRequired =
+      nativeRewarded && pubCfg.hasAdMobRewarded ? 3 : Math.max(4, requiredSec - 1);
     if (elapsedSec < minRequired) {
       return {
         error: `Please finish watching the sponsor ad (${Math.ceil(minRequired - elapsedSec)}s remaining).`,

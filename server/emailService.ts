@@ -608,6 +608,128 @@ export function buildSchoolSettingsUpdatedEmailHtml(params: {
   return { subject, htmlBody, textBody };
 }
 
+export function buildCustomerPaymentStatusEmailHtml(params: {
+  stage: 'submitted' | 'received_processing' | 'rejected';
+  brandName: string;
+  schoolName: string;
+  principalName: string;
+  email: string;
+  refCode: string;
+  planType: 'monthly' | 'yearly';
+  amount: number;
+  bankUsed?: string;
+  paymentReference?: string;
+  rejectionReason?: string;
+  rechargePhone?: string;
+  portalOrigin?: string;
+}): { subject: string; htmlBody: string; textBody: string } {
+  const brand = params.brandName || 'MarkIt Campus';
+  const baseOrigin = (params.portalOrigin || '').trim().replace(/\/+$/, '');
+  const subscribeUrl = safeEmailHref(baseOrigin ? `${baseOrigin}/subscribe` : '/subscribe');
+
+  const isReceived = params.stage === 'received_processing';
+  const isRejected = params.stage === 'rejected';
+
+  const subject = isReceived
+    ? `Payment Received & Processing — ${params.schoolName} (${params.refCode})`
+    : isRejected
+      ? `Action Needed: Payment Verification Update — ${params.schoolName} (${params.refCode})`
+      : `Request Received — ${params.schoolName} (${params.refCode}) | Pending Bank Verification`;
+
+  const eyebrow = isReceived
+    ? `${brand} · Payment Confirmed`
+    : isRejected
+      ? `${brand} · Verification Update`
+      : `${brand} · Subscription Request Received`;
+
+  const title = isReceived
+    ? 'Your Payment Has Been Received'
+    : isRejected
+      ? 'Payment Not Matched Yet'
+      : 'Request Queued for Bank Check';
+
+  const introHtml = isReceived
+    ? `<p style="margin:0 0 12px;font-size:13px;color:#334155;line-height:1.6;">
+        Great news! Your payment for <strong>${escapeHtml(params.schoolName)}</strong> has been <strong>received and confirmed in our bank account</strong>. Your campus setup and onboarding process is now <strong>going on</strong>. Our team will send your login credentials and portal link shortly.
+      </p>`
+    : isRejected
+      ? `<p style="margin:0 0 12px;font-size:13px;color:#334155;line-height:1.6;">
+          We checked our bank account for reference <strong>${escapeHtml(params.refCode)}</strong>, and we could not match this transfer yet.
+          ${params.rejectionReason ? `<br/><strong>Note:</strong> ${escapeHtml(params.rejectionReason)}` : ''}
+          <br/>Please double-check your Transaction ID (TRX) or re-upload a clear payment screenshot using the link below.
+        </p>`
+      : `<p style="margin:0 0 12px;font-size:13px;color:#334155;line-height:1.6;">
+          Thank you for submitting your subscription request for <strong>${escapeHtml(params.schoolName)}</strong>. We have logged your details and payment proof. As soon as your transfer appears in our bank account, you will automatically receive a confirmation email notifying you that your payment has been received and your onboarding process is underway.
+        </p>`;
+
+  const statusLabel = isReceived
+    ? 'PAYMENT RECEIVED — PROCESSING'
+    : isRejected
+      ? 'NOT MATCHED — ACTION NEEDED'
+      : 'AWAITING BANK VERIFICATION';
+
+  const bannerColors = isReceived
+    ? 'background-color:#ecfdf5;border:1px solid #6ee7b7;color:#065f46;'
+    : isRejected
+      ? 'background-color:#fef2f2;border:1px solid #fca5a5;color:#991b1b;'
+      : 'background-color:#fffbeb;border:1px solid #fcd34d;color:#92400e;';
+
+  const htmlBody = buildBrandedEmailShell({
+    brandName: brand,
+    eyebrow,
+    title,
+    metaHtml: `Reference: <strong style="color:#facc15;font-family:Consolas,Menlo,monospace;">${escapeHtml(params.refCode)}</strong>`,
+    portalOrigin: baseOrigin || undefined,
+    supportPhone: params.rechargePhone,
+    bodyHtml: `
+      <p style="margin:0 0 10px;font-size:14px;">Assalam-o-Alaikum <strong>${escapeHtml(params.principalName)}</strong>,</p>
+      <div style="padding:10px 14px;border-radius:10px;font-size:11px;font-weight:800;letter-spacing:0.06em;text-align:center;margin:0 0 14px;${bannerColors}">
+        ${escapeHtml(statusLabel)}
+      </div>
+      ${introHtml}
+      ${renderEmailInfoRows([
+        { label: 'Reference Code', value: params.refCode, mono: true, highlight: true },
+        { label: 'School / Academy', value: params.schoolName },
+        {
+          label: 'Plan & Fee',
+          value: `${params.planType.toUpperCase()} · Rs. ${params.amount.toLocaleString()}`,
+          mono: true,
+        },
+        ...(params.bankUsed ? [{ label: 'Bank / Wallet', value: params.bankUsed }] : []),
+        ...(params.paymentReference
+          ? [{ label: 'Transaction ID (TRX)', value: params.paymentReference, mono: true }]
+          : []),
+      ])}
+      <div style="text-align:center;margin:20px 0 4px;">
+        <a href="${escapeHtml(subscribeUrl)}" style="display:inline-block;background-color:#071947;color:#ffffff;padding:12px 26px;border-radius:10px;font-weight:700;font-size:13px;text-decoration:none;">
+          ${isRejected ? 'Re-Upload Payment Receipt' : 'View Request Page'}
+        </a>
+      </div>
+    `,
+    footerNote: `Keep Reference Code ${params.refCode} handy when contacting support. Sent by ${brand}.`,
+  });
+
+  const textBody = [
+    `${brand} — ${title}`,
+    `Assalam-o-Alaikum ${params.principalName},`,
+    `Status: ${statusLabel}`,
+    isReceived
+      ? `Your payment for ${params.schoolName} has been received and confirmed. Your setup process is now going on.`
+      : isRejected
+        ? `We could not match your payment for ${params.schoolName} yet.${params.rejectionReason ? ` Note: ${params.rejectionReason}` : ''} Please re-upload your TRX/receipt.`
+        : `Your subscription request for ${params.schoolName} has been received and is awaiting bank verification.`,
+    `Reference Code: ${params.refCode}`,
+    `Plan: ${params.planType.toUpperCase()} · Rs. ${params.amount.toLocaleString()}`,
+    params.bankUsed ? `Bank/Wallet: ${params.bankUsed}` : '',
+    params.paymentReference ? `TRX: ${params.paymentReference}` : '',
+    `Portal Link: ${subscribeUrl}`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  return { subject, htmlBody, textBody };
+}
+
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (let i = 0; i < bytes.length; i++) {

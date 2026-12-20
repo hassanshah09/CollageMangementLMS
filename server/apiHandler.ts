@@ -531,8 +531,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
   }
 
   if (method === 'POST' && path === '/api/public/demo-ad-complete') {
-    const body = await readJsonBody<{ sessionId?: string }>(req);
-    const done = manager.completeDemoAdWatch(String(body.sessionId || ''));
+    const body = await readJsonBody<{ sessionId?: string; nativeRewarded?: boolean }>(req);
+    const done = manager.completeDemoAdWatch(
+      String(body.sessionId || ''),
+      body.nativeRewarded === true
+    );
     if ('error' in done) {
       return jsonResponse({ error: done.error, remainingSec: done.remainingSec }, 400, cors);
     }
@@ -700,6 +703,14 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (!attached.ok || !attached.request) {
       return jsonResponse({ error: attached.error || 'Could not attach payment receipt.' }, 400, cors);
     }
+    try {
+      const reqOrigin = new URL(req.url).origin;
+      await manager.sendCustomerPaymentStatusEmail(attached.request.id, 'submitted', {
+        portalOrigin: reqOrigin,
+      });
+    } catch {
+      // Do not fail receipt upload if email provider is temporarily unavailable.
+    }
     return jsonResponse({ ok: true, request: attached.request }, 200, cors);
   }
 
@@ -806,7 +817,21 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (!result.ok || !result.request) {
       return jsonResponse({ error: result.error || 'Could not submit request.' }, 400, cors);
     }
-    return jsonResponse({ ok: true, request: result.request }, 201, cors);
+    let emailNotification: { ok: boolean; deliveredLive: boolean; provider: string } | undefined;
+    try {
+      const reqOrigin = new URL(req.url).origin;
+      const emailRes = await manager.sendCustomerPaymentStatusEmail(result.request.id, 'submitted', {
+        portalOrigin: reqOrigin,
+      });
+      emailNotification = {
+        ok: emailRes.ok,
+        deliveredLive: emailRes.deliveredLive,
+        provider: emailRes.provider,
+      };
+    } catch {
+      // Keep submission successful even if email dispatch fails.
+    }
+    return jsonResponse({ ok: true, request: result.request, emailNotification }, 201, cors);
   }
 
 
@@ -1288,19 +1313,47 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const body = await readJsonBody<{
       requestId?: string;
       paymentVerified?: boolean;
+      paymentStatus?: 'pending_payment' | 'awaiting_verification' | 'received_processing' | 'rejected';
+      rejectionReason?: string;
       provisionedSchoolId?: string;
+      notifyCustomer?: boolean;
     }>(req);
     if (!body.requestId) {
       return jsonResponse({ error: 'requestId is required.' }, 400, cors);
     }
     const updated = manager.updateCustomerRequestStatus(body.requestId, {
       paymentVerified: typeof body.paymentVerified === 'boolean' ? body.paymentVerified : undefined,
+      paymentStatus: body.paymentStatus,
+      rejectionReason: typeof body.rejectionReason === 'string' ? body.rejectionReason : undefined,
       provisionedSchoolId: typeof body.provisionedSchoolId === 'string' ? body.provisionedSchoolId : undefined,
     });
     if (!updated) {
       return jsonResponse({ error: 'Customer request not found.' }, 404, cors);
     }
-    return jsonResponse({ ok: true, request: updated, overview: manager.getSuperAdminOverview() }, 200, cors);
+    let emailSent: { ok: boolean; deliveredLive: boolean; provider: string; error?: string } | undefined;
+    const shouldNotify = body.notifyCustomer !== false;
+    if (shouldNotify) {
+      const stage =
+        updated.paymentStatus === 'received_processing' || body.paymentVerified === true
+          ? 'received_processing'
+          : updated.paymentStatus === 'rejected'
+            ? 'rejected'
+            : null;
+      if (stage) {
+        const gmail = extractGmailSenderHeaders(req);
+        const reqOrigin = new URL(req.url).origin;
+        emailSent = await manager.sendCustomerPaymentStatusEmail(updated.id, stage, {
+          portalOrigin: reqOrigin,
+          gmailAccessToken: gmail.gmailAccessToken,
+          gmailFromEmail: gmail.gmailFromEmail,
+        });
+      }
+    }
+    return jsonResponse(
+      { ok: true, request: updated, emailSent, overview: manager.getSuperAdminOverview() },
+      200,
+      cors
+    );
   }
 
   if (method === 'DELETE' && path.startsWith('/api/superadmin/customer-requests/')) {
@@ -1970,6 +2023,16 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       videoAdUrl?: string;
       watchDurationSec?: number;
       videoWatchDurationSec?: number;
+      admobEnabled?: boolean;
+      admobAppId?: string;
+      admobRewardedUnitId?: string;
+      admobBannerUnitId?: string;
+      admobNativeUnitId?: string;
+      admobWebPublisherId?: string;
+      admobWebRewardedSlot?: string;
+      admobWebBannerSlot?: string;
+      saasMixAdsEnabled?: boolean;
+      adNetworkMixMode?: 'smart_pk_yield' | 'mix' | 'admob_first' | 'adsterra_first';
     }>(req);
     const result = manager.updateAdsterraConfig({
       enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
@@ -1983,6 +2046,29 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         body.watchDurationSec !== undefined ? Number(body.watchDurationSec) : undefined,
       videoWatchDurationSec:
         body.videoWatchDurationSec !== undefined ? Number(body.videoWatchDurationSec) : undefined,
+      admobEnabled: typeof body.admobEnabled === 'boolean' ? body.admobEnabled : undefined,
+      admobAppId: typeof body.admobAppId === 'string' ? body.admobAppId : undefined,
+      admobRewardedUnitId:
+        typeof body.admobRewardedUnitId === 'string' ? body.admobRewardedUnitId : undefined,
+      admobBannerUnitId:
+        typeof body.admobBannerUnitId === 'string' ? body.admobBannerUnitId : undefined,
+      admobNativeUnitId:
+        typeof body.admobNativeUnitId === 'string' ? body.admobNativeUnitId : undefined,
+      admobWebPublisherId:
+        typeof body.admobWebPublisherId === 'string' ? body.admobWebPublisherId : undefined,
+      admobWebRewardedSlot:
+        typeof body.admobWebRewardedSlot === 'string' ? body.admobWebRewardedSlot : undefined,
+      admobWebBannerSlot:
+        typeof body.admobWebBannerSlot === 'string' ? body.admobWebBannerSlot : undefined,
+      saasMixAdsEnabled:
+        typeof body.saasMixAdsEnabled === 'boolean' ? body.saasMixAdsEnabled : undefined,
+      adNetworkMixMode:
+        body.adNetworkMixMode === 'smart_pk_yield' ||
+        body.adNetworkMixMode === 'mix' ||
+        body.adNetworkMixMode === 'admob_first' ||
+        body.adNetworkMixMode === 'adsterra_first'
+          ? body.adNetworkMixMode
+          : undefined,
     });
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 400, cors);

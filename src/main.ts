@@ -1,7 +1,14 @@
 import {compressPhotoSilently} from './portal/photos';
 import {bindAssessments,manualQuiz,openQuiz,readReference} from './portal/assessment';
 import {lessonPoints,translateLesson} from './portal/lesson';
-import {startAndroidVoice,cancelAndroidVoice,isNativeAppWrapper} from './portal/android';
+import {
+  startAndroidVoice,
+  cancelAndroidVoice,
+  isNativeAppWrapper,
+  isAndroidApp,
+  requestAndroidRewardedAd,
+  syncAndroidAdMobConfig,
+} from './portal/android';
 import {splitLesson as splitSpokenTextToBulletsLocal,computeExamGrade} from './types/lesson';
 import './portal/portal.css';
 import {bindTeachers,selectLessons} from './portal/teachers';
@@ -627,8 +634,24 @@ async function fetchPublicAdsterraConfig() {
     if (!state.adsterraConfig?.activeGate) {
       state.demoAdBlockerDetected = false;
     }
+    if (isAndroidApp() && state.adsterraConfig?.admobEnabled) {
+      syncAndroidAdMobConfig(
+        state.adsterraConfig.admobAppId || '',
+        state.adsterraConfig.admobBannerUnitId || '',
+        Boolean(state.adsterraConfig.enabled)
+      );
+    }
     if (state.schoolMarkazDemoModalOpen || state.routePath === '/demo') {
       render();
+    } else if (!state.isAuthenticated) {
+      if (state.adsterraConfig?.enabled === false || state.adsterraConfig?.saasMixAdsEnabled === false) {
+        const tag = document.activeElement?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          render();
+        }
+      } else {
+        mountSaasLandingMixedAds();
+      }
     }
   }
 }
@@ -1110,7 +1133,234 @@ function mountAdsterraIframeUnit(
   slot.appendChild(iframe);
 }
 
+function ensureAdSenseScriptLoaded(pubId: string): boolean {
+  if (!/^ca-pub-\d{10,20}$/.test(pubId)) return false;
+  const existing = document.querySelector<HTMLScriptElement>(
+    `script[data-markit-adsense="${pubId}"]`
+  );
+  if (existing) return true;
+  const script = document.createElement('script');
+  script.async = true;
+  script.crossOrigin = 'anonymous';
+  script.dataset.markitAdsense = pubId;
+  script.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(pubId)}`;
+  document.head.appendChild(script);
+  return true;
+}
+
+function ensureGptScriptLoaded(): boolean {
+  const existing = document.querySelector<HTMLScriptElement>('script[data-markit-gpt="1"]');
+  const win = window as unknown as {
+    googletag?: { cmd?: Array<() => void> };
+  };
+  win.googletag = win.googletag || { cmd: [] };
+  win.googletag.cmd = win.googletag.cmd || [];
+  if (existing) return true;
+  const script = document.createElement('script');
+  script.async = true;
+  script.dataset.markitGpt = '1';
+  script.src = 'https://securepubads.g.doubleclick.net/tag/js/gpt.js';
+  document.head.appendChild(script);
+  return true;
+}
+
+function mountGoogleWebAdInSlot(
+  slotId: string,
+  pubId: string,
+  slotOrPath: string,
+  width: number,
+  height: number
+): boolean {
+  const host = document.getElementById(slotId);
+  if (!host || host.dataset.loaded === '1') return false;
+  const cleanPub = pubId.trim();
+  const cleanSlot = slotOrPath.trim();
+  if (!cleanSlot) return false;
+
+  // GPT / Google Ad Manager Ad Unit Path (e.g. /1234567/rewarded)
+  if (/^\/[a-zA-Z0-9_.,/-]{3,160}$/.test(cleanSlot)) {
+    host.dataset.loaded = '1';
+    host.innerHTML = '';
+    const divId = `gpt-${slotId}-${Date.now()}`;
+    const container = document.createElement('div');
+    container.id = divId;
+    container.style.minWidth = `${Math.min(width, 300)}px`;
+    container.style.minHeight = `${height}px`;
+    container.style.display = 'flex';
+    container.style.alignItems = 'center';
+    container.style.justifyContent = 'center';
+    host.appendChild(container);
+    ensureGptScriptLoaded();
+    const win = window as unknown as {
+      googletag?: {
+        cmd: Array<() => void>;
+        defineSlot?: (path: string, size: [number, number], id: string) => { addService: (svc: unknown) => void } | null;
+        pubads?: () => { enableSingleRequest: () => void };
+        enableServices?: () => void;
+        display?: (id: string) => void;
+      };
+    };
+    win.googletag?.cmd.push(() => {
+      try {
+        const gt = win.googletag;
+        if (!gt?.defineSlot || !gt.pubads || !gt.enableServices || !gt.display) return;
+        const defined = gt.defineSlot(cleanSlot, [width, height], divId);
+        if (defined) defined.addService(gt.pubads());
+        gt.pubads().enableSingleRequest();
+        gt.enableServices();
+        gt.display(divId);
+      } catch {
+        // ignore GPT init errors
+      }
+    });
+    return true;
+  }
+
+  // Standard Google AdSense Web Banner / Auto Unit
+  if (!/^ca-pub-\d{10,20}$/.test(cleanPub) || !/^\d{6,16}$/.test(cleanSlot)) {
+    return false;
+  }
+  host.dataset.loaded = '1';
+  host.innerHTML = '';
+  ensureAdSenseScriptLoaded(cleanPub);
+
+  const ins = document.createElement('ins');
+  ins.className = 'adsbygoogle';
+  ins.style.display = 'inline-block';
+  ins.style.width = `${width}px`;
+  ins.style.maxWidth = '100%';
+  ins.style.height = `${height}px`;
+  ins.setAttribute('data-ad-client', cleanPub);
+  ins.setAttribute('data-ad-slot', cleanSlot);
+  ins.setAttribute('data-ad-format', 'horizontal');
+  ins.setAttribute('data-full-width-responsive', 'true');
+  host.appendChild(ins);
+  try {
+    const win = window as unknown as { adsbygoogle?: unknown[] };
+    win.adsbygoogle = win.adsbygoogle || [];
+    win.adsbygoogle.push({});
+  } catch {
+    // ignore push errors
+  }
+  return true;
+}
+
+function mountSaasLandingMixedAds() {
+  if (state.isAuthenticated) return;
+  const cfg = state.adsterraConfig;
+  if (cfg && (cfg.enabled === false || cfg.saasMixAdsEnabled === false)) return;
+
+  const s1 = document.getElementById('markit-saas-mix-slot-1');
+  const s2a = document.getElementById('markit-saas-mix-slot-2a');
+  const s2b = document.getElementById('markit-saas-mix-slot-2b');
+  const s3 = document.getElementById('markit-saas-mix-slot-3');
+  if (!s1 && !s2a && !s2b && !s3) return;
+
+  const isMobile = window.innerWidth < 768;
+  const horizUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+  const compactUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.banner468x60;
+
+  const hasWebAdMob = Boolean(
+    cfg?.admobEnabled &&
+      ((cfg.admobWebPublisherId && cfg.admobWebBannerSlot) ||
+        (cfg.admobWebBannerSlot && cfg.admobWebBannerSlot.startsWith('/')))
+  );
+  const mixMode = cfg?.adNetworkMixMode || 'smart_pk_yield';
+
+  // Slot 1 (Hero -> Features divider): AdMob Web when admob_first or mix; Adsterra high-fill leaderboard in smart_pk_yield/adsterra_first
+  if (s1 && s1.dataset.loaded !== '1') {
+    const useAdMobHere = hasWebAdMob && (mixMode === 'admob_first' || mixMode === 'mix');
+    if (
+      !useAdMobHere ||
+      !mountGoogleWebAdInSlot(
+        'markit-saas-mix-slot-1',
+        cfg?.admobWebPublisherId || '',
+        cfg?.admobWebBannerSlot || '',
+        horizUnit.width,
+        horizUnit.height
+      )
+    ) {
+      mountAdsterraIframeUnit('markit-saas-mix-slot-1', horizUnit, 'Sponsored Partner');
+    }
+  }
+
+  // Slot 2a (Modules -> Subscribe left card): High-CPM Adsterra Native Banner blends with card UI
+  if (s2a && s2a.dataset.loaded !== '1') {
+    const { containerId, scriptUrl } = DEMO_ADSTERRA_UNITS.nativeBanner;
+    if (containerId && scriptUrl) {
+      s2a.dataset.loaded = '1';
+      s2a.innerHTML = '';
+      const iframe = document.createElement('iframe');
+      iframe.style.width = '100%';
+      iframe.style.height = '112px';
+      iframe.frameBorder = '0';
+      iframe.scrolling = 'no';
+      iframe.title = 'Sponsored Native';
+      iframe.style.border = '0';
+      iframe.style.display = 'block';
+      iframe.setAttribute(
+        'sandbox',
+        'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+      );
+      iframe.referrerPolicy = 'no-referrer';
+      iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:4px;background:transparent;font-family:system-ui,sans-serif;overflow:hidden;"><script async data-cfasync="false" src="${scriptUrl}"></script><div id="${containerId}"></div></body></html>`;
+      s2a.appendChild(iframe);
+    }
+  }
+
+  // Slot 2b (Desktop right complement): AdMob Web when configured (smart_pk_yield / mix / admob_first), else Adsterra 468x60
+  if (s2b && !isMobile && s2b.dataset.loaded !== '1') {
+    const preferAdMobRight = hasWebAdMob && mixMode !== 'adsterra_first';
+    if (
+      !preferAdMobRight ||
+      !mountGoogleWebAdInSlot(
+        'markit-saas-mix-slot-2b',
+        cfg?.admobWebPublisherId || '',
+        cfg?.admobWebBannerSlot || '',
+        468,
+        90
+      )
+    ) {
+      mountAdsterraIframeUnit('markit-saas-mix-slot-2b', compactUnit, 'Sponsored Feature');
+    }
+  }
+
+  // Slot 3 (Reviews -> Contact divider): Alternate network vs Slot 1 for true mixed coverage
+  if (s3 && s3.dataset.loaded !== '1') {
+    const useAdMobSlot3 =
+      hasWebAdMob && (mixMode === 'smart_pk_yield' || mixMode === 'admob_first' || mixMode === 'adsterra_first');
+    if (
+      !useAdMobSlot3 ||
+      !mountGoogleWebAdInSlot(
+        'markit-saas-mix-slot-3',
+        cfg?.admobWebPublisherId || '',
+        cfg?.admobWebBannerSlot || '',
+        horizUnit.width,
+        horizUnit.height
+      )
+    ) {
+      mountAdsterraIframeUnit('markit-saas-mix-slot-3', horizUnit, 'Sponsored Banner');
+    }
+  }
+}
+
 function mountAdsterraExtraSlots() {
+  const cfg = state.adsterraConfig;
+  if (cfg?.admobEnabled && (cfg.admobWebRewardedSlot || cfg.admobWebBannerSlot)) {
+    const slotKey = cfg.admobWebRewardedSlot || cfg.admobWebBannerSlot || '';
+    const isMobile = window.innerWidth < 768;
+    mountGoogleWebAdInSlot(
+      'markit-admob-web-rewarded-slot',
+      cfg.admobWebPublisherId || '',
+      slotKey,
+      isMobile ? 320 : 728,
+      90
+    );
+  }
   if (window.innerWidth >= 1280) {
     mountAdsterraIframeUnit(
       'markit-adsterra-rail-left',
@@ -1194,7 +1444,7 @@ function handleCloseDemoAdModal() {
   render();
 }
 
-async function handleCompleteDemoAdWatch() {
+async function handleCompleteDemoAdWatch(nativeRewarded = false) {
   if (state.busyAction === 'demo-ad-complete') return;
   if (!state.demoAdSessionId) {
     handleCloseDemoAdModal();
@@ -1211,7 +1461,10 @@ async function handleCompleteDemoAdWatch() {
 
   const res = await api('/api/public/demo-ad-complete', {
     method: 'POST',
-    body: JSON.stringify({ sessionId: state.demoAdSessionId }),
+    body: JSON.stringify({
+      sessionId: state.demoAdSessionId,
+      nativeRewarded: Boolean(nativeRewarded),
+    }),
   });
   state.busyAction = null;
 
@@ -1558,6 +1811,44 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = '
   state.demoAdStartedAtMs = Date.now();
   state.demoAdLinkOpened = true;
   state.demoAdStatusText = null;
+
+  const mixMode = cfg.adNetworkMixMode || 'smart_pk_yield';
+  const shouldTryNativeAdMob =
+    isAndroidApp() &&
+    Boolean(cfg.admobEnabled && cfg.admobRewardedUnitId) &&
+    mixMode !== 'adsterra_first';
+
+  if (shouldTryNativeAdMob) {
+    let handedOff = false;
+    const dispatched = requestAndroidRewardedAd(
+      cfg.admobAppId || '',
+      cfg.admobRewardedUnitId || '',
+      state.demoAdSessionId,
+      (admobRes) => {
+        if (handedOff) return;
+        handedOff = true;
+        if (admobRes.supported && admobRes.rewarded) {
+          void handleCompleteDemoAdWatch(true);
+          return;
+        }
+        if (admobRes.supported && !admobRes.rewarded) {
+          showToast(admobRes.error || 'AdMob Rewarded ad closed early. Please watch completely.');
+          state.demoAdModalOpen = true;
+          render();
+          startDemoAdCountdown();
+          return;
+        }
+        // Native APK lacks AdMob Play Services SDK or ad unfilled: fall back cleanly to interactive Web/Adsterra Reward Modal
+        state.demoAdModalOpen = true;
+        render();
+        startDemoAdCountdown();
+      }
+    );
+    if (dispatched) {
+      return;
+    }
+  }
+
   state.demoAdModalOpen = true;
   render();
   startDemoAdCountdown();
@@ -3593,6 +3884,8 @@ function bindEvents() {
     mountDemoInlineBanner();
   }
 
+  mountSaasLandingMixedAds();
+
   syncDemoSocialBar();
 
   document.getElementById('demo-approved-login-form')?.addEventListener('submit', async (e) => {
@@ -4097,12 +4390,55 @@ function bindEvents() {
       render();
       const res = await api('/api/superadmin/customer-requests/status', {
         method: 'POST',
-        body: JSON.stringify({ requestId, paymentVerified: nextVerified }),
+        body: JSON.stringify({
+          requestId,
+          paymentVerified: nextVerified,
+          paymentStatus: nextVerified ? 'received_processing' : 'awaiting_verification',
+          notifyCustomer: nextVerified,
+        }),
       });
       state.busyAction = null;
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
-        showToast(nextVerified ? 'Customer payment marked Verified (Green)!' : 'Customer marked Pending Verification.');
+        const emailLive = Boolean(res.data?.emailSent?.deliveredLive);
+        showToast(
+          nextVerified
+            ? emailLive
+              ? 'Payment confirmed & "Received / Processing" email sent to customer!'
+              : 'Payment confirmed & notification logged in Outbox!'
+            : 'Customer marked Awaiting Bank Check.'
+        );
+      } else {
+        showToast(res.data?.error || 'Could not update payment status.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-customer-reject]').forEach((btn) => {
+    btn.onclick = async () => {
+      const requestId = btn.getAttribute('data-customer-reject') || '';
+      if (!requestId) return;
+      state.busyAction = `reject-customer-${requestId}`;
+      render();
+      const res = await api('/api/superadmin/customer-requests/status', {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId,
+          paymentVerified: false,
+          paymentStatus: 'rejected',
+          notifyCustomer: true,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        const emailLive = Boolean(res.data?.emailSent?.deliveredLive);
+        showToast(
+          emailLive
+            ? 'Marked Not Found in Bank & customer notified by email.'
+            : 'Marked Not Found in Bank & notice logged in Outbox.'
+        );
       } else {
         showToast(res.data?.error || 'Could not update payment status.');
       }
@@ -7623,6 +7959,16 @@ function bindEvents() {
     const enabled = fd.get('enabled') === 'on';
     const requireAdForDemo = fd.get('requireAdForDemo') === 'on';
     const blockAdultAds = fd.get('blockAdultAds') === 'on';
+    const saasMixAdsEnabled = fd.get('saasMixAdsEnabled') === 'on';
+    const admobEnabled = fd.get('admobEnabled') === 'on';
+    const adNetworkMixMode = String(fd.get('adNetworkMixMode') || 'smart_pk_yield').trim();
+    const admobAppId = String(fd.get('admobAppId') || '').trim();
+    const admobRewardedUnitId = String(fd.get('admobRewardedUnitId') || '').trim();
+    const admobBannerUnitId = String(fd.get('admobBannerUnitId') || '').trim();
+    const admobNativeUnitId = String(fd.get('admobNativeUnitId') || '').trim();
+    const admobWebPublisherId = String(fd.get('admobWebPublisherId') || '').trim();
+    const admobWebBannerSlot = String(fd.get('admobWebBannerSlot') || '').trim();
+    const admobWebRewardedSlot = String(fd.get('admobWebRewardedSlot') || '').trim();
     const directLinkUrl = String(fd.get('directLinkUrl') || '').trim();
     const scriptUrl = String(fd.get('scriptUrl') || '').trim();
     const scriptKey = String(fd.get('scriptKey') || '').trim();
@@ -7637,6 +7983,16 @@ function bindEvents() {
         enabled,
         requireAdForDemo,
         blockAdultAds,
+        saasMixAdsEnabled,
+        admobEnabled,
+        adNetworkMixMode,
+        admobAppId,
+        admobRewardedUnitId,
+        admobBannerUnitId,
+        admobNativeUnitId,
+        admobWebPublisherId,
+        admobWebBannerSlot,
+        admobWebRewardedSlot,
         directLinkUrl,
         scriptUrl,
         scriptKey,
@@ -7649,9 +8005,9 @@ function bindEvents() {
     if (res.ok) {
       if (res.data?.overview) state.superAdminOverview = res.data.overview;
       void fetchPublicAdsterraConfig();
-      showToast('Ad & video timer settings saved!');
+      showToast('Ads, AdMob & revenue mix settings saved!');
     } else {
-      showToast(res.data?.error || 'Could not save Adsterra settings.');
+      showToast(res.data?.error || 'Could not save ad configuration.');
     }
     render();
   });

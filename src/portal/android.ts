@@ -1,6 +1,10 @@
 // MainActivity delivers this port to the top-level school origin on page load.
 let port: MessagePort | undefined;
 let callback: ((text: string) => void) | undefined;
+let admobRewardCallback:
+  | ((res: { supported: boolean; rewarded: boolean; error?: string }) => void)
+  | undefined;
+let admobRewardTimeout: number | undefined;
 let pendingBind: { userId: string; deviceId: string; logoUrl?: string; baseUrl?: string } | null = null;
 
 function post(data: object) {
@@ -43,6 +47,81 @@ export function showAndroidAlert(
   vibrate: number[] = [800, 250, 800, 250, 1000, 250, 800]
 ): boolean {
   return post({ type: 'alert', tag, title, body, logo: logoUrl, vibrate, priority: 'high' });
+}
+
+export function requestAndroidRewardedAd(
+  appId: string,
+  rewardedUnitId: string,
+  sessionId: string,
+  onDone: (res: { supported: boolean; rewarded: boolean; error?: string }) => void
+): boolean {
+  if (typeof window === 'undefined' || !rewardedUnitId) return false;
+  const win = window as any;
+  const finish = (res: { supported: boolean; rewarded: boolean; error?: string }) => {
+    if (admobRewardTimeout) {
+      window.clearTimeout(admobRewardTimeout);
+      admobRewardTimeout = undefined;
+    }
+    const cb = admobRewardCallback;
+    admobRewardCallback = undefined;
+    cb?.(res);
+  };
+  admobRewardCallback = onDone;
+
+  // Bind global callback so either WebMessagePort or AndroidBridge JavascriptInterface can resolve it
+  win.admobRewardResult = (raw: string | { supported?: boolean; rewarded?: boolean; error?: string }) => {
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      finish({
+        supported: Boolean(parsed?.supported ?? parsed?.rewarded),
+        rewarded: Boolean(parsed?.rewarded),
+        error: typeof parsed?.error === 'string' ? parsed.error : undefined,
+      });
+    } catch {
+      finish({ supported: false, rewarded: false });
+    }
+  };
+
+  if (typeof win.AndroidBridge?.showRewardedAd === 'function') {
+    try {
+      win.AndroidBridge.showRewardedAd(appId, rewardedUnitId, sessionId);
+      return true;
+    } catch {
+      // fall through to MessagePort or fallback
+    }
+  }
+  if (typeof win.markitAndroid?.showRewardedAd === 'function') {
+    try {
+      win.markitAndroid.showRewardedAd(appId, rewardedUnitId, sessionId);
+      return true;
+    } catch {
+      // fall through
+    }
+  }
+  if (!port) {
+    finish({ supported: false, rewarded: false });
+    return false;
+  }
+
+  // Timeout gracefully if APK does not implement native AdMob SDK handler yet
+  admobRewardTimeout = window.setTimeout(() => {
+    finish({ supported: false, rewarded: false });
+  }, 1800);
+  port.postMessage(JSON.stringify({ type: 'admob_rewarded', appId, unitId: rewardedUnitId, sessionId }));
+  return true;
+}
+
+export function syncAndroidAdMobConfig(appId: string, bannerUnitId: string, enabled: boolean): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as any;
+  if (typeof win.AndroidBridge?.configureAdMob === 'function') {
+    try {
+      win.AndroidBridge.configureAdMob(appId, bannerUnitId, enabled);
+    } catch {
+      // ignore
+    }
+  }
+  return post({ type: 'admob_config', appId, bannerUnitId, enabled });
 }
 
 export function startAndroidVoice(lang: string, done: (text: string) => void) {

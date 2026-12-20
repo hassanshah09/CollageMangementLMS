@@ -3070,6 +3070,14 @@ function renderDemoAdModal(state: PortalState): string {
           }
 
           ${
+            cfg?.admobEnabled && cfg?.admobWebPublisherId && cfg?.admobWebRewardedSlot
+              ? `<div id="markit-admob-web-rewarded-slot" class="min-h-[90px] w-full max-w-[728px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/75 border border-indigo-400/25">
+                  <span class="text-[11px] text-slate-400">Loading AdMob sponsor unit...</span>
+                </div>`
+              : ''
+          }
+
+          ${
             scriptUrl
               ? `<div id="markit-adsterra-slot" class="min-h-[250px] w-full max-w-[320px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/70 border border-white/10">
                   <span class="text-[11px] text-slate-400">Loading sponsor ad...</span>
@@ -3434,12 +3442,18 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
                 ${icon('check-circle', 'w-6 h-6')}
               </div>
               <div class="min-w-0 space-y-1">
-                <span class="inline-block px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase ${req.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-400/20 dark:text-amber-300'}">
-                  ${req.paymentVerified ? 'Payment Receipt &amp; Order Sent (Verified)' : 'Request Sent to Onboarding Desk'}
+                <span class="inline-block px-2.5 py-0.5 rounded-md text-[10px] font-bold uppercase ${req.paymentVerified ? 'bg-emerald-600 text-white' : req.paymentStatus === 'rejected' ? 'bg-red-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-400/20 dark:text-amber-300'}">
+                  ${req.paymentVerified ? 'Payment Received · Process Going On' : req.paymentStatus === 'rejected' ? 'Payment Not Matched · Re-Upload Receipt' : 'Awaiting Bank Check'}
                 </span>
-                <h1 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">Campus Request Delivered</h1>
+                <h1 class="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white">
+                  ${req.paymentVerified ? 'Payment Confirmed &amp; Setup Started' : 'Campus Request Delivered'}
+                </h1>
                 <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Our official onboarding desk has received your request${req.receiptImageUrl ? ' along with your payment receipt screenshot' : ''} in the verification queue.
+                  ${
+                    req.paymentVerified
+                      ? 'Your payment has been confirmed in our bank account and your school onboarding process is going on.'
+                      : `Our onboarding desk has received your request${req.receiptImageUrl ? ' along with your payment receipt screenshot' : ''}. As soon as your transfer appears in our bank account, you will automatically receive an email confirming your payment has been received and setup is going on.`
+                  }
                 </p>
               </div>
             </div>
@@ -3466,10 +3480,11 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
             <div class="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
               <table class="w-full text-xs text-left">
                 <tbody class="divide-y divide-slate-200 dark:divide-slate-800">
+                  ${req.paymentRefCode ? `<tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500 w-40">Reference Code</th><td class="px-3.5 py-2.5 font-mono font-extrabold text-[#0a2463] dark:text-amber-300 select-all">${esc(req.paymentRefCode)}</td></tr>` : ''}
                   <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500 w-40">Request ID</th><td class="px-3.5 py-2.5 font-mono font-bold">${esc(req.id)}</td></tr>
                   <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">School Name</th><td class="px-3.5 py-2.5 font-bold">${esc(req.schoolName)}</td></tr>
                   <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Plan &amp; Fee</th><td class="px-3.5 py-2.5 font-mono font-bold text-[#0a2463] dark:text-amber-300">${req.planType.toUpperCase()} · Rs. ${req.calculatedPrice.toLocaleString()}${req.includeHxAI ? ' (Includes HxAI)' : ' (Standard Plan)'}</td></tr>
-                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Bank / Payment</th><td class="px-3.5 py-2.5 font-bold ${req.paymentVerified ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'}">${req.bankUsed ? `${esc(req.bankUsed)} · ` : ''}${req.receiptImageUrl ? 'Receipt Uploaded' : req.paymentReference ? `TID: ${esc(req.paymentReference)}` : 'Pending Payment Receipt'}</td></tr>
+                  <tr><th class="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 font-semibold text-slate-500">Bank / Payment</th><td class="px-3.5 py-2.5 font-bold ${req.paymentVerified ? 'text-emerald-700 dark:text-emerald-400' : req.paymentStatus === 'rejected' ? 'text-red-700 dark:text-red-400' : 'text-amber-700 dark:text-amber-300'}">${req.bankUsed ? `${esc(req.bankUsed)} · ` : ''}${req.paymentVerified ? 'Payment Confirmed in Bank' : req.receiptImageUrl ? 'Receipt Uploaded (Awaiting Bank Check)' : req.paymentReference ? `TID: ${esc(req.paymentReference)} (Awaiting Bank Check)` : 'Pending Payment Receipt'}</td></tr>
                 </tbody>
               </table>
             </div>
@@ -4035,6 +4050,35 @@ export function renderSubscriptionCheckoutPage(state: PortalState): string {
   `;
 }
 
+function renderSaasMixAdDivider(state: PortalState, slotIndex: 1 | 2 | 3): string {
+  if (state.isAuthenticated) return '';
+  const cfg = state.adsterraConfig;
+  if (cfg && (cfg.enabled === false || cfg.saasMixAdsEnabled === false)) return '';
+
+  if (slotIndex === 2) {
+    return `
+      <div class="w-full max-w-4xl mx-auto no-print" aria-label="Sponsored">
+        <div class="flex items-center justify-between px-1 mb-1 text-[10px] text-slate-400 dark:text-slate-500">
+          <span>Sponsored</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-stretch">
+          <div id="markit-saas-mix-slot-2a" class="md:col-span-6 min-h-[96px] md:min-h-[112px] w-full flex items-center justify-center overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-900/55 shadow-2xs"></div>
+          <div id="markit-saas-mix-slot-2b" class="hidden md:flex md:col-span-6 min-h-[112px] w-full items-center justify-center overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-900/55 shadow-2xs"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="w-full max-w-[760px] mx-auto no-print" aria-label="Sponsored">
+      <div class="flex items-center justify-between px-1 mb-1 text-[10px] text-slate-400 dark:text-slate-500">
+        <span>Sponsored</span>
+      </div>
+      <div id="markit-saas-mix-slot-${slotIndex}" class="min-h-[54px] md:min-h-[94px] w-full flex items-center justify-center overflow-hidden rounded-2xl border border-slate-200/80 dark:border-white/10 bg-white/75 dark:bg-slate-900/55 shadow-2xs"></div>
+    </div>
+  `;
+}
+
 export function renderSchoolMarkazLanding(state: PortalState): string {
   const pricing = getEffectiveLandingPricing(state);
   const saas = pricing.saasConfig;
@@ -4198,6 +4242,8 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
           </div>
         </div>
 
+        ${renderSaasMixAdDivider(state, 1)}
+
         <!-- Features Section -->
         <section id="features" class="space-y-8 sm:space-y-10 pt-2">
           <div class="text-center max-w-2xl mx-auto space-y-2.5 px-2">
@@ -4239,6 +4285,8 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
             ).join('')}
           </div>
         </section>
+
+        ${renderSaasMixAdDivider(state, 2)}
 
         <!-- Get School Markaz & Payment Receipt Onboarding Card -->
         <section id="subscribe-card" class="pt-4">
@@ -4343,6 +4391,8 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
             ).join('')}
           </div>
         </section>
+
+        ${renderSaasMixAdDivider(state, 3)}
 
         <!-- Contact Section (Original App Icons for WhatsApp & Email) -->
         <section id="contact" class="pt-4">
@@ -12789,9 +12839,11 @@ function renderSuperAdminCustomers(state: PortalState): string {
                           <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
                             c.paymentVerified
                               ? 'bg-emerald-600 text-white'
-                              : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'
+                              : c.paymentStatus === 'rejected'
+                                ? 'bg-red-100 text-red-900 dark:bg-red-900/50 dark:text-red-200'
+                                : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'
                           }">
-                            ${c.paymentVerified ? 'Paid Verified' : 'Pending'}
+                            ${c.paymentVerified ? 'Received · Processing' : c.paymentStatus === 'rejected' ? 'Not Matched' : 'Awaiting Bank Check'}
                           </span>
                           <span class="hidden sm:inline font-mono text-[11px] text-slate-400">${esc(dateShort)}</span>
                           <span class="text-slate-500 dark:text-slate-300 text-xs font-bold">${isExpanded ? '▾' : '▸'}</span>
@@ -12852,11 +12904,13 @@ function renderSuperAdminCustomers(state: PortalState): string {
                                       <td class="px-3.5 py-2.5 font-semibold text-slate-500 dark:text-slate-400">Payment Method &amp; TRX</td>
                                       <td class="px-3.5 py-2.5">
                                         <span class="font-semibold">${esc(payMethodLabel)}</span>
+                                        ${c.paymentRefCode ? ` · Ref: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300 select-all">${esc(c.paymentRefCode)}</span>` : ''}
                                         ${c.customBankName ? ` · Bank: <span class="font-bold text-emerald-700 dark:text-emerald-300">${esc(c.customBankName)}</span>` : ''}
                                         ${c.paymentReference ? ` · TRX: <span class="font-mono font-bold select-all">${esc(c.paymentReference)}</span>` : ''}
                                         ${c.scannedReceiptData ? `<span class="block text-[10px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">Computerized Scan: ${esc(c.scannedReceiptData.scannedTid)} · ${esc(c.scannedReceiptData.detectedBank)} · Rs. ${c.scannedReceiptData.matchedAmount.toLocaleString()} (${esc(c.scannedReceiptData.scannedAt)})</span>` : ''}
-                                        <span class="ml-2 px-2 py-0.5 rounded text-[10px] font-bold ${c.paymentVerified ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'}">
-                                          ${c.paymentVerified ? '100% VERIFIED PAID' : 'NOT VERIFIED'}
+                                        ${c.lastEmailStatus ? `<span class="block text-[10px] font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">Last Email: ${esc(c.lastEmailStatus)}${c.lastEmailSentAt ? ` (${esc(new Date(c.lastEmailSentAt).toLocaleString())})` : ''}</span>` : ''}
+                                        <span class="ml-2 px-2 py-0.5 rounded text-[10px] font-bold ${c.paymentVerified ? 'bg-emerald-600 text-white' : c.paymentStatus === 'rejected' ? 'bg-red-100 text-red-900 dark:bg-red-900/50 dark:text-red-200' : 'bg-amber-100 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200'}">
+                                          ${c.paymentVerified ? 'RECEIVED &amp; PROCESSING' : c.paymentStatus === 'rejected' ? 'NOT MATCHED' : 'AWAITING BANK CHECK'}
                                         </span>
                                       </td>
                                     </tr>
@@ -12905,8 +12959,19 @@ function renderSuperAdminCustomers(state: PortalState): string {
                                         : 'bg-emerald-600 hover:bg-emerald-700 text-white'
                                     }"
                                   >
-                                    ${c.paymentVerified ? 'Mark Unverified' : '✓ Mark Payment Verified (Green)'}
+                                    ${c.paymentVerified ? 'Mark Unverified' : '✓ Confirm Payment Received &amp; Notify'}
                                   </button>
+                                  ${
+                                    !c.paymentVerified
+                                      ? `<button
+                                          type="button"
+                                          data-customer-reject="${esc(c.id)}"
+                                          class="h-9 px-3 rounded-xl border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-xs font-bold cursor-pointer"
+                                        >
+                                          Not Found in Bank
+                                        </button>`
+                                      : ''
+                                  }
                                   <button
                                     type="button"
                                     data-provision-from-customer="${esc(c.id)}"
@@ -13316,40 +13381,125 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
     videoAdUrl: '',
     watchDurationSec: 15,
     videoWatchDurationSec: 15,
+    admobEnabled: false,
+    admobAppId: '',
+    admobRewardedUnitId: '',
+    admobBannerUnitId: '',
+    admobNativeUnitId: '',
+    admobWebPublisherId: '',
+    admobWebRewardedSlot: '',
+    admobWebBannerSlot: '',
+    saasMixAdsEnabled: true,
+    adNetworkMixMode: 'smart_pk_yield' as const,
   };
-  const gateLive = Boolean(cfg.enabled && cfg.requireAdForDemo && (cfg.directLinkUrl || cfg.scriptUrl || cfg.videoAdUrl));
+  const admobConfigured = Boolean(
+    cfg.admobEnabled && (cfg.admobRewardedUnitId || cfg.admobBannerUnitId || cfg.admobWebBannerSlot || cfg.admobWebRewardedSlot)
+  );
+  const gateLive = Boolean(
+    cfg.enabled && cfg.requireAdForDemo && (cfg.directLinkUrl || cfg.scriptUrl || cfg.videoAdUrl || admobConfigured)
+  );
+  const mixMode = cfg.adNetworkMixMode || 'smart_pk_yield';
 
   return `
-    <form id="superadmin-adsterra-config-form" class="card-surface p-4 sm:p-5 space-y-3.5 border-l-4 border-l-amber-500 text-xs">
+    <form id="superadmin-adsterra-config-form" class="card-surface p-4 sm:p-5 space-y-4 border-l-4 border-l-amber-500 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Ads &amp; Video Timer (Demo Accounts Only)</h3>
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Ads, AdMob Rewarded &amp; SaaS Revenue Mix</h3>
           <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-            Applies across Web, Android APK &amp; Windows Desktop app. Live paid schools &amp; Super Admin stay 100% ad-free.
+            Run AdMob Rewarded + Adsterra mixed ads across Demo Gate &amp; SaaS open spaces. Paid live schools &amp; Super Admin remain 100% ad-free.
           </p>
         </div>
         <span class="px-2.5 py-1 rounded-lg text-[10px] font-extrabold uppercase tracking-wide shrink-0 ${
-          gateLive
+          gateLive || (cfg.enabled && cfg.saasMixAdsEnabled !== false)
             ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700'
             : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
         }">
-          ${gateLive ? 'Active · Demo Only' : 'Disabled'}
+          ${admobConfigured ? 'AdMob + Adsterra Active' : gateLive ? 'Adsterra Active' : 'Disabled'}
         </span>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
         <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer">
           <input type="checkbox" name="enabled" ${cfg.enabled ? 'checked' : ''} class="w-4 h-4 accent-[#0a2463]" />
-          <span class="text-[11px] font-bold text-slate-800 dark:text-slate-100">Enable Demo Ads</span>
+          <span class="text-[11px] font-bold text-slate-800 dark:text-slate-100">Enable All Ads</span>
         </label>
         <label class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer">
           <input type="checkbox" name="requireAdForDemo" ${cfg.requireAdForDemo ? 'checked' : ''} class="w-4 h-4 accent-[#0a2463]" />
-          <span class="text-[11px] font-bold text-slate-800 dark:text-slate-100">Strict Ad-Gate &amp; DNS Block</span>
+          <span class="text-[11px] font-bold text-slate-800 dark:text-slate-100">Demo Reward Gate</span>
+        </label>
+        <label class="flex items-center gap-2 p-2.5 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/30 cursor-pointer">
+          <input type="checkbox" name="saasMixAdsEnabled" ${cfg.saasMixAdsEnabled !== false ? 'checked' : ''} class="w-4 h-4 accent-indigo-600" />
+          <span class="text-[11px] font-bold text-indigo-950 dark:text-indigo-200">SaaS Empty-Space Mix</span>
         </label>
         <label class="flex items-center gap-2 p-2.5 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 cursor-pointer">
           <input type="checkbox" name="blockAdultAds" ${cfg.blockAdultAds !== false ? 'checked' : ''} class="w-4 h-4 accent-emerald-600" />
           <span class="text-[11px] font-bold text-emerald-900 dark:text-emerald-200">Block 18+ &amp; Gaming</span>
         </label>
+      </div>
+
+      <!-- AdMob Rewarded & Pakistan Smart Revenue Configuration -->
+      <div class="rounded-2xl border border-indigo-200 dark:border-indigo-800/70 bg-indigo-50/60 dark:bg-indigo-950/25 p-3.5 sm:p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label class="flex items-center gap-2 cursor-pointer">
+            <input type="checkbox" name="admobEnabled" ${cfg.admobEnabled ? 'checked' : ''} class="w-4 h-4 accent-indigo-600" />
+            <span class="font-display text-xs font-extrabold text-indigo-950 dark:text-indigo-100">Enable Google AdMob (Rewarded + Banner + Native)</span>
+          </label>
+          <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700">
+            ${admobConfigured ? 'Keys Saved' : 'Paste Your Keys Below'}
+          </span>
+        </div>
+
+        <div>
+          <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Revenue Priority &amp; Network Mix Mode (Pakistan Yield)</label>
+          <select name="adNetworkMixMode" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-semibold">
+            <option value="smart_pk_yield" ${mixMode === 'smart_pk_yield' ? 'selected' : ''}>Highest-Revenue PK Smart Yield (AdMob Rewarded on APK + High-CPM Adsterra/Web Mix)</option>
+            <option value="mix" ${mixMode === 'mix' ? 'selected' : ''}>Balanced 50/50 Mix (Alternate AdMob &amp; Adsterra Across Slots)</option>
+            <option value="admob_first" ${mixMode === 'admob_first' ? 'selected' : ''}>AdMob First (Use Adsterra When AdMob Unfilled / Desktop)</option>
+            <option value="adsterra_first" ${mixMode === 'adsterra_first' ? 'selected' : ''}>Adsterra First (High Instant Fill + AdMob Mixed)</option>
+          </select>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div>
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob App ID (with ~ tilde)</label>
+            <input name="admobAppId" type="text" value="${esc(cfg.admobAppId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx~yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Rewarded Ad Unit ID (Highest RPM)</label>
+            <input name="admobRewardedUnitId" type="text" value="${esc(cfg.admobRewardedUnitId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Banner Unit ID (Optional)</label>
+            <input name="admobBannerUnitId" type="text" value="${esc(cfg.admobBannerUnitId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+          </div>
+          <div>
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Native Unit ID (Optional)</label>
+            <input name="admobNativeUnitId" type="text" value="${esc(cfg.admobNativeUnitId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+          </div>
+        </div>
+
+        <details class="rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 bg-white/70 dark:bg-slate-900/50 px-3 py-2">
+          <summary class="text-[11px] font-semibold text-indigo-900 dark:text-indigo-200 cursor-pointer select-none">
+            Web Browser Mix: Optional Google AdSense / GPT Slot IDs (for Desktop &amp; Web Browsers)
+          </summary>
+          <div class="pt-2.5 pb-1 grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div>
+              <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">Publisher ID (ca-pub-...)</label>
+              <input name="admobWebPublisherId" type="text" value="${esc(cfg.admobWebPublisherId || '')}" placeholder="ca-pub-xxxxxxxxxxxxxxxx" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">Web Banner Slot ID / GPT Path</label>
+              <input name="admobWebBannerSlot" type="text" value="${esc(cfg.admobWebBannerSlot || '')}" placeholder="1234567890" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+            </div>
+            <div>
+              <label class="block text-[10px] font-bold text-slate-600 dark:text-slate-300 mb-1">Web Rewarded Slot ID / GPT Path</label>
+              <input name="admobWebRewardedSlot" type="text" value="${esc(cfg.admobWebRewardedSlot || '')}" placeholder="/1234567/rewarded" class="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+            </div>
+          </div>
+          <p class="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed mt-1">
+            Tip: Mobile Android APK uses your AdMob App &amp; Unit IDs above, while Web browsers mix AdSense/GPT + Adsterra Native &amp; Banners automatically so no slot ever sits blank.
+          </p>
+        </details>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
@@ -13362,7 +13512,7 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
           <input name="videoWatchDurationSec" type="number" min="5" max="180" value="${Number(cfg.videoWatchDurationSec || cfg.watchDurationSec || 15)}" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono" />
         </div>
         <button type="submit" ${state.busyAction === 'adsterra-config' ? 'disabled' : ''} class="h-9 px-5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#071947] text-xs font-extrabold cursor-pointer">
-          ${busyBtnContent(state, 'adsterra-config', 'Save Ad & Video Settings')}
+          ${busyBtnContent(state, 'adsterra-config', 'Save Ads &amp; AdMob Settings')}
         </button>
       </div>
 
@@ -13376,7 +13526,7 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
 
       <details class="rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/40 px-3 py-2">
         <summary class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer select-none">
-          Connected to Website ID #${DEMO_ADSTERRA_UNITS.websiteId} (Click to edit link/key)
+          Adsterra Connected: Website ID #${DEMO_ADSTERRA_UNITS.websiteId} (Click to edit link/key)
         </summary>
         <div class="pt-3 pb-1 space-y-2">
           <div>
