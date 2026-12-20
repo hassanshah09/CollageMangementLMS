@@ -305,7 +305,7 @@ export interface PortalState {
   demoAdSessionId?: string | null;
   demoAdLinkOpened?: boolean;
   demoAdStatusText?: string | null;
-  demoAdPurpose?: 'request' | 'login' | 'another' | 'install';
+  demoAdPurpose?: 'request' | 'login' | 'another';
   demoAdStartedAtMs?: number;
   demoSubmittedRecord?: {
     email: string;
@@ -2950,15 +2950,12 @@ function renderDemoAdModal(state: PortalState): string {
   const progressPct = Math.min(100, Math.max(0, Math.round(((requiredSec - remaining) / requiredSec) * 100)));
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
-  const isInstallPurpose = state.demoAdPurpose === 'install';
   const canClose = !state.demoAdBlockerDetected && !state.demoAdUnavailable && remaining <= 0;
   const readyHint = isLoginPurpose
     ? 'Tap ✕ to enter demo'
     : isAnotherPurpose
       ? 'Tap ✕ to open new form'
-      : isInstallPurpose
-        ? 'Tap ✕ to open download'
-        : 'Tap ✕ to submit request';
+      : 'Tap ✕ to submit request';
 
   if (state.demoAdBlockerDetected || state.demoAdUnavailable) {
     const isBlocked = Boolean(state.demoAdBlockerDetected);

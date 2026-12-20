@@ -702,7 +702,6 @@ function syncDemoAdCountdownUI() {
   const progressPct = Math.min(100, Math.max(0, Math.round((elapsedSec / requiredSec) * 100)));
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
-  const isInstallPurpose = state.demoAdPurpose === 'install';
   state.demoAdCountdown = remaining;
 
   const topTimer = document.getElementById('demo-ad-top-timer');
@@ -712,9 +711,7 @@ function syncDemoAdCountdownUI() {
     ? 'Tap ✕ to enter demo'
     : isAnotherPurpose
       ? 'Tap ✕ to open new form'
-      : isInstallPurpose
-        ? 'Tap ✕ to open download'
-        : 'Tap ✕ to submit request';
+      : 'Tap ✕ to submit request';
 
   const timerLabel = document.getElementById('demo-ad-timer-label');
   if (timerLabel) {
@@ -1206,7 +1203,6 @@ async function handleCompleteDemoAdWatch() {
   const activeLbl = document.getElementById('demo-ad-btn-label');
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
-  const isInstallPurpose = state.demoAdPurpose === 'install';
   if (activeBtn) activeBtn.disabled = true;
   if (activeLbl) activeLbl.textContent = '…';
 
@@ -1256,12 +1252,6 @@ async function handleCompleteDemoAdWatch() {
       state.demoGateTab = 'request';
       showToast('✓ Sponsor ad complete! You can now fill out another demo request.');
       render();
-      return;
-    }
-
-    if (isInstallPurpose) {
-      showToast('✓ Sponsor ad complete! Opening download popup...');
-      void openInstallApkModalNow();
       return;
     }
 
@@ -1464,7 +1454,7 @@ async function openInstallApkModalNow() {
   }
 }
 
-async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' | 'install' = 'request') {
+async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = 'request') {
   const email = (state.demoAccessEmail || '').trim();
   if (purpose === 'request' && (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
     showToast('Please enter a valid Gmail / email address first.');
@@ -1487,8 +1477,6 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' | '
       state.demoStatusBanner = null;
       state.demoGateTab = 'request';
       render();
-    } else if (purpose === 'install') {
-      await openInstallApkModalNow();
     } else {
       state.demoAccessUnlocked = true;
       render();
@@ -1549,8 +1537,6 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' | '
       state.demoStatusBanner = null;
       state.demoGateTab = 'request';
       render();
-    } else if (purpose === 'install') {
-      await openInstallApkModalNow();
     } else {
       state.demoAccessUnlocked = true;
       render();
@@ -5126,7 +5112,7 @@ function bindEvents() {
     } else if (act === 'open-install-apk-modal') {
       el.onclick = () => {
         if (isMobileOrAndroidClient()) return;
-        void beginDemoAdWatchFlow('install');
+        void openInstallApkModalNow();
       };
     } else if (act === 'close-install-apk-modal') {
       el.onclick = () => {
