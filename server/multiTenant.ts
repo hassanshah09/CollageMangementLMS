@@ -1276,77 +1276,14 @@ export class MarkItMultiTenantManager {
     target.updatedAt = nowIso;
 
     const brandName = this.getEmailBrandName();
-    const useWhatsApp = target.otpChannel === 'whatsapp' && Boolean(target.whatsappNumber);
+    target.otpChannel = 'email';
 
     let deliveredLive = false;
     let providerUsed = 'sandbox-outbox';
     let deliveryNote = '';
     let emailLog: DispatchEmailLog | undefined;
 
-    if (useWhatsApp && target.whatsappNumber) {
-      const waText = [
-        `*${brandName} Demo ${isExtend ? 'Extended' : 'Approved'}* (${grantedDays} Day(s))`,
-        `Email: ${target.email}`,
-        `Password: ${tempPassword}`,
-        `First-Login OTP: *${otpCode}*`,
-        `Valid until: ${expiresAt.slice(0, 10)}`,
-      ].join('\n');
-      const waLog = await this.sendAutomatedWhatsApp({
-        toPhone: target.whatsappNumber,
-        recipientName: target.requesterName || target.schoolName || 'Demo Requester',
-        schoolName: target.schoolName || brandName,
-        messageText: waText,
-        messageType: 'otp',
-      });
-      deliveredLive = waLog.deliveredLive;
-      providerUsed = waLog.provider;
-      deliveryNote = waLog.deliveryNote;
-      if (!deliveredLive && target.email && target.email.includes('@')) {
-        const tplFallback = buildDemoApprovalOtpEmailHtml({
-          brandName,
-          schoolName: target.schoolName || brandName,
-          email: target.email,
-          temporaryPassword: tempPassword,
-          otpCode,
-          daysGranted: grantedDays,
-          expiresAt,
-        });
-        const fbRes = await sendEmailViaProvider({
-          toEmail: target.email,
-          toName: target.requesterName || target.schoolName,
-          subject: tplFallback.subject,
-          htmlBody: tplFallback.htmlBody,
-          textBody: tplFallback.textBody,
-          senderName: brandName,
-          gmailAccessToken: params.gmailAccessToken,
-          gmailFromEmail: params.gmailFromEmail,
-        });
-        if (fbRes.deliveredLive) {
-          deliveredLive = true;
-          providerUsed = `${fbRes.provider} (WA fallback)`;
-          deliveryNote = `WhatsApp unavailable (${waLog.deliveryNote}); backup OTP emailed live to ${target.email}.`;
-        }
-        emailLog = this.dispatchAccessEmail({
-          toEmail: target.email,
-          recipientName: target.requesterName || target.schoolName || 'Demo Requester',
-          recipientRole: 'admin',
-          schoolName: target.schoolName || brandName,
-          schoolCode: 'DEMO',
-          subject: tplFallback.subject,
-          bodySnippet: `${isExtend ? 'Demo Extended' : 'Demo Approved'} (${grantedDays}d) · WA fallback OTP: ${otpCode}`,
-          loginUrl: '/demo',
-          credentials: {
-            loginIdOrEmail: target.email,
-            temporaryPassword: tempPassword,
-            otpCode,
-          },
-          provider: providerUsed,
-          deliveredLive: fbRes.deliveredLive,
-          deliveryNote,
-        });
-      }
-    } else {
-      const tpl = buildDemoApprovalOtpEmailHtml({
+    const tpl = buildDemoApprovalOtpEmailHtml({
         brandName,
         schoolName: target.schoolName || brandName,
         email: target.email,
@@ -1389,8 +1326,7 @@ export class MarkItMultiTenantManager {
         provider: providerUsed,
         deliveredLive,
         deliveryNote,
-      });
-    }
+    });
 
     target.lastDeliveredLive = deliveredLive;
     target.lastDeliveryNote = deliveryNote;
@@ -3559,6 +3495,39 @@ export class MarkItMultiTenantManager {
     return { ok: true, config: next };
   }
 
+  private getDemoAdSigningSecret(): string {
+    return (
+      process.env.DEMO_AD_SECRET ||
+      process.env.SESSION_SECRET ||
+      process.env.BREVO_API_KEY ||
+      this.registry.superAdmin?.passwordHash ||
+      'markit-demo-ad-signing-v1'
+    );
+  }
+
+  private signDemoAdPayload(payload: string): string {
+    return crypto
+      .createHmac('sha256', this.getDemoAdSigningSecret())
+      .update(payload)
+      .digest('base64url');
+  }
+
+  private verifySignedDemoAdToken(raw: string): string | null {
+    const idx = raw.lastIndexOf('.');
+    if (idx <= 0) return null;
+    const payload = raw.slice(0, idx);
+    const sig = raw.slice(idx + 1);
+    const expected = this.signDemoAdPayload(payload);
+    try {
+      const a = Buffer.from(sig);
+      const b = Buffer.from(expected);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+      return payload;
+    } catch {
+      return null;
+    }
+  }
+
   public startDemoAdWatch(): { sessionId: string; requiredSec: number; expiresAt: string; hasVideo: boolean } {
     this.pruneDemoAdStores();
     const cfg = this.getPublicAdsterraConfig();
@@ -3567,9 +3536,11 @@ export class MarkItMultiTenantManager {
       ? Math.min(180, Math.max(5, Number(cfg.videoWatchDurationSec || cfg.watchDurationSec || 15)))
       : Math.min(180, Math.max(5, Number(cfg.watchDurationSec || 15)));
     const requiredSec = cfg.activeGate ? activeDuration : 5;
-    const sessionId = crypto.randomBytes(18).toString('hex');
     const now = Date.now();
-    const expiresAt = now + 10 * 60_000;
+    const expiresAt = now + 15 * 60_000;
+    const nonce = crypto.randomBytes(10).toString('hex');
+    const payload = Buffer.from(JSON.stringify({ s: now, r: requiredSec, e: expiresAt, n: nonce })).toString('base64url');
+    const sessionId = `${payload}.${this.signDemoAdPayload(payload)}`;
     this.demoAdSessions.set(sessionId, { startedAt: now, requiredSec, expiresAt });
     return { sessionId, requiredSec, expiresAt: new Date(expiresAt).toISOString(), hasVideo };
   }
@@ -3579,13 +3550,42 @@ export class MarkItMultiTenantManager {
   ): { ok: true; adToken: string; expiresAt: string } | { error: string; remainingSec?: number } {
     this.pruneDemoAdStores();
     const clean = sessionId.trim();
-    if (!clean) return { error: 'Ad session missing. Please click Watch Ad again.' };
-    const sess = this.demoAdSessions.get(clean);
-    if (!sess || sess.expiresAt <= Date.now()) {
+    if (!clean) return { error: 'Ad session missing. Please try opening the ad again.' };
+
+    let startedAt = 0;
+    let requiredSec = 15;
+    let expiresAt = 0;
+    const mem = this.demoAdSessions.get(clean);
+    if (mem) {
+      startedAt = mem.startedAt;
+      requiredSec = mem.requiredSec;
+      expiresAt = mem.expiresAt;
+    } else {
+      // Stateless fallback so mobile APK & serverless restarts never lose an active ad session
+      const payload = this.verifySignedDemoAdToken(clean);
+      if (payload) {
+        try {
+          const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+            s?: number;
+            r?: number;
+            e?: number;
+          };
+          if (Number.isFinite(parsed.s) && Number.isFinite(parsed.r) && Number.isFinite(parsed.e)) {
+            startedAt = Number(parsed.s);
+            requiredSec = Number(parsed.r);
+            expiresAt = Number(parsed.e);
+          }
+        } catch {
+          // fall through to expired error
+        }
+      }
+    }
+
+    if (!startedAt || expiresAt <= Date.now()) {
       return { error: 'Ad session expired. Please watch the sponsor ad again.' };
     }
-    const elapsedSec = (Date.now() - sess.startedAt) / 1000;
-    const minRequired = Math.max(4, sess.requiredSec - 1);
+    const elapsedSec = (Date.now() - startedAt) / 1000;
+    const minRequired = Math.max(4, requiredSec - 1);
     if (elapsedSec < minRequired) {
       return {
         error: `Please finish watching the sponsor ad (${Math.ceil(minRequired - elapsedSec)}s remaining).`,
@@ -3593,10 +3593,13 @@ export class MarkItMultiTenantManager {
       };
     }
     this.demoAdSessions.delete(clean);
-    const adToken = crypto.randomBytes(24).toString('hex');
-    const expiresAt = Date.now() + 15 * 60_000;
-    this.demoAdTokens.set(adToken, { expiresAt });
-    return { ok: true, adToken, expiresAt: new Date(expiresAt).toISOString() };
+    const tokenExp = Date.now() + 20 * 60_000;
+    const tokenPayload = Buffer.from(
+      JSON.stringify({ t: 'adok', e: tokenExp, n: crypto.randomBytes(12).toString('hex') })
+    ).toString('base64url');
+    const adToken = `${tokenPayload}.${this.signDemoAdPayload(tokenPayload)}`;
+    this.demoAdTokens.set(adToken, { expiresAt: tokenExp });
+    return { ok: true, adToken, expiresAt: new Date(tokenExp).toISOString() };
   }
 
   public consumeDemoAdToken(token: string): boolean {
@@ -3604,9 +3607,21 @@ export class MarkItMultiTenantManager {
     const clean = token.trim();
     if (!clean) return false;
     const entry = this.demoAdTokens.get(clean);
-    if (!entry || entry.expiresAt <= Date.now()) return false;
-    this.demoAdTokens.delete(clean);
-    return true;
+    if (entry) {
+      this.demoAdTokens.delete(clean);
+      return entry.expiresAt > Date.now();
+    }
+    const payload = this.verifySignedDemoAdToken(clean);
+    if (!payload) return false;
+    try {
+      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        t?: string;
+        e?: number;
+      };
+      return parsed.t === 'adok' && Number(parsed.e) > Date.now();
+    } catch {
+      return false;
+    }
   }
 
   public async sendTestBrevoOtpEmail(params: {

@@ -3002,9 +3002,9 @@ function renderDemoAdModal(state: PortalState): string {
   }
 
   return `
-    <div class="fixed inset-0 z-[120] bg-black text-white flex flex-col select-none" role="dialog" aria-modal="true" aria-label="Sponsored Ad">
-      <!-- App-style Floating Top Control Bar -->
-      <div class="h-14 px-3.5 sm:px-5 bg-gradient-to-b from-black via-black/95 to-black/80 flex items-center justify-between gap-3 shrink-0">
+    <div class="fixed inset-0 z-[120] bg-black text-white flex flex-col" role="dialog" aria-modal="true" aria-label="Sponsored Ad">
+      <!-- App-style Floating Top Control Bar (always above ad frames for reliable APK taps) -->
+      <div class="relative z-[135] pointer-events-auto h-14 px-3.5 sm:px-5 bg-gradient-to-b from-black via-black/95 to-black/85 flex items-center justify-between gap-3 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-black uppercase tracking-wider shrink-0">Ad</span>
           <span class="text-xs font-semibold text-slate-200 truncate">${videoUrl ? 'Sponsored Video' : 'Sponsored'}</span>
@@ -3025,51 +3025,72 @@ function renderDemoAdModal(state: PortalState): string {
             ${!canClose || state.busyAction === 'demo-ad-complete' ? 'disabled' : ''}
             aria-label="Close ad and continue"
             title="${esc(readyHint)}"
-            class="${canClose ? 'inline-flex' : 'hidden'} items-center justify-center w-10 h-10 rounded-full bg-white text-slate-950 hover:bg-amber-300 shadow-lg shadow-white/25 transition-all cursor-pointer font-black text-base"
+            class="${canClose ? 'inline-flex' : 'hidden'} relative z-[140] items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-white text-slate-950 hover:bg-amber-300 active:scale-95 shadow-lg shadow-white/25 transition-all cursor-pointer pointer-events-auto touch-manipulation font-black text-lg"
           >
-            <span id="demo-ad-btn-label" class="leading-none">✕</span>
+            <span id="demo-ad-btn-label" class="leading-none pointer-events-none">✕</span>
           </button>
         </div>
       </div>
 
       <!-- Razor-thin Edge-to-Edge Reward Progress Bar -->
-      <div class="h-1 w-full bg-white/15 shrink-0">
+      <div class="relative z-[135] h-1 w-full bg-white/15 shrink-0">
         <div id="demo-ad-progress-bar" class="h-full bg-amber-400 transition-all duration-300" style="width:${progressPct}%"></div>
       </div>
 
-      <!-- Full-Stage Immersive Ad Canvas -->
-      <div class="flex-1 w-full overflow-y-auto flex flex-col items-center justify-center p-3 sm:p-6 gap-4 bg-radial from-slate-900 to-black">
-        ${
-          videoUrl
-            ? isDirectVideo
-              ? `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
-                  <video id="markit-sponsor-video" src="${esc(videoUrl)}" autoplay playsinline muted loop preload="auto" controlslist="nodownload noremoteplayback" class="w-full h-full object-contain"></video>
-                  <button type="button" data-action="toggle-demo-ad-mute" aria-label="Toggle video sound" class="absolute bottom-3 right-3 h-9 px-3 rounded-full bg-black/75 hover:bg-black text-white border border-white/25 text-xs font-bold backdrop-blur-md cursor-pointer">🔇 Unmute</button>
-                </div>`
-              : `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
-                  <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
-                </div>`
-            : ''
-        }
+      <!-- Full-Stage Immersive Multi-Slot Ad Canvas -->
+      <div class="relative z-[121] flex-1 w-full overflow-y-auto flex items-stretch justify-center p-3 sm:p-5 gap-4 bg-radial from-slate-900 to-black">
+        <!-- Desktop Left Skyscraper Rail (160x600) -->
+        <aside class="hidden xl:flex flex-col items-center justify-center shrink-0 w-[168px]">
+          <div id="markit-adsterra-rail-left" class="w-[160px] min-h-[600px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/60 border border-white/10">
+            <span class="text-[10px] text-slate-500">Sponsor</span>
+          </div>
+        </aside>
 
-        ${
-          scriptUrl
-            ? `<div id="markit-adsterra-slot" class="min-h-[250px] w-full max-w-[320px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/70">
-                <span class="text-[11px] text-slate-400">Loading sponsor ad...</span>
-              </div>`
-            : ''
-        }
+        <!-- Center Video + 300x250 + Native + Responsive Bottom Banner -->
+        <div class="flex-1 min-w-0 flex flex-col items-center justify-center gap-3.5 max-w-3xl">
+          ${
+            videoUrl
+              ? isDirectVideo
+                ? `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
+                    <video id="markit-sponsor-video" src="${esc(videoUrl)}" autoplay playsinline muted loop preload="auto" controlslist="nodownload noremoteplayback" class="w-full h-full object-contain"></video>
+                    <button type="button" data-action="toggle-demo-ad-mute" aria-label="Toggle video sound" class="absolute z-10 bottom-3 right-3 h-9 px-3 rounded-full bg-black/75 hover:bg-black text-white border border-white/25 text-xs font-bold backdrop-blur-md cursor-pointer touch-manipulation">🔇 Unmute</button>
+                  </div>`
+                : `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
+                    <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+                  </div>`
+              : ''
+          }
 
-        <div id="markit-adsterra-native-slot" class="min-h-[90px] w-full max-w-2xl flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/50">
-          <span class="text-[11px] text-slate-500">Loading sponsored content...</span>
+          ${
+            scriptUrl
+              ? `<div id="markit-adsterra-slot" class="min-h-[250px] w-full max-w-[320px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/70 border border-white/10">
+                  <span class="text-[11px] text-slate-400">Loading sponsor ad...</span>
+                </div>`
+              : ''
+          }
+
+          <div id="markit-adsterra-native-slot" class="min-h-[100px] w-full max-w-2xl flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/50 border border-white/10">
+            <span class="text-[11px] text-slate-500">Loading sponsored content...</span>
+          </div>
+
+          <div id="markit-adsterra-bottom-slot" class="min-h-[50px] md:min-h-[90px] w-full max-w-[728px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/50">
+            <span class="text-[10px] text-slate-500">Loading banner ad...</span>
+          </div>
+
+          <p id="demo-ad-status-line" class="text-[11px] text-amber-300 text-center max-w-md ${state.demoAdStatusText ? '' : 'hidden'}">${esc(state.demoAdStatusText || '')}</p>
         </div>
 
-        <p id="demo-ad-status-line" class="text-[11px] text-amber-300 text-center max-w-md ${state.demoAdStatusText ? '' : 'hidden'}">${esc(state.demoAdStatusText || '')}</p>
+        <!-- Desktop Right Skyscraper Rail (160x300) -->
+        <aside class="hidden xl:flex flex-col items-center justify-center shrink-0 w-[168px]">
+          <div id="markit-adsterra-rail-right" class="w-[160px] min-h-[300px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/60 border border-white/10">
+            <span class="text-[10px] text-slate-500">Sponsor</span>
+          </div>
+        </aside>
       </div>
 
       <!-- Subtle Minimal App-Ad Footer -->
-      <div class="h-11 px-4 sm:px-6 bg-black/90 border-t border-white/10 flex items-center justify-between gap-3 text-[11px] shrink-0">
-        <button type="button" data-action="close-demo-ad-modal" class="text-slate-400 hover:text-white font-semibold cursor-pointer">Cancel</button>
+      <div class="relative z-[135] pointer-events-auto h-12 px-4 sm:px-6 bg-black/95 border-t border-white/10 flex items-center justify-between gap-3 text-[11px] shrink-0">
+        <button type="button" data-action="close-demo-ad-modal" class="min-h-[40px] px-3 -ml-2 text-slate-300 hover:text-white font-semibold cursor-pointer pointer-events-auto touch-manipulation">Cancel</button>
         <span id="demo-ad-timer-label" class="${canClose ? 'text-emerald-400 font-bold' : 'text-slate-300'}">${
           canClose ? `✓ ${readyHint}` : `Please wait ${remaining}s to close`
         }</span>

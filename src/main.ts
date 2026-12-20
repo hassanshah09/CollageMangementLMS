@@ -1077,6 +1077,245 @@ function mountAdsterraNativeInSlot() {
   slot.appendChild(iframe);
 }
 
+function mountAdsterraIframeUnit(
+  slotId: string,
+  unit: { key: string; scriptUrl: string; width: number; height: number },
+  title = 'Sponsor Ad'
+) {
+  const slot = document.getElementById(slotId);
+  if (!slot || slot.dataset.loaded === '1') return;
+  if (!unit.scriptUrl || !unit.scriptUrl.startsWith('https://')) return;
+  slot.dataset.loaded = '1';
+  slot.innerHTML = '';
+
+  const iframe = document.createElement('iframe');
+  iframe.width = String(unit.width);
+  iframe.height = String(unit.height);
+  iframe.frameBorder = '0';
+  iframe.scrolling = 'no';
+  iframe.title = title;
+  iframe.style.border = '0';
+  iframe.style.maxWidth = '100%';
+  iframe.style.display = 'block';
+  iframe.style.margin = '0 auto';
+  iframe.setAttribute(
+    'sandbox',
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+  );
+  iframe.referrerPolicy = 'no-referrer';
+  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:#020617;overflow:hidden;"><script>atOptions={'key':'${unit.key}','format':'iframe','height':${unit.height},'width':${unit.width},'params':{}};</script><script data-cfasync="false" src="${unit.scriptUrl}"></script></body></html>`;
+  slot.appendChild(iframe);
+}
+
+function mountAdsterraExtraSlots() {
+  if (window.innerWidth >= 1280) {
+    mountAdsterraIframeUnit(
+      'markit-adsterra-rail-left',
+      DEMO_ADSTERRA_UNITS.banners.skyscraper160x600,
+      'Sponsor Skyscraper Left'
+    );
+    mountAdsterraIframeUnit(
+      'markit-adsterra-rail-right',
+      DEMO_ADSTERRA_UNITS.banners.skyscraper160x300,
+      'Sponsor Skyscraper Right'
+    );
+  }
+  const bottomUnit =
+    window.innerWidth >= 768
+      ? DEMO_ADSTERRA_UNITS.banners.leaderboard728x90
+      : DEMO_ADSTERRA_UNITS.banners.mobile320x50;
+  mountAdsterraIframeUnit('markit-adsterra-bottom-slot', bottomUnit, 'Sponsor Bottom Banner');
+}
+
+function syncDemoSocialBar() {
+  const hostId = 'markit-demo-socialbar-host';
+  const existing = document.getElementById(hostId);
+  const adsAllowed = !state.adsterraConfig || state.adsterraConfig.enabled !== false;
+  const inDemoModalDesktop =
+    state.demoAdModalOpen &&
+    !state.demoAdBlockerDetected &&
+    !state.demoAdUnavailable &&
+    window.innerWidth >= 1280;
+  const inDemoWorkspace =
+    state.isDemoMode && !state.demoAdModalOpen && !state.demoAdBlockGuardActive;
+  const shouldShow = adsAllowed && (inDemoWorkspace || inDemoModalDesktop);
+
+  if (!shouldShow) {
+    if (existing) existing.remove();
+    return;
+  }
+
+  let host = existing;
+  if (!host) {
+    host = document.createElement('div');
+    host.id = hostId;
+    host.setAttribute('aria-label', 'Sponsored');
+    const iframe = document.createElement('iframe');
+    iframe.title = 'Sponsored Social Bar';
+    iframe.style.width = '100%';
+    iframe.style.height = '100%';
+    iframe.style.border = '0';
+    iframe.style.background = 'transparent';
+    iframe.scrolling = 'no';
+    iframe.setAttribute(
+      'sandbox',
+      'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+    );
+    iframe.referrerPolicy = 'no-referrer';
+    iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:0;background:transparent;overflow:hidden;"><script data-cfasync="false" src="${DEMO_ADSTERRA_UNITS.socialBarScriptUrl}"></script></body></html>`;
+    host.appendChild(iframe);
+    document.body.appendChild(host);
+  }
+
+  if (inDemoModalDesktop) {
+    // Strictly below the z-[135] top bar & z-[140] X close button so it can never block taps
+    host.style.cssText =
+      'position:fixed;bottom:54px;left:12px;width:300px;height:80px;z-index:124;border-radius:12px;overflow:hidden;background:transparent;';
+  } else {
+    host.style.cssText =
+      'position:fixed;bottom:12px;left:12px;width:min(300px,calc(100vw - 24px));height:88px;z-index:45;border-radius:12px;overflow:hidden;background:transparent;';
+  }
+}
+
+let demoAdDelegatedBound = false;
+let lastDemoAdActionTs = 0;
+
+function handleCloseDemoAdModal() {
+  stopDemoAdCountdown();
+  state.demoAdModalOpen = false;
+  state.demoAdSessionId = null;
+  state.demoAdStatusText = null;
+  state.demoAdStartedAtMs = 0;
+  state.busyAction = null;
+  syncDemoSocialBar();
+  render();
+}
+
+async function handleCompleteDemoAdWatch() {
+  if (state.busyAction === 'demo-ad-complete') return;
+  if (!state.demoAdSessionId) {
+    handleCloseDemoAdModal();
+    return;
+  }
+
+  state.busyAction = 'demo-ad-complete';
+  const activeBtn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
+  const activeLbl = document.getElementById('demo-ad-btn-label');
+  const isLoginPurpose = state.demoAdPurpose === 'login';
+  const isAnotherPurpose = state.demoAdPurpose === 'another';
+  if (activeBtn) activeBtn.disabled = true;
+  if (activeLbl) activeLbl.textContent = '…';
+
+  const res = await api('/api/public/demo-ad-complete', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: state.demoAdSessionId }),
+  });
+  state.busyAction = null;
+
+  if (res.ok && res.data?.adToken) {
+    const freshToken = String(res.data.adToken);
+    stopDemoAdCountdown();
+    state.demoAdModalOpen = false;
+    state.demoAdSessionId = null;
+    state.demoAdStatusText = null;
+    state.demoAdStartedAtMs = 0;
+    syncDemoSocialBar();
+
+    if (isLoginPurpose) {
+      const unlockRes = await api('/api/public/demo-login-unlock', {
+        method: 'POST',
+        body: JSON.stringify({ adToken: freshToken }),
+      });
+      if (unlockRes.ok && unlockRes.data?.unlocked) {
+        state.demoAccessUnlocked = true;
+        state.demoLoginOtpRequired = false;
+        state.demoLoginExpired = false;
+        state.demoStatusBanner = null;
+        showToast('✓ Sponsor ad verified! Choose a demo role to enter.');
+      } else {
+        showToast(unlockRes.data?.error || 'Could not unlock demo workspace. Please retry the ad.');
+      }
+      render();
+      return;
+    }
+
+    if (isAnotherPurpose) {
+      clearSubmittedDemoRecord();
+      state.demoSubmittedRecord = null;
+      state.demoAllowAnotherRequest = true;
+      state.demoAdVerified = false;
+      state.demoAdToken = null;
+      state.demoAccessEmail = '';
+      state.demoAccessSchoolName = '';
+      state.demoAccessPassword = '';
+      state.demoStatusBanner = null;
+      state.demoGateTab = 'request';
+      showToast('✓ Sponsor ad complete! You can now fill out another demo request.');
+      render();
+      return;
+    }
+
+    // Automatically submit the demo request to Super Admin right after ad verification!
+    state.demoAdVerified = true;
+    state.demoAdToken = freshToken;
+    await submitDemoAccessRequest(freshToken);
+    return;
+  }
+
+  if (typeof res.data?.remainingSec === 'number') {
+    const reqSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
+    state.demoAdStartedAtMs = Date.now() - Math.max(0, reqSec - res.data.remainingSec) * 1000;
+    startDemoAdCountdown();
+    const errMsg = res.data?.error || `Please wait ${res.data.remainingSec}s more.`;
+    state.demoAdStatusText = errMsg;
+    const statusLine = document.getElementById('demo-ad-status-line');
+    if (statusLine) {
+      statusLine.textContent = errMsg;
+      statusLine.classList.remove('hidden');
+    }
+    showToast(errMsg);
+    return;
+  }
+
+  // Never trap the user inside an uncloseable ad on APK/WebView when session expired or network dropped
+  const errMsg = res.data?.error || 'Ad session expired. Please tap again to retry.';
+  showToast(errMsg);
+  handleCloseDemoAdModal();
+}
+
+function ensureDemoAdDelegatedListeners() {
+  if (demoAdDelegatedBound) return;
+  demoAdDelegatedBound = true;
+
+  const dispatch = (e: Event) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || !target.closest) return;
+    const closeBtn = target.closest('[data-action="close-demo-ad-modal"]') as HTMLElement | null;
+    const completeBtn = target.closest('[data-action="complete-demo-ad-watch"]') as HTMLButtonElement | null;
+    if (!closeBtn && !completeBtn) return;
+
+    const now = Date.now();
+    if (now - lastDemoAdActionTs < 350) return;
+    lastDemoAdActionTs = now;
+
+    if (closeBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleCloseDemoAdModal();
+      return;
+    }
+
+    if (completeBtn && !completeBtn.disabled) {
+      e.preventDefault();
+      e.stopPropagation();
+      void handleCompleteDemoAdWatch();
+    }
+  };
+
+  document.addEventListener('click', dispatch, true);
+  document.addEventListener('touchend', dispatch, { capture: true, passive: false });
+}
+
 async function submitDemoAccessRequest(adToken?: string): Promise<boolean> {
   const email = (state.demoAccessEmail || '').trim();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
@@ -3213,89 +3452,7 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-action="complete-demo-ad-watch"]').forEach((btn) => {
-    btn.onclick = async () => {
-      if (!state.demoAdSessionId || state.busyAction === 'demo-ad-complete') return;
-      state.busyAction = 'demo-ad-complete';
-      const activeBtn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
-      const activeLbl = document.getElementById('demo-ad-btn-label');
-      const isLoginPurpose = state.demoAdPurpose === 'login';
-      const isAnotherPurpose = state.demoAdPurpose === 'another';
-      if (activeBtn) activeBtn.disabled = true;
-      if (activeLbl) activeLbl.textContent = '…';
-
-      const res = await api('/api/public/demo-ad-complete', {
-        method: 'POST',
-        body: JSON.stringify({ sessionId: state.demoAdSessionId }),
-      });
-      state.busyAction = null;
-      if (res.ok && res.data?.adToken) {
-        const freshToken = String(res.data.adToken);
-        stopDemoAdCountdown();
-        state.demoAdModalOpen = false;
-        state.demoAdSessionId = null;
-        state.demoAdStatusText = null;
-        state.demoAdStartedAtMs = 0;
-
-        if (isLoginPurpose) {
-          const unlockRes = await api('/api/public/demo-login-unlock', {
-            method: 'POST',
-            body: JSON.stringify({ adToken: freshToken }),
-          });
-          if (unlockRes.ok && unlockRes.data?.unlocked) {
-            state.demoAccessUnlocked = true;
-            state.demoLoginOtpRequired = false;
-            state.demoLoginExpired = false;
-            state.demoStatusBanner = null;
-            showToast('✓ Sponsor ad verified! Choose a demo role to enter.');
-          } else {
-            showToast(unlockRes.data?.error || 'Could not unlock demo workspace. Please retry the ad.');
-          }
-          render();
-          return;
-        }
-
-        if (isAnotherPurpose) {
-          clearSubmittedDemoRecord();
-          state.demoSubmittedRecord = null;
-          state.demoAllowAnotherRequest = true;
-          state.demoAdVerified = false;
-          state.demoAdToken = null;
-          state.demoAccessEmail = '';
-          state.demoAccessSchoolName = '';
-          state.demoAccessPassword = '';
-          state.demoStatusBanner = null;
-          state.demoGateTab = 'request';
-          showToast('✓ Sponsor ad complete! You can now fill out another demo request.');
-          render();
-          return;
-        }
-
-        // Automatically submit the demo request to Super Admin right after ad verification!
-        state.demoAdVerified = true;
-        state.demoAdToken = freshToken;
-        await submitDemoAccessRequest(freshToken);
-        return;
-      }
-
-      if (typeof res.data?.remainingSec === 'number') {
-        const reqSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
-        state.demoAdStartedAtMs = Date.now() - Math.max(0, reqSec - res.data.remainingSec) * 1000;
-        startDemoAdCountdown();
-      } else if (activeBtn && activeLbl) {
-        activeBtn.disabled = false;
-        activeLbl.textContent = '✕';
-      }
-      const errMsg = res.data?.error || 'Could not verify sponsor ad watch yet.';
-      state.demoAdStatusText = errMsg;
-      const statusLine = document.getElementById('demo-ad-status-line');
-      if (statusLine) {
-        statusLine.textContent = errMsg;
-        statusLine.classList.remove('hidden');
-      }
-      showToast(errMsg);
-    };
-  });
+  ensureDemoAdDelegatedListeners();
 
   document.querySelectorAll<HTMLElement>('[data-action="request-another-demo"]').forEach((btn) => {
     btn.onclick = () => {
@@ -3330,16 +3487,6 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-action="close-demo-ad-modal"]').forEach((btn) => {
-    btn.onclick = () => {
-      stopDemoAdCountdown();
-      state.demoAdModalOpen = false;
-      state.demoAdStatusText = null;
-      state.demoAdStartedAtMs = 0;
-      render();
-    };
-  });
-
   document.querySelectorAll<HTMLElement>('[data-action="toggle-demo-ad-mute"]').forEach((btn) => {
     btn.onclick = () => {
       const vid = document.getElementById('markit-sponsor-video') as HTMLVideoElement | null;
@@ -3357,6 +3504,7 @@ function bindEvents() {
       mountAdsterraBannerInSlot();
     }
     mountAdsterraNativeInSlot();
+    mountAdsterraExtraSlots();
   }
 
   document.querySelectorAll<HTMLElement>('[data-action="recheck-demo-adblock"]').forEach((btn) => {
@@ -3368,6 +3516,8 @@ function bindEvents() {
   if (state.isDemoMode && !state.demoAdBlockGuardActive) {
     mountDemoInlineBanner();
   }
+
+  syncDemoSocialBar();
 
   document.getElementById('demo-approved-login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
