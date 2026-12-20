@@ -1535,9 +1535,9 @@ function mountSaasLandingMixedAds() {
 
 function mountAdsterraExtraSlots() {
   const cfg = state.adsterraConfig;
+  const isMobile = window.innerWidth < 768;
   if (cfg?.admobEnabled && (cfg.admobWebRewardedSlot || cfg.admobWebBannerSlot)) {
     const slotKey = cfg.admobWebRewardedSlot || cfg.admobWebBannerSlot || '';
-    const isMobile = window.innerWidth < 768;
     mountGoogleWebAdInSlot(
       'markit-admob-web-rewarded-slot',
       cfg.admobWebPublisherId || '',
@@ -1546,13 +1546,20 @@ function mountAdsterraExtraSlots() {
       90
     );
   }
-  if (window.innerWidth >= 1280) {
+  const topUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+  mountAdsterraIframeUnit('markit-adsterra-top-slot', topUnit, 'Sponsor Top Banner', true);
+
+  if (window.innerWidth >= 1024) {
     mountAdsterraIframeUnit(
       'markit-adsterra-rail-left',
       DEMO_ADSTERRA_UNITS.banners.skyscraper160x600,
       'Sponsor Skyscraper Left',
       true
     );
+  }
+  if (window.innerWidth >= 1280) {
     mountAdsterraIframeUnit(
       'markit-adsterra-rail-right',
       DEMO_ADSTERRA_UNITS.banners.skyscraper160x300,
@@ -1560,10 +1567,9 @@ function mountAdsterraExtraSlots() {
       true
     );
   }
-  const bottomUnit =
-    window.innerWidth >= 768
-      ? DEMO_ADSTERRA_UNITS.banners.leaderboard728x90
-      : DEMO_ADSTERRA_UNITS.banners.mobile320x50;
+  const bottomUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
   mountAdsterraIframeUnit('markit-adsterra-bottom-slot', bottomUnit, 'Sponsor Bottom Banner', true);
 }
 
