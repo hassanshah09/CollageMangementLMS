@@ -2876,6 +2876,68 @@ function isDirectVideoFileUrl(url: string): boolean {
   }
 }
 
+function detectClientAdPlatform(): 'android' | 'ios' | 'desktop' {
+  if (typeof navigator === 'undefined') return 'desktop';
+  const ua = navigator.userAgent || '';
+  if (/Android/i.test(ua) || isMobileOrAndroidClient()) return 'android';
+  if (/iPhone|iPad|iPod/i.test(ua)) return 'ios';
+  return 'desktop';
+}
+
+function renderAdBlockGuideHtml(reason?: 'extension' | 'dns' | 'both' | null): string {
+  const platform = detectClientAdPlatform();
+  const isDns = reason === 'dns';
+  const tabClass = (active: boolean) =>
+    active
+      ? 'h-8 px-3 rounded-lg bg-white text-slate-950 font-extrabold text-[11px] cursor-pointer transition-colors'
+      : 'h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-[11px] cursor-pointer transition-colors';
+
+  return `
+    <div class="space-y-3 text-left" data-adblock-guide-root>
+      <p class="text-[11px] text-rose-200 leading-relaxed">
+        ${
+          isDns
+            ? 'Your device DNS appears to be blocking ads so impressions cannot load. Follow the steps for your device below to turn it off:'
+            : 'Ads cannot load because an Ad Blocker or Private DNS is active on this device. Follow the steps for your device below:'
+        }
+      </p>
+      <div class="flex flex-wrap gap-1.5" role="tablist" aria-label="Device instructions">
+        <button type="button" data-adblock-tab="android" class="${tabClass(platform === 'android')}">Android / APK</button>
+        <button type="button" data-adblock-tab="ios" class="${tabClass(platform === 'ios')}">iPhone / iOS</button>
+        <button type="button" data-adblock-tab="desktop" class="${tabClass(platform === 'desktop')}">Desktop / Web</button>
+      </div>
+
+      <div data-adblock-panel="android" class="${platform === 'android' ? '' : 'hidden'} p-3.5 rounded-xl bg-white/5 border border-white/15 space-y-2 text-[11px] text-slate-200 leading-relaxed">
+        <p class="font-bold text-amber-300">Mobile (Android / APK) — Disable Private DNS &amp; Ad Block:</p>
+        <ol class="list-decimal pl-4 space-y-1.5">
+          <li>Open phone <strong>Settings → Network &amp; Internet → Private DNS</strong> (Samsung: <strong>Connections → More connection settings → Private DNS</strong>).</li>
+          <li>Change from <em>dns.adguard.com / NextDNS</em> to <strong>Off</strong> or <strong>Automatic</strong>, then tap <strong>Save</strong>.</li>
+          <li>If using <strong>Brave</strong> or <strong>AdBlock Browser</strong>, tap the Shields/AdBlock icon and turn it <strong>OFF</strong> for this site.</li>
+          <li>If a VPN with ad-blocking is active, pause it temporarily, then tap <strong>Re-check &amp; Continue</strong>.</li>
+        </ol>
+      </div>
+
+      <div data-adblock-panel="ios" class="${platform === 'ios' ? '' : 'hidden'} p-3.5 rounded-xl bg-white/5 border border-white/15 space-y-2 text-[11px] text-slate-200 leading-relaxed">
+        <p class="font-bold text-amber-300">iPhone / iPad — Disable DNS &amp; Content Blockers:</p>
+        <ol class="list-decimal pl-4 space-y-1.5">
+          <li>Open <strong>Settings → General → VPN &amp; Device Management → DNS</strong> and select <strong>Automatic</strong>.</li>
+          <li>Disable any installed <strong>AdGuard / Content Blocker</strong> app for Safari, or turn off <strong>Brave Shields</strong>.</li>
+          <li>Return here and tap <strong>Re-check &amp; Continue</strong>.</li>
+        </ol>
+      </div>
+
+      <div data-adblock-panel="desktop" class="${platform === 'desktop' ? '' : 'hidden'} p-3.5 rounded-xl bg-white/5 border border-white/15 space-y-2 text-[11px] text-slate-200 leading-relaxed">
+        <p class="font-bold text-amber-300">Desktop (Windows / Mac / Browser) — Disable Ad Blocker &amp; DNS:</p>
+        <ol class="list-decimal pl-4 space-y-1.5">
+          <li>Pause browser extensions (<strong>uBlock Origin, AdBlock, Adblock Plus, Brave Shields</strong>) on this website, then refresh.</li>
+          <li>In Chrome/Edge: open <strong>Settings → Privacy &amp; security → Security → Use secure DNS</strong> and choose <strong>With your current service provider</strong> (or Off).</li>
+          <li>If you use <strong>AdGuard Desktop, NextDNS, Pi-hole, or VPN Ad-Block</strong>, disable filtering and tap <strong>Re-check &amp; Continue</strong>.</li>
+        </ol>
+      </div>
+    </div>
+  `;
+}
+
 function renderDemoAdModal(state: PortalState): string {
   if (!state.demoAdModalOpen) return '';
   const cfg = state.adsterraConfig;
@@ -2888,106 +2950,130 @@ function renderDemoAdModal(state: PortalState): string {
   const progressPct = Math.min(100, Math.max(0, Math.round(((requiredSec - remaining) / requiredSec) * 100)));
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
-  const canVerify = !state.demoAdBlockerDetected && !state.demoAdUnavailable && remaining <= 0;
-  const readyLabel = isLoginPurpose
-    ? '✓ Open Demo Workspace'
+  const canClose = !state.demoAdBlockerDetected && !state.demoAdUnavailable && remaining <= 0;
+  const readyHint = isLoginPurpose
+    ? 'Tap ✕ to enter demo'
     : isAnotherPurpose
-      ? '✓ Unlock New Request Form'
-      : '✓ Submit Demo Request';
+      ? 'Tap ✕ to open new form'
+      : 'Tap ✕ to submit request';
 
-  return `
-    <div class="fixed inset-0 z-[120] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-      <div role="dialog" aria-modal="true" aria-label="Sponsor Ad" class="w-full max-w-lg rounded-2xl bg-slate-900 text-white border border-indigo-400/30 shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
-        <div class="px-5 py-3.5 bg-gradient-to-r from-[#0a2463] to-indigo-900 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <img src="${ASSETS.logo}" alt="MarkIt" class="w-8 h-8 rounded-lg object-cover border border-white/20 shrink-0" />
-            <div class="min-w-0">
-              <h3 class="font-display text-sm font-extrabold leading-tight">${
-                isLoginPurpose
-                  ? 'Quick Sponsor Ad to Enter Demo'
-                  : isAnotherPurpose
-                    ? 'Quick Sponsor Ad for New Request'
-                    : 'Quick Sponsor Ad to Submit Request'
-              }</h3>
-              <p class="text-[11px] text-cyan-200">Stay on this screen until the timer finishes</p>
+  if (state.demoAdBlockerDetected || state.demoAdUnavailable) {
+    const isBlocked = Boolean(state.demoAdBlockerDetected);
+    return `
+      <div class="fixed inset-0 z-[120] bg-black/95 backdrop-blur-md flex items-center justify-center p-4">
+        <div role="alertdialog" aria-modal="true" aria-label="Enable Ads to Continue" class="w-full max-w-lg rounded-2xl bg-slate-900 text-white border ${isBlocked ? 'border-rose-500/50' : 'border-amber-500/50'} shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+          <div class="px-5 py-4 bg-gradient-to-r ${isBlocked ? 'from-rose-950/90' : 'from-amber-950/90'} to-slate-900 border-b border-white/10 flex items-center justify-between gap-3 shrink-0">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-xl ${isBlocked ? 'bg-rose-500/20 border-rose-400/40 text-rose-300' : 'bg-amber-500/20 border-amber-400/40 text-amber-300'} border flex items-center justify-center shrink-0">
+                ${icon('shield', 'w-5 h-5')}
+              </div>
+              <div class="min-w-0">
+                <h3 class="font-display text-sm font-extrabold">${
+                  isBlocked
+                    ? state.demoAdBlockReason === 'dns'
+                      ? 'Private DNS / Ad-Block DNS Detected'
+                      : 'Ad Blocker Detected'
+                    : 'Ad System Not Responding'
+                }</h3>
+                <p class="text-[11px] text-slate-300">${isBlocked ? 'Disable your blocker to load the ad and continue' : 'Sponsor ad server could not be reached right now'}</p>
+              </div>
+            </div>
+            <button type="button" data-action="close-demo-ad-modal" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center cursor-pointer" aria-label="Close">
+              ${icon('close', 'w-4 h-4')}
+            </button>
+          </div>
+
+          <div class="p-5 space-y-4 overflow-y-auto text-xs">
+            ${
+              isBlocked
+                ? renderAdBlockGuideHtml(state.demoAdBlockReason)
+                : `<p class="text-slate-200 leading-relaxed">No browser ad blocker was detected, but the sponsor ad server did not respond right now. Check your internet connection and tap <strong>Retry Ad</strong>.</p>`
+            }
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+              <button type="button" data-action="demo-ad-retry-blocker" class="flex-1 h-11 px-4 rounded-xl ${isBlocked ? 'bg-rose-500 hover:bg-rose-400 text-white' : 'bg-amber-400 hover:bg-amber-300 text-[#071947]'} font-display font-extrabold text-xs cursor-pointer">
+                ${isBlocked ? 'Re-check & Continue' : 'Retry Ad'}
+              </button>
+              <button type="button" data-action="close-demo-ad-modal" class="h-11 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs cursor-pointer">Close</button>
             </div>
           </div>
-          <button type="button" data-action="close-demo-ad-modal" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center cursor-pointer" aria-label="Close sponsor ad modal">
-            ${icon('close', 'w-4 h-4')}
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="fixed inset-0 z-[120] bg-black text-white flex flex-col select-none" role="dialog" aria-modal="true" aria-label="Sponsored Ad">
+      <!-- App-style Floating Top Control Bar -->
+      <div class="h-14 px-3.5 sm:px-5 bg-gradient-to-b from-black via-black/95 to-black/80 flex items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-black uppercase tracking-wider shrink-0">Ad</span>
+          <span class="text-xs font-semibold text-slate-200 truncate">${videoUrl ? 'Sponsored Video' : 'Sponsored'}</span>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <!-- Countdown pill visible while timer is running -->
+          <span id="demo-ad-skip-pill" class="${canClose ? 'hidden' : 'inline-flex'} items-center gap-1.5 h-9 px-3.5 rounded-full bg-white/15 border border-white/25 backdrop-blur-md text-white text-xs font-bold font-mono">
+            <span>Skip in</span>
+            <span id="demo-ad-top-timer">${remaining}s</span>
+          </span>
+
+          <!-- Crisp X close/continue button appears exactly when Super Admin timer finishes -->
+          <button
+            type="button"
+            id="demo-ad-verify-btn"
+            data-action="complete-demo-ad-watch"
+            ${!canClose || state.busyAction === 'demo-ad-complete' ? 'disabled' : ''}
+            aria-label="Close ad and continue"
+            title="${esc(readyHint)}"
+            class="${canClose ? 'inline-flex' : 'hidden'} items-center justify-center w-10 h-10 rounded-full bg-white text-slate-950 hover:bg-amber-300 shadow-lg shadow-white/25 transition-all cursor-pointer font-black text-base"
+          >
+            <span id="demo-ad-btn-label" class="leading-none">✕</span>
           </button>
         </div>
+      </div>
 
-        <div class="p-4 sm:p-5 space-y-3.5 text-xs overflow-y-auto">
-          ${
-            state.demoAdBlockerDetected
-              ? `<div class="p-3.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-100 space-y-2">
-                  <p class="font-bold text-rose-300">${state.demoAdBlockReason === 'dns' ? 'Private DNS / Ad-Block DNS Detected' : 'Ad Blocker Detected'}</p>
-                  <p class="leading-relaxed">${
-                    state.demoAdBlockReason === 'dns'
-                      ? 'Your device DNS is blocking sponsor ad domains. Set <strong>Private DNS</strong> (AdGuard / NextDNS) to <strong>Off / Automatic</strong>, then tap Retry.'
-                      : 'Please disable your <strong>Ad Blocker / Brave Shields</strong> for this site, then tap Retry. Free demo access requires viewing the sponsor ad.'
-                  }</p>
-                  <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs cursor-pointer">Retry After Disabling</button>
+      <!-- Razor-thin Edge-to-Edge Reward Progress Bar -->
+      <div class="h-1 w-full bg-white/15 shrink-0">
+        <div id="demo-ad-progress-bar" class="h-full bg-amber-400 transition-all duration-300" style="width:${progressPct}%"></div>
+      </div>
+
+      <!-- Full-Stage Immersive Ad Canvas -->
+      <div class="flex-1 w-full overflow-y-auto flex flex-col items-center justify-center p-3 sm:p-6 gap-4 bg-radial from-slate-900 to-black">
+        ${
+          videoUrl
+            ? isDirectVideo
+              ? `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
+                  <video id="markit-sponsor-video" src="${esc(videoUrl)}" autoplay playsinline muted loop preload="auto" controlslist="nodownload noremoteplayback" class="w-full h-full object-contain"></video>
+                  <button type="button" data-action="toggle-demo-ad-mute" aria-label="Toggle video sound" class="absolute bottom-3 right-3 h-9 px-3 rounded-full bg-black/75 hover:bg-black text-white border border-white/25 text-xs font-bold backdrop-blur-md cursor-pointer">🔇 Unmute</button>
                 </div>`
-              : state.demoAdUnavailable
-                ? `<div class="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-100 space-y-2">
-                    <p class="font-bold text-amber-300">Ad System Not Responding</p>
-                    <p class="leading-relaxed">No ad blocker was detected, but the sponsor ad server didn't respond right now. Please tap <strong>Retry Ad</strong> to load it.</p>
-                    <div class="flex flex-wrap items-center gap-2">
-                      <button type="button" data-action="demo-ad-retry-blocker" class="h-9 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-extrabold text-xs cursor-pointer">Retry Ad</button>
-                      <button type="button" data-action="close-demo-ad-modal" class="h-9 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs cursor-pointer">Close</button>
-                    </div>
-                  </div>`
-                : `
-                <div class="p-3 rounded-xl bg-slate-950/70 border border-white/10 space-y-2.5">
-                  <div class="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-1">
-                    <span>${videoUrl ? 'Sponsored Video' : 'Sponsored'}</span>
-                    <span class="text-cyan-300" id="demo-ad-top-timer">${remaining > 0 ? `${remaining}s remaining` : 'Ready'}</span>
-                  </div>
-                  ${
-                    videoUrl
-                      ? isDirectVideo
-                        ? `<div class="relative w-full aspect-video rounded-xl overflow-hidden bg-black border border-white/10">
-                            <video id="markit-sponsor-video" src="${esc(videoUrl)}" autoplay playsinline muted loop preload="auto" controlslist="nodownload noremoteplayback" class="w-full h-full object-contain"></video>
-                            <button type="button" data-action="toggle-demo-ad-mute" aria-label="Toggle video sound" class="absolute bottom-2.5 right-2.5 h-8 px-2.5 rounded-lg bg-slate-950/80 hover:bg-slate-900 text-white border border-white/20 text-[11px] font-bold cursor-pointer">🔇 Unmute</button>
-                          </div>`
-                        : `<div class="relative w-full aspect-video rounded-xl overflow-hidden bg-black border border-white/10">
-                            <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
-                          </div>`
-                      : ''
-                  }
-                  ${
-                    scriptUrl
-                      ? `<div id="markit-adsterra-slot" class="min-h-[252px] w-full rounded-xl bg-slate-900/80 flex items-center justify-center overflow-hidden p-1 text-[11px] text-slate-400">
-                          Loading sponsor ad...
-                        </div>`
-                      : ''
-                  }
-                  <div id="markit-adsterra-native-slot" class="min-h-[84px] w-full rounded-xl bg-slate-900/60 border border-white/5 flex items-center justify-center overflow-hidden p-1 text-[11px] text-slate-400">
-                    Loading sponsored content...
-                  </div>
-                </div>
+              : `<div class="relative w-full max-w-3xl aspect-video rounded-2xl overflow-hidden bg-black shadow-2xl border border-white/10">
+                  <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+                </div>`
+            : ''
+        }
 
-                <div class="space-y-2">
-                  <div class="flex items-center justify-between text-[11px] font-semibold">
-                    <span id="demo-ad-timer-label" class="text-slate-200">${remaining > 0 ? `Sponsor ad running: ${remaining}s left` : '✓ Completed! Click below to continue.'}</span>
-                    <span id="demo-ad-pct" class="font-mono text-cyan-300 font-bold">${progressPct}%</span>
-                  </div>
-                  <div class="h-2.5 w-full rounded-full bg-slate-800 overflow-hidden">
-                    <div id="demo-ad-progress-bar" class="h-full bg-gradient-to-r from-cyan-400 via-blue-400 to-emerald-400 transition-all duration-300" style="width:${progressPct}%"></div>
-                  </div>
-                  <p id="demo-ad-status-line" class="text-[11px] text-amber-300 ${state.demoAdStatusText ? '' : 'hidden'}">${esc(state.demoAdStatusText || '')}</p>
-                </div>
+        ${
+          scriptUrl
+            ? `<div id="markit-adsterra-slot" class="min-h-[250px] w-full max-w-[320px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/70">
+                <span class="text-[11px] text-slate-400">Loading sponsor ad...</span>
+              </div>`
+            : ''
+        }
 
-                <div class="flex items-center gap-2.5 pt-1">
-                  <button type="button" data-action="close-demo-ad-modal" class="h-11 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-xs cursor-pointer">Cancel</button>
-                  <button type="button" id="demo-ad-verify-btn" data-action="complete-demo-ad-watch" ${!canVerify || state.busyAction === 'demo-ad-complete' ? 'disabled' : ''} class="flex-1 h-11 px-4 rounded-xl ${canVerify ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20' : 'bg-slate-700 text-slate-300 cursor-not-allowed'} font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
-                    <span id="demo-ad-btn-label">${state.busyAction === 'demo-ad-complete' ? (isLoginPurpose ? 'Unlocking Demo...' : 'Submitting Request...') : canVerify ? readyLabel : `Please wait ${remaining}s...`}</span>
-                  </button>
-                </div>
-              `
-          }
+        <div id="markit-adsterra-native-slot" class="min-h-[90px] w-full max-w-2xl flex items-center justify-center overflow-hidden rounded-xl bg-slate-950/50">
+          <span class="text-[11px] text-slate-500">Loading sponsored content...</span>
         </div>
+
+        <p id="demo-ad-status-line" class="text-[11px] text-amber-300 text-center max-w-md ${state.demoAdStatusText ? '' : 'hidden'}">${esc(state.demoAdStatusText || '')}</p>
+      </div>
+
+      <!-- Subtle Minimal App-Ad Footer -->
+      <div class="h-11 px-4 sm:px-6 bg-black/90 border-t border-white/10 flex items-center justify-between gap-3 text-[11px] shrink-0">
+        <button type="button" data-action="close-demo-ad-modal" class="text-slate-400 hover:text-white font-semibold cursor-pointer">Cancel</button>
+        <span id="demo-ad-timer-label" class="${canClose ? 'text-emerald-400 font-bold' : 'text-slate-300'}">${
+          canClose ? `✓ ${readyHint}` : `Please wait ${remaining}s to close`
+        }</span>
+        <span id="demo-ad-pct" class="font-mono text-amber-300 font-bold">${progressPct}%</span>
       </div>
     </div>
   `;
@@ -12781,23 +12867,10 @@ function renderDemoAdBlockHardLockOverlay(state: PortalState): string {
           </div>
         </div>
         <div class="p-5 space-y-4 text-xs">
-          <div class="p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 text-rose-100 leading-relaxed space-y-1">
-            <p class="font-bold">Demo account use karne ke liye ads run hona zaroori hai.</p>
-            <p class="text-[11px] text-rose-200">
-              Agar aap ne <strong>Ad Blocker</strong>, <strong>Brave Shields</strong>, ya <strong>Private DNS (AdGuard / NextDNS)</strong> lagaya hua hai to usay band karein — warna Demo bilkul kaam nahi karega.
-            </p>
+          <div class="p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 text-rose-100 leading-relaxed">
+            <p class="font-bold">Demo account requires ads to stay active.</p>
           </div>
-          <ul class="space-y-2 text-[11px] text-slate-200">
-            <li class="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700/70">
-              <strong class="text-amber-300">Android Private DNS:</strong> Settings → Network &amp; Internet → <strong>Private DNS</strong> → <strong>Off / Automatic</strong> set karein.
-            </li>
-            <li class="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700/70">
-              <strong class="text-amber-300">Browser Ad Blocker:</strong> uBlock Origin, AdBlock, ya Brave Shields ko is website par <strong>OFF</strong> karein.
-            </li>
-            <li class="p-2.5 rounded-xl bg-slate-800/80 border border-slate-700/70">
-              <strong class="text-amber-300">PC / Router DNS:</strong> AdGuard DNS / NextDNS / Pi-hole pause karein aur dobara check karein.
-            </li>
-          </ul>
+          ${renderAdBlockGuideHtml(reason)}
           <div class="flex flex-wrap items-center gap-2.5 pt-1">
             <button type="button" data-action="recheck-demo-adblock" ${state.demoAdBlockGuardChecking ? 'disabled' : ''} class="flex-1 h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display font-extrabold text-xs cursor-pointer">
               ${state.demoAdBlockGuardChecking ? 'Checking Ads & DNS...' : 'Re-Check Ads & DNS'}

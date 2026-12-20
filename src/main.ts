@@ -705,12 +705,18 @@ function syncDemoAdCountdownUI() {
   state.demoAdCountdown = remaining;
 
   const topTimer = document.getElementById('demo-ad-top-timer');
-  if (topTimer) topTimer.textContent = remaining > 0 ? `${remaining}s remaining` : 'Ready';
+  if (topTimer) topTimer.textContent = `${remaining}s`;
+
+  const readyHint = isLoginPurpose
+    ? 'Tap ✕ to enter demo'
+    : isAnotherPurpose
+      ? 'Tap ✕ to open new form'
+      : 'Tap ✕ to submit request';
 
   const timerLabel = document.getElementById('demo-ad-timer-label');
   if (timerLabel) {
-    timerLabel.textContent =
-      remaining > 0 ? `Sponsor ad running: ${remaining}s left` : '✓ Completed! Click below to continue.';
+    timerLabel.textContent = remaining > 0 ? `Please wait ${remaining}s to close` : `✓ ${readyHint}`;
+    timerLabel.className = remaining > 0 ? 'text-slate-300' : 'text-emerald-400 font-bold';
   }
 
   const pctEl = document.getElementById('demo-ad-pct');
@@ -719,36 +725,28 @@ function syncDemoAdCountdownUI() {
   const barEl = document.getElementById('demo-ad-progress-bar') as HTMLElement | null;
   if (barEl) barEl.style.width = `${remaining > 0 ? progressPct : 100}%`;
 
+  const skipPill = document.getElementById('demo-ad-skip-pill');
   const btn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
   const btnLabel = document.getElementById('demo-ad-btn-label');
   if (remaining <= 0) {
-    state.demoAdStatusText = isLoginPurpose
-      ? 'Sponsor ad complete! Tap "Open Demo Workspace" to enter.'
-      : isAnotherPurpose
-        ? 'Sponsor ad complete! Tap "Unlock New Request Form" to submit another request.'
-        : 'Sponsor ad complete! Tap "Submit Demo Request" to send to Super Admin.';
+    state.demoAdStatusText = null;
+    if (skipPill) skipPill.classList.add('hidden');
     if (btn && state.busyAction !== 'demo-ad-complete') {
       btn.disabled = false;
-      btn.className =
-        'flex-1 h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors';
+      btn.classList.remove('hidden');
+      btn.classList.add('inline-flex');
+      btn.title = readyHint;
     }
     if (btnLabel && state.busyAction !== 'demo-ad-complete') {
-      btnLabel.textContent = isLoginPurpose
-        ? '✓ Open Demo Workspace'
-        : isAnotherPurpose
-          ? '✓ Unlock New Request Form'
-          : '✓ Submit Demo Request';
-    }
-    const statusLine = document.getElementById('demo-ad-status-line');
-    if (statusLine) {
-      statusLine.textContent = state.demoAdStatusText;
-      statusLine.classList.remove('hidden');
+      btnLabel.textContent = '✕';
     }
     stopDemoAdCountdown();
   } else {
-    if (btn) btn.disabled = true;
-    if (btnLabel && state.busyAction !== 'demo-ad-complete') {
-      btnLabel.textContent = `Please wait ${remaining}s...`;
+    if (skipPill) skipPill.classList.remove('hidden');
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add('hidden');
+      btn.classList.remove('inline-flex');
     }
   }
 }
@@ -3224,13 +3222,7 @@ function bindEvents() {
       const isLoginPurpose = state.demoAdPurpose === 'login';
       const isAnotherPurpose = state.demoAdPurpose === 'another';
       if (activeBtn) activeBtn.disabled = true;
-      if (activeLbl) {
-        activeLbl.textContent = isLoginPurpose
-          ? 'Unlocking Demo...'
-          : isAnotherPurpose
-            ? 'Unlocking Form...'
-            : 'Submitting Request...';
-      }
+      if (activeLbl) activeLbl.textContent = '…';
 
       const res = await api('/api/public/demo-ad-complete', {
         method: 'POST',
@@ -3292,11 +3284,7 @@ function bindEvents() {
         startDemoAdCountdown();
       } else if (activeBtn && activeLbl) {
         activeBtn.disabled = false;
-        activeLbl.textContent = isLoginPurpose
-          ? '✓ Open Demo Workspace'
-          : isAnotherPurpose
-            ? '✓ Unlock New Request Form'
-            : '✓ Submit Demo Request';
+        activeLbl.textContent = '✕';
       }
       const errMsg = res.data?.error || 'Could not verify sponsor ad watch yet.';
       state.demoAdStatusText = errMsg;
@@ -3312,6 +3300,23 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="request-another-demo"]').forEach((btn) => {
     btn.onclick = () => {
       void beginDemoAdWatchFlow('another');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-adblock-tab]').forEach((tabBtn) => {
+    tabBtn.onclick = () => {
+      const target = tabBtn.getAttribute('data-adblock-tab');
+      const root = tabBtn.closest('[data-adblock-guide-root]');
+      if (!target || !root) return;
+      root.querySelectorAll<HTMLElement>('[data-adblock-tab]').forEach((b) => {
+        const isActive = b.getAttribute('data-adblock-tab') === target;
+        b.className = isActive
+          ? 'h-8 px-3 rounded-lg bg-white text-slate-950 font-extrabold text-[11px] cursor-pointer transition-colors'
+          : 'h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-[11px] cursor-pointer transition-colors';
+      });
+      root.querySelectorAll<HTMLElement>('[data-adblock-panel]').forEach((panel) => {
+        panel.classList.toggle('hidden', panel.getAttribute('data-adblock-panel') !== target);
+      });
     };
   });
 
