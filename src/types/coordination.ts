@@ -1,4 +1,4 @@
-import type { SchoolModuleKey } from './markit';
+import type { SchoolExpenseRecord, SchoolModuleKey } from './markit';
 
 export const modules = {
   records: 'Student & teacher records (both)',
@@ -17,6 +17,8 @@ export const modules = {
 export type Grant = keyof typeof modules;
 export const defaults: Grant[] = ['records','attendance','timetable','requests'];
 export const VP_CORE_GRANTS: Grant[] = ['monitor_staff', 'monitor_classes', 'forms'];
+export const COORDINATOR_CORE_GRANTS: Grant[] = ['timetable', 'attendance'];
+export const FINANCE_CORE_GRANTS: Grant[] = ['fees'];
 export interface AcademicRecord {
   dob: string;
   address: string;
@@ -225,8 +227,28 @@ export type Desk = {
   records?: { id: string; record?: AcademicRecord }[];
   tickets?: (Ticket & { userId: string })[];
   cvMandatory?: boolean;
-  coordinatorLogs?: { id: string; actor: string; actorId?: string; dateLabel: string; title: string; changeSummary: string }[];
+  coordinatorLogs?: {
+    id: string;
+    actor: string;
+    actorId?: string;
+    actorRole?: string;
+    dateLabel: string;
+    title: string;
+    changeSummary: string;
+    hiddenForPrincipal?: boolean;
+    hiddenForVp?: boolean;
+  }[];
   delegatedTasks?: DelegatedTask[];
+  expenses?: SchoolExpenseRecord[];
+  financeSummary?: {
+    revenueCollected: number;
+    revenuePending: number;
+    expensesTotal: number;
+    expensesToday: number;
+    expensesSubmittedCount: number;
+    expensesDraftCount: number;
+    netBalance: number;
+  };
   monitoringSnapshot?: {
     dateKey: string;
     teachers: VpTeacherMonitorRow[];

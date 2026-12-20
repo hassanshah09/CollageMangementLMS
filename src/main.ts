@@ -10938,6 +10938,60 @@ function bindEvents() {
     }
   });
 
+  const runBulkExamRooms = async (useClassRooms: boolean) => {
+    const form = document.getElementById('exam-room-form') as HTMLFormElement | null;
+    const rowsCount = Number(form?.querySelector<HTMLInputElement>('input[name="rowsCount"]')?.value || 4);
+    const seatsPerRow = Number(form?.querySelector<HTMLInputElement>('input[name="seatsPerRow"]')?.value || 6);
+    const isHall = Boolean(form?.querySelector<HTMLInputElement>('input[name="isHall"]')?.checked);
+    const prefix = (document.getElementById('bulk-room-prefix') as HTMLInputElement | null)?.value?.trim() || 'Room';
+    const count = Number((document.getElementById('bulk-room-count') as HTMLInputElement | null)?.value || 5);
+    const res = await api('/api/exams/rooms/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ useClassRooms, prefix, count, rowsCount, seatsPerRow, isHall }),
+    });
+    if (res.ok) {
+      await reloadWorkspace();
+      const created = Number(res.data?.createdCount || 0);
+      showToast(
+        created > 0
+          ? `${created} exam room(s) created (${rowsCount}×${seatsPerRow})!`
+          : 'All matching rooms already exist.'
+      );
+    } else {
+      showToast(res.data?.error || 'Could not create bulk exam rooms.');
+    }
+  };
+
+  document.getElementById('exam-rooms-bulk-btn')?.addEventListener('click', () => {
+    void runBulkExamRooms(false);
+  });
+  document.getElementById('exam-rooms-class-bulk-btn')?.addEventListener('click', () => {
+    void runBulkExamRooms(true);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-paper-vis]').forEach((btn) => {
+    btn.onclick = async () => {
+      const paperId = btn.dataset.togglePaperVis;
+      const showStudents = btn.dataset.paperShow === '1';
+      if (!paperId) return;
+      const paper = (state.examPapers || []).find((p) => p.id === paperId);
+      const currentVis = Array.isArray(paper?.visibility) ? paper.visibility : [];
+      const nextVis = showStudents
+        ? Array.from(new Set([...currentVis, 'admin', 'students']))
+        : currentVis.filter((v) => v !== 'students');
+      const res = await api('/api/exams/papers/visibility', {
+        method: 'POST',
+        body: JSON.stringify({ paperId, visibility: nextVis }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(showStudents ? 'Paper is now visible to students.' : 'Paper hidden from students (Principal review).');
+      } else {
+        showToast(res.data?.error || 'Could not update paper visibility.');
+      }
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-toggle-exam-room]').forEach((btn) => {
     btn.onclick = async () => {
       const id = btn.getAttribute('data-toggle-exam-room') || '';

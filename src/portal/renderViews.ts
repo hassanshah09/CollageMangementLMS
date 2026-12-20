@@ -1271,7 +1271,7 @@ function renderAdminLaunchPopupModal(state: PortalState): string {
             <img src="${esc(brandLogo)}" alt="${esc(schoolName)}" class="w-full h-full object-cover rounded-xl" />
           </div>
           <div class="min-w-0 space-y-1">
-            <p class="text-[11px] font-semibold uppercase tracking-wider text-amber-300">Principal &amp; Admin Desk</p>
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-amber-300">Principal Desk</p>
             <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight truncate">Assalam-o-Alaikum, ${esc(principalName)}</h2>
             <p class="text-xs text-slate-200 truncate">
               ${esc(schoolName)}${state.currentUser.campusCode ? ` (${esc(state.currentUser.campusCode)})` : ''}${expiresLabel ? ` · Plan Active Till ${esc(expiresLabel)}` : ''}
@@ -4130,7 +4130,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
                 <span>Login IDs &amp; Passwords Policy</span>
               </p>
               <p class="text-slate-600 dark:text-slate-300 leading-relaxed">
-                Teachers and Students do not need to create accounts themselves. Your <strong>School Principal / Admin</strong> creates and gives Login IDs &amp; Passwords to all staff and students directly from the school directory.
+                Teachers and Students do not need to create accounts themselves. Your <strong>School Principal</strong> creates and gives Login IDs &amp; Passwords to all staff and students directly from the school directory.
               </p>
             </div>
 
@@ -4158,7 +4158,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
                     ${icon('shield', 'w-4 h-4')}
                   </span>
                   <div class="min-w-0">
-                    <p class="font-display text-xs font-bold text-slate-900 dark:text-white">Principal &amp; Admin Control</p>
+                    <p class="font-display text-xs font-bold text-slate-900 dark:text-white">Principal Control</p>
                     <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Issue staff &amp; student Login IDs, assign 1-Teacher = 1-Class incharges, generate Fee Challans, and track teacher course uploads.</p>
                   </div>
                 </div>
@@ -4979,6 +4979,35 @@ function getNavBadge(
   return null;
 }
 
+function renderNotificationSenderBadge(n: { senderRole?: string; senderLabel?: string; title?: string }): string {
+  const sr = (n.senderRole || '').toLowerCase();
+  let label = n.senderLabel || '';
+  let cls = 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300';
+  if (sr === 'admin' || (!label && /principal/i.test(n.title || ''))) {
+    label = label || 'Principal';
+    cls = 'bg-[#081A42] text-[#FFBA05]';
+  } else if (sr === 'vice_principal') {
+    label = label || 'Vice Principal';
+    cls = 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300';
+  } else if (sr === 'coordinator') {
+    label = label || 'Coordinator';
+    cls = 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300';
+  } else if (sr === 'finance') {
+    label = label || 'Finance';
+    cls = 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300';
+  } else if (sr === 'teacher') {
+    label = label || 'Teacher';
+    cls = 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300';
+  } else if (sr === 'student') {
+    label = label || 'Student';
+    cls = 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300';
+  } else if (sr === 'system') {
+    label = label || 'System';
+  }
+  if (!label) return '';
+  return `<span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase tracking-wide shrink-0 ${cls}">${esc(label)}</span>`;
+}
+
 function classifyTeacherAlertSource(n: {
   title?: string;
   message?: string;
@@ -4986,7 +5015,7 @@ function classifyTeacherAlertSource(n: {
   senderRole?: string;
 }): 'admin' | 'student' {
   if (n.senderRole === 'student') return 'student';
-  if (n.senderRole === 'admin' || n.senderRole === 'coordinator' || n.senderRole === 'system') return 'admin';
+  if (n.senderRole === 'admin' || n.senderRole === 'vice_principal' || n.senderRole === 'finance' || n.senderRole === 'coordinator' || n.senderRole === 'system') return 'admin';
   const hay = `${n.title || ''} ${n.message || ''}`.toLowerCase();
   if (
     n.type === 'leave' ||
@@ -5116,8 +5145,9 @@ function renderNotificationDrawer(state: PortalState): string {
                     </div>
                     <div data-notif-swipe-card="${esc(n.id)}" data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="notif-swipe-card bg-white dark:bg-[#0f172a] p-4 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer flex items-start justify-between gap-2.5 select-none shadow-xs border-b border-slate-100 dark:border-slate-800/80">
                       <div class="space-y-1 min-w-0 flex-1">
-                        <div class="flex items-center gap-2">
+                        <div class="flex items-center gap-2 flex-wrap">
                           ${!n.read ? `<span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>` : ''}
+                          ${renderNotificationSenderBadge(n as any)}
                           <p class="text-xs ${n.read ? 'font-medium text-slate-800 dark:text-slate-200' : 'font-bold text-slate-900 dark:text-white'}">${esc(n.title)}</p>
                         </div>
                         <p class="text-xs ${n.read ? 'text-slate-500 dark:text-slate-400' : 'text-slate-700 dark:text-slate-300'}">${esc(n.message)}</p>
@@ -5241,8 +5271,9 @@ export function renderAppShell(state: PortalState): string {
     : getNavItems(role, hxaiEnabled, schoolMods);
   if (coordinator) {
     const allowed = state.desk?.grants || [];
-    if (allowed.includes('fees') && hasMod('fees')) navItems.push({ id: 'fees', label: 'Fees & Challans', shortLabel: 'Fees', iconName: 'receipt' });
-    if (allowed.includes('timetable') && hasMod('incharges')) navItems.push({ id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' });
+    if ((allowed.includes('fees') || role === 'finance') && hasMod('fees')) navItems.push({ id: 'fees', label: 'Fees & Challans', shortLabel: 'Fees', iconName: 'receipt' });
+    if ((allowed.includes('timetable') || role === 'coordinator') && hasMod('incharges')) navItems.push({ id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' });
+    if ((role === 'coordinator' || role === 'vice_principal') && hasMod('exams')) navItems.push({ id: 'exams', label: 'Exams & Halls', shortLabel: 'Exams', iconName: 'schedule' });
     if (allowed.includes('announcements') && hasMod('leaves')) navItems.push({ id: 'announcements', label: 'Announcements', shortLabel: 'News', iconName: 'alerts' });
     if (!navItems.some((i) => i.id === state.adminTab)) state.adminTab = navItems[0]?.id as AdminTab || 'coordination';
   } else if (role === 'teacher' && !navItems.some((i) => i.id === state.teacherTab) && navItems.length > 0) {
@@ -7932,6 +7963,34 @@ function renderAdminContent(state: PortalState): string {
         `:""}
       </div>
 
+      ${(() => {
+        const allSlots = (state.timetableSlots || []).filter((s) => !s.isBreak && s.startTime);
+        const clashes: string[] = [];
+        for (let i = 0; i < allSlots.length; i++) {
+          for (let j = i + 1; j < allSlots.length; j++) {
+            const a = allSlots[i];
+            const b = allSlots[j];
+            if (a.className === b.className && a.sectionCode === b.sectionCode) continue;
+            if (a.startTime !== b.startTime) continue;
+            if (a.teacherId && b.teacherId && a.teacherId.toLowerCase() === b.teacherId.toLowerCase()) {
+              clashes.push(`Teacher Clash (${a.startTime}): ${a.teacherName || a.teacherId} booked in ${a.className} & ${b.className}`);
+            }
+            if (a.room && b.room && a.room.trim().toLowerCase() === b.room.trim().toLowerCase()) {
+              clashes.push(`Room Clash (${a.startTime}): ${a.room} double-booked in ${a.className} & ${b.className}`);
+            }
+          }
+        }
+        const uniqueClashes = Array.from(new Set(clashes)).slice(0, 8);
+        return uniqueClashes.length > 0
+          ? `<div class="p-4 rounded-2xl bg-red-50 dark:bg-red-950/50 border border-red-300 dark:border-red-800 space-y-1.5 text-xs">
+              <p class="font-extrabold text-red-800 dark:text-red-200">Timetable Clashes Detected (${uniqueClashes.length})</p>
+              ${uniqueClashes.map((c) => `<p class="text-red-700 dark:text-red-300">• ${esc(c)}</p>`).join('')}
+            </div>`
+          : `<div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+              ✓ No teacher or room clashes detected across ${allSlots.length} scheduled periods.
+            </div>`;
+      })()}
+
       <div class="card-surface p-5 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 flex-wrap">
@@ -8957,6 +9016,7 @@ function renderTeacherUrgentAlertBanner(state: PortalState): string {
         <div class="p-4 rounded-2xl bg-red-600 text-white border border-red-400/50 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div class="space-y-0.5 min-w-0">
             <div class="flex items-center gap-2 flex-wrap">
+              ${renderNotificationSenderBadge(n as any)}
               <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold uppercase tracking-wider">Urgent Alert</span>
               <span class="text-sm font-extrabold">${esc(n.title)}</span>
               ${n.createdAt ? `<span class="text-[11px] text-red-100/90 font-mono">${esc(n.createdAt.slice(0, 16).replace('T', ' '))}</span>` : ''}
@@ -9259,7 +9319,7 @@ function renderTeacherContent(state: PortalState): string {
                 ${icon('subjects', 'w-5 h-5')}
               </div>
               <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Course Subjects Assigned Yet</h3>
-              <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">Ask your School Admin / Principal to assign a Class &amp; Subject under <strong>Courses &amp; Syllabus</strong>. Once assigned, it appears here automatically.</p>
+              <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">Ask your School Principal to assign a Class &amp; Subject under <strong>Courses &amp; Syllabus</strong>. Once assigned, it appears here automatically.</p>
             </div>`
           : `<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
               <form id="teacher-upload-course-form" class="lg:col-span-5 card-surface p-5 space-y-3.5 h-fit">
@@ -9873,7 +9933,7 @@ function renderTeacherContent(state: PortalState): string {
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       ${
         myClasses.length === 0
-          ? `<div class="card-surface p-6 text-xs text-slate-500">You are not assigned as Class Teacher for any class yet. Check "Subjects I Teach" or contact Admin.</div>`
+          ? `<div class="card-surface p-6 text-xs text-slate-500">You are not assigned as Class Teacher for any class yet. Check "Subjects I Teach" or contact Principal.</div>`
           : myClasses
               .map(
                 (c) => `
@@ -10024,7 +10084,7 @@ function renderStudentContent(state: PortalState): string {
           </div>
           ${
             limitReached
-              ? `<div class="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200">You have reached your yearly limit of ${limit} leaves. Contact Admin if there is an emergency.</div>`
+              ? `<div class="p-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200">You have reached your yearly limit of ${limit} leaves. Contact Principal if there is an emergency.</div>`
               : ''
           }
           <select name="type" ${limitReached ? 'disabled' : ''} class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
@@ -10536,7 +10596,29 @@ function renderStudentContent(state: PortalState): string {
   const homeSubjects = state.subjectClasses || [];
   const studentClassLabel = state.currentUser.className || 'My Class';
 
+  const todayKeyStudent = getTodayDateKey();
+  const absentNotifs = (state.notifications || []).filter(
+    (n) => !n.read && /absent marked/i.test(n.title || '')
+  );
+  const markedAbsentToday = (state.studentRecentDays || []).some(
+    (d) => d.dateKey === todayKeyStudent && d.status === 'Absent'
+  );
+
   return `
+    ${
+      absentNotifs.length > 0 || markedAbsentToday
+        ? `<div class="p-4 rounded-2xl bg-red-600 text-white shadow-lg border border-red-400/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="space-y-0.5">
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="px-2 py-0.5 rounded bg-sky-100 text-sky-900 text-[10px] font-extrabold uppercase">Coordinator</span>
+                <strong class="text-sm">Attendance Alert: Marked Absent</strong>
+              </div>
+              <p class="text-xs text-red-50">${absentNotifs[0] ? esc(absentNotifs[0].message) : `You were marked Absent on ${esc(todayKeyStudent)}. Contact the school office if this is an error.`}</p>
+            </div>
+            ${absentNotifs[0] ? `<button type="button" data-mark-notif-read="${esc(absentNotifs[0].id)}" class="h-9 px-3.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs font-bold shrink-0 cursor-pointer">Acknowledge</button>` : ''}
+          </div>`
+        : ''
+    }
     <div class="school-day-foot"><span>${present} present &nbsp; · &nbsp; ${absent} absent &nbsp; · &nbsp; ${leave} on leave</span><button type="button" data-nav-tab="leave">Leave balance &nbsp; ${Math.max(0,maxLeaves-usedLeaves)} / ${maxLeaves}</button></div>
     <div class="card-surface p-5 space-y-3">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -13646,7 +13728,7 @@ function renderSuperAdminContent(state: PortalState): string {
         <div class="flex items-center justify-between gap-3">
           <div>
             <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Add New School Campus</h2>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">School Name, Admin Login ID, and WhatsApp Contact Number. Admin can log in directly using ID and Password.</p>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">School Name, Principal Login ID, and WhatsApp Contact Number. Default Principal account is created automatically so Principal manages everything else inside.</p>
           </div>
           <button type="button" data-nav-tab="schools" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
             ${icon('arrow-left', 'w-4 h-4')}
@@ -13661,18 +13743,18 @@ function renderSuperAdminContent(state: PortalState): string {
               <input name="name" required minlength="2" value="${esc(pf?.schoolName || '')}" placeholder="e.g. Al-Noor Model School" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin ID or Email (for login) *</label>
-              <input name="adminIdOrEmail" required minlength="2" value="${esc(pf?.email || '')}" placeholder="e.g. alnoor_admin or admin@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal ID or Email (for login) *</label>
+              <input name="adminIdOrEmail" required minlength="2" value="${esc(pf?.email || '')}" placeholder="e.g. alnoor_principal or principal@school.edu" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin / Principal WhatsApp Phone (for alerts &amp; recharge) *</label>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal WhatsApp Phone (for alerts &amp; recharge) *</label>
               <input name="adminPhone" value="${esc(pf?.phone || '')}" placeholder="e.g. 03001234567" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal / Admin Name (optional)</label>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal Name (optional)</label>
               <input name="principalName" value="${esc(pf?.principalName || '')}" placeholder="e.g. Mrs. Nadia Farooq" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
             </div>
           </div>
@@ -13683,7 +13765,7 @@ function renderSuperAdminContent(state: PortalState): string {
               <input name="code" placeholder="Auto-generated if blank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Admin Password (optional — auto-generated if blank)</label>
+              <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Principal Password (optional — auto-generated if blank)</label>
               <input name="adminPassword" type="text" minlength="4" placeholder="Auto-generated if blank" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
@@ -14025,7 +14107,7 @@ function renderSuperAdminContent(state: PortalState): string {
                   </div>
                   <div class="text-xs text-slate-600 dark:text-slate-300 flex flex-wrap items-center gap-x-2 gap-y-1.5">
                     <span>Principal: <strong>${esc(school.principalName)}</strong></span>
-                    <span>· Admin ID: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span></span>
+                    <span>· Principal ID: <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">${esc(school.adminId)}</span></span>
                     ${
                       school.adminPasswordVisible
                         ? `<span>· Password: <span class="font-mono font-bold bg-amber-50 dark:bg-slate-800 border border-amber-200 dark:border-amber-700/60 px-2 py-0.5 rounded text-[#0a2463] dark:text-amber-300 select-all">${esc(school.adminPasswordVisible)}</span></span>
@@ -15324,7 +15406,55 @@ function renderAdminExamsView(state: PortalState): string {
               </button>
             </div>
           </div>
+          <div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+            <span class="font-bold text-[#081A42] dark:text-[#FFBA05]">One-Click For All Rooms:</span>
+            <input id="bulk-room-prefix" value="Room" placeholder="Prefix" class="h-8 w-24 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs" />
+            <input id="bulk-room-count" type="number" min="1" max="30" value="5" class="h-8 w-16 px-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs" />
+            <button type="button" id="exam-rooms-bulk-btn" class="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] font-extrabold cursor-pointer">
+              Create N Rooms (Same Rows/Seats)
+            </button>
+            <button type="button" id="exam-rooms-class-bulk-btn" class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer">
+              Create For All School Classes
+            </button>
+          </div>
         </form>
+
+        ${
+          state.currentUser.role === 'admin'
+            ? `<div class="card-surface p-5 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Submitted Exam Papers — Principal Verification (${(state.examPapers || []).length})</h3>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400">Every paper created/submitted by teachers appears here so Principal can verify completion and control student visibility anytime.</p>
+                  </div>
+                </div>
+                ${
+                  (state.examPapers || []).length === 0
+                    ? `<p class="text-xs text-slate-500">No exam papers submitted yet.</p>`
+                    : `<div class="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+                        ${(state.examPapers || [])
+                          .map((p) => {
+                            const visibleToStudents = Boolean(p.visibility?.includes('students'));
+                            return `<div class="p-3 flex flex-wrap items-center justify-between gap-2 text-xs bg-white dark:bg-slate-900/50">
+                              <div class="min-w-0 space-y-0.5">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                  <strong class="text-slate-900 dark:text-white">${esc(p.title)}</strong>
+                                  <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold">${esc(p.className)} · ${esc(p.subjectName)}</span>
+                                  <span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold ${visibleToStudents ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">${visibleToStudents ? 'Visible to Students' : 'Hidden from Students'}</span>
+                                </div>
+                                <p class="text-[11px] text-slate-500">By ${esc(p.teacherName)} · ${p.maxMarks} marks · ${p.durationMinutes} min</p>
+                              </div>
+                              <button type="button" data-toggle-paper-vis="${esc(p.id)}" data-paper-show="${visibleToStudents ? '0' : '1'}" class="h-8 px-3 rounded-lg font-bold text-xs cursor-pointer ${visibleToStudents ? 'border border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100' : 'bg-[#0a2463] text-white hover:bg-[#13368a]'}">
+                                ${visibleToStudents ? 'Hide from Students' : 'Show to Students'}
+                              </button>
+                            </div>`;
+                          })
+                          .join('')}
+                      </div>`
+                }
+              </div>`
+            : ''
+        }
 
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
           ${rooms

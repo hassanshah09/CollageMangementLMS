@@ -4,6 +4,8 @@ import {
   modules,
   defaults,
   VP_CORE_GRANTS,
+  COORDINATOR_CORE_GRANTS,
+  FINANCE_CORE_GRANTS,
   formatPendingElapsed,
   isOver24Hours,
   type Grant,
@@ -11,6 +13,7 @@ import {
   type AcademicRecord,
 } from '../types/coordination';
 import {
+  SCHOOL_EXPENSE_CATEGORIES,
   type CustomProfileField,
 } from '../types/markit';
 
@@ -34,6 +37,8 @@ let editingFormFieldId: string | null = null;
 function renderGrantChecklist(roleType: 'coordinator' | 'finance' | 'vice_principal', selected: Grant[], isNew: boolean) {
   const isVp = roleType === 'vice_principal';
   const entries = Object.entries(modules) as Array<[Grant, string]>;
+  const isCoord = roleType === 'coordinator';
+  const isFin = roleType === 'finance';
   const coreStrip = isVp
     ? `<div class="p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-1.5">
         <p class="text-[11px] font-extrabold text-emerald-900 dark:text-emerald-200">Core Built-in Features (Always Enabled for Vice Principal)</p>
@@ -44,11 +49,32 @@ function renderGrantChecklist(roleType: 'coordinator' | 'finance' | 'vice_princi
           <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-700">✓ Custom Form Builder</span>
         </div>
       </div>`
+    : isCoord
+    ? `<div class="p-3 rounded-xl bg-sky-50/80 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800/70 space-y-1.5">
+        <p class="text-[11px] font-extrabold text-sky-900 dark:text-sky-200">Core Built-in Features (Always Enabled for Coordinator)</p>
+        <div class="flex flex-wrap gap-1.5 text-[10px] font-bold text-sky-800 dark:text-sky-300">
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-sky-900/50 border border-sky-200 dark:border-sky-700">✓ Auto Absent Student Alerts</span>
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-sky-900/50 border border-sky-200 dark:border-sky-700">✓ Timetable &amp; Clash Detection</span>
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-sky-900/50 border border-sky-200 dark:border-sky-700">✓ Exam Halls &amp; One-Click Bulk Rooms</span>
+        </div>
+      </div>`
+    : isFin
+    ? `<div class="p-3 rounded-xl bg-violet-50/80 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800/70 space-y-1.5">
+        <p class="text-[11px] font-extrabold text-violet-900 dark:text-violet-200">Core Built-in Features (Always Enabled for Finance)</p>
+        <div class="flex flex-wrap gap-1.5 text-[10px] font-bold text-violet-800 dark:text-violet-300">
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-violet-900/50 border border-violet-200 dark:border-violet-700">✓ Fee Revenue &amp; Collection</span>
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-violet-900/50 border border-violet-200 dark:border-violet-700">✓ Daily Expenses &amp; Bills Ledger</span>
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-violet-900/50 border border-violet-200 dark:border-violet-700">✓ Save &amp; Submit to Principal</span>
+        </div>
+      </div>`
     : '';
 
   const checksHtml = entries
     .map(([k, v]) => {
-      const isCoreLocked = isVp && VP_CORE_GRANTS.includes(k);
+      const isCoreLocked =
+        (isVp && VP_CORE_GRANTS.includes(k)) ||
+        (isCoord && COORDINATOR_CORE_GRANTS.includes(k)) ||
+        (isFin && FINANCE_CORE_GRANTS.includes(k));
       const checked = isCoreLocked ? true : isNew ? (isVp ? true : defaults.includes(k)) : selected.includes(k);
       return `<label data-grant-item="${e(`${k} ${v}`.toLowerCase())}" class="flex items-center gap-2 p-2 rounded-lg border ${
         isCoreLocked
@@ -63,7 +89,7 @@ function renderGrantChecklist(roleType: 'coordinator' | 'finance' | 'vice_princi
 
   return `<div class="space-y-2" data-grant-root>
     ${coreStrip}
-    <p class="text-xs font-bold text-slate-600 dark:text-slate-300">Handed-Over Admin Modules (Select whole modules or specific sub-parts)</p>
+    <p class="text-xs font-bold text-slate-600 dark:text-slate-300">Handed-Over Principal Modules (Select whole modules or specific sub-parts)</p>
     <div class="grid gap-2 sm:grid-cols-2 text-xs" data-grant-grid>
       ${checksHtml}
     </div>
@@ -784,21 +810,169 @@ export function desk(s: PortalState, date: string, resets: string) {
     ${can('attendance') ? section('Daily attendance', attendance()) : ''}
 
     ${
+      admin || s.currentUser.role === 'finance' || can('fees') || can('monitor_staff')
+        ? (() => {
+            const fs = d.financeSummary || {
+              revenueCollected: 0,
+              revenuePending: 0,
+              expensesTotal: 0,
+              expensesToday: 0,
+              expensesSubmittedCount: 0,
+              expensesDraftCount: 0,
+              netBalance: 0,
+            };
+            const expenses = d.expenses || [];
+            const canAddExp = admin || s.currentUser.role === 'finance' || can('fees');
+            const todayIso = s.selectedDate || new Date().toISOString().slice(0, 10);
+            return section(
+              `Finance Core: Revenue & Daily Expenses (${fs.expensesDraftCount ? `${fs.expensesDraftCount} draft ready` : `${expenses.length} entries`})`,
+              `<div class="space-y-4">
+                <div class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                  <div class="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+                    <span class="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">Revenue Collected</span>
+                    <p class="text-base font-extrabold text-emerald-800 dark:text-emerald-200 tabular-nums mt-0.5">Rs. ${fs.revenueCollected.toLocaleString()}</p>
+                  </div>
+                  <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">
+                    <span class="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-300">Pending Fees</span>
+                    <p class="text-base font-extrabold text-amber-800 dark:text-amber-200 tabular-nums mt-0.5">Rs. ${fs.revenuePending.toLocaleString()}</p>
+                  </div>
+                  <div class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800">
+                    <span class="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-300">Total Expenses</span>
+                    <p class="text-base font-extrabold text-rose-800 dark:text-rose-200 tabular-nums mt-0.5">Rs. ${fs.expensesTotal.toLocaleString()}</p>
+                  </div>
+                  <div class="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800">
+                    <span class="text-[10px] font-bold uppercase text-sky-700 dark:text-sky-300">Today&apos;s Spend</span>
+                    <p class="text-base font-extrabold text-sky-800 dark:text-sky-200 tabular-nums mt-0.5">Rs. ${fs.expensesToday.toLocaleString()}</p>
+                  </div>
+                  <div class="p-3 rounded-xl bg-[#081A42] text-white border border-[#081A42] col-span-2 sm:col-span-1">
+                    <span class="text-[10px] font-bold uppercase text-[#FFBA05]">Net Balance</span>
+                    <p class="text-base font-extrabold tabular-nums mt-0.5">Rs. ${fs.netBalance.toLocaleString()}</p>
+                  </div>
+                </div>
+
+                ${
+                  canAddExp
+                    ? `<form data-desk="expense-add" class="p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                          <p class="text-xs font-extrabold text-[#081A42] dark:text-[#FFBA05]">Record Daily Expense / Bill</p>
+                          ${
+                            fs.expensesDraftCount > 0
+                              ? `<button type="button" data-expense-submit class="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer">
+                                  Save &amp; Submit ${fs.expensesDraftCount} to Principal
+                                </button>`
+                              : ''
+                          }
+                        </div>
+                        <div class="grid sm:grid-cols-3 gap-2.5">
+                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Category
+                            <select name="category" class="${field}">
+                              ${SCHOOL_EXPENSE_CATEGORIES.map((c) => `<option value="${e(c)}">${e(c)}</option>`).join('')}
+                            </select>
+                          </label>
+                          ${input('Expense Title / Bill *', 'title', '', 'required placeholder="e.g. Electricity Bill"')}
+                          ${input('Amount (Rs.) *', 'amount', '', 'type="number" min="1" required placeholder="e.g. 15000"')}
+                        </div>
+                        <div class="grid sm:grid-cols-3 gap-2.5">
+                          ${input('Date', 'dateKey', todayIso, 'type="date" required')}
+                          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Payment Mode
+                            <select name="paymentMode" class="${field}">
+                              <option value="Cash">Cash</option>
+                              <option value="Bank">Bank</option>
+                              <option value="Online">Online</option>
+                              <option value="Cheque">Cheque</option>
+                            </select>
+                          </label>
+                          ${input('Notes (optional)', 'notes', '', 'placeholder="Invoice # or details"')}
+                        </div>
+                        <button class="${btn}">+ Add Expense Entry</button>
+                      </form>`
+                    : ''
+                }
+
+                <div class="space-y-2">
+                  <p class="text-xs font-bold text-slate-700 dark:text-slate-200">Expense &amp; Bills Ledger (${expenses.length})</p>
+                  ${
+                    expenses.length === 0
+                      ? `<p class="text-xs text-slate-500 py-2">No expenses recorded yet.</p>`
+                      : `<div class="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden max-h-72 overflow-y-auto">
+                          ${expenses
+                            .map(
+                              (ex) => `
+                            <div class="p-3 flex flex-wrap items-center justify-between gap-2 text-xs bg-white dark:bg-slate-900/50">
+                              <div class="min-w-0 space-y-0.5">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                  <strong class="text-slate-900 dark:text-white">${e(ex.title)}</strong>
+                                  <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-300">${e(ex.category)}</span>
+                                  <span class="px-1.5 py-0.5 rounded text-[10px] font-extrabold ${
+                                    ex.submittedToPrincipal
+                                      ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                      : 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+                                  }">${ex.submittedToPrincipal ? 'Submitted to Principal' : 'Draft'}</span>
+                                </div>
+                                <p class="text-[11px] text-slate-500">${e(ex.dateKey)} · ${e(ex.paymentMode)} · By ${e(ex.createdBy)}${ex.notes ? ` · ${e(ex.notes)}` : ''}</p>
+                              </div>
+                              <div class="flex items-center gap-2 shrink-0">
+                                <strong class="font-mono text-rose-700 dark:text-rose-300">Rs. ${Number(ex.amount).toLocaleString()}</strong>
+                                ${
+                                  admin || (canAddExp && !ex.submittedToPrincipal)
+                                    ? `<button type="button" data-expense-delete="${e(ex.id)}" class="h-7 px-2 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-300 text-[10px] font-bold cursor-pointer">Del</button>`
+                                    : ''
+                                }
+                              </div>
+                            </div>`
+                            )
+                            .join('')}
+                        </div>`
+                  }
+                </div>
+              </div>`,
+              s.currentUser.role === 'finance' || fs.expensesDraftCount > 0
+            );
+          })()
+        : ''
+    }
+
+    ${
       admin || can('monitor_staff')
         ? section(
             `${admin ? 'Coordinator, Finance & School Activity Log' : 'Finance & Coordinators Activity Log'} (${(d.coordinatorLogs || []).length} actions)`,
+            `<p class="text-[11px] text-slate-500 dark:text-slate-400">All staff actions are monitored here. <strong>Hiding</strong> an entry on the Vice Principal side never removes it from the Principal&apos;s view until the Principal deletes it.</p>` +
             ((d.coordinatorLogs || []).length
-              ? `<div class="space-y-1.5 text-xs"><p class="font-bold text-[#081A42] dark:text-[#FFBA05]">Recent Finance &amp; Coordinator Actions</p>${(d.coordinatorLogs || [])
+              ? `<div class="space-y-1.5 text-xs"><p class="font-bold text-[#081A42] dark:text-[#FFBA05]">Recent Finance, Coordinator &amp; VP Actions</p>${(d.coordinatorLogs || [])
                   .map(
-                    (a) =>
-                      `<p class="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70"><strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)} <span class="text-slate-400 font-mono">(${e(a.dateLabel)})</span></p>`
+                    (a) => {
+                      const roleBadge =
+                        a.actorRole === 'vice_principal'
+                          ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">Vice Principal</span>'
+                          : a.actorRole === 'finance'
+                          ? '<span class="px-1.5 py-0.5 rounded bg-violet-100 text-violet-800 text-[10px] font-bold">Finance</span>'
+                          : a.actorRole === 'coordinator'
+                          ? '<span class="px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 text-[10px] font-bold">Coordinator</span>'
+                          : '<span class="px-1.5 py-0.5 rounded bg-[#081A42] text-[#FFBA05] text-[10px] font-bold">Principal</span>';
+                      return `<div class="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 flex flex-wrap items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          ${roleBadge} <strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)} <span class="text-slate-400 font-mono">(${e(a.dateLabel)})</span>
+                          ${admin && a.hiddenForVp ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-bold">Hidden by VP</span>' : ''}
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                          <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="self" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-600 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer">Hide</button>
+                          ${admin ? `<button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="all" class="h-7 px-2 rounded-lg border border-red-200 dark:border-red-800 text-[10px] font-bold text-red-600 dark:text-red-300 cursor-pointer">Delete All</button>` : ''}
+                        </div>
+                      </div>`;
+                    }
                   )
                   .join('')}</div>`
               : `<p class="text-xs text-slate-500">No finance or coordinator actions logged yet.</p>`) +
               (admin
-                ? `<hr class="border-slate-200 dark:border-slate-700 my-2"><div class="space-y-1 text-xs max-h-64 overflow-y-auto">${s.auditEvents
+                ? `<hr class="border-slate-200 dark:border-slate-700 my-2"><div class="space-y-1.5 text-xs max-h-64 overflow-y-auto">${s.auditEvents
                     .slice(0, 40)
-                    .map((a) => `<p>${e(a.dateLabel)} · <strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)}</p>`)
+                    .map((a) => `<div class="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded bg-white/60 dark:bg-slate-900/40">
+                      <span>${e(a.dateLabel)} · <strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)}</span>
+                      <div class="flex items-center gap-1 shrink-0">
+                        <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="self" class="h-6 px-2 rounded border border-slate-300 dark:border-slate-600 text-[9px] font-bold cursor-pointer">Hide</button>
+                        <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="all" class="h-6 px-2 rounded border border-red-200 dark:border-red-800 text-[9px] font-bold text-red-600 cursor-pointer">Del</button>
+                      </div>
+                    </div>`)
                     .join('')}</div>`
                 : '')
           )
@@ -958,6 +1132,45 @@ export function bindDesk(
         toast(String(err));
       } finally {
         b.removeAttribute('disabled');
+      }
+    };
+  });
+
+  // Finance expense submit & delete + soft-delete activity monitoring buttons
+  document.querySelectorAll<HTMLElement>('[data-expense-submit]').forEach((b) => {
+    b.onclick = async () => {
+      b.setAttribute('disabled', 'disabled');
+      try {
+        await send({ action: 'expense-submit' });
+        await reload();
+        toast('Expenses saved & submitted to Principal!');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      } finally {
+        b.removeAttribute('disabled');
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-expense-delete]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'expense-delete', expenseId: b.dataset.expenseDelete });
+        await reload();
+        toast('Expense removed.');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-audit-delete]').forEach((b) => {
+    b.onclick = async () => {
+      const scope = b.dataset.auditScope === 'all' ? 'all' : 'self';
+      try {
+        await send({ action: 'audit-delete', auditId: b.dataset.auditDelete, scope });
+        await reload();
+        toast(scope === 'all' ? 'Activity deleted permanently.' : 'Activity hidden from your view.');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
       }
     };
   });

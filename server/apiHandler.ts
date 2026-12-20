@@ -5641,11 +5641,42 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
   }
 
   // ==================== EXAM SCHEDULER, SEATING, PAPERS & HANDWRITTEN MARKS OCR ====================
+  if (method === 'POST' && path === '/api/exams/rooms/bulk') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'coordinator', 'vice_principal'], cors);
+    if (roleErr) return roleErr;
+
+    const body = await readJsonBody<{
+      prefix?: string;
+      count?: number;
+      useClassRooms?: boolean;
+      rowsCount?: number;
+      seatsPerRow?: number;
+      isHall?: boolean;
+    }>(req);
+
+    const created = auth.store.bulkCreateExamRooms({
+      prefix: typeof body.prefix === 'string' ? body.prefix : 'Room',
+      count: Number(body.count) || 5,
+      useClassRooms: Boolean(body.useClassRooms),
+      rowsCount: Number(body.rowsCount) || 4,
+      seatsPerRow: Number(body.seatsPerRow) || 6,
+      isHall: Boolean(body.isHall),
+    });
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'exams:rooms',
+      message: `${created.length} exam room(s) created in bulk.`,
+    });
+    return jsonResponse({ ok: true, createdCount: created.length, examRooms: auth.store.getExamRooms() }, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/exams/rooms') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'coordinator', 'vice_principal'], cors);
     if (roleErr) return roleErr;
 
     const body = await readJsonBody<{
@@ -5682,7 +5713,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'coordinator', 'vice_principal'], cors);
     if (roleErr) return roleErr;
 
     const roomId = decodeURIComponent(delRoomMatch[1]);
@@ -5695,7 +5726,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'coordinator', 'vice_principal'], cors);
     if (roleErr) return roleErr;
 
     const body = await readJsonBody<{
@@ -5759,7 +5790,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'coordinator', 'vice_principal'], cors);
     if (roleErr) return roleErr;
 
     const body = await readJsonBody<{ cycle?: ExamCycle }>(req);
@@ -5803,6 +5834,37 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({error:'You can only delete your own papers.'},403,cors);
     broadcastForSchool(auth.tenant.id,auth.store);
     return jsonResponse({ok:true},200,cors);
+  }
+
+  if (method === 'POST' && path === '/api/exams/papers/visibility') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+
+    const body = await readJsonBody<{ paperId?: string; visibility?: string[] }>(req);
+    const paperId = String(body.paperId || '').trim();
+    if (!paperId || !Array.isArray(body.visibility)) {
+      return jsonResponse({ error: 'paperId and visibility array required.' }, 400, cors);
+    }
+    const existingPaper = auth.store.getExamPapers().find((p) => p.id === paperId);
+    if (!existingPaper) return jsonResponse({ error: 'Paper not found.' }, 404, cors);
+    const cleanVis = body.visibility.filter((v): v is string => typeof v === 'string');
+    auth.store.addAudit({
+      category: 'edit',
+      badgeLabel: 'Principal',
+      title: 'Exam Paper Visibility Updated',
+      target: `${existingPaper.title} (${existingPaper.className} · ${existingPaper.subjectName})`,
+      actor: `${auth.userRecord.name} (${auth.userRecord.id})`,
+      actorRole: auth.userRecord.role,
+      changeSummary: cleanVis.includes('students') ? 'Visible to Students' : 'Hidden from Students',
+      reason: 'Principal paper verification',
+    });
+    const updated = auth.store.setExamPaperVisibility(paperId, cleanVis);
+    if (!updated) return jsonResponse({ error: 'Paper not found.' }, 404, cors);
+    broadcastForSchool(auth.tenant.id, auth.store);
+    return jsonResponse({ ok: true, paper: updated }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/exams/papers') {
@@ -5855,7 +5917,48 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       sections: Array.isArray(body.sections) ? body.sections.slice(0, 20) : [],
       driveUrl: typeof body.driveUrl === 'string' ? body.driveUrl.trim() : undefined,
     });
-    broadcastForSchool(auth.tenant.id,auth.store);
+    const visText = visibility.includes('students') ? 'Visible to Students' : 'Hidden from Students (Principal Review)';
+    if (auth.userRecord.role === 'teacher') {
+      const notifMsg = `${auth.userRecord.name} submitted "${title}" for ${className} · ${subjectName} (${paper.maxMarks} marks). Status: ${visText}.`;
+      auth.store.addAudit({
+        category: 'edit',
+        badgeLabel: 'Teacher',
+        title: 'Exam Paper Submitted',
+        target: `${title} (${className} · ${subjectName})`,
+        actor: `${auth.userRecord.name} (${auth.userRecord.id})`,
+        actorRole: auth.userRecord.role,
+        changeSummary: visText,
+        reason: 'Paper submitted for Principal verification',
+      });
+      auth.store.pushDirectNotification({
+        id: `NTF-PAPER-${paper.id}-${Date.now()}`,
+        targetUserId: 'admin',
+        type: 'exam',
+        senderRole: 'teacher',
+        senderLabel: 'Teacher',
+        senderId: auth.userRecord.id,
+        title: `Exam Paper Submitted · ${subjectName} (${className})`,
+        message: notifMsg,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+      broadcastForSchool(
+        auth.tenant.id,
+        auth.store,
+        {
+          kind: 'exams:paper_submitted',
+          message: notifMsg,
+        },
+        {
+          title: `Exam Paper Submitted · ${subjectName} (${className})`,
+          body: notifMsg,
+          targetRole: 'admin',
+          tag: `paper-${paper.id}`,
+        }
+      );
+    } else {
+      broadcastForSchool(auth.tenant.id, auth.store);
+    }
     return jsonResponse({ok:true,paper},200,cors);
   }
 

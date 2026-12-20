@@ -1,5 +1,5 @@
 import {gunzipSync} from 'node:zlib';
-import {modules, VP_CORE_GRANTS, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, type DelegatedTask, type VpTeacherMonitorRow, type VpClassMonitorRow, formatPendingElapsed} from '../src/types/coordination';
+import {modules, VP_CORE_GRANTS, COORDINATOR_CORE_GRANTS, FINANCE_CORE_GRANTS, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, type DelegatedTask, type VpTeacherMonitorRow, type VpClassMonitorRow, formatPendingElapsed} from '../src/types/coordination';
 import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
@@ -31,6 +31,9 @@ import {
   isDateOffDay,
   type MonthlyOffWeekdayRule,
   type WorkingScheduleConfig,
+  type SchoolExpenseCategory,
+  type SchoolExpenseRecord,
+  SCHOOL_EXPENSE_CATEGORIES,
   DEFAULT_RELATIVE_PASSWORD,
   deriveSchoolPrefix,
   type ExamCycle,
@@ -216,6 +219,7 @@ export interface StoreState {
   hxaiTeacherUsageLogs?: HxAITeacherUsageLog[];
   delegatedTasks?: DelegatedTask[];
   workingSchedule?: WorkingScheduleConfig;
+  expenses?: SchoolExpenseRecord[];
 }
 
 export interface StorePersistence {
@@ -1112,6 +1116,7 @@ export class MarkItStore {
               parsed.workingSchedule && Array.isArray(parsed.workingSchedule.workingDays)
                 ? parsed.workingSchedule
                 : { ...DEFAULT_WORKING_SCHEDULE },
+            expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
             teacherAnnualLeaveLimit:
               typeof parsed.teacherAnnualLeaveLimit === 'number' && parsed.teacherAnnualLeaveLimit >= 1
                 ? parsed.teacherAnnualLeaveLimit
@@ -1453,6 +1458,7 @@ export class MarkItStore {
         parsed.workingSchedule && Array.isArray(parsed.workingSchedule.workingDays)
           ? parsed.workingSchedule
           : { ...DEFAULT_WORKING_SCHEDULE },
+      expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
       teacherAnnualLeaveLimit:
         typeof parsed.teacherAnnualLeaveLimit === 'number' && parsed.teacherAnnualLeaveLimit >= 1
           ? parsed.teacherAnnualLeaveLimit
@@ -2447,10 +2453,22 @@ export class MarkItStore {
     return label+' ('+id+')';
   }
 
+  public roleDisplayLabel(role?: string): string {
+    if (role === 'admin') return 'Principal';
+    if (role === 'vice_principal') return 'Vice Principal';
+    if (role === 'coordinator') return 'Coordinator';
+    if (role === 'finance') return 'Finance';
+    if (role === 'teacher') return 'Teacher';
+    if (role === 'student') return 'Student';
+    return 'System';
+  }
+
   public can(user: StoredUserRecord, grant: Grant) {
     if (user.role === 'admin') return true;
     if (!isCoordinationStaffRole(user.role) || user.isActive === false) return false;
     if (user.role === 'vice_principal' && VP_CORE_GRANTS.includes(grant)) return true;
+    if (user.role === 'coordinator' && COORDINATOR_CORE_GRANTS.includes(grant)) return true;
+    if (user.role === 'finance' && FINANCE_CORE_GRANTS.includes(grant)) return true;
     const grants = user.grants || [];
     if (grants.includes(grant)) return true;
     if ((grant === 'records_students' || grant === 'records_teachers') && grants.includes('records')) {
@@ -2627,14 +2645,26 @@ export class MarkItStore {
     const people = this.state.users.filter(u => u.role === 'student' || u.role === 'teacher');
     const self = people.filter(u => u === user);
     const coordIds = new Set(monitoredStaff.map(u => u.id.toLowerCase()));
+    const isVpViewer = user.role === 'vice_principal';
     const coordinatorLogs = canMonitorStaff
       ? (this.state.auditEvents || [])
           .filter(a => {
+            if (admin && a.hiddenForPrincipal) return false;
+            if (isVpViewer && a.hiddenForVp) return false;
             const actLower = (a.actor || '').toLowerCase();
             return Array.from(coordIds).some(cid => actLower.includes(`(${cid})`));
           })
           .slice(0, 60)
-          .map(a => ({ id: a.id, actor: a.actor, dateLabel: a.dateLabel, title: a.title, changeSummary: a.changeSummary }))
+          .map(a => ({
+            id: a.id,
+            actor: a.actor,
+            actorRole: a.actorRole,
+            dateLabel: a.dateLabel,
+            title: a.title,
+            changeSummary: a.changeSummary,
+            hiddenForPrincipal: a.hiddenForPrincipal,
+            hiddenForVp: a.hiddenForVp,
+          }))
       : undefined;
     const canMonitorClasses = admin || user.role === 'vice_principal' || this.can(user, 'monitor_classes');
     const todayKey = getTodayDateKey();
@@ -2696,6 +2726,10 @@ export class MarkItStore {
       monitoringSnapshot = { dateKey: todayKey, teachers, classes };
     }
 
+    const canSeeFinance = admin || user.role === 'finance' || canMonitorStaff || this.can(user, 'fees');
+    const expenses = canSeeFinance ? [...(this.state.expenses || [])] : undefined;
+    const financeSummary = canSeeFinance ? this.getFinanceSummary(todayKey) : undefined;
+
     return {
       grants: user.grants,
       cvMandatory: this.state.cvMandatoryForTeachers === true,
@@ -2713,8 +2747,84 @@ export class MarkItStore {
       tickets: (this.can(user,'requests') ? people : self).flatMap(u=>(u.tickets||[]).map(t=>({...t,userId:u.id}))),
       coordinatorLogs,
       delegatedTasks: [],
+      expenses,
+      financeSummary,
       monitoringSnapshot,
     };
+  }
+
+  public getFinanceSummary(dateKey?: string) {
+    const today = this.sanitizeDateKey(dateKey);
+    const challans = this.state.feeChallans || [];
+    const revenueCollected = challans
+      .filter((c) => c.status === 'Paid')
+      .reduce((sum, c) => sum + (Number(c.netAmount) || 0), 0);
+    const revenuePending = challans
+      .filter((c) => c.status !== 'Paid')
+      .reduce((sum, c) => sum + (Number(c.netAmount) || 0), 0);
+    const list = this.state.expenses || [];
+    const expensesTotal = list.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    const expensesToday = list
+      .filter((e) => e.dateKey === today)
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    const expensesSubmittedCount = list.filter((e) => e.submittedToPrincipal).length;
+    const expensesDraftCount = list.length - expensesSubmittedCount;
+    return {
+      revenueCollected,
+      revenuePending,
+      expensesTotal,
+      expensesToday,
+      expensesSubmittedCount,
+      expensesDraftCount,
+      netBalance: revenueCollected - expensesTotal,
+    };
+  }
+
+  private notifyStudentAbsent(
+    studentId: string,
+    studentName: string,
+    gradeLabel: string,
+    dateKey: string,
+    actorName: string
+  ) {
+    const notifId = `NTF-ABSENT-${dateKey}-${studentId.toLowerCase()}`;
+    if (this.state.notifications.some((n) => n.id === notifId)) return;
+    const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    this.state.notifications.unshift({
+      id: notifId,
+      targetUserId: studentId,
+      type: 'attendance',
+      senderRole: 'coordinator',
+      senderLabel: 'Coordinator',
+      senderId: 'COORDINATOR',
+      title: `Absent Marked · ${dateKey}`,
+      message: `${studentName}, you were marked Absent in ${gradeLabel} on ${dateKey} (recorded by ${actorName}). Contact the school office if this is an error.`,
+      createdAt: `${nowTime} · ${dateKey}`,
+      read: false,
+    });
+    this.state.notifications = this.state.notifications.slice(0, 500);
+  }
+
+  public deleteAuditEntry(actor: StoredUserRecord, auditId: string, scope: 'self' | 'all' = 'self') {
+    if (actor.role !== 'admin' && actor.role !== 'vice_principal') {
+      throw Error('Only Principal or Vice Principal can manage activity visibility.');
+    }
+    const idx = (this.state.auditEvents || []).findIndex((e) => e.id === auditId);
+    if (idx === -1) throw Error('Activity record not found.');
+    if (actor.role === 'admin' && scope === 'all') {
+      this.state.auditEvents.splice(idx, 1);
+      this.save();
+      return { deleted: 'all' as const };
+    }
+    if (actor.role === 'admin') {
+      this.state.auditEvents[idx].hiddenForPrincipal = true;
+      this.save();
+      return { deleted: 'self' as const };
+    }
+    // Vice Principal soft-deletes ONLY on VP end — Principal always continues to see it!
+    this.state.auditEvents[idx].hiddenForVp = true;
+    this.save();
+    return { deleted: 'vp' as const };
   }
 
   public coordinate(actor: StoredUserRecord, body: Record<string,unknown>) {
@@ -2724,7 +2834,7 @@ export class MarkItStore {
     const audit = (title:string, subject:string, changeSummary:string) => {
       this.recordCoordinatorActivity(actor, title, `${subject} · ${changeSummary}`);
       return this.addAudit({
-        category:'roster',badgeLabel:'Coordination',title,target:subject,actor:actor.name+' ('+actor.id+')',
+        category:'roster',badgeLabel:this.roleDisplayLabel(actor.role),title,target:subject,actor:actor.name+' ('+actor.id+')',actorRole:actor.role,
         changeSummary,reason:'School coordination'
       });
     };
@@ -2873,11 +2983,18 @@ export class MarkItStore {
             ? `Please report to your assigned exam duty room right away (${actor.name}).`
             : `You are not marked in class yet. Please report to your class immediately (${actor.name}).`;
         const msg = note || defaultMsg;
+        const senderRole =
+          actor.role === 'admin'
+            ? 'admin'
+            : actor.role === 'vice_principal'
+            ? 'vice_principal'
+            : 'coordinator';
         this.state.notifications.unshift({
           id: `NTF-${Date.now()}-VPR-${teacher.id}`,
           targetUserId: teacher.id,
           type: 'attendance',
-          senderRole: actor.role === 'admin' ? 'admin' : 'coordinator',
+          senderRole,
+          senderLabel: this.roleDisplayLabel(actor.role),
           senderId: actor.id,
           title: defaultTitle,
           message: msg,
@@ -2887,6 +3004,99 @@ export class MarkItStore {
         this.state.notifications = this.state.notifications.slice(0, 500);
         alert = { title: defaultTitle, body: msg, targetUserIds: [teacher.id] };
         audit('Teacher reminder sent', teacher.id, `${defaultTitle} · ${msg.slice(0, 80)}`);
+        break;
+      }
+      case 'expense-add': {
+        if (actor.role !== 'admin' && actor.role !== 'finance' && !this.can(actor, 'fees')) {
+          throw Error('Finance or Principal access required.');
+        }
+        const title = value('title', 160);
+        const amount = Number(body.amount);
+        if (!title || !Number.isFinite(amount) || amount <= 0) {
+          throw Error('Enter a valid expense title and positive amount.');
+        }
+        const catRaw = value('category', 40) as SchoolExpenseCategory;
+        const category: SchoolExpenseCategory = SCHOOL_EXPENSE_CATEGORIES.includes(catRaw) ? catRaw : 'Other';
+        const pmRaw = value('paymentMode', 20);
+        const paymentMode: SchoolExpenseRecord['paymentMode'] =
+          pmRaw === 'Bank' || pmRaw === 'Online' || pmRaw === 'Cheque' ? pmRaw : 'Cash';
+        const dateKey = this.sanitizeDateKey(value('dateKey', 20) || undefined);
+        const notes = value('notes', 400) || undefined;
+        const rec: SchoolExpenseRecord = {
+          id: 'EXP-' + Date.now() + '-' + crypto.randomBytes(2).toString('hex').toUpperCase(),
+          dateKey,
+          category,
+          title,
+          amount: Math.round(amount),
+          paymentMode,
+          notes,
+          createdBy: actor.name,
+          createdById: actor.id,
+          createdAt: new Date().toISOString(),
+          submittedToPrincipal: actor.role === 'admin',
+          submittedAt: actor.role === 'admin' ? new Date().toISOString() : undefined,
+        };
+        (this.state.expenses ||= []).unshift(rec);
+        audit('Expense logged', `${category} · ${title}`, `Rs. ${rec.amount.toLocaleString()} (${paymentMode} · ${dateKey})`);
+        break;
+      }
+      case 'expense-delete': {
+        if (actor.role !== 'admin' && actor.role !== 'finance' && !this.can(actor, 'fees')) {
+          throw Error('Finance or Principal access required.');
+        }
+        const expId = value('expenseId', 80);
+        const list = this.state.expenses || [];
+        const idx = list.findIndex((x) => x.id === expId);
+        if (idx === -1) throw Error('Expense record not found.');
+        if (actor.role !== 'admin' && list[idx].submittedToPrincipal) {
+          throw Error('Submitted expenses can only be removed by Principal.');
+        }
+        const [removed] = list.splice(idx, 1);
+        audit('Expense removed', removed.title, `Rs. ${removed.amount.toLocaleString()} removed`);
+        break;
+      }
+      case 'expense-submit': {
+        if (actor.role !== 'admin' && actor.role !== 'finance' && !this.can(actor, 'fees')) {
+          throw Error('Finance or Principal access required.');
+        }
+        const drafts = (this.state.expenses || []).filter((x) => !x.submittedToPrincipal);
+        if (!drafts.length) throw Error('No draft expenses waiting to be submitted.');
+        const nowIso = new Date().toISOString();
+        const totalAmt = drafts.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+        for (const d of drafts) {
+          d.submittedToPrincipal = true;
+          d.submittedAt = nowIso;
+        }
+        const breakdown = drafts
+          .slice(0, 5)
+          .map((d) => `${d.title} (Rs. ${d.amount.toLocaleString()})`)
+          .join(', ');
+        const msg = `${actor.name} submitted ${drafts.length} expense item(s) totaling Rs. ${totalAmt.toLocaleString()}${drafts.length ? `: ${breakdown}${drafts.length > 5 ? '…' : ''}` : ''}.`;
+        this.state.notifications.unshift({
+          id: `NTF-EXP-${Date.now()}`,
+          targetUserId: 'admin',
+          type: 'fee',
+          senderRole: actor.role === 'admin' ? 'admin' : 'finance',
+          senderLabel: this.roleDisplayLabel(actor.role),
+          senderId: actor.id,
+          title: `Daily Expenses Submitted · Rs. ${totalAmt.toLocaleString()}`,
+          message: msg,
+          createdAt: nowIso,
+          read: false,
+        });
+        this.state.notifications = this.state.notifications.slice(0, 500);
+        alert = {
+          title: `Daily Expenses Submitted · Rs. ${totalAmt.toLocaleString()}`,
+          body: msg,
+          targetRole: 'admin',
+        };
+        audit('Expenses submitted to Principal', `${drafts.length} bills/items`, `Total Rs. ${totalAmt.toLocaleString()}`);
+        break;
+      }
+      case 'audit-delete': {
+        const auditId = value('auditId', 80);
+        const scope = value('scope', 10) === 'all' ? 'all' : 'self';
+        this.deleteAuditEntry(actor, auditId, scope);
         break;
       }
       case 'record':
@@ -3185,6 +3395,9 @@ export class MarkItStore {
         passwordResetRequests: allowed('requests') ? this.state.passwordResetRequests.filter(r=>r.status==='Pending'&&
           ['student','teacher'].includes(r.userRole)).map(r=>({...r,issuedPassword:undefined})) : [],
         examResultSubmissions: allowed('results') ? this.getExamResultSubmissions() : [],
+        examRooms: user.role === 'coordinator' || user.role === 'vice_principal' || allowed('timetable') ? this.getExamRooms() : [],
+        examCycles: user.role === 'coordinator' || user.role === 'vice_principal' || allowed('timetable') ? this.getExamCycles() : [],
+        auditEvents: user.role === 'vice_principal' ? (this.state.auditEvents || []).filter(a => !a.hiddenForVp) : [],
         customProfileFields: this.getCustomProfileFields(),
       };
     }
@@ -3212,7 +3425,7 @@ export class MarkItStore {
         ),
         examRooms: this.getExamRooms(),
         examCycles: this.getExamCycles(),
-        examPapers: this.getExamPapers().filter(p=>p.teacherId===user.id||p.visibility?.includes('admin')),
+        examPapers: this.getExamPapers(),
         examResultSubmissions: this.getExamResultSubmissions(),
         testSeriesSchedules: this.getTestSeriesSchedules(),
         bankAccounts: this.getBankAccounts(false),
@@ -3225,7 +3438,7 @@ export class MarkItStore {
         teacherAllocations: this.state.teacherAllocations,
         leaveRequests: enrichedLeaves,
         passwordResetRequests: this.state.passwordResetRequests,
-        auditEvents: this.state.auditEvents,
+        auditEvents: (this.state.auditEvents || []).filter(a => !a.hiddenForPrincipal),
         watchlist: this.state.watchlist,
         broadcastSentAt: this.state.broadcastSentAt,
         notifications: baseNotifications,
@@ -3488,6 +3701,12 @@ export class MarkItStore {
     };
     this.state.auditEvents = [record, ...this.state.auditEvents].slice(0, 200);
     return record;
+  }
+
+  public pushDirectNotification(n: UserNotification): void {
+    this.state.notifications.unshift(n);
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
   }
 
   /**
@@ -6163,6 +6382,10 @@ export class MarkItStore {
       });
     }
 
+    if (params.status === 'A' && prevStatus !== 'A') {
+      this.notifyStudentAbsent(stu.id, stu.name, cls.gradeLabel, key, params.actorName);
+    }
+
     this.recomputeWatchlistFromClasses(key);
     this.save();
     return { cls, dateKey: key };
@@ -6216,6 +6439,13 @@ export class MarkItStore {
     cls.status = 'marked';
     cls.submittedTime = now;
     cls.submittedAtMs = Date.now();
+    if (params.status === 'A') {
+      for (const s of cls.students) {
+        if (s.status === 'A') {
+          this.notifyStudentAbsent(s.id, s.name, cls.gradeLabel, key, params.actorName);
+        }
+      }
+    }
     this.recomputeWatchlistFromClasses(key);
     this.save();
     return { cls, dateKey: key };
@@ -6268,6 +6498,11 @@ export class MarkItStore {
     };
     this.state.notifications = [adminNotif, ...this.state.notifications].slice(0, 500);
 
+    for (const s of cls.students) {
+      if (s.status === 'A') {
+        this.notifyStudentAbsent(s.id, s.name, cls.gradeLabel, key, params.actorName);
+      }
+    }
     this.recomputeWatchlistFromClasses(key);
     this.save();
     return { cls, dateKey: key, adminNotification: adminNotif };
@@ -6768,6 +7003,16 @@ export class MarkItStore {
     alertType?: 'attendance' | 'class' | 'duty' | 'office' | 'custom';
     title?: string;
   }) {
+    const actorUser = this.state.users.find((u) => u.id.toLowerCase() === params.actorId.toLowerCase());
+    const senderRole: UserNotification['senderRole'] =
+      actorUser?.role === 'vice_principal'
+        ? 'vice_principal'
+        : actorUser?.role === 'coordinator'
+        ? 'coordinator'
+        : actorUser?.role === 'finance'
+        ? 'finance'
+        : 'admin';
+    const senderLabel = this.roleDisplayLabel(senderRole);
     const alertType = params.alertType || 'attendance';
     if (alertType !== 'attendance') {
       const teacher = this.state.users.find(
@@ -6785,7 +7030,7 @@ export class MarkItStore {
           ? `Exam Duty Reminder · ${teacher.name}`
           : alertType === 'office'
           ? `Come to Principal's Office · ${teacher.name}`
-          : `Principal Alert · ${teacher.name}`;
+          : `${senderLabel} Alert · ${teacher.name}`;
       const defaultBody =
         alertType === 'class'
           ? 'Your class period is scheduled now. Please report to your classroom immediately.'
@@ -6793,14 +7038,15 @@ export class MarkItStore {
           ? 'You have an assigned exam invigilator duty. Please report to your assigned room immediately.'
           : alertType === 'office'
           ? `Please come to the Principal's Office immediately (${params.actorName}).`
-          : 'Please check in with the Admin Office right away.';
+          : `Please check in with the ${senderLabel} Office right away.`;
       const title = (params.title || '').trim() || defaultTitle;
       const message = (params.note || '').trim() || defaultBody;
       const notification: UserNotification = {
         id: `NTF-${Date.now()}-TALERT-${alertType.toUpperCase()}-${teacher.id}`,
         targetUserId: teacher.id,
         type: 'attendance',
-        senderRole: 'admin',
+        senderRole,
+        senderLabel,
         senderId: params.actorId,
         title,
         message,
@@ -9059,6 +9305,81 @@ export class MarkItStore {
     this.state.examRooms = rooms;
     this.save();
     return existing;
+  }
+
+  public bulkCreateExamRooms(input: {
+    prefix?: string;
+    count?: number;
+    useClassRooms?: boolean;
+    rowsCount: number;
+    seatsPerRow: number;
+    isHall?: boolean;
+  }): ExamRoomConfig[] {
+    const rooms = this.getExamRooms();
+    const rowsCount = Math.max(1, Math.min(30, Math.round(Number(input.rowsCount) || 4)));
+    const seatsPerRow = Math.max(1, Math.min(40, Math.round(Number(input.seatsPerRow) || 6)));
+    const totalCapacity = rowsCount * seatsPerRow;
+    const existingCodes = new Set(rooms.map((r) => r.roomNumber.trim().toLowerCase()));
+    const created: ExamRoomConfig[] = [];
+
+    if (input.useClassRooms) {
+      const classRooms = Array.from(
+        new Set(
+          (this.state.classes || [])
+            .map((c) => c.room?.trim() || c.gradeLabel?.trim())
+            .filter((v): v is string => Boolean(v))
+        )
+      );
+      for (const label of classRooms) {
+        if (existingCodes.has(label.toLowerCase())) continue;
+        const rec: ExamRoomConfig = {
+          id: `room-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          roomNumber: label,
+          name: input.isHall ? `Hall ${label}` : `Room ${label}`,
+          isHall: Boolean(input.isHall),
+          rowsCount,
+          seatsPerRow,
+          totalCapacity,
+          active: true,
+        };
+        rooms.push(rec);
+        created.push(rec);
+        existingCodes.add(label.toLowerCase());
+      }
+    } else {
+      const prefix = (input.prefix || 'Room').trim();
+      const count = Math.max(1, Math.min(30, Math.round(Number(input.count) || 5)));
+      for (let i = 1; i <= count; i++) {
+        const code = `${prefix}-${i}`;
+        if (existingCodes.has(code.toLowerCase())) continue;
+        const rec: ExamRoomConfig = {
+          id: `room-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+          roomNumber: code,
+          name: input.isHall ? `Hall ${code}` : `Room ${code}`,
+          isHall: Boolean(input.isHall),
+          rowsCount,
+          seatsPerRow,
+          totalCapacity,
+          active: true,
+        };
+        rooms.push(rec);
+        created.push(rec);
+        existingCodes.add(code.toLowerCase());
+      }
+    }
+
+    this.state.examRooms = rooms;
+    this.save();
+    return created;
+  }
+
+  public setExamPaperVisibility(paperId: string, visibility: string[]): ExamPaperRecord | null {
+    const list = this.state.examPapers || [];
+    const found = list.find((p) => p.id === paperId);
+    if (!found) return null;
+    found.visibility = Array.from(new Set(visibility));
+    this.save();
+    return found;
   }
 
   public deleteExamRoom(roomId: string): boolean {

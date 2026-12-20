@@ -1407,7 +1407,8 @@ export interface UserNotification {
   title: string;
   message: string;
   type: 'promotion' | 'attendance' | 'leave' | 'system' | 'password_reset' | 'fee' | 'milestone' | 'announcement' | 'exam';
-  senderRole?: 'admin' | 'teacher' | 'student' | 'coordinator' | 'system';
+  senderRole?: 'admin' | 'vice_principal' | 'finance' | 'coordinator' | 'teacher' | 'student' | 'system';
+  senderLabel?: string;
   senderId?: string;
   createdAt: string;
   read: boolean;
@@ -1638,11 +1639,48 @@ export interface AuditLogEvent {
   title: string;
   target: string;
   actor: string;
+  actorRole?: string;
   changeSummary: string;
   fromValue?: string;
   toValue?: string;
   reason: string;
   acknowledged: boolean;
+  hiddenForPrincipal?: boolean;
+  hiddenForVp?: boolean;
+}
+
+export type SchoolExpenseCategory =
+  | 'Utilities / Bills'
+  | 'Salaries'
+  | 'Maintenance'
+  | 'Stationery'
+  | 'Transport'
+  | 'Event / Misc'
+  | 'Other';
+
+export const SCHOOL_EXPENSE_CATEGORIES: SchoolExpenseCategory[] = [
+  'Utilities / Bills',
+  'Salaries',
+  'Maintenance',
+  'Stationery',
+  'Transport',
+  'Event / Misc',
+  'Other',
+];
+
+export interface SchoolExpenseRecord {
+  id: string;
+  dateKey: string;
+  category: SchoolExpenseCategory;
+  title: string;
+  amount: number;
+  paymentMode: 'Cash' | 'Bank' | 'Online' | 'Cheque';
+  notes?: string;
+  createdBy: string;
+  createdById: string;
+  createdAt: string;
+  submittedToPrincipal: boolean;
+  submittedAt?: string;
 }
 
 export interface WatchlistStudent {
