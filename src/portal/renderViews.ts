@@ -3013,7 +3013,7 @@ function renderDemoAdModal(state: PortalState): string {
   const directOfferTitle =
     cfg?.adNetworkMixMode === 'admob_first'
       ? 'Google AdMob & Verified Education Partner'
-      : 'Featured Campus Partner Offer';
+      : 'Rewarded Sponsor Offer (High-Yield Direct Ad)';
 
   return `
     <div id="markit-demo-ad-overlay" class="fixed inset-0 w-screen h-[100dvh] z-[200] bg-gradient-to-br from-[#07132c] via-[#050b18] to-[#0a1428] text-white flex flex-col overflow-hidden" role="dialog" aria-modal="true" aria-label="Sponsored Ad">
@@ -3021,7 +3021,7 @@ function renderDemoAdModal(state: PortalState): string {
       <div class="relative z-[220] pointer-events-auto h-14 px-3 sm:px-6 bg-slate-950/95 border-b border-white/10 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         <div class="flex items-center gap-2 min-w-0">
           <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-black uppercase tracking-wider shrink-0">Ad</span>
-          <span class="text-xs sm:text-sm font-semibold text-slate-200 truncate">${videoUrl ? 'Sponsored Video Showcase' : 'Full-Screen Sponsor Showcase'}</span>
+          <span class="text-xs sm:text-sm font-semibold text-slate-200 truncate">${videoUrl ? 'Rewarded Video Showcase' : 'Full-Screen Rewarded Sponsor Showcase'}</span>
         </div>
 
         <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -3098,7 +3098,7 @@ function renderDemoAdModal(state: PortalState): string {
             </div>
           </div>
 
-          <!-- Full-Height Middle Hero Stage (Video / 300x250 + Native Wall + Featured Offer) -->
+          <!-- Full-Height Middle Hero Stage (Video / 300x250 + Native Wall + Rewarded Direct Offer) -->
           <div class="flex-1 min-h-[260px] w-full grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
             <div class="${videoUrl ? 'lg:col-span-7' : 'lg:col-span-5'} flex flex-col gap-3 items-stretch justify-center">
               ${
@@ -3109,7 +3109,7 @@ function renderDemoAdModal(state: PortalState): string {
                         <button type="button" data-action="toggle-demo-ad-mute" aria-label="Toggle video sound" class="absolute z-10 bottom-3 right-3 h-9 px-3 rounded-full bg-black/75 hover:bg-black text-white border border-white/25 text-xs font-bold backdrop-blur-md cursor-pointer touch-manipulation">🔇 Unmute</button>
                       </div>`
                     : `<div class="relative w-full flex-1 min-h-[220px] aspect-video rounded-2xl overflow-hidden bg-slate-900 shadow-2xl border border-white/15">
-                        <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox"></iframe>
+                        <iframe id="markit-sponsor-video-iframe" src="${esc(videoUrl)}" title="Sponsored Video" class="w-full h-full border-0" allow="autoplay; encrypted-media; picture-in-picture" referrerpolicy="strict-origin-when-cross-origin" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation"></iframe>
                       </div>`
                   : ''
               }
@@ -3125,21 +3125,21 @@ function renderDemoAdModal(state: PortalState): string {
 
             <div class="${videoUrl ? 'lg:col-span-5' : 'lg:col-span-7'} flex flex-col gap-3 items-stretch justify-between">
               <div id="markit-adsterra-native-slot" class="w-full flex-1 min-h-[120px] sm:min-h-[160px] flex items-center justify-center overflow-hidden rounded-2xl bg-slate-900/80 border border-white/15 shadow-lg p-2">
-                <span class="text-[11px] text-slate-300">Loading sponsored offer...</span>
+                <span data-ad-loading="1" class="text-[11px] text-slate-300">Loading sponsored offer...</span>
               </div>
 
               ${
                 directLinkUrl
-                  ? `<div class="w-full flex-1 min-h-[110px] rounded-2xl bg-gradient-to-br from-[#0f2862] via-[#132d6b] to-slate-900 border border-amber-400/40 p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xl">
+                  ? `<div class="w-full flex-1 min-h-[118px] rounded-2xl bg-gradient-to-br from-[#0f2862] via-[#132d6b] to-slate-900 border border-amber-400/50 p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xl">
                       <div class="min-w-0 space-y-1.5">
                         <div class="flex flex-wrap items-center gap-2">
-                          <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-black uppercase tracking-wider">Verified Partner</span>
+                          <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-black uppercase tracking-wider">Rewarded Ad</span>
                           <span class="text-xs sm:text-sm font-extrabold text-white truncate">${esc(directOfferTitle)}</span>
                         </div>
-                        <p class="text-xs text-slate-200 leading-relaxed">MarkIt keeps free school demos online via family-safe education &amp; tech sponsors (18+ strictly blocked).</p>
+                        <p class="text-xs text-slate-200 leading-relaxed">Tap below to view interactive sponsor showcase &amp; instant partner offers in your browser (18+ strictly blocked).</p>
                       </div>
-                      <a href="${esc(directLinkUrl)}" target="_blank" rel="noopener noreferrer sponsored" class="w-full sm:w-auto h-10 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shrink-0 shadow-md cursor-pointer">
-                        <span>Open Offer</span>
+                      <a href="${esc(directLinkUrl)}" target="_blank" rel="noopener noreferrer sponsored" data-action="boost-rewarded-offer" class="w-full sm:w-auto h-11 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-1.5 shrink-0 shadow-md cursor-pointer no-underline">
+                        <span>▶ Watch / Open Rewarded Offer</span>
                         <span>↗</span>
                       </a>
                     </div>`
@@ -13468,9 +13468,11 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
     watchDurationSec: 15,
     videoWatchDurationSec: 15,
     admobEnabled: true,
-    admobAppId: 'ca-app-pub-7139692476555096~6322559248, ca-app-pub-7139692476555096~4067046511',
+    admobAppId:
+      'ca-app-pub-7139692476555096~6322559248, ca-app-pub-7139692476555096~4067046511, ca-app-pub-7139692476555096~5138545486',
     admobRewardedUnitId: 'ca-app-pub-7139692476555096/4276889953',
     admobBannerUnitId: 'ca-app-pub-7139692476555096/3835285604',
+    admobAppOpenUnitId: 'ca-app-pub-7139692476555096/2863792742',
     admobNativeUnitId: '',
     admobWebPublisherId: '',
     admobWebRewardedSlot: '',
@@ -13479,7 +13481,8 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
     adNetworkMixMode: 'smart_pk_yield' as const,
   };
   const admobConfigured = Boolean(
-    cfg.admobEnabled && (cfg.admobRewardedUnitId || cfg.admobBannerUnitId || cfg.admobWebBannerSlot || cfg.admobWebRewardedSlot)
+    cfg.admobEnabled &&
+      (cfg.admobRewardedUnitId || cfg.admobBannerUnitId || cfg.admobAppOpenUnitId || cfg.admobWebBannerSlot || cfg.admobWebRewardedSlot)
   );
   const gateLive = Boolean(
     cfg.enabled && cfg.requireAdForDemo && (cfg.directLinkUrl || cfg.scriptUrl || cfg.videoAdUrl || admobConfigured)
@@ -13528,7 +13531,7 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <label class="flex items-center gap-2 cursor-pointer">
             <input type="checkbox" name="admobEnabled" ${cfg.admobEnabled ? 'checked' : ''} class="w-4 h-4 accent-indigo-600" />
-            <span class="font-display text-xs font-extrabold text-indigo-950 dark:text-indigo-100">Enable Google AdMob (Rewarded + Banner + Native)</span>
+            <span class="font-display text-xs font-extrabold text-indigo-950 dark:text-indigo-100">Enable Google AdMob (Rewarded + Banner + App Open + Native)</span>
           </label>
           <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-white/80 dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-700">
             ${admobConfigured ? 'Keys Saved' : 'Paste Your Keys Below'}
@@ -13559,6 +13562,10 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
             <input name="admobBannerUnitId" type="text" value="${esc(cfg.admobBannerUnitId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
           </div>
           <div>
+            <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob App Open Unit ID(s)</label>
+            <input name="admobAppOpenUnitId" type="text" value="${esc(cfg.admobAppOpenUnitId || '')}" placeholder="ca-app-pub-7139692476555096/2863792742" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+          </div>
+          <div class="sm:col-span-2">
             <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Native Unit ID(s) (Optional)</label>
             <input name="admobNativeUnitId" type="text" value="${esc(cfg.admobNativeUnitId || '')}" placeholder="ca-app-pub-xxxxxxxxxxxxxxxx/yyyyyyyyyy" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
           </div>

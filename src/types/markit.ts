@@ -874,6 +874,7 @@ export interface AdsterraConfig {
   admobRewardedUnitId?: string;
   admobBannerUnitId?: string;
   admobNativeUnitId?: string;
+  admobAppOpenUnitId?: string;
   admobWebPublisherId?: string;
   admobWebRewardedSlot?: string;
   admobWebBannerSlot?: string;

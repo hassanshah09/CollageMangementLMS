@@ -80,9 +80,18 @@ export function requestAndroidRewardedAd(
   admobRewardCallback = onDone;
 
   // Bind global callback so either WebMessagePort or AndroidBridge JavascriptInterface can resolve it
-  win.admobRewardResult = (raw: string | { supported?: boolean; rewarded?: boolean; error?: string }) => {
+  win.admobRewardResult = (
+    raw: string | { supported?: boolean; rewarded?: boolean; loading?: boolean; error?: string }
+  ) => {
     try {
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (parsed?.loading) {
+        if (admobRewardTimeout) window.clearTimeout(admobRewardTimeout);
+        admobRewardTimeout = window.setTimeout(() => {
+          finish({ supported: false, rewarded: false });
+        }, 16000);
+        return;
+      }
       finish({
         supported: Boolean(parsed?.supported ?? parsed?.rewarded),
         rewarded: Boolean(parsed?.rewarded),
@@ -114,10 +123,10 @@ export function requestAndroidRewardedAd(
     return false;
   }
 
-  // Timeout gracefully if APK does not implement native AdMob SDK handler yet
+  // Allow enough time for Android SDK to load or report unsupported immediately (~20ms when absent)
   admobRewardTimeout = window.setTimeout(() => {
     finish({ supported: false, rewarded: false });
-  }, 1800);
+  }, 6500);
   port.postMessage(
     JSON.stringify({
       type: 'admob_rewarded',
@@ -137,7 +146,8 @@ export function syncAndroidAdMobConfig(
   appIdRaw: string,
   bannerUnitId: string,
   enabled: boolean,
-  blockAdultAds = true
+  blockAdultAds = true,
+  appOpenUnitId = ''
 ): boolean {
   if (typeof window === 'undefined') return false;
   const appIds = appIdRaw
@@ -158,6 +168,7 @@ export function syncAndroidAdMobConfig(
     appId,
     appIds,
     bannerUnitId,
+    appOpenUnitId,
     enabled,
     blockAdultAds,
     maxAdContentRating: blockAdultAds ? 'G' : 'MA',

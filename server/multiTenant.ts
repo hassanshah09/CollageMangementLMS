@@ -236,9 +236,11 @@ export function createDefaultAdsterraConfig(): AdsterraConfig {
     scriptUrl: DEMO_ADSTERRA_UNITS.banners.rect300x250.scriptUrl,
     watchDurationSec: 15,
     admobEnabled: true,
-    admobAppId: 'ca-app-pub-7139692476555096~6322559248, ca-app-pub-7139692476555096~4067046511',
+    admobAppId:
+      'ca-app-pub-7139692476555096~6322559248, ca-app-pub-7139692476555096~4067046511, ca-app-pub-7139692476555096~5138545486',
     admobRewardedUnitId: 'ca-app-pub-7139692476555096/4276889953',
     admobBannerUnitId: 'ca-app-pub-7139692476555096/3835285604',
+    admobAppOpenUnitId: 'ca-app-pub-7139692476555096/2863792742',
     admobNativeUnitId: '',
     admobWebPublisherId: '',
     admobWebRewardedSlot: '',
@@ -3611,11 +3613,18 @@ export class MarkItMultiTenantManager {
     const storedKey = typeof raw.scriptKey === 'string' ? raw.scriptKey.trim() : '';
     const storedVideo = typeof raw.videoAdUrl === 'string' ? raw.videoAdUrl.trim() : '';
     const admobSectionUninitialized = raw.admobAppId === undefined && raw.admobEnabled === undefined;
-    const admobAppId = admobSectionUninitialized
+    let admobAppId = admobSectionUninitialized
       ? def.admobAppId || ''
       : typeof raw.admobAppId === 'string'
         ? raw.admobAppId.trim()
         : '';
+    if (
+      admobAppId &&
+      admobAppId.includes('ca-app-pub-7139692476555096~6322559248') &&
+      !admobAppId.includes('ca-app-pub-7139692476555096~5138545486')
+    ) {
+      admobAppId = `${admobAppId}, ca-app-pub-7139692476555096~5138545486`;
+    }
     const admobRewardedUnitId = admobSectionUninitialized
       ? def.admobRewardedUnitId || ''
       : typeof raw.admobRewardedUnitId === 'string'
@@ -3626,6 +3635,10 @@ export class MarkItMultiTenantManager {
       : typeof raw.admobBannerUnitId === 'string'
         ? raw.admobBannerUnitId.trim()
         : '';
+    const admobAppOpenUnitId =
+      typeof raw.admobAppOpenUnitId === 'string'
+        ? raw.admobAppOpenUnitId.trim()
+        : def.admobAppOpenUnitId || '';
     const admobNativeUnitId = typeof raw.admobNativeUnitId === 'string' ? raw.admobNativeUnitId.trim() : '';
     const admobWebPublisherId = typeof raw.admobWebPublisherId === 'string' ? raw.admobWebPublisherId.trim() : '';
     const admobWebRewardedSlot = typeof raw.admobWebRewardedSlot === 'string' ? raw.admobWebRewardedSlot.trim() : '';
@@ -3643,6 +3656,7 @@ export class MarkItMultiTenantManager {
         storedVideo ||
         admobRewardedUnitId ||
         admobBannerUnitId ||
+        admobAppOpenUnitId ||
         admobWebRewardedSlot ||
         admobWebBannerSlot
     );
@@ -3660,6 +3674,7 @@ export class MarkItMultiTenantManager {
       admobAppId,
       admobRewardedUnitId,
       admobBannerUnitId,
+      admobAppOpenUnitId,
       admobNativeUnitId,
       admobWebPublisherId,
       admobWebRewardedSlot,
@@ -3673,12 +3688,14 @@ export class MarkItMultiTenantManager {
   public getPublicAdsterraConfig(): PublicAdsterraConfig {
     const cfg = this.getAdsterraConfig();
     const hasAdMobRewarded = Boolean(
-      cfg.admobEnabled && (cfg.admobRewardedUnitId || (cfg.admobWebPublisherId && cfg.admobWebRewardedSlot))
+      cfg.admobEnabled &&
+        (cfg.admobRewardedUnitId || cfg.admobAppOpenUnitId || (cfg.admobWebPublisherId && cfg.admobWebRewardedSlot))
     );
     const hasAdMobAny = Boolean(
       cfg.admobEnabled &&
         (cfg.admobRewardedUnitId ||
           cfg.admobBannerUnitId ||
+          cfg.admobAppOpenUnitId ||
           cfg.admobNativeUnitId ||
           (cfg.admobWebPublisherId && (cfg.admobWebBannerSlot || cfg.admobWebRewardedSlot)))
     );
@@ -3704,6 +3721,7 @@ export class MarkItMultiTenantManager {
     admobAppId?: string;
     admobRewardedUnitId?: string;
     admobBannerUnitId?: string;
+    admobAppOpenUnitId?: string;
     admobNativeUnitId?: string;
     admobWebPublisherId?: string;
     admobWebRewardedSlot?: string;
@@ -3747,6 +3765,14 @@ export class MarkItMultiTenantManager {
       'AdMob Banner Ad Unit ID'
     );
     if ('error' in admobBannerCheck) return admobBannerCheck;
+
+    const admobAppOpenCheck = validateAdMobUnitId(
+      typeof params.admobAppOpenUnitId === 'string'
+        ? params.admobAppOpenUnitId
+        : prev.admobAppOpenUnitId || '',
+      'AdMob App Open Unit ID'
+    );
+    if ('error' in admobAppOpenCheck) return admobAppOpenCheck;
 
     const admobNativeCheck = validateAdMobUnitId(
       typeof params.admobNativeUnitId === 'string'
@@ -3816,6 +3842,7 @@ export class MarkItMultiTenantManager {
       admobAppId: admobAppCheck.value,
       admobRewardedUnitId: admobRewardedCheck.value,
       admobBannerUnitId: admobBannerCheck.value,
+      admobAppOpenUnitId: admobAppOpenCheck.value,
       admobNativeUnitId: admobNativeCheck.value,
       admobWebPublisherId: webPubCheck.value,
       admobWebRewardedSlot: webRewardedCheck.value,

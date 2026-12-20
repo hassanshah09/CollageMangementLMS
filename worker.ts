@@ -13,6 +13,7 @@ import {
   SUPERADMIN_SCHOOL_ID,
 } from './server/multiTenant.ts';
 import { type PersistedSession, type StorePersistence } from './server/store.ts';
+import { handleAdFrameRequest } from './server/adFrame.ts';
 import { type StudentFeeLockNotice } from './src/types/markit.ts';
 
 interface CfWebSocket extends WebSocket {
@@ -501,6 +502,9 @@ export class MarkItDurableObject {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/ad-frame') {
+      return handleAdFrameRequest(request, true);
+    }
     if (url.pathname.startsWith('/api/') || url.pathname === '/ws') {
       if (!env.MARKIT_DO) {
         return new Response(

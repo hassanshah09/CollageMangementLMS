@@ -639,7 +639,8 @@ async function fetchPublicAdsterraConfig() {
         state.adsterraConfig.admobAppId || '',
         state.adsterraConfig.admobBannerUnitId || '',
         Boolean(state.adsterraConfig.enabled),
-        state.adsterraConfig.blockAdultAds !== false
+        state.adsterraConfig.blockAdultAds !== false,
+        state.adsterraConfig.admobAppOpenUnitId || ''
       );
     }
     if (state.schoolMarkazDemoModalOpen || state.routePath === '/demo') {
@@ -1040,21 +1041,87 @@ function getSafeDirectAdUrl(): string | null {
   }
 }
 
+function buildAdFrameUrl(params: Record<string, string | number>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    qs.set(k, String(v));
+  }
+  return buildApiUrl(`/ad-frame?${qs.toString()}`);
+}
+
+function mountDirectNativeAdIntoSlot(
+  slot: HTMLElement,
+  containerId: string,
+  scriptUrl: string,
+  darkTone: boolean
+) {
+  slot.innerHTML = '';
+  // Ensure only one container with this zone ID exists in the document at a time
+  const existingContainer = document.getElementById(containerId);
+  if (existingContainer && existingContainer.parentElement !== slot) {
+    existingContainer.remove();
+  }
+  document
+    .querySelectorAll<HTMLScriptElement>(`script[data-markit-native-src="${scriptUrl}"]`)
+    .forEach((s) => s.remove());
+
+  const holder = document.createElement('div');
+  holder.className = 'w-full min-h-[96px] flex flex-col items-center justify-center';
+  const targetDiv = document.createElement('div');
+  targetDiv.id = containerId;
+  targetDiv.className = 'w-full';
+  holder.appendChild(targetDiv);
+  slot.appendChild(holder);
+
+  const script = document.createElement('script');
+  script.async = true;
+  script.setAttribute('data-cfasync', 'false');
+  script.dataset.markitNativeSrc = scriptUrl;
+  script.referrerPolicy = 'strict-origin-when-cross-origin';
+  script.src = scriptUrl;
+  holder.appendChild(script);
+
+  const slotId = slot.id;
+  if (slotId) {
+    window.setTimeout(() => {
+      const currentSlot = document.getElementById(slotId);
+      if (!currentSlot || !currentSlot.contains(targetDiv)) return;
+      const hasNativeContent =
+        targetDiv.children.length > 0 ||
+        targetDiv.innerText.trim().length > 8 ||
+        targetDiv.scrollHeight >= 28;
+      if (!hasNativeContent) {
+        renderPartnerDirectFallbackIntoSlot(currentSlot, false, darkTone);
+      }
+    }, 6500);
+  }
+}
+
 function renderPartnerDirectFallbackIntoSlot(
   slot: HTMLElement,
   compact = true,
   darkTone = false
 ) {
   const directUrl = getSafeDirectAdUrl();
+  const slotWidth = slot.clientWidth || slot.getBoundingClientRect().width || 0;
+  const isNarrowRail = slotWidth > 0 && slotWidth < 240;
   slot.innerHTML = '';
 
   const wrap = document.createElement('div');
-  wrap.className = darkTone
-    ? 'w-full h-full min-h-[64px] px-3.5 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-[#0f2557] via-[#132d6b] to-slate-900 border border-amber-400/35 text-white'
-    : 'w-full h-full min-h-[54px] px-3.5 py-2 flex items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-slate-50 via-blue-50/70 to-amber-50/60 dark:from-slate-900 dark:via-[#0f2147] dark:to-slate-900 text-slate-900 dark:text-white';
+  if (isNarrowRail) {
+    wrap.className = darkTone
+      ? 'w-full h-full min-h-[120px] px-3 py-4 flex flex-col items-center justify-center gap-3 text-center rounded-xl bg-gradient-to-b from-[#0f2557] via-[#132d6b] to-slate-900 border border-amber-400/35 text-white'
+      : 'w-full h-full min-h-[100px] px-3 py-3 flex flex-col items-center justify-center gap-2 text-center rounded-xl bg-gradient-to-b from-slate-50 via-blue-50/70 to-amber-50/60 dark:from-slate-900 dark:via-[#0f2147] dark:to-slate-900 text-slate-900 dark:text-white';
+  } else {
+    wrap.className = darkTone
+      ? 'w-full h-full min-h-[64px] px-3.5 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-[#0f2557] via-[#132d6b] to-slate-900 border border-amber-400/35 text-white'
+      : 'w-full h-full min-h-[54px] px-3.5 py-2 flex items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-slate-50 via-blue-50/70 to-amber-50/60 dark:from-slate-900 dark:via-[#0f2147] dark:to-slate-900 text-slate-900 dark:text-white';
+  }
 
   const left = document.createElement('div');
-  left.className = 'min-w-0 flex items-center gap-2.5 flex-1';
+  left.className = isNarrowRail
+    ? 'min-w-0 flex flex-col items-center gap-2'
+    : 'min-w-0 flex items-center gap-2.5 flex-1';
 
   const badge = document.createElement('span');
   badge.className =
@@ -1066,21 +1133,29 @@ function renderPartnerDirectFallbackIntoSlot(
 
   const titleEl = document.createElement('p');
   titleEl.className = darkTone
-    ? 'text-xs font-bold text-white truncate'
-    : 'text-xs font-bold text-[#0a2463] dark:text-amber-300 truncate';
+    ? isNarrowRail
+      ? 'text-[11px] font-bold text-white leading-snug'
+      : 'text-xs font-bold text-white truncate'
+    : isNarrowRail
+      ? 'text-[11px] font-bold text-[#0a2463] dark:text-amber-300 leading-snug'
+      : 'text-xs font-bold text-[#0a2463] dark:text-amber-300 truncate';
   titleEl.textContent = darkTone
-    ? 'Ad did not load — tap Retry Ad or open sponsor offer'
+    ? isNarrowRail
+      ? 'Ad did not load'
+      : 'Ad did not load — tap Retry or open sponsor offer'
     : compact
-      ? 'Explore Verified Education Partner'
-      : 'Sponsored Partner — Education Tools & Student Services';
+      ? 'Verified Education Partner'
+      : 'Sponsored Partner — Education Tools';
 
   const subEl = document.createElement('p');
   subEl.className = darkTone
-    ? 'text-[10px] text-slate-300 truncate'
+    ? isNarrowRail
+      ? 'text-[10px] text-slate-300 leading-snug'
+      : 'text-[10px] text-slate-300 truncate'
     : 'text-[10px] text-slate-500 dark:text-slate-400 truncate';
   subEl.textContent = darkTone
-    ? 'Tap Retry ↻ to reload network ads or continue safely'
-    : 'Family-safe sponsor · Tap to view offer';
+    ? 'Tap Retry ↻ to reload ad'
+    : 'Family-safe sponsor';
 
   copyWrap.appendChild(titleEl);
   if (!compact || darkTone) copyWrap.appendChild(subEl);
@@ -1089,14 +1164,16 @@ function renderPartnerDirectFallbackIntoSlot(
   wrap.appendChild(left);
 
   const actions = document.createElement('div');
-  actions.className = 'flex items-center gap-1.5 shrink-0';
+  actions.className = isNarrowRail
+    ? 'flex flex-col items-stretch gap-2 w-full'
+    : 'flex items-center gap-1.5 shrink-0';
 
   const retryBtn = document.createElement('button');
   retryBtn.type = 'button';
   retryBtn.setAttribute('data-action', 'retry-demo-ad-units');
   retryBtn.className = darkTone
-    ? 'h-8 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer touch-manipulation'
-    : 'h-8 px-2.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer touch-manipulation';
+    ? 'h-8 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer touch-manipulation'
+    : 'h-8 px-2.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer touch-manipulation';
   retryBtn.textContent = '↻ Retry';
   actions.appendChild(retryBtn);
 
@@ -1106,7 +1183,7 @@ function renderPartnerDirectFallbackIntoSlot(
     a.target = '_blank';
     a.rel = 'noopener noreferrer sponsored';
     a.className =
-      'h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-[11px] font-extrabold inline-flex items-center gap-1 whitespace-nowrap no-underline';
+      'h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap no-underline';
     a.textContent = 'Open Offer ↗';
     actions.appendChild(a);
   }
@@ -1129,8 +1206,9 @@ function scheduleEmptyAdSlotFallback(
       const body = doc?.body;
       const hasVisual = Boolean(
         body &&
-          (body.querySelector('img, iframe, ins, video, canvas, svg, a[href]') ||
-            (body.innerText.trim().length > 8 && body.scrollHeight >= 28))
+          (body.querySelector('img, iframe, ins, video, canvas, svg, a[href], object, embed') ||
+            (body.innerText.trim().length > 8 && body.scrollHeight >= 24) ||
+            Array.from(body.children).some((el) => el.tagName !== 'SCRIPT' && (el as HTMLElement).offsetHeight >= 24))
       );
       if (!hasVisual) {
         renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
@@ -1138,7 +1216,7 @@ function scheduleEmptyAdSlotFallback(
     } catch {
       renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
     }
-  }, 1900);
+  }, 6500);
 }
 
 function mountDemoInlineBanner() {
@@ -1154,7 +1232,6 @@ function mountDemoInlineBanner() {
   slot.dataset.loaded = '1';
   slot.innerHTML = '';
 
-  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
   const iframe = document.createElement('iframe');
   iframe.width = String(unit.width);
   iframe.height = String(unit.height);
@@ -1168,10 +1245,17 @@ function mountDemoInlineBanner() {
   iframe.style.margin = '0 auto';
   iframe.setAttribute(
     'sandbox',
-    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
   );
   iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-  iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>atOptions={'key':'${unit.key}','format':'iframe','height':${unit.height},'width':${unit.width},'params':{}};</script><script data-cfasync="false" src="${unit.scriptUrl}"></script></body></html>`;
+  iframe.src = buildAdFrameUrl({
+    mode: 'banner',
+    key: unit.key,
+    w: unit.width,
+    h: unit.height,
+    src: unit.scriptUrl,
+    safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
+  });
   slot.appendChild(iframe);
   scheduleEmptyAdSlotFallback('markit-demo-inline-ad', iframe, true, false);
 }
@@ -1192,7 +1276,6 @@ function mountAdsterraBannerInSlot() {
 
   const key = (state.adsterraConfig?.scriptKey || '').trim();
   const safeKey = key && /^[a-zA-Z0-9_-]{4,120}$/.test(key) ? key : DEMO_ADSTERRA_UNITS.banners.rect300x250.key;
-  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
   const iframe = document.createElement('iframe');
   iframe.width = '300';
   iframe.height = '250';
@@ -1205,10 +1288,17 @@ function mountAdsterraBannerInSlot() {
   iframe.style.margin = '0 auto';
   iframe.setAttribute(
     'sandbox',
-    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
   );
   iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-  iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>atOptions={'key':'${safeKey}','format':'iframe','height':250,'width':300,'params':{}};</script><script data-cfasync="false" src="${parsed.toString()}"></script></body></html>`;
+  iframe.src = buildAdFrameUrl({
+    mode: 'banner',
+    key: safeKey,
+    w: 300,
+    h: 250,
+    src: parsed.toString(),
+    safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
+  });
   slot.appendChild(iframe);
   scheduleEmptyAdSlotFallback('markit-adsterra-slot', iframe, false, true);
 }
@@ -1219,26 +1309,7 @@ function mountAdsterraNativeInSlot() {
   const { containerId, scriptUrl } = DEMO_ADSTERRA_UNITS.nativeBanner;
   if (!containerId || !scriptUrl) return;
   slot.dataset.loaded = '1';
-  slot.innerHTML = '';
-
-  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
-  const iframe = document.createElement('iframe');
-  iframe.style.width = '100%';
-  iframe.style.minHeight = '100px';
-  iframe.style.height = '120px';
-  iframe.frameBorder = '0';
-  iframe.scrolling = 'no';
-  iframe.title = 'Sponsored Content';
-  iframe.style.border = '0';
-  iframe.style.display = 'block';
-  iframe.setAttribute(
-    'sandbox',
-    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
-  );
-  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-  iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:4px;background:transparent;color:#e2e8f0;font-family:system-ui,sans-serif;overflow:hidden;"><script async fetchpriority="high" data-cfasync="false" src="${scriptUrl}"></script><div id="${containerId}"></div></body></html>`;
-  slot.appendChild(iframe);
-  scheduleEmptyAdSlotFallback('markit-adsterra-native-slot', iframe, false, true);
+  mountDirectNativeAdIntoSlot(slot, containerId, scriptUrl, true);
 }
 
 function mountAdsterraIframeUnit(
@@ -1253,7 +1324,6 @@ function mountAdsterraIframeUnit(
   slot.dataset.loaded = '1';
   slot.innerHTML = '';
 
-  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
   const iframe = document.createElement('iframe');
   iframe.width = String(unit.width);
   iframe.height = String(unit.height);
@@ -1267,10 +1337,17 @@ function mountAdsterraIframeUnit(
   iframe.style.margin = '0 auto';
   iframe.setAttribute(
     'sandbox',
-    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
   );
   iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-  iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>atOptions={'key':'${unit.key}','format':'iframe','height':${unit.height},'width':${unit.width},'params':{}};</script><script data-cfasync="false" src="${unit.scriptUrl}"></script></body></html>`;
+  iframe.src = buildAdFrameUrl({
+    mode: 'banner',
+    key: unit.key,
+    w: unit.width,
+    h: unit.height,
+    src: unit.scriptUrl,
+    safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
+  });
   slot.appendChild(iframe);
   scheduleEmptyAdSlotFallback(slotId, iframe, unit.height <= 90, darkTone);
 }
@@ -1501,30 +1578,13 @@ function mountSaasLandingMixedAds() {
     hasWebAdMob && (mixMode === 'admob_first' || mixMode === 'mix')
   );
 
-  // Slot 2a (Modules -> Subscribe left card): High-CPM Adsterra Native Banner blends with card UI
-  if (s2a && (s2a.dataset.loaded !== '1' || s2a.dataset.configSig !== configSig)) {
+  // Slot 2a (Modules -> Subscribe left card): High-CPM Adsterra Native Banner mounted directly in DOM (skip while modal uses same zone)
+  if (!state.demoAdModalOpen && s2a && (s2a.dataset.loaded !== '1' || s2a.dataset.configSig !== configSig)) {
     const { containerId, scriptUrl } = DEMO_ADSTERRA_UNITS.nativeBanner;
     if (containerId && scriptUrl) {
       s2a.dataset.loaded = '1';
       s2a.dataset.configSig = configSig;
-      s2a.innerHTML = '';
-      const originBase = typeof window !== 'undefined' ? window.location.origin : '';
-      const iframe = document.createElement('iframe');
-      iframe.style.width = '100%';
-      iframe.style.height = '112px';
-      iframe.frameBorder = '0';
-      iframe.scrolling = 'no';
-      iframe.title = 'Sponsored Native';
-      iframe.style.border = '0';
-      iframe.style.display = 'block';
-      iframe.setAttribute(
-        'sandbox',
-        'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
-      );
-      iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-      iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:4px;background:transparent;font-family:system-ui,sans-serif;overflow:hidden;"><script async data-cfasync="false" src="${scriptUrl}"></script><div id="${containerId}"></div></body></html>`;
-      s2a.appendChild(iframe);
-      scheduleEmptyAdSlotFallback('markit-saas-mix-slot-2a', iframe, false, false);
+      mountDirectNativeAdIntoSlot(s2a, containerId, scriptUrl, false);
     }
   }
 
@@ -1593,14 +1653,11 @@ function syncDemoSocialBar() {
   const hostId = 'markit-demo-socialbar-host';
   const existing = document.getElementById(hostId);
   const adsAllowed = !state.adsterraConfig || state.adsterraConfig.enabled !== false;
-  const inDemoModalDesktop =
-    state.demoAdModalOpen &&
-    !state.demoAdBlockerDetected &&
-    !state.demoAdUnavailable &&
-    window.innerWidth >= 1280;
+  const inDemoModal =
+    state.demoAdModalOpen && !state.demoAdBlockerDetected && !state.demoAdUnavailable;
   const inDemoWorkspace =
     state.isDemoMode && !state.demoAdModalOpen && !state.demoAdBlockGuardActive;
-  const shouldShow = adsAllowed && (inDemoWorkspace || inDemoModalDesktop);
+  const shouldShow = adsAllowed && (inDemoWorkspace || inDemoModal);
 
   if (!shouldShow) {
     if (existing) existing.remove();
@@ -1612,7 +1669,6 @@ function syncDemoSocialBar() {
     host = document.createElement('div');
     host.id = hostId;
     host.setAttribute('aria-label', 'Sponsored');
-    const originBase = typeof window !== 'undefined' ? window.location.origin : '';
     const iframe = document.createElement('iframe');
     iframe.title = 'Sponsored Social Bar';
     iframe.style.width = '100%';
@@ -1622,18 +1678,22 @@ function syncDemoSocialBar() {
     iframe.scrolling = 'no';
     iframe.setAttribute(
       'sandbox',
-      'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox'
+      'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
     );
     iframe.referrerPolicy = 'strict-origin-when-cross-origin';
-    iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${originBase}/">` : ''}</head><body style="margin:0;padding:0;background:transparent;overflow:hidden;"><script data-cfasync="false" src="${DEMO_ADSTERRA_UNITS.socialBarScriptUrl}"></script></body></html>`;
+    iframe.src = buildAdFrameUrl({
+      mode: 'socialbar',
+      src: DEMO_ADSTERRA_UNITS.socialBarScriptUrl,
+      safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
+    });
     host.appendChild(iframe);
     document.body.appendChild(host);
   }
 
-  if (inDemoModalDesktop) {
-    // Strictly below the z-[150] top bar & z-[160] X close button so it can never block taps
+  if (inDemoModal) {
+    // Strictly below the z-[220] top bar & X close button so it can never block taps on mobile or desktop
     host.style.cssText =
-      'position:fixed;bottom:54px;left:12px;width:300px;height:80px;z-index:124;border-radius:12px;overflow:hidden;background:transparent;';
+      'position:fixed;bottom:48px;left:10px;width:min(300px,calc(100vw - 20px));height:76px;z-index:205;border-radius:12px;overflow:hidden;background:transparent;pointer-events:auto;';
   } else {
     host.style.cssText =
       'position:fixed;bottom:12px;left:12px;width:min(300px,calc(100vw - 24px));height:88px;z-index:45;border-radius:12px;overflow:hidden;background:transparent;';
@@ -2096,13 +2156,13 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = '
   const mixMode = cfg.adNetworkMixMode || 'smart_pk_yield';
   const shouldTryNativeAdMob =
     isAndroidApp() &&
-    Boolean(cfg.admobEnabled && cfg.admobRewardedUnitId) &&
+    Boolean(cfg.admobEnabled && (cfg.admobRewardedUnitId || cfg.admobAppOpenUnitId)) &&
     mixMode !== 'adsterra_first';
 
   if (shouldTryNativeAdMob) {
     let handedOff = false;
-    // Pass both Rewarded + Banner/Backup IDs so Android tries backup unit if primary has no fill
-    const combinedUnitWaterfall = [cfg.admobRewardedUnitId, cfg.admobBannerUnitId]
+    // Pass Rewarded + App Open + Banner backup IDs in waterfall priority
+    const combinedUnitWaterfall = [cfg.admobRewardedUnitId, cfg.admobAppOpenUnitId, cfg.admobBannerUnitId]
       .filter(Boolean)
       .join(', ');
     const dispatched = requestAndroidRewardedAd(
@@ -8274,6 +8334,7 @@ function bindEvents() {
     const admobAppId = String(fd.get('admobAppId') || '').trim();
     const admobRewardedUnitId = String(fd.get('admobRewardedUnitId') || '').trim();
     const admobBannerUnitId = String(fd.get('admobBannerUnitId') || '').trim();
+    const admobAppOpenUnitId = String(fd.get('admobAppOpenUnitId') || '').trim();
     const admobNativeUnitId = String(fd.get('admobNativeUnitId') || '').trim();
     const admobWebPublisherId = String(fd.get('admobWebPublisherId') || '').trim();
     const admobWebBannerSlot = String(fd.get('admobWebBannerSlot') || '').trim();
@@ -8298,6 +8359,7 @@ function bindEvents() {
         admobAppId,
         admobRewardedUnitId,
         admobBannerUnitId,
+        admobAppOpenUnitId,
         admobNativeUnitId,
         admobWebPublisherId,
         admobWebBannerSlot,

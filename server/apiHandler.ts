@@ -2027,6 +2027,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       admobAppId?: string;
       admobRewardedUnitId?: string;
       admobBannerUnitId?: string;
+      admobAppOpenUnitId?: string;
       admobNativeUnitId?: string;
       admobWebPublisherId?: string;
       admobWebRewardedSlot?: string;
@@ -2052,6 +2053,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         typeof body.admobRewardedUnitId === 'string' ? body.admobRewardedUnitId : undefined,
       admobBannerUnitId:
         typeof body.admobBannerUnitId === 'string' ? body.admobBannerUnitId : undefined,
+      admobAppOpenUnitId:
+        typeof body.admobAppOpenUnitId === 'string' ? body.admobAppOpenUnitId : undefined,
       admobNativeUnitId:
         typeof body.admobNativeUnitId === 'string' ? body.admobNativeUnitId : undefined,
       admobWebPublisherId:

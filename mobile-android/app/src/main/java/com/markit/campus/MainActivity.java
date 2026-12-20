@@ -39,17 +39,48 @@ public class MainActivity extends Activity {
     private String name,mime;
     private byte[] export;
     private static final String BASE=Alerts.BASE;
+    private String admobAppId="",admobBannerId="",admobAppOpenId="";
+    private boolean admobEnabled=false,admobBlockAdult=true;
     private void note(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
     private boolean home(Uri uri){return "https".equals(uri.getScheme()) && BASE.equals("https://"+uri.getAuthority());}
     private void external(Uri uri){
-        if(Arrays.asList("https","mailto","tel","whatsapp").contains(uri.getScheme()))
+        if(uri==null)return;
+        String scheme=uri.getScheme();
+        if(scheme==null)return;
+        if("intent".equalsIgnoreCase(scheme)){
+            try{
+                Intent parsed=Intent.parseUri(uri.toString(),Intent.URI_INTENT_SCHEME);
+                parsed.setComponent(null);
+                parsed.setSelector(null);
+                parsed.addCategory(Intent.CATEGORY_BROWSABLE);
+                if(parsed.resolveActivity(getPackageManager())!=null){
+                    startActivity(parsed);
+                    return;
+                }
+                String fallback=parsed.getStringExtra("browser_fallback_url");
+                if(fallback!=null&&(fallback.startsWith("https://")||fallback.startsWith("http://"))){
+                    external(Uri.parse(fallback));
+                    return;
+                }
+            }catch(Exception ignored){}
+            return;
+        }
+        if(Arrays.asList("https","http","market","mailto","tel","whatsapp").contains(scheme.toLowerCase(Locale.US))){
             try{startActivity(new Intent(Intent.ACTION_VIEW,uri).addCategory(Intent.CATEGORY_BROWSABLE));}
             catch(ActivityNotFoundException e){note("No app available to open link");}
+        }
     }
     protected void onResume(){
         super.onResume();
         if(!Alerts.prefs(this).getString("user","").isEmpty()){
             new Thread(()->Alerts.fetchAndShow(this)).start();
+        }
+        if(admobEnabled&&!admobAppOpenId.isEmpty()){
+            try{
+                Class<?> c=Class.forName("com.markit.campus.AdMobBridge");
+                c.getMethod("maybeShowAppOpenOnResume",Activity.class,String.class,boolean.class)
+                    .invoke(null,this,admobAppOpenId,admobBlockAdult);
+            }catch(Throwable ignored){}
         }
     }
     public void onCreate(Bundle b){
@@ -78,6 +109,7 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         CookieManager.getInstance().setAcceptCookie(true);
@@ -107,7 +139,7 @@ public class MainActivity extends Activity {
                 if(!home(uri))return null;
                 String path=uri.getPath();
                 if(path==null||path.isEmpty())path="/";
-                if(!"GET".equals(req.getMethod())||path.startsWith("/ocr/")||path.startsWith("/api/")||path.equals("/ws")||path.startsWith("/downloads/"))return null;
+                if(!"GET".equals(req.getMethod())||path.startsWith("/ocr/")||path.startsWith("/api/")||path.equals("/ws")||path.equals("/ad-frame")||path.startsWith("/downloads/"))return null;
                 String file=req.isForMainFrame()?"index.html":path.substring(1);
                 if(file.contains(".."))return null;
                 HttpURLConnection conn=null;
@@ -148,8 +180,20 @@ public class MainActivity extends Activity {
             }
             public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest r){
                 Uri uri=r.getUrl();
+                String s=uri.getScheme();
+                if("intent".equalsIgnoreCase(s)||"market".equalsIgnoreCase(s)||"whatsapp".equalsIgnoreCase(s)||"mailto".equalsIgnoreCase(s)||"tel".equalsIgnoreCase(s)){
+                    external(uri);
+                    return true;
+                }
+                if(!home(uri)){
+                    if(r.isForMainFrame()||r.hasGesture()){
+                        external(uri);
+                        return true;
+                    }
+                    return false;
+                }
                 if(!r.isForMainFrame())return false;
-                if(home(uri)&&Arrays.asList("/","/login","/demo","/subscribe").contains(uri.getPath()))return false;
+                if(Arrays.asList("/","/login","/demo","/subscribe").contains(uri.getPath()))return false;
                 if(r.hasGesture())external(uri);
                 return true;
             }
@@ -181,6 +225,30 @@ public class MainActivity extends Activity {
             }
         });
         web.setWebChromeClient(new WebChromeClient(){
+            public boolean onCreateWindow(WebView view,boolean isDialog,boolean isUserGesture,Message resultMsg){
+                if(resultMsg==null)return false;
+                WebView popup=new WebView(view.getContext());
+                final boolean[] handled={false};
+                popup.setWebViewClient(new WebViewClient(){
+                    private boolean dispatch(Uri target){
+                        if(target==null||handled[0])return true;
+                        handled[0]=true;
+                        external(target);
+                        popup.post(()->{try{popup.destroy();}catch(Throwable ignored){}});
+                        return true;
+                    }
+                    public boolean shouldOverrideUrlLoading(WebView pw,WebResourceRequest req){
+                        return dispatch(req.getUrl());
+                    }
+                    public void onPageStarted(WebView pw,String url,android.graphics.Bitmap favicon){
+                        if(url!=null&&!"about:blank".equals(url))dispatch(Uri.parse(url));
+                    }
+                });
+                WebView.WebViewTransport transport=(WebView.WebViewTransport)resultMsg.obj;
+                transport.setWebView(popup);
+                resultMsg.sendToTarget();
+                return true;
+            }
             public boolean onConsoleMessage(ConsoleMessage msg){
                 if(!rendered&&msg.messageLevel()==ConsoleMessage.MessageLevel.ERROR){
                     String text=msg.message();
@@ -241,10 +309,26 @@ public class MainActivity extends Activity {
             catch(Exception e){export=null;note("File picker unavailable");}
             break;
         case "admob_config":
-            android.util.Log.i("MarkIt","AdMob config synced: "+j.optString("appId"));
+            admobAppId=j.optString("appId");
+            admobBannerId=j.optString("bannerUnitId");
+            admobAppOpenId=j.optString("appOpenUnitId");
+            admobEnabled=j.optBoolean("enabled",true);
+            admobBlockAdult=j.optBoolean("blockAdultAds",true);
+            android.util.Log.i("MarkIt","AdMob config synced: "+admobAppId);
+            try{
+                Class<?> c=Class.forName("com.markit.campus.AdMobBridge");
+                c.getMethod("configure",Activity.class,String.class,String.class,String.class,boolean.class,boolean.class)
+                    .invoke(null,this,admobAppId,admobBannerId,admobAppOpenId,admobEnabled,admobBlockAdult);
+            }catch(Throwable ignored){}
             break;
         case "admob_rewarded":
-            web.evaluateJavascript("window.admobRewardResult?.({\"supported\":false})",null);
+            try{
+                Class<?> c=Class.forName("com.markit.campus.AdMobBridge");
+                c.getMethod("showRewardedOrAppOpen",Activity.class,org.json.JSONArray.class,boolean.class,WebView.class)
+                    .invoke(null,this,j.optJSONArray("unitIds"),j.optBoolean("blockAdultAds",true),web);
+            }catch(Throwable t){
+                web.evaluateJavascript("window.admobRewardResult?.({\"supported\":false})",null);
+            }
             break;
         }
     }

@@ -20,6 +20,7 @@ import {
 } from './server/multiTenant.ts';
 import { createNodePersistence, getActivePersistenceDir } from './server/nodePersistence.ts';
 import { type PersistedSession, type StoredUserRecord } from './server/store.ts';
+import { handleAdFrameRequest } from './server/adFrame.ts';
 import { type StudentFeeLockNotice, type UserRole } from './src/types/markit.ts';
 
 type ActiveSession = PersistedSession;
@@ -313,6 +314,20 @@ with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as zf:
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=300');
     res.send(`google.com, ${pubId}, DIRECT, f08c47fec0942fa0\n`);
+  });
+
+  // Same-origin HTTPS ad container endpoint (replaces about:srcdoc for reliable Adsterra impressions & clicks)
+  app.get('/ad-frame', async (req, res) => {
+    try {
+      const cfg = manager.getAdsterraConfig();
+      const fullUrl = `${req.protocol}://${req.get('host') || 'localhost'}${req.originalUrl}`;
+      const webRes = handleAdFrameRequest(new Request(fullUrl, { method: 'GET' }), cfg.blockAdultAds !== false);
+      res.status(webRes.status);
+      webRes.headers.forEach((v, k) => res.setHeader(k, v));
+      res.send(await webRes.text());
+    } catch {
+      if (!res.headersSent) res.status(500).end();
+    }
   });
 
   // Frontend Hosting
