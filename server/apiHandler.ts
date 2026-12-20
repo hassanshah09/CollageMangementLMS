@@ -4148,6 +4148,25 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse({ ok: true, annualLeaveLimit: saved }, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/admin/working-schedule') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      workingDays?: number[];
+      offWeekdaysOfMonth?: Array<{ weekday: number; nth: 1 | 2 | 3 | 4 | 5 }>;
+      customOffDates?: string[];
+    }>(req);
+    const saved = auth.store.setWorkingSchedule(body, auth.userRecord.id);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'working_schedule:updated',
+      message: 'School working days & off-day schedule updated',
+    });
+    return jsonResponse({ ok: true, workingSchedule: saved }, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/admin/teacher-leave-policy') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -4240,20 +4259,20 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'vice_principal'], cors);
     if (roleErr) return roleErr;
     const { teacherId, dateKey, note, alertType, title } = await readJsonBody<{
       teacherId?: string;
       dateKey?: string;
       note?: string;
-      alertType?: 'attendance' | 'class' | 'duty' | 'custom';
+      alertType?: 'attendance' | 'class' | 'duty' | 'office' | 'custom';
       title?: string;
     }>(req);
     if (!teacherId) {
       return jsonResponse({ error: 'teacherId is required.' }, 400, cors);
     }
     const safeType =
-      alertType === 'class' || alertType === 'duty' || alertType === 'custom' || alertType === 'attendance'
+      alertType === 'class' || alertType === 'duty' || alertType === 'office' || alertType === 'custom' || alertType === 'attendance'
         ? alertType
         : 'attendance';
     const result = auth.store.sendTeacherLateAlert({

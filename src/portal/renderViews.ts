@@ -35,8 +35,14 @@ import {
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+  DEFAULT_WORKING_SCHEDULE,
   deriveSchoolPrefix,
   diffDaysDateKeys,
+  isDateOffDay,
+  MonthlyOffWeekdayRule,
+  WEEKDAY_NAMES_FULL,
+  WEEKDAY_NAMES_SHORT,
+  WorkingScheduleConfig,
   ExamCycle,
   ExamMarkRow,
   ExamPaperRecord,
@@ -194,6 +200,8 @@ export interface PortalState {
   annualLeaveLimit: number;
   teacherAnnualLeaveLimit: number;
   teacherLeaveQuota: UserLeaveQuota | null;
+  workingSchedule?: WorkingScheduleConfig | null;
+  studentLeaveQuotaMap?: Record<string, { usedDays: number; limit: number; remainingDays: number }>;
   teacherAttendance: TeacherAttendanceRecord[];
   teacherSubstitutions: TeacherSubstitution[];
   freePoolTeacherIds: string[];
@@ -6232,6 +6240,7 @@ function renderAdminContent(state: PortalState): string {
         </div>
       </div>
 
+      ${renderWorkingScheduleCard(state)}
       ${renderAdminTeacherAttendanceAndSubs(state)}
     `;
   }
@@ -8779,17 +8788,255 @@ function renderTeacherPeriod(state: PortalState): string {
     }`;
 }
 
+function renderWorkingScheduleCard(state: PortalState): string {
+  const cfg: WorkingScheduleConfig =
+    state.workingSchedule && Array.isArray(state.workingSchedule.workingDays) && state.workingSchedule.workingDays.length > 0
+      ? state.workingSchedule
+      : DEFAULT_WORKING_SCHEDULE;
+  const workingDaysSet = new Set<number>(cfg.workingDays);
+  const monthlyOffList: MonthlyOffWeekdayRule[] = Array.isArray(cfg.offWeekdaysOfMonth) ? cfg.offWeekdaysOfMonth : [];
+  const monthlyOffKeys = new Set(monthlyOffList.map((r) => `${r.weekday}:${r.nth}`));
+  const customOffDates = Array.isArray(cfg.customOffDates) ? [...cfg.customOffDates].sort() : [];
+  const todayOff = isDateOffDay(state.selectedDate, cfg);
+  const isAdmin = state.currentUser.role === 'admin';
+
+  const recurringOptions: Array<{ weekday: number; nth: 1 | 2 | 3 | 4 | 5; label: string }> = [
+    { weekday: 6, nth: 1, label: '1st Saturday Off' },
+    { weekday: 6, nth: 2, label: '2nd Saturday Off' },
+    { weekday: 6, nth: 3, label: '3rd Saturday Off' },
+    { weekday: 6, nth: 4, label: '4th Saturday Off' },
+    { weekday: 6, nth: 5, label: 'Last Saturday Off' },
+    { weekday: 5, nth: 1, label: '1st Friday Off' },
+    { weekday: 5, nth: 2, label: '2nd Friday Off' },
+    { weekday: 5, nth: 3, label: '3rd Friday Off' },
+    { weekday: 5, nth: 4, label: '4th Friday Off' },
+    { weekday: 5, nth: 5, label: 'Last Friday Off' },
+    { weekday: 4, nth: 5, label: 'Last Thursday Off' },
+  ];
+
+  const orderedWeekdays = [1, 2, 3, 4, 5, 6, 0]; // Mon..Sun
+
+  return `
+    <div class="card-surface p-5 space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <div class="flex items-center gap-2 flex-wrap">
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Regular Working Days &amp; Monthly Off-Day Schedule</h3>
+            <span class="px-2.5 py-0.5 rounded-md text-[11px] font-bold ${
+              todayOff.isOff
+                ? 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'
+                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+            }">
+              ${todayOff.isOff ? `Off Day: ${esc(todayOff.reason || 'Holiday')}` : 'Working Day'}
+            </span>
+          </div>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Set weekly open days, monthly recurring holidays (e.g. 1st/2nd/Last Saturday off), and specific holiday dates. On off days, teachers can still upload courses and preview records, while attendance is paused and not counted.
+          </p>
+        </div>
+      </div>
+
+      <form id="working-schedule-form" class="space-y-4">
+        <div>
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-2">Regular Weekly Open Days (Checked = Working Day)</label>
+          <div class="grid grid-cols-4 sm:grid-cols-7 gap-2">
+            ${orderedWeekdays
+              .map((wd) => {
+                const checked = workingDaysSet.has(wd);
+                return `
+                  <label class="flex items-center justify-center gap-1.5 h-10 px-2 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                    checked
+                      ? 'bg-[#0a2463] text-white border-[#0a2463]'
+                      : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  } ${!isAdmin ? 'pointer-events-none opacity-75' : ''}">
+                    <input type="checkbox" name="workingDays" value="${wd}" ${checked ? 'checked' : ''} ${!isAdmin ? 'disabled' : ''} class="accent-amber-400 w-3.5 h-3.5" />
+                    <span>${WEEKDAY_NAMES_SHORT[wd]}</span>
+                  </label>
+                `;
+              })
+              .join('')}
+          </div>
+          <p class="text-[11px] text-slate-500 mt-1.5">
+            Weekly off: <strong>${orderedWeekdays.filter((wd) => !workingDaysSet.has(wd)).map((wd) => WEEKDAY_NAMES_FULL[wd]).join(', ') || 'None'}</strong>
+          </p>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-2">Monthly Recurring Off Days (Optional)</label>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+            ${recurringOptions
+              .map((opt) => {
+                const key = `${opt.weekday}:${opt.nth}`;
+                const checked = monthlyOffKeys.has(key);
+                return `
+                  <label class="flex items-center gap-2 p-2.5 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                    checked
+                      ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-200'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                  } ${!isAdmin ? 'pointer-events-none opacity-75' : ''}">
+                    <input type="checkbox" name="offWeekdaysOfMonth" value="${key}" ${checked ? 'checked' : ''} ${!isAdmin ? 'disabled' : ''} class="accent-amber-600 w-3.5 h-3.5 shrink-0" />
+                    <span>${esc(opt.label)}</span>
+                  </label>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+
+        <div class="space-y-2">
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">Specific Custom Holiday Dates (YYYY-MM-DD)</label>
+          <input type="hidden" name="customOffDatesJson" id="custom-off-dates-json" value="${esc(JSON.stringify(customOffDates))}" />
+          ${
+            isAdmin
+              ? `<div class="flex flex-wrap items-center gap-2">
+                  <input type="date" id="custom-off-date-input" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+                  <button type="button" id="add-custom-off-date-btn" class="h-9 px-3.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-800 dark:text-slate-200 cursor-pointer">
+                    + Add Holiday Date
+                  </button>
+                </div>`
+              : ''
+          }
+          <div id="custom-off-dates-list" class="flex flex-wrap gap-2">
+            ${
+              customOffDates.length === 0
+                ? `<span class="text-xs text-slate-400">No specific holiday dates added yet.</span>`
+                : customOffDates
+                    .map(
+                      (d) => `
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100/80 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-xs font-mono font-bold text-amber-950 dark:text-amber-200">
+                    ${esc(d)}
+                    ${
+                      isAdmin
+                        ? `<button type="button" data-remove-custom-off="${esc(d)}" class="text-amber-800 dark:text-amber-300 hover:text-red-600 font-extrabold cursor-pointer leading-none">&times;</button>`
+                        : ''
+                    }
+                  </span>
+                `
+                    )
+                    .join('')
+            }
+          </div>
+        </div>
+
+        ${
+          isAdmin
+            ? `<div class="flex items-center justify-between gap-3 pt-1 flex-wrap">
+                <span class="text-[11px] text-slate-500">${cfg.updatedAt ? `Last updated: ${esc(cfg.updatedAt.slice(0, 16).replace('T', ' '))}` : 'Using default Mon–Sat schedule'}</span>
+                <button type="submit" class="h-10 px-5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-extrabold cursor-pointer">
+                  ${busyBtnContent(state, 'save-working-schedule', 'Save Working Schedule')}
+                </button>
+              </div>`
+            : ''
+        }
+      </form>
+    </div>
+  `;
+}
+
+function renderTeacherUrgentAlertBanner(state: PortalState): string {
+  const urgentAlerts = (state.notifications || [])
+    .filter(
+      (n) =>
+        !n.read &&
+        (n.type === 'attendance' ||
+          /principal.?s?\s*office|late alert|class reminder|duty reminder|come to|vice principal/i.test(
+            `${n.title || ''} ${n.message || ''}`
+          ))
+    )
+    .slice(0, 3);
+  if (urgentAlerts.length === 0) return '';
+
+  const showPushBtn =
+    typeof Notification !== 'undefined' && Notification.permission === 'default';
+
+  return `
+    <div class="space-y-2">
+      ${urgentAlerts
+        .map(
+          (n) => `
+        <div class="p-4 rounded-2xl bg-red-600 text-white border border-red-400/50 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="space-y-0.5 min-w-0">
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold uppercase tracking-wider">Urgent Alert</span>
+              <span class="text-sm font-extrabold">${esc(n.title)}</span>
+              ${n.createdAt ? `<span class="text-[11px] text-red-100/90 font-mono">${esc(n.createdAt.slice(0, 16).replace('T', ' '))}</span>` : ''}
+            </div>
+            <p class="text-xs text-red-50 leading-relaxed">${esc(n.message)}</p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 flex-wrap">
+            ${
+              showPushBtn
+                ? `<button type="button" data-action="enable-device-push" class="h-9 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-extrabold cursor-pointer">
+                    Enable Push Alerts
+                  </button>`
+                : ''
+            }
+            <button type="button" data-mark-notif-read="${esc(n.id)}" class="h-9 px-3.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs font-bold cursor-pointer">
+              Acknowledge
+            </button>
+          </div>
+        </div>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
 function renderTeacherContent(state: PortalState): string {
   const activeClass = state.classes.find((c) => c.id === state.activeClassId);
   if (activeClass) {
     const todayKey = getTodayDateKey();
     const isPastLocked = state.selectedDate < todayKey;
+    const offInfo = isDateOffDay(state.selectedDate, state.workingSchedule);
+    const isOffDay = offInfo.isOff && state.currentUser.role !== 'admin';
+    const myIdLower = state.currentUser.id.toLowerCase();
+    const mySelfAtt = (state.teacherAttendance || []).find(
+      (r) => r.teacherId.toLowerCase() === myIdLower
+    );
+    const mustMarkSelfFirst =
+      !isOffDay && !isPastLocked && state.currentUser.role === 'teacher' && !mySelfAtt;
+    const controlsDisabled = isPastLocked || isOffDay || mustMarkSelfFirst;
+
     const leaveStudent = activeClass.students.find((s) => s.id === state.leaveModalStudentId);
+    const leaveQuota = leaveStudent
+      ? state.studentLeaveQuotaMap?.[leaveStudent.id] || {
+          usedDays: 0,
+          limit: state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
+          remainingDays: state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
+        }
+      : null;
+
+    const selfAttBannerHtml = mustMarkSelfFirst
+      ? `<div class="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p class="text-sm font-extrabold text-amber-950 dark:text-amber-200">Mark your own attendance first</p>
+            <p class="text-xs text-amber-800 dark:text-amber-300 mt-0.5">Student attendance controls are paused until you record your check-in for ${esc(state.selectedDate)}.</p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 flex-wrap">
+            <button type="button" data-teacher-self-att="Present" ${state.busyAction === 'teacher-self-att' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-xs font-bold cursor-pointer">
+              ${busyBtnContent(state, 'teacher-self-att', 'Mark Present')}
+            </button>
+            <button type="button" data-teacher-self-att="Late" ${state.busyAction === 'teacher-self-att' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white text-xs font-bold cursor-pointer">
+              Mark Late
+            </button>
+          </div>
+        </div>`
+      : '';
+
+    const offDayBannerHtml = isOffDay
+      ? `<div class="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-indigo-900 dark:text-indigo-200">
+          <p class="text-sm font-extrabold">Off Day — ${esc(offInfo.reason || 'Scheduled Holiday')} (${esc(state.selectedDate)})</p>
+          <p class="font-normal mt-0.5">Attendance is paused and not counted today. You can still upload courses, share diaries, and preview records.</p>
+        </div>`
+      : '';
+
     if (state.teacherReviewStage) {
       const p = activeClass.students.filter((s) => s.status === 'P').length;
       const a = activeClass.students.filter((s) => s.status === 'A').length;
       const l = activeClass.students.filter((s) => s.status === 'L').length;
       return `
+        ${renderTeacherUrgentAlertBanner(state)}
         <div class="card-surface p-5 flex items-center justify-between gap-3">
           <div>
             <h2 class="font-display text-lg font-bold">Review &amp; Save — ${esc(activeClass.gradeLabel)}</h2>
@@ -8807,27 +9054,87 @@ function renderTeacherContent(state: PortalState): string {
               </div>`
             : ''
         }
+        ${offDayBannerHtml}
+        ${selfAttBannerHtml}
         <div class="grid grid-cols-3 gap-3 sm:gap-4">
           <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Present</span><p class="font-display text-2xl font-bold text-emerald-600 tabular-nums mt-1">${p}</p></div>
           <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Absent</span><p class="font-display text-2xl font-bold text-red-600 tabular-nums mt-1">${a}</p></div>
           <div class="card-surface p-4 text-center"><span class="text-xs text-slate-500">Leave</span><p class="font-display text-2xl font-bold text-amber-600 tabular-nums mt-1">${l}</p></div>
         </div>
-        <button data-submit-class="${esc(activeClass.id)}" ${isPastLocked ? 'disabled' : ''} class="w-full h-12 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-45 disabled:cursor-not-allowed text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
+        <button data-submit-class="${esc(activeClass.id)}" ${controlsDisabled ? 'disabled' : ''} class="w-full h-12 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-45 disabled:cursor-not-allowed text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 cursor-pointer">
           ${busyBtnContent(state, 'submit-class', `${icon('send', 'w-4 h-4 text-amber-400')}<span>Save Attendance &amp; Alert Principal</span>`)}
         </button>
       `;
     }
 
+    const leaveModalHtml =
+      !controlsDisabled && leaveStudent && leaveQuota
+        ? `
+      <div id="student-leave-floating-modal" class="fixed inset-0 z-[80] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="w-full max-w-md rounded-2xl bg-white dark:bg-[#0B1F4B] border border-amber-300 dark:border-amber-700 shadow-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Leave Reason — ${esc(leaveStudent.name)}</h3>
+              <p class="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">${esc(leaveStudent.id)} · ${esc(state.selectedDate)}</p>
+            </div>
+            <button type="button" data-close-leave-sheet class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:text-slate-300 font-bold cursor-pointer">&times;</button>
+          </div>
+
+          <div class="p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            leaveQuota.remainingDays <= 0
+              ? 'bg-red-50 dark:bg-red-950/50 border-red-300 dark:border-red-800 text-red-900 dark:text-red-200'
+              : 'bg-amber-50/70 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-950 dark:text-amber-200'
+          }">
+            <span>Annual Leave Quota</span>
+            <strong class="font-mono">Used ${leaveQuota.usedDays}/${leaveQuota.limit} · ${leaveQuota.remainingDays} left</strong>
+          </div>
+
+          ${
+            leaveQuota.remainingDays <= 0
+              ? `<div class="p-3 rounded-xl bg-red-600/10 border border-red-400/50 space-y-2">
+                  <p class="text-xs font-extrabold text-red-700 dark:text-red-300">Leave limit reached — please mark Absent (A)</p>
+                  <button type="button" data-mark-absent-instead="${esc(leaveStudent.id)}" class="w-full h-10 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold cursor-pointer">
+                    Mark Absent (A)
+                  </button>
+                </div>`
+              : ''
+          }
+
+          <div class="grid grid-cols-2 gap-2">
+            ${LEAVE_ISSUE_REASONS.map(
+              (r) => `
+              <button type="button" data-mark-leave-reason="${esc(r.label)}" data-student-id="${esc(leaveStudent.id)}" class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] hover:bg-slate-50 dark:hover:bg-slate-800/60 text-xs font-semibold text-left cursor-pointer">${esc(r.label)}</button>
+            `
+            ).join('')}
+          </div>
+
+          <div id="leave-custom-reason-wrap" class="hidden space-y-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+            <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">Custom Leave Reason</label>
+            <input id="leave-custom-reason-input" type="text" placeholder="Type reason (e.g. Out of city with family)" class="w-full h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-xs" />
+            <button type="button" data-apply-custom-leave="${esc(leaveStudent.id)}" class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-extrabold cursor-pointer">
+              Apply Leave
+            </button>
+          </div>
+
+          <div class="flex justify-end pt-1">
+            <button type="button" data-close-leave-sheet class="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+          </div>
+        </div>
+      </div>
+    `
+        : '';
+
     return `
+      ${renderTeacherUrgentAlertBanner(state)}
       <div class="card-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-lg font-bold">${esc(activeClass.gradeLabel)} · Daily Attendance</h2>
           <p class="text-xs text-slate-500 mt-0.5">${esc(state.selectedDate)} · ${activeClass.students.length} active students${activeClass.submittedTime ? ` · Saved at <strong class="text-emerald-700 dark:text-emerald-400">${esc(activeClass.submittedTime)}</strong>` : ''}</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
-          <button data-batch-class="${esc(activeClass.id)}" data-batch-status="P" ${isPastLocked ? 'disabled' : ''} class="h-10 px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer">All Present</button>
-          <button data-batch-class="${esc(activeClass.id)}" data-batch-status="A" ${isPastLocked ? 'disabled' : ''} class="h-10 px-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer">All Absent</button>
-          <button data-action="proceed-review" ${isPastLocked ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-[#0a2463] disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+          <button data-batch-class="${esc(activeClass.id)}" data-batch-status="P" ${controlsDisabled ? 'disabled' : ''} class="h-10 px-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer">All Present</button>
+          <button data-batch-class="${esc(activeClass.id)}" data-batch-status="A" ${controlsDisabled ? 'disabled' : ''} class="h-10 px-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold cursor-pointer">All Absent</button>
+          <button data-action="proceed-review" ${controlsDisabled ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-[#0a2463] disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
             <span>Review &amp; Save</span>
             ${icon('chevron-right', 'w-3.5 h-3.5 text-amber-400')}
           </button>
@@ -8842,26 +9149,9 @@ function renderTeacherContent(state: PortalState): string {
             </div>`
           : ''
       }
-
-      ${
-        !isPastLocked && leaveStudent
-          ? `
-        <div class="card-surface p-5 space-y-3 border-amber-300 dark:border-amber-700 animate-enter">
-          <div class="flex items-center justify-between">
-            <h3 class="font-display text-sm font-bold">Choose Leave Reason — ${esc(leaveStudent.name)}</h3>
-            <button data-close-leave-sheet class="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer">Cancel</button>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            ${LEAVE_ISSUE_REASONS.map(
-              (r) => `
-              <button data-mark-leave-reason="${esc(r.label)}" data-student-id="${esc(leaveStudent.id)}" class="p-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-xs font-semibold text-left cursor-pointer">${esc(r.label)}</button>
-            `
-            ).join('')}
-          </div>
-        </div>
-      `
-          : ''
-      }
+      ${offDayBannerHtml}
+      ${selfAttBannerHtml}
+      ${leaveModalHtml}
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
         ${activeClass.students
@@ -8869,7 +9159,7 @@ function renderTeacherContent(state: PortalState): string {
             const leaveLocked = Boolean(
               s.acceptedLeaveLocked || (s.status === 'L' && (s.remark === 'Accepted Leave' || s.remark === 'Approved Leave'))
             );
-            const rowDisabled = isPastLocked || leaveLocked;
+            const rowDisabled = controlsDisabled || leaveLocked;
             return `
           <div class="card-surface p-4 flex items-center justify-between gap-3 ${leaveLocked ? 'border-amber-300 dark:border-amber-700 bg-amber-50/35 dark:bg-amber-950/15' : ''}">
             <div class="min-w-0">
@@ -9501,15 +9791,39 @@ function renderTeacherContent(state: PortalState): string {
     (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() !== myIdLower
   );
 
+  const offInfoHome = isDateOffDay(state.selectedDate, state.workingSchedule);
+  const isHomeOffDay = offInfoHome.isOff && state.currentUser.role !== 'admin';
+  const homePastLocked = state.selectedDate < getTodayDateKey();
+  const homeNeedSelfFirst = !isHomeOffDay && !homePastLocked && state.currentUser.role === 'teacher' && !mySelfAtt;
+
   return `
+    ${renderTeacherUrgentAlertBanner(state)}
+    ${
+      isHomeOffDay
+        ? `<div class="p-4 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-indigo-900 dark:text-indigo-200">
+            <p class="text-sm font-extrabold">Off Day — ${esc(offInfoHome.reason || 'Scheduled Holiday')} (${esc(state.selectedDate)})</p>
+            <p class="font-normal mt-0.5">Attendance is paused and not counted today. You can still upload courses, share diaries, and preview records.</p>
+          </div>`
+        : ''
+    }
+    ${
+      homeNeedSelfFirst
+        ? `<div class="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p class="text-sm font-extrabold text-amber-950 dark:text-amber-200">Mark your own attendance first</p>
+              <p class="text-xs text-amber-800 dark:text-amber-300 mt-0.5">Please check in below as Present or Late before marking student attendance.</p>
+            </div>
+          </div>`
+        : ''
+    }
     ${pendingLeaves?renderLeaveReviewCard(state.leaveRequests.filter(l=>l.applicantRole!=='teacher'&&l.status==='Pending'),'Student leave requests'):''}
     ${(() => {
-      const selfPastLocked = state.selectedDate < getTodayDateKey();
+      const selfPastLocked = homePastLocked;
       const selfLeaveLocked = Boolean(
         mySelfAtt?.acceptedLeaveLocked || (mySelfAtt?.status === 'Leave' && mySelfAtt?.markedBy === 'leave')
       );
-      const selfDisabled = selfPastLocked || selfLeaveLocked || state.busyAction === 'teacher-self-att';
-      return `<div class="card-surface p-5 space-y-3">
+      const selfDisabled = selfPastLocked || isHomeOffDay || selfLeaveLocked || state.busyAction === 'teacher-self-att';
+      return `<div class="card-surface p-5 space-y-3 ${homeNeedSelfFirst ? 'border-amber-400 dark:border-amber-600 ring-2 ring-amber-300/40' : ''}">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>
           <div class="flex items-center gap-2 flex-wrap">
@@ -9523,9 +9837,9 @@ function renderTeacherContent(state: PortalState): string {
                 ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                 : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
             }">
-              ${mySelfAtt ? `${esc(mySelfAtt.status)}${mySelfAtt.checkInTime ? ` · ${esc(mySelfAtt.checkInTime)}` : ''}` : 'Not Sent Today'}
+              ${mySelfAtt ? `${esc(mySelfAtt.status)}${mySelfAtt.checkInTime ? ` · ${esc(mySelfAtt.checkInTime)}` : ''}` : isHomeOffDay ? 'Paused (Off Day)' : 'Not Sent Today'}
             </span>
-            ${selfLeaveLocked ? `<span class="px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-950 dark:text-amber-200 text-[10px] font-extrabold">Accepted Leave · Locked</span>` : selfPastLocked ? `<span class="px-2 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-800 dark:text-red-300 text-[10px] font-bold">Previous Day Locked</span>` : ''}
+            ${selfLeaveLocked ? `<span class="px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-950 dark:text-amber-200 text-[10px] font-extrabold">Accepted Leave · Locked</span>` : isHomeOffDay ? `<span class="px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-200 text-[10px] font-bold">Off Day</span>` : selfPastLocked ? `<span class="px-2 py-0.5 rounded bg-red-100 dark:bg-red-950 text-red-800 dark:text-red-300 text-[10px] font-bold">Previous Day Locked</span>` : ''}
           </div>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Send your daily attendance to Principal using your real-time device clock. If you had assigned a substitute, sending Present/Late automatically ends the substitution.

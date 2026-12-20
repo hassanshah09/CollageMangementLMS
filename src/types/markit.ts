@@ -1678,6 +1678,64 @@ export const LEAVE_REJECTION_REASONS = [
   'Other policy restriction',
 ] as const;
 
+export interface MonthlyOffWeekdayRule {
+  weekday: number; // 0=Sun, 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri, 6=Sat
+  nth: 1 | 2 | 3 | 4 | 5; // 1st..4th, or 5=last occurrence of that weekday in the month
+}
+
+export interface WorkingScheduleConfig {
+  workingDays: number[]; // 0=Sun..6=Sat
+  offWeekdaysOfMonth?: MonthlyOffWeekdayRule[];
+  customOffDates?: string[]; // YYYY-MM-DD
+  updatedAt?: string;
+}
+
+export const DEFAULT_WORKING_SCHEDULE: WorkingScheduleConfig = {
+  workingDays: [1, 2, 3, 4, 5, 6], // Mon–Sat open by default, Sunday off
+  offWeekdaysOfMonth: [],
+  customOffDates: [],
+};
+
+export const WEEKDAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+export const WEEKDAY_NAMES_FULL = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+
+export function isDateOffDay(
+  dateKey: string,
+  schedule?: WorkingScheduleConfig | null
+): { isOff: boolean; reason?: string } {
+  if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return { isOff: false };
+  const cfg = schedule && Array.isArray(schedule.workingDays) && schedule.workingDays.length > 0
+    ? schedule
+    : DEFAULT_WORKING_SCHEDULE;
+
+  if (Array.isArray(cfg.customOffDates) && cfg.customOffDates.includes(dateKey)) {
+    return { isOff: true, reason: 'Scheduled Holiday / Custom Off Day' };
+  }
+
+  const dt = new Date(`${dateKey}T12:00:00Z`);
+  if (!Number.isFinite(dt.getTime())) return { isOff: false };
+  const weekday = dt.getUTCDay(); // 0=Sun..6=Sat
+  const dayOfMonth = dt.getUTCDate();
+  const nth = Math.ceil(dayOfMonth / 7); // 1..5
+  const nextWeek = new Date(dt.getTime() + 7 * 86_400_000);
+  const isLastOfMonth = nextWeek.getUTCMonth() !== dt.getUTCMonth();
+
+  if (!cfg.workingDays.includes(weekday)) {
+    return { isOff: true, reason: `${WEEKDAY_NAMES_FULL[weekday]} Off (Regular Weekly Holiday)` };
+  }
+
+  const rules = cfg.offWeekdaysOfMonth || [];
+  for (const r of rules) {
+    if (r.weekday === weekday) {
+      if (r.nth === nth || (r.nth === 5 && isLastOfMonth)) {
+        const label = r.nth === 5 ? 'Last' : r.nth === 1 ? '1st' : r.nth === 2 ? '2nd' : r.nth === 3 ? '3rd' : '4th';
+        return { isOff: true, reason: `${label} ${WEEKDAY_NAMES_FULL[weekday]} Off (Monthly Schedule)` };
+      }
+    }
+  }
+  return { isOff: false };
+}
+
 export const ASSETS = {
   logo: '/src/assets/images/markit_lms_logo_1796031893665.jpg',
 };

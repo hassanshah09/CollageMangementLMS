@@ -47,6 +47,7 @@ import {
   HxAIChatMessage,
   HxAIPendingAction,
   isCoordinationStaffRole,
+  isDateOffDay,
   isSchoolModuleEnabled,
   LOCKED_MODULES,
   mapSelectedModulesToKeys,
@@ -307,6 +308,8 @@ const state: PortalState = {
   annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
   teacherAnnualLeaveLimit: DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   teacherLeaveQuota: null,
+  workingSchedule: null,
+  studentLeaveQuotaMap: {},
   teacherAttendance: [],
   teacherSubstitutions: [],
   freePoolTeacherIds: [],
@@ -2009,6 +2012,8 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
     state.teacherAnnualLeaveLimit = w.teacherAnnualLeaveLimit;
   }
   state.teacherLeaveQuota = w.teacherLeaveQuota || null;
+  if (w.workingSchedule !== undefined) state.workingSchedule = w.workingSchedule || null;
+  state.studentLeaveQuotaMap = w.studentLeaveQuotaMap || {};
   state.teacherAttendance = w.teacherAttendance || [];
   state.teacherSubstitutions = w.teacherSubstitutions || [];
   state.freePoolTeacherIds = w.freePoolTeacherIds || [];
@@ -2750,6 +2755,8 @@ async function handleSignOut() {
   state.watchlist = [];
   state.teacherAllocations = [];
   state.teacherAttendance = [];
+  state.workingSchedule = null;
+  state.studentLeaveQuotaMap = {};
   state.teacherSubstitutions = [];
   state.freePoolTeacherIds = [];
   state.adminOtpChallenge = null;
@@ -6062,6 +6069,22 @@ function bindEvents() {
         showToast('Previous day attendance is locked.');
         return;
       }
+      if (state.currentUser.role !== 'admin') {
+        const off = isDateOffDay(state.selectedDate, state.workingSchedule);
+        if (off.isOff) {
+          showToast(`Off Day (${off.reason || 'Holiday'}) — Attendance is paused.`);
+          return;
+        }
+      }
+      if (
+        state.currentUser.role === 'teacher' &&
+        !state.teacherAttendance.some(
+          (r) => r.teacherId.toLowerCase() === state.currentUser.id.toLowerCase()
+        )
+      ) {
+        showToast('Please mark your own attendance first.');
+        return;
+      }
       const classId = el.dataset.batchClass!;
       const status = el.dataset.batchStatus as AttendanceStatus;
       const clientLocalTime = getClientLocalTime();
@@ -6096,6 +6119,22 @@ function bindEvents() {
         showToast('Previous day attendance is locked.');
         return;
       }
+      if (state.currentUser.role !== 'admin') {
+        const off = isDateOffDay(state.selectedDate, state.workingSchedule);
+        if (off.isOff) {
+          showToast(`Off Day (${off.reason || 'Holiday'}) — Attendance is paused.`);
+          return;
+        }
+      }
+      if (
+        state.currentUser.role === 'teacher' &&
+        !state.teacherAttendance.some(
+          (r) => r.teacherId.toLowerCase() === state.currentUser.id.toLowerCase()
+        )
+      ) {
+        showToast('Please mark your own attendance first.');
+        return;
+      }
       const studentId = el.dataset.markStudent!;
       const classId = state.activeClassId!;
       const activeCls = state.classes.find((c) => c.id === classId);
@@ -6106,8 +6145,10 @@ function bindEvents() {
       }
       const status = el.dataset.markStatus as AttendanceStatus;
       if (status === 'L') {
+        const savedScrollY = window.scrollY;
         state.leaveModalStudentId = studentId;
         render();
+        window.scrollTo({ top: savedScrollY });
         return;
       }
       const clientLocalTime = getClientLocalTime();
@@ -6138,6 +6179,38 @@ function bindEvents() {
     };
   });
 
+  const submitStudentLeaveReason = async (studentId: string, leaveReason: string) => {
+    const savedScrollY = window.scrollY;
+    const classId = state.activeClassId!;
+    const clientLocalTime = getClientLocalTime();
+    state.leaveModalStudentId = null;
+    const out = await callOrQueueMutation(
+      `Leave mark ${studentId}`,
+      '/api/teacher/attendance/student',
+      { classId, studentId, status: 'L', leaveReason, dateKey: state.selectedDate, clientLocalTime },
+      () => {
+        state.classes = state.classes.map((c) =>
+          c.id === classId
+            ? {
+                ...c,
+                submittedTime: clientLocalTime,
+                students: c.students.map((s) =>
+                  s.id === studentId ? { ...s, status: 'L', leaveReason } : s
+                ),
+              }
+            : c
+        );
+      }
+    );
+    if (!out.queued) {
+      if (!out.ok && out.data?.error) showToast(out.data.error);
+      await reloadWorkspace();
+    } else {
+      render();
+    }
+    window.scrollTo({ top: savedScrollY });
+  };
+
   document.querySelectorAll<HTMLElement>('[data-mark-leave-reason]').forEach((el) => {
     el.onclick = async () => {
       if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
@@ -6146,13 +6219,44 @@ function bindEvents() {
       }
       const leaveReason = el.dataset.markLeaveReason!;
       const studentId = el.dataset.studentId!;
+      if (leaveReason.toLowerCase() === 'other') {
+        const wrap = document.getElementById('leave-custom-reason-wrap');
+        const input = document.getElementById('leave-custom-reason-input') as HTMLInputElement | null;
+        if (wrap) {
+          wrap.classList.remove('hidden');
+          input?.focus();
+          return;
+        }
+      }
+      await submitStudentLeaveReason(studentId, leaveReason);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-apply-custom-leave]').forEach((el) => {
+    el.onclick = async () => {
+      const studentId = el.dataset.applyCustomLeave!;
+      const input = document.getElementById('leave-custom-reason-input') as HTMLInputElement | null;
+      const customReason = input?.value?.trim();
+      if (!customReason) {
+        showToast('Please enter a custom leave reason.');
+        input?.focus();
+        return;
+      }
+      await submitStudentLeaveReason(studentId, customReason);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-mark-absent-instead]').forEach((el) => {
+    el.onclick = async () => {
+      const savedScrollY = window.scrollY;
+      const studentId = el.dataset.markAbsentInstead!;
       const classId = state.activeClassId!;
       const clientLocalTime = getClientLocalTime();
       state.leaveModalStudentId = null;
       const out = await callOrQueueMutation(
-        `Leave mark ${studentId}`,
+        `Mark ${studentId}`,
         '/api/teacher/attendance/student',
-        { classId, studentId, status: 'L', leaveReason, dateKey: state.selectedDate, clientLocalTime },
+        { classId, studentId, status: 'A', dateKey: state.selectedDate, clientLocalTime },
         () => {
           state.classes = state.classes.map((c) =>
             c.id === classId
@@ -6160,7 +6264,7 @@ function bindEvents() {
                   ...c,
                   submittedTime: clientLocalTime,
                   students: c.students.map((s) =>
-                    s.id === studentId ? { ...s, status: 'L', leaveReason } : s
+                    s.id === studentId ? { ...s, status: 'A', leaveReason: undefined } : s
                   ),
                 }
               : c
@@ -6173,13 +6277,30 @@ function bindEvents() {
       } else {
         render();
       }
+      window.scrollTo({ top: savedScrollY });
     };
   });
 
-  document.querySelector('[data-close-leave-sheet]')?.addEventListener('click', () => {
-    state.leaveModalStudentId = null;
-    render();
+  document.querySelectorAll<HTMLElement>('[data-close-leave-sheet]').forEach((el) => {
+    el.onclick = () => {
+      const savedScrollY = window.scrollY;
+      state.leaveModalStudentId = null;
+      render();
+      window.scrollTo({ top: savedScrollY });
+    };
   });
+
+  const leaveFloatingBackdrop = document.getElementById('student-leave-floating-modal');
+  if (leaveFloatingBackdrop) {
+    leaveFloatingBackdrop.onclick = (ev) => {
+      if (ev.target === leaveFloatingBackdrop) {
+        const savedScrollY = window.scrollY;
+        state.leaveModalStudentId = null;
+        render();
+        window.scrollTo({ top: savedScrollY });
+      }
+    };
+  }
 
   document.querySelectorAll<HTMLElement>('[data-submit-class]').forEach((el) => {
     el.onclick = async () => {
@@ -9497,6 +9618,13 @@ function bindEvents() {
         showToast('Previous day attendance is locked.');
         return;
       }
+      if (state.currentUser.role !== 'admin') {
+        const off = isDateOffDay(state.selectedDate, state.workingSchedule);
+        if (off.isOff) {
+          showToast(`Off Day (${off.reason || 'Holiday'}) — Attendance is paused today.`);
+          return;
+        }
+      }
       const myRec = state.teacherAttendance.find(
         (r) => r.teacherId.toLowerCase() === state.currentUser.id.toLowerCase() && r.dateKey === state.selectedDate
       );
@@ -9613,6 +9741,10 @@ function bindEvents() {
                 <div><strong class="block text-slate-900 dark:text-white">Attendance / Late Alert</strong><span class="text-[11px] text-slate-500">Marks teacher Late &amp; sends urgent push alert</span></div>
               </label>
               <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="office" class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Come to the Principal&apos;s Office</strong><span class="text-[11px] text-slate-500">Ask teacher to report immediately to the Principal&apos;s Office</span></div>
+              </label>
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
                 <input type="radio" name="alertType" value="custom" class="accent-[#081A42]">
                 <div><strong class="block text-slate-900 dark:text-white">Custom Principal Alert</strong><span class="text-[11px] text-slate-500">Send a custom high-vibration notice</span></div>
               </label>
@@ -9660,6 +9792,97 @@ function bindEvents() {
       });
       document.body.appendChild(modal);
     };
+  });
+
+  const readCustomOffDatesFromDom = (): string[] => {
+    const hidden = document.getElementById('custom-off-dates-json') as HTMLInputElement | null;
+    if (!hidden?.value) return [];
+    try {
+      const arr = JSON.parse(hidden.value);
+      return Array.isArray(arr) ? arr.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const syncCustomOffDatesDom = (dates: string[]) => {
+    const sorted = Array.from(new Set(dates)).sort();
+    const hidden = document.getElementById('custom-off-dates-json') as HTMLInputElement | null;
+    if (hidden) hidden.value = JSON.stringify(sorted);
+    const list = document.getElementById('custom-off-dates-list');
+    if (!list) return;
+    if (sorted.length === 0) {
+      list.innerHTML = `<span class="text-xs text-slate-400">No specific holiday dates added yet.</span>`;
+      return;
+    }
+    list.innerHTML = sorted
+      .map(
+        (d) => `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100/80 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-xs font-mono font-bold text-amber-950 dark:text-amber-200">${escapeHtml(d)}<button type="button" data-remove-custom-off="${escapeHtml(d)}" class="text-amber-800 dark:text-amber-300 hover:text-red-600 font-extrabold cursor-pointer leading-none">&times;</button></span>`
+      )
+      .join('');
+    list.querySelectorAll<HTMLElement>('[data-remove-custom-off]').forEach((btn) => {
+      btn.onclick = () => {
+        const target = btn.dataset.removeCustomOff || '';
+        syncCustomOffDatesDom(readCustomOffDatesFromDom().filter((d) => d !== target));
+      };
+    });
+  };
+
+  document.getElementById('add-custom-off-date-btn')?.addEventListener('click', () => {
+    const input = document.getElementById('custom-off-date-input') as HTMLInputElement | null;
+    const val = input?.value?.trim() || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+      showToast('Please select a valid holiday date.');
+      return;
+    }
+    syncCustomOffDatesDom([...readCustomOffDatesFromDom(), val]);
+    if (input) input.value = '';
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-custom-off]').forEach((btn) => {
+    btn.onclick = () => {
+      const target = btn.dataset.removeCustomOff || '';
+      syncCustomOffDatesDom(readCustomOffDatesFromDom().filter((d) => d !== target));
+    };
+  });
+
+  document.getElementById('working-schedule-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'save-working-schedule') return;
+    const form = e.target as HTMLFormElement;
+    const workingDays = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="workingDays"]:checked'))
+      .map((cb) => Number(cb.value))
+      .filter((n) => Number.isFinite(n) && n >= 0 && n <= 6);
+    if (workingDays.length === 0) {
+      showToast('Select at least one regular working day.');
+      return;
+    }
+    const offWeekdaysOfMonth = Array.from(
+      form.querySelectorAll<HTMLInputElement>('input[name="offWeekdaysOfMonth"]:checked')
+    )
+      .map((cb) => {
+        const [wd, nth] = String(cb.value).split(':').map(Number);
+        if (!Number.isFinite(wd) || !Number.isFinite(nth)) return null;
+        return { weekday: wd, nth: nth as 1 | 2 | 3 | 4 | 5 };
+      })
+      .filter((x): x is { weekday: number; nth: 1 | 2 | 3 | 4 | 5 } => Boolean(x));
+    const customOffDates = readCustomOffDatesFromDom();
+
+    state.busyAction = 'save-working-schedule';
+    render();
+    const res = await api('/api/admin/working-schedule', {
+      method: 'POST',
+      body: JSON.stringify({ workingDays, offWeekdaysOfMonth, customOffDates }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.workingSchedule) state.workingSchedule = res.data.workingSchedule;
+      await reloadWorkspace();
+      showToast('Working days & monthly off-day schedule saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save working schedule');
+    }
   });
 
   document.getElementById('teacher-substitution-form')?.addEventListener('submit', async (e) => {

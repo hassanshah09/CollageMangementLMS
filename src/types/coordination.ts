@@ -1,17 +1,22 @@
 import type { SchoolModuleKey } from './markit';
 
 export const modules = {
-  records: 'Student & teacher records',
+  records: 'Student & teacher records (both)',
+  records_students: 'Students records only',
+  records_teachers: 'Teachers records only',
   attendance: 'Attendance reports',
   timetable: 'Timetable & subjects',
   requests: 'Support & password resets',
   fees: 'Fees, banks & payment proofs',
   results: 'Review & publish results',
   announcements: 'Announcements',
+  forms: 'Custom Form Builder',
   monitor_staff: 'Monitor Finance & Coordinators Activity',
+  monitor_classes: 'Live Class & Teacher Monitoring + Reminders',
 };
 export type Grant = keyof typeof modules;
 export const defaults: Grant[] = ['records','attendance','timetable','requests'];
+export const VP_CORE_GRANTS: Grant[] = ['monitor_staff', 'monitor_classes', 'forms'];
 export interface AcademicRecord {
   dob: string;
   address: string;
@@ -188,6 +193,32 @@ export const SUGGESTED_VP_TASKS_BY_MODULE: Record<
   ],
 };
 
+export interface VpTeacherMonitorRow {
+  id: string;
+  name: string;
+  subject?: string;
+  status: 'Present' | 'Late' | 'Absent' | 'Leave' | 'Unmarked';
+  checkInTime?: string;
+  note?: string;
+  coursesUploadedToday: number;
+  totalCoursesUploaded: number;
+  latestCourseTitle?: string;
+  upcomingSubjects: string[];
+}
+
+export interface VpClassMonitorRow {
+  id: string;
+  gradeLabel: string;
+  sectionLabel: string;
+  teacherName: string;
+  status: 'marked' | 'pending' | 'upcoming';
+  submittedTime?: string;
+  present: number;
+  absent: number;
+  leave: number;
+  total: number;
+}
+
 export type Desk = {
   grants?: Grant[];
   accounts?: Account[];
@@ -196,6 +227,11 @@ export type Desk = {
   cvMandatory?: boolean;
   coordinatorLogs?: { id: string; actor: string; actorId?: string; dateLabel: string; title: string; changeSummary: string }[];
   delegatedTasks?: DelegatedTask[];
+  monitoringSnapshot?: {
+    dateKey: string;
+    teachers: VpTeacherMonitorRow[];
+    classes: VpClassMonitorRow[];
+  };
 };
 export function dueNow(rows: {status:string;dueDate:string;netAmount:number}[], today:string) {
   return rows.some(c => c.status !== 'Paid' && c.netAmount > 0 && !!c.dueDate && c.dueDate <= today);

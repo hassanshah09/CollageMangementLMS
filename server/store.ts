@@ -1,5 +1,5 @@
 import {gunzipSync} from 'node:zlib';
-import {modules, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, type DelegatedTask, formatPendingElapsed} from '../src/types/coordination';
+import {modules, VP_CORE_GRANTS, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, type DelegatedTask, type VpTeacherMonitorRow, type VpClassMonitorRow, formatPendingElapsed} from '../src/types/coordination';
 import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
@@ -27,6 +27,10 @@ import {
   type DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+  DEFAULT_WORKING_SCHEDULE,
+  isDateOffDay,
+  type MonthlyOffWeekdayRule,
+  type WorkingScheduleConfig,
   DEFAULT_RELATIVE_PASSWORD,
   deriveSchoolPrefix,
   type ExamCycle,
@@ -211,6 +215,7 @@ export interface StoreState {
   classStartAlertsSent?: Record<string, boolean>;
   hxaiTeacherUsageLogs?: HxAITeacherUsageLog[];
   delegatedTasks?: DelegatedTask[];
+  workingSchedule?: WorkingScheduleConfig;
 }
 
 export interface StorePersistence {
@@ -1103,6 +1108,10 @@ export class MarkItStore {
               typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
                 ? parsed.annualLeaveLimit
                 : DEFAULT_ANNUAL_LEAVE_LIMIT,
+            workingSchedule:
+              parsed.workingSchedule && Array.isArray(parsed.workingSchedule.workingDays)
+                ? parsed.workingSchedule
+                : { ...DEFAULT_WORKING_SCHEDULE },
             teacherAnnualLeaveLimit:
               typeof parsed.teacherAnnualLeaveLimit === 'number' && parsed.teacherAnnualLeaveLimit >= 1
                 ? parsed.teacherAnnualLeaveLimit
@@ -1440,6 +1449,10 @@ export class MarkItStore {
         typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
           ? parsed.annualLeaveLimit
           : DEFAULT_ANNUAL_LEAVE_LIMIT,
+      workingSchedule:
+        parsed.workingSchedule && Array.isArray(parsed.workingSchedule.workingDays)
+          ? parsed.workingSchedule
+          : { ...DEFAULT_WORKING_SCHEDULE },
       teacherAnnualLeaveLimit:
         typeof parsed.teacherAnnualLeaveLimit === 'number' && parsed.teacherAnnualLeaveLimit >= 1
           ? parsed.teacherAnnualLeaveLimit
@@ -2435,7 +2448,15 @@ export class MarkItStore {
   }
 
   public can(user: StoredUserRecord, grant: Grant) {
-    return user.role === 'admin' || (isCoordinationStaffRole(user.role) && user.isActive !== false && !!user.grants?.includes(grant));
+    if (user.role === 'admin') return true;
+    if (!isCoordinationStaffRole(user.role) || user.isActive === false) return false;
+    if (user.role === 'vice_principal' && VP_CORE_GRANTS.includes(grant)) return true;
+    const grants = user.grants || [];
+    if (grants.includes(grant)) return true;
+    if ((grant === 'records_students' || grant === 'records_teachers') && grants.includes('records')) {
+      return true;
+    }
+    return false;
   }
 
   public recipients(grant: Grant, privileged = false) {
@@ -2615,6 +2636,66 @@ export class MarkItStore {
           .slice(0, 60)
           .map(a => ({ id: a.id, actor: a.actor, dateLabel: a.dateLabel, title: a.title, changeSummary: a.changeSummary }))
       : undefined;
+    const canMonitorClasses = admin || user.role === 'vice_principal' || this.can(user, 'monitor_classes');
+    const todayKey = getTodayDateKey();
+    const canSeeAllRecords = this.can(user, 'records');
+    const canSeeStudents = canSeeAllRecords || this.can(user, 'records_students');
+    const canSeeTeachers = canSeeAllRecords || this.can(user, 'records_teachers');
+    const filteredRecords = people
+      .filter((u) => {
+        if (u === user) return true;
+        if (u.role === 'student') return canSeeStudents;
+        if (u.role === 'teacher') return canSeeTeachers;
+        return false;
+      })
+      .map((u) => ({ id: u.id, record: u.academic }));
+
+    let monitoringSnapshot: Desk['monitoringSnapshot'] = undefined;
+    if (canMonitorClasses) {
+      const todayAtt = this.getTeacherAttendanceForDate(todayKey);
+      const attById = new Map(todayAtt.map((a) => [a.teacherId.toLowerCase(), a]));
+      const allCourses = this.state.courseMaterials || [];
+      const allSubjects = this.state.subjectClasses || [];
+      const teachers: VpTeacherMonitorRow[] = this.state.users
+        .filter((u) => u.role === 'teacher' && u.isActive !== false)
+        .map((t) => {
+          const rec = attById.get(t.id.toLowerCase());
+          const tCourses = allCourses.filter((c) => c.teacherId.toLowerCase() === t.id.toLowerCase());
+          const todayCourses = tCourses.filter((c) => (c.createdAt || '').startsWith(todayKey));
+          const latest = [...tCourses].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))[0];
+          const upcomingSubjects = allSubjects
+            .filter((sc) => sc.teacherId.toLowerCase() === t.id.toLowerCase())
+            .slice(0, 4)
+            .map((sc) => `${sc.subjectName} (${sc.className})`);
+          return {
+            id: t.id,
+            name: t.name,
+            subject: t.subject,
+            status: rec?.status || 'Unmarked',
+            checkInTime: rec?.checkInTime,
+            note: rec?.note,
+            coursesUploadedToday: todayCourses.length,
+            totalCoursesUploaded: tCourses.length,
+            latestCourseTitle: latest?.title,
+            upcomingSubjects,
+          };
+        });
+      const todayClasses = this.getClassesForDate(todayKey);
+      const classes: VpClassMonitorRow[] = todayClasses.map((c) => ({
+        id: c.id,
+        gradeLabel: c.gradeLabel,
+        sectionLabel: c.sectionLabel,
+        teacherName: c.teacherName || 'Unassigned',
+        status: c.status,
+        submittedTime: c.submittedTime,
+        present: c.students.filter((s) => s.status === 'P').length,
+        absent: c.students.filter((s) => s.status === 'A').length,
+        leave: c.students.filter((s) => s.status === 'L').length,
+        total: c.students.length,
+      }));
+      monitoringSnapshot = { dateKey: todayKey, teachers, classes };
+    }
+
     return {
       grants: user.grants,
       cvMandatory: this.state.cvMandatoryForTeachers === true,
@@ -2628,15 +2709,11 @@ export class MarkItStore {
         actionCount: u.actionCount || 0,
         recentActions: (u.recentActions || []).slice(0, 10),
       })) : undefined,
-      records: (this.can(user,'records') ? people : self).map(u=>({id:u.id,record:u.academic})),
+      records: filteredRecords,
       tickets: (this.can(user,'requests') ? people : self).flatMap(u=>(u.tickets||[]).map(t=>({...t,userId:u.id}))),
       coordinatorLogs,
-      delegatedTasks:
-        admin || user.role === 'vice_principal' || this.can(user, 'monitor_staff')
-          ? (this.state.delegatedTasks || []).filter(
-              (t) => admin || t.assignedTo.toLowerCase() === user.id.toLowerCase()
-            )
-          : [],
+      delegatedTasks: [],
+      monitoringSnapshot,
     };
   }
 
@@ -2675,13 +2752,17 @@ export class MarkItStore {
         break;
       }
       case 'cv-toggle': {
-        if (actor.role !== 'admin') throw Error('Administrator required.');
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
         this.state.cvMandatoryForTeachers = body.mandatory === true;
         audit('CV requirement updated', 'Teachers', this.state.cvMandatoryForTeachers ? 'CV upload set to Mandatory' : 'CV upload set to Optional');
         break;
       }
       case 'form-add': {
-        if (actor.role !== 'admin') throw Error('Administrator required.');
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
         const label = value('label', 120);
         const fieldType = value('fieldType', 30) as CustomProfileField['fieldType'];
         const targetRole = (value('targetRole', 20) || 'all') as CustomProfileField['targetRole'];
@@ -2701,15 +2782,44 @@ export class MarkItStore {
         audit('Custom form field added', newField.label, `${newField.targetRole} · ${newField.fieldType} · ${newField.isRequired ? 'Required' : 'Optional'}`);
         break;
       }
+      case 'form-edit': {
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
+        const fid = value('fieldId', 80);
+        const label = value('label', 120);
+        const fieldType = value('fieldType', 30) as CustomProfileField['fieldType'];
+        const targetRole = (value('targetRole', 20) || 'all') as CustomProfileField['targetRole'];
+        if (!fid || !label) throw Error('Field ID and question label are required.');
+        if (!['text', 'number', 'date', 'textarea', 'select', 'checkbox', 'file'].includes(fieldType)) throw Error('Choose a valid field type.');
+        const rawOptions = Array.isArray(body.options) ? body.options : String(body.options || '').split(/[\n,]+/);
+        const options = rawOptions.map(x => String(x || '').trim()).filter(Boolean).slice(0, 30);
+        if (fieldType === 'select' && options.length < 2) throw Error('Add at least 2 dropdown options separated by commas or new lines.');
+        const updated = this.updateCustomProfileField(fid, {
+          label,
+          fieldType,
+          targetRole: ['all', 'student', 'teacher'].includes(targetRole) ? targetRole : 'all',
+          isRequired: body.isRequired === true,
+          placeholder: value('placeholder', 120) || undefined,
+          options: fieldType === 'select' ? options : undefined,
+        });
+        if (!updated) throw Error('Form field not found.');
+        audit('Custom form field edited', updated.label, `${updated.targetRole} · ${updated.fieldType} · ${updated.isRequired ? 'Required' : 'Optional'}`);
+        break;
+      }
       case 'form-delete': {
-        if (actor.role !== 'admin') throw Error('Administrator required.');
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
         const fid = value('fieldId', 80);
         if (!fid || !this.deleteCustomProfileField(fid)) throw Error('Form field not found.');
         audit('Custom form field deleted', fid, 'Removed from profile form');
         break;
       }
       case 'form-toggle-req': {
-        if (actor.role !== 'admin') throw Error('Administrator required.');
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
         const fid = value('fieldId', 80);
         const fld = this.getCustomProfileFields().find(f => f.id === fid);
         if (!fld) throw Error('Form field not found.');
@@ -2718,7 +2828,9 @@ export class MarkItStore {
         break;
       }
       case 'form-move': {
-        if (actor.role !== 'admin') throw Error('Administrator required.');
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
         const fid = value('fieldId', 80);
         const dir = value('dir', 10) === 'up' ? -1 : 1;
         const fields = this.getCustomProfileFields();
@@ -2731,9 +2843,62 @@ export class MarkItStore {
         }
         break;
       }
+      case 'vp-remind': {
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'monitor_classes')) {
+          throw Error('Only Principal or Vice Principal can send teacher reminders.');
+        }
+        const teacherId = value('teacherId', 60);
+        const preset = value('preset', 30) || 'class';
+        const note = value('note', 500);
+        const teacher = this.state.users.find(
+          (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() === teacherId.toLowerCase()
+        );
+        if (!teacher) throw Error('Teacher not found.');
+        const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+        const today = getTodayDateKey();
+        const defaultTitle =
+          preset === 'office'
+            ? `Come to Principal's Office · ${teacher.name}`
+            : preset === 'late'
+            ? `Attendance / Late Reminder · ${teacher.name}`
+            : preset === 'duty'
+            ? `Exam Duty Reminder · ${teacher.name}`
+            : `Class Reminder · ${teacher.name}`;
+        const defaultMsg =
+          preset === 'office'
+            ? `Please come to the Principal's Office right away (${actor.name}).`
+            : preset === 'late'
+            ? `Please mark your attendance and report to class immediately (${actor.name}).`
+            : preset === 'duty'
+            ? `Please report to your assigned exam duty room right away (${actor.name}).`
+            : `You are not marked in class yet. Please report to your class immediately (${actor.name}).`;
+        const msg = note || defaultMsg;
+        this.state.notifications.unshift({
+          id: `NTF-${Date.now()}-VPR-${teacher.id}`,
+          targetUserId: teacher.id,
+          type: 'attendance',
+          senderRole: actor.role === 'admin' ? 'admin' : 'coordinator',
+          senderId: actor.id,
+          title: defaultTitle,
+          message: msg,
+          createdAt: `${nowTime} · ${today}`,
+          read: false,
+        });
+        this.state.notifications = this.state.notifications.slice(0, 500);
+        alert = { title: defaultTitle, body: msg, targetUserIds: [teacher.id] };
+        audit('Teacher reminder sent', teacher.id, `${defaultTitle} · ${msg.slice(0, 80)}`);
+        break;
+      }
       case 'record':
       case 'download': {
-        if(!target || !['student','teacher'].includes(target.role) || (target!==actor&&!this.can(actor,'records'))) throw Error('Record unavailable.');
+        const canAccessTarget =
+          !!target &&
+          ['student', 'teacher'].includes(target.role) &&
+          (target === actor ||
+            this.can(actor, 'records') ||
+            (target.role === 'student' && this.can(actor, 'records_students')) ||
+            (target.role === 'teacher' && this.can(actor, 'records_teachers')));
+        if (!canAccessTarget) throw Error('Record unavailable.');
         if(body.action==='download') return {cv:target.cv?.startsWith('gz:')?gunzipSync(Buffer.from(target.cv.slice(3),'base64'),{maxOutputLength:8388608}).toString('base64'):target.cv};
         const name=value('name'), dob=value('dob'), qualification=value('qualification',1200);
         if(!name || !qualification || (target.role==='student'&&!dob) || (dob && (!/^\d{4}-\d{2}-\d{2}$/.test(dob)||dob>getTodayDateKey()||!Number.isFinite(Date.parse(dob))))) throw Error('Complete the required profile fields.');
@@ -2997,12 +3162,18 @@ export class MarkItStore {
       const fees = allowed('fees'), timetable = allowed('timetable'), attendance = allowed('attendance');
       return {
         desk: this.desk(user), selectedDate, availableDates, notifications:baseNotifications,
+        workingSchedule: this.getWorkingSchedule(),
         directory:this.state.users.filter(u=> (u.role==='teacher'||u.role==='student') &&
-          (allowed('records')||attendance||(timetable&&u.role==='teacher')||(fees&&u.role==='student')))
+          (allowed('records')||
+            (allowed('records_students')&&u.role==='student')||
+            (allowed('records_teachers')&&u.role==='teacher')||
+            attendance||
+            (timetable&&u.role==='teacher')||
+            (fees&&u.role==='student')))
           .map(u=>({id:u.id,name:u.name,role:u.role,className:u.className,sectionCode:u.sectionCode,
             isActive:u.isActive!==false,subject:u.subject,feePortalLocked:fees&&u.feePortalLocked,
-            guardianName:fees||allowed('records')?u.guardianName:undefined,
-            guardianContact:fees||allowed('records')?u.guardianContact:undefined})),
+            guardianName:fees||allowed('records')||allowed('records_students')?u.guardianName:undefined,
+            guardianContact:fees||allowed('records')||allowed('records_students')?u.guardianContact:undefined})),
         classes: attendance ? dayClasses : [],
         teacherAttendance: attendance ? teacherAttendanceToday : [],
         enabledSections: timetable||fees ? allSections : [],
@@ -3014,6 +3185,7 @@ export class MarkItStore {
         passwordResetRequests: allowed('requests') ? this.state.passwordResetRequests.filter(r=>r.status==='Pending'&&
           ['student','teacher'].includes(r.userRole)).map(r=>({...r,issuedPassword:undefined})) : [],
         examResultSubmissions: allowed('results') ? this.getExamResultSubmissions() : [],
+        customProfileFields: this.getCustomProfileFields(),
       };
     }
 
@@ -3023,6 +3195,7 @@ export class MarkItStore {
         selectedDate,
         availableDates,
         dailyTrend,
+        workingSchedule: this.getWorkingSchedule(),
         annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
         teacherAnnualLeaveLimit:
           this.state.teacherAnnualLeaveLimit || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
@@ -3130,15 +3303,31 @@ export class MarkItStore {
       );
       const teacherYear = parseInt(selectedDate.slice(0, 4), 10) || new Date().getFullYear();
 
+      const studentLeaveQuotaMap: Record<string, { usedDays: number; limit: number; remainingDays: number }> = {};
+      for (const cls of visibleClasses) {
+        for (const stu of cls.students) {
+          if (!studentLeaveQuotaMap[stu.id]) {
+            const q = this.getStudentLeaveQuota(stu.id, teacherYear);
+            studentLeaveQuotaMap[stu.id] = {
+              usedDays: q.usedDays,
+              limit: q.limit,
+              remainingDays: q.remainingDays,
+            };
+          }
+        }
+      }
+
       return {
         desk: this.desk(user),
         selectedDate,
         availableDates,
         dailyTrend: [],
+        workingSchedule: this.getWorkingSchedule(),
         annualLeaveLimit: this.state.annualLeaveLimit || DEFAULT_ANNUAL_LEAVE_LIMIT,
         teacherAnnualLeaveLimit:
           this.state.teacherAnnualLeaveLimit || DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
         teacherLeaveQuota: this.getTeacherLeaveQuota(user.id, teacherYear),
+        studentLeaveQuotaMap,
         teacherAttendance: myTeacherAtt,
         teacherSubstitutions: mySubstitutions,
         examSchedules: (this.state.examSchedules || [])
@@ -5908,6 +6097,16 @@ export class MarkItStore {
     if (!params.isAdmin && key < getTodayDateKey()) {
       return { error: 'Previous day attendance is locked and cannot be edited.' };
     }
+    if (!params.isAdmin) {
+      const off = isDateOffDay(key, this.getWorkingSchedule());
+      if (off.isOff) {
+        return { error: `Attendance is not taken on this off day (${off.reason || 'Holiday'}). Preview mode only.` };
+      }
+      const ownRec = this.state.teacherAttendanceByDate?.[key]?.[params.actorId.toLowerCase()];
+      if (!ownRec) {
+        return { error: 'Mark your own attendance first before marking students.' };
+      }
+    }
     const dayClasses = this.getClassesForDate(key);
     const cls = dayClasses.find((c) => c.id === params.classId);
     if (!cls) return null;
@@ -5981,6 +6180,16 @@ export class MarkItStore {
     const key = this.sanitizeDateKey(params.dateKey);
     if (!params.isAdmin && key < getTodayDateKey()) {
       return { error: 'Previous day attendance is locked and cannot be edited.' };
+    }
+    if (!params.isAdmin) {
+      const off = isDateOffDay(key, this.getWorkingSchedule());
+      if (off.isOff) {
+        return { error: `Attendance is not taken on this off day (${off.reason || 'Holiday'}). Preview mode only.` };
+      }
+      const ownRec = this.state.teacherAttendanceByDate?.[key]?.[params.actorId.toLowerCase()];
+      if (!ownRec) {
+        return { error: 'Mark your own attendance first before marking students.' };
+      }
     }
     const dayClasses = this.getClassesForDate(key);
     const cls = dayClasses.find((c) => c.id === params.classId);
@@ -6556,7 +6765,7 @@ export class MarkItStore {
     actorId: string;
     actorName: string;
     note?: string;
-    alertType?: 'attendance' | 'class' | 'duty' | 'custom';
+    alertType?: 'attendance' | 'class' | 'duty' | 'office' | 'custom';
     title?: string;
   }) {
     const alertType = params.alertType || 'attendance';
@@ -6574,12 +6783,16 @@ export class MarkItStore {
           ? `Class / Period Reminder · ${teacher.name}`
           : alertType === 'duty'
           ? `Exam Duty Reminder · ${teacher.name}`
+          : alertType === 'office'
+          ? `Come to Principal's Office · ${teacher.name}`
           : `Principal Alert · ${teacher.name}`;
       const defaultBody =
         alertType === 'class'
           ? 'Your class period is scheduled now. Please report to your classroom immediately.'
           : alertType === 'duty'
           ? 'You have an assigned exam invigilator duty. Please report to your assigned room immediately.'
+          : alertType === 'office'
+          ? `Please come to the Principal's Office immediately (${params.actorName}).`
           : 'Please check in with the Admin Office right away.';
       const title = (params.title || '').trim() || defaultTitle;
       const message = (params.note || '').trim() || defaultBody;
@@ -7323,6 +7536,88 @@ export class MarkItStore {
     this.state.customProfileFields.push(newField);
     this.save();
     return newField;
+  }
+
+  public updateCustomProfileField(
+    id: string,
+    patch: Partial<Omit<CustomProfileField, 'id' | 'createdAt'>>
+  ): CustomProfileField | null {
+    if (!this.state.customProfileFields) return null;
+    const fld = this.state.customProfileFields.find((f) => f.id === id);
+    if (!fld) return null;
+    if (patch.label !== undefined) fld.label = patch.label.trim();
+    if (patch.fieldType !== undefined) fld.fieldType = patch.fieldType;
+    if (patch.targetRole !== undefined) fld.targetRole = patch.targetRole;
+    if (patch.isRequired !== undefined) fld.isRequired = patch.isRequired;
+    fld.placeholder = patch.placeholder?.trim() || undefined;
+    fld.options =
+      patch.fieldType === 'select' && Array.isArray(patch.options) && patch.options.length
+        ? patch.options
+        : undefined;
+    this.save();
+    return fld;
+  }
+
+  public getWorkingSchedule(): WorkingScheduleConfig {
+    const ws = this.state.workingSchedule;
+    if (ws && Array.isArray(ws.workingDays) && ws.workingDays.length > 0) {
+      return {
+        workingDays: [...ws.workingDays],
+        offWeekdaysOfMonth: Array.isArray(ws.offWeekdaysOfMonth) ? [...ws.offWeekdaysOfMonth] : [],
+        customOffDates: Array.isArray(ws.customOffDates) ? [...ws.customOffDates] : [],
+        updatedAt: ws.updatedAt,
+      };
+    }
+    return { ...DEFAULT_WORKING_SCHEDULE, offWeekdaysOfMonth: [], customOffDates: [] };
+  }
+
+  public setWorkingSchedule(
+    input: Partial<WorkingScheduleConfig>,
+    actorId: string
+  ): WorkingScheduleConfig {
+    const validDays = Array.isArray(input.workingDays)
+      ? Array.from(new Set(input.workingDays.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))).sort()
+      : [...DEFAULT_WORKING_SCHEDULE.workingDays];
+    const safeDays = validDays.length > 0 ? validDays : [1, 2, 3, 4, 5];
+    const offRules: MonthlyOffWeekdayRule[] = Array.isArray(input.offWeekdaysOfMonth)
+      ? input.offWeekdaysOfMonth
+          .filter(
+            (r): r is MonthlyOffWeekdayRule =>
+              Boolean(r) &&
+              Number.isInteger(Number(r.weekday)) &&
+              Number(r.weekday) >= 0 &&
+              Number(r.weekday) <= 6 &&
+              [1, 2, 3, 4, 5].includes(Number(r.nth))
+          )
+          .map((r) => ({ weekday: Number(r.weekday), nth: Number(r.nth) as 1 | 2 | 3 | 4 | 5 }))
+      : [];
+    const customOffDates = Array.isArray(input.customOffDates)
+      ? Array.from(
+          new Set(
+            input.customOffDates
+              .map((d) => String(d || '').trim())
+              .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+          )
+        ).sort()
+      : [];
+    const saved: WorkingScheduleConfig = {
+      workingDays: safeDays,
+      offWeekdaysOfMonth: offRules,
+      customOffDates,
+      updatedAt: new Date().toISOString(),
+    };
+    this.state.workingSchedule = saved;
+    this.addAudit({
+      category: 'edit',
+      badgeLabel: 'Schedule',
+      title: 'Working Days & Off-Day Schedule Updated',
+      target: 'School Calendar',
+      actor: actorId,
+      changeSummary: `${safeDays.length} working days/week · ${offRules.length} monthly off rule(s) · ${customOffDates.length} custom holiday(s)`,
+      reason: 'School working schedule settings',
+    });
+    this.save();
+    return saved;
   }
 
   public deleteCustomProfileField(id: string): boolean {

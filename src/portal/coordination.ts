@@ -3,19 +3,15 @@ import { esc as e, type PortalState } from './renderViews';
 import {
   modules,
   defaults,
+  VP_CORE_GRANTS,
   formatPendingElapsed,
   isOver24Hours,
-  SUGGESTED_VP_TASKS_BY_MODULE,
   type Grant,
   type Account,
   type AcademicRecord,
-  type DelegatedTask,
 } from '../types/coordination';
 import {
-  ALL_SCHOOL_MODULE_KEYS,
-  SCHOOL_MODULE_CATALOG,
   type CustomProfileField,
-  type SchoolModuleKey,
 } from '../types/markit';
 
 const btn =
@@ -33,6 +29,52 @@ const section = (title: string, body: string, open = false) =>
 
 let recordsSubTab: 'students' | 'teachers' = 'students';
 let recordsSearchText = '';
+let editingFormFieldId: string | null = null;
+
+function renderGrantChecklist(roleType: 'coordinator' | 'finance' | 'vice_principal', selected: Grant[], isNew: boolean) {
+  const isVp = roleType === 'vice_principal';
+  const entries = Object.entries(modules) as Array<[Grant, string]>;
+  const coreStrip = isVp
+    ? `<div class="p-3 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-1.5">
+        <p class="text-[11px] font-extrabold text-emerald-900 dark:text-emerald-200">Core Built-in Features (Always Enabled for Vice Principal)</p>
+        <div class="flex flex-wrap gap-1.5 text-[10px] font-bold text-emerald-800 dark:text-emerald-300">
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-700">✓ Teacher &amp; Student Monitoring</span>
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-700">✓ Taught / Upcoming Course Tracking</span>
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-700">✓ Teacher Reminders &amp; Alerts</span>
+          <span class="px-2 py-0.5 rounded bg-white/80 dark:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-700">✓ Custom Form Builder</span>
+        </div>
+      </div>`
+    : '';
+
+  const checksHtml = entries
+    .map(([k, v]) => {
+      const isCoreLocked = isVp && VP_CORE_GRANTS.includes(k);
+      const checked = isCoreLocked ? true : isNew ? (isVp ? true : defaults.includes(k)) : selected.includes(k);
+      return `<label data-grant-item="${e(`${k} ${v}`.toLowerCase())}" class="flex items-center gap-2 p-2 rounded-lg border ${
+        isCoreLocked
+          ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/25'
+          : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800/60'
+      } cursor-pointer">
+        <input type="checkbox" name="grants" value="${k}" ${checked ? 'checked' : ''} ${isCoreLocked ? 'data-core-vp="1"' : ''} class="accent-[#081A42]">
+        <span class="flex-1 min-w-0">${e(v)}${isCoreLocked ? ' <span class="text-[9px] font-extrabold text-emerald-700 dark:text-emerald-400 uppercase">(Core)</span>' : ''}</span>
+      </label>`;
+    })
+    .join('');
+
+  return `<div class="space-y-2" data-grant-root>
+    ${coreStrip}
+    <p class="text-xs font-bold text-slate-600 dark:text-slate-300">Handed-Over Admin Modules (Select whole modules or specific sub-parts)</p>
+    <div class="grid gap-2 sm:grid-cols-2 text-xs" data-grant-grid>
+      ${checksHtml}
+    </div>
+    <input
+      type="text"
+      data-grant-keyword
+      placeholder="Quick keyword filter — e.g. attendance, student, teacher, reminder, fees, exam, form..."
+      class="w-full h-9 px-3 rounded-lg border-0 border-b-2 border-[#081A42]/30 dark:border-[#FFBA05]/40 bg-slate-50 dark:bg-slate-800/60 text-xs focus:border-[#081A42] dark:focus:border-[#FFBA05] focus:outline-none"
+    />
+  </div>`;
+}
 
 function accountCard(roleType: 'coordinator' | 'finance' | 'vice_principal' = 'coordinator', a?: Account) {
   const roleTitle = roleType === 'finance' ? 'Finance Account' : roleType === 'vice_principal' ? 'Vice Principal Account' : 'Coordinator Account';
@@ -50,21 +92,7 @@ function accountCard(roleType: 'coordinator' | 'finance' | 'vice_principal' = 'c
         <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
           <input type="checkbox" name="active" checked class="accent-[#081A42]"> Active account
         </label>
-        <div class="space-y-1.5">
-          <p class="text-xs font-bold text-slate-600 dark:text-slate-300">Handed-Over Modules (Permissions)</p>
-          <div class="grid gap-2 sm:grid-cols-2 text-xs">
-            ${Object.entries(modules)
-              .map(
-                ([k, v]) => {
-                  const checked = roleType === 'vice_principal' ? true : defaults.includes(k as Grant);
-                  return `<label class="flex items-center gap-2 p-2 rounded-lg border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                    <input type="checkbox" name="grants" value="${k}" ${checked ? 'checked' : ''} class="accent-[#081A42]"> ${e(v)}
-                  </label>`;
-                }
-              )
-              .join('')}
-          </div>
-        </div>
+        ${renderGrantChecklist(roleType, [], true)}
         <button class="${btn}">Create ${roleName}</button>
       </form>`,
       false
@@ -120,14 +148,7 @@ function accountCard(roleType: 'coordinator' | 'finance' | 'vice_principal' = 'c
         <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
           <input type="checkbox" name="active" ${a.active ? 'checked' : ''} class="accent-[#081A42]"> Active account
         </label>
-        <div class="grid gap-2 sm:grid-cols-2 text-xs">
-          ${Object.entries(modules)
-            .map(
-              ([k, v]) =>
-                `<label class="flex items-center gap-2"><input type="checkbox" name="grants" value="${k}" ${(a.grants || []).includes(k as Grant) ? 'checked' : ''} class="accent-[#081A42]"> ${e(v)}</label>`
-            )
-            .join('')}
-        </div>
+        ${renderGrantChecklist((a.role as 'coordinator' | 'finance' | 'vice_principal') || roleType, a.grants || [], false)}
         <button class="${btn}">Update ${roleName}</button>
       </form>
     </div>
@@ -318,20 +339,72 @@ function renderFormBuilder(state: PortalState): string {
           fields.length === 0
             ? `<div class="p-6 text-center rounded-xl border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500">No custom questions yet. Add fields above to customize Student &amp; Teacher forms.</div>`
             : fields
-                .map(
-                  (f, idx) => `<div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                .map((f, idx) => {
+                  const isEditing = editingFormFieldId === f.id;
+                  if (isEditing) {
+                    return `<form data-desk="form-edit" class="p-4 rounded-xl border-2 border-[#081A42] dark:border-[#FFBA05] bg-slate-50 dark:bg-slate-800/70 space-y-3 text-xs">
+                      <input type="hidden" name="fieldId" value="${e(f.id)}">
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="font-extrabold text-[#081A42] dark:text-[#FFBA05]">Editing Question #${idx + 1}</span>
+                        <button type="button" data-form-edit-cancel class="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 font-semibold cursor-pointer">Cancel</button>
+                      </div>
+                      <div class="grid sm:grid-cols-12 gap-3">
+                        <div class="sm:col-span-5">
+                          <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Question / Field Label *</label>
+                          <input name="label" required maxlength="120" value="${e(f.label)}" class="${field}">
+                        </div>
+                        <div class="sm:col-span-3">
+                          <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Field Type</label>
+                          <select name="fieldType" data-edit-field-type class="${field}">
+                            <option value="text" ${f.fieldType === 'text' ? 'selected' : ''}>Short Text</option>
+                            <option value="textarea" ${f.fieldType === 'textarea' ? 'selected' : ''}>Long Answer</option>
+                            <option value="select" ${f.fieldType === 'select' ? 'selected' : ''}>Dropdown Options</option>
+                            <option value="number" ${f.fieldType === 'number' ? 'selected' : ''}>Number</option>
+                            <option value="date" ${f.fieldType === 'date' ? 'selected' : ''}>Date</option>
+                            <option value="checkbox" ${f.fieldType === 'checkbox' ? 'selected' : ''}>Checkbox (Yes/No)</option>
+                          </select>
+                        </div>
+                        <div class="sm:col-span-4">
+                          <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Show To</label>
+                          <select name="targetRole" class="${field}">
+                            <option value="all" ${f.targetRole === 'all' ? 'selected' : ''}>Both Teachers &amp; Students</option>
+                            <option value="teacher" ${f.targetRole === 'teacher' ? 'selected' : ''}>Teachers Only</option>
+                            <option value="student" ${f.targetRole === 'student' ? 'selected' : ''}>Students Only</option>
+                          </select>
+                        </div>
+                      </div>
+                      <div class="grid sm:grid-cols-2 gap-3">
+                        <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Placeholder (optional)
+                          <input name="placeholder" maxlength="120" value="${e(f.placeholder || '')}" class="${field}">
+                        </label>
+                        <div data-edit-options-wrap class="${f.fieldType === 'select' ? '' : 'hidden'}">
+                          <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Dropdown Options (comma or new line separated)
+                            <input name="options" value="${e((f.options || []).join(', '))}" placeholder="e.g. A+, A-, B+, O+" class="${field}">
+                          </label>
+                        </div>
+                      </div>
+                      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                          <input type="checkbox" name="isRequired" ${f.isRequired ? 'checked' : ''} class="w-4 h-4 accent-[#081A42]"> Required (*)
+                        </label>
+                        <button type="submit" class="${btn}">Save Changes</button>
+                      </div>
+                    </form>`;
+                  }
+                  return `<div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div class="min-w-0">
                       <p class="font-bold text-slate-900 dark:text-white">${idx + 1}. ${e(f.label)} ${f.isRequired ? '<span class="text-rose-600">*</span>' : ''}</p>
                       <p class="text-[11px] text-slate-500 dark:text-slate-400">${e(typeLabels[f.fieldType] || f.fieldType)} · Target: <strong>${e(f.targetRole)}</strong>${f.options?.length ? ` · Options: ${e(f.options.join(', '))}` : ''}</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5">
+                      <button type="button" data-form-edit="${e(f.id)}" class="px-2.5 py-1 rounded-lg bg-[#081A42] text-[#FFBA05] font-bold cursor-pointer">Edit</button>
                       <button type="button" data-form-move="${e(f.id)}" data-dir="up" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer">↑</button>
                       <button type="button" data-form-move="${e(f.id)}" data-dir="down" ${idx === fields.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer">↓</button>
                       <button type="button" data-form-toggle-req="${e(f.id)}" class="px-2.5 py-1 rounded-lg font-bold cursor-pointer ${f.isRequired ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'}">${f.isRequired ? 'Required' : 'Optional'}</button>
                       <button type="button" data-form-delete="${e(f.id)}" class="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300 font-bold cursor-pointer">Delete</button>
                     </div>
-                  </div>`
-                )
+                  </div>`;
+                })
                 .join('')
         }
       </div>
@@ -520,140 +593,91 @@ export function desk(s: PortalState, date: string, resets: string) {
 
     ${(() => {
       const isVp = s.currentUser.role === 'vice_principal';
-      if (!admin && !isVp) return '';
-      const tasks: DelegatedTask[] = d.delegatedTasks || [];
-      const enabledKeys: SchoolModuleKey[] = (
-        s.enabledModules && s.enabledModules.length > 0
-          ? s.enabledModules
-          : s.currentUser.enabledModules && s.currentUser.enabledModules.length > 0
-          ? s.currentUser.enabledModules
-          : ALL_SCHOOL_MODULE_KEYS
-      ).filter((k): k is SchoolModuleKey => Object.hasOwn(SUGGESTED_VP_TASKS_BY_MODULE, k));
-      const modLabels = new Map<string, string>(SCHOOL_MODULE_CATALOG.map((m) => [m.key, m.label]));
-      const statusBadge = (st: DelegatedTask['status']) =>
-        st === 'completed'
-          ? '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold">Completed</span>'
-          : st === 'in_progress'
-          ? '<span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 text-[10px] font-bold">In Progress</span>'
-          : '<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[10px] font-bold">Pending</span>';
-      const priorityBadge = (p: DelegatedTask['priority']) =>
-        p === 'urgent'
-          ? '<span class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold uppercase">Urgent</span>'
-          : p === 'high'
-          ? '<span class="px-1.5 py-0.5 rounded bg-amber-500 text-[#081A42] text-[10px] font-bold uppercase">High</span>'
-          : '<span class="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold uppercase">Normal</span>';
+      const snap = d.monitoringSnapshot;
+      if (!admin && !isVp && !can('monitor_classes')) return '';
+      if (!snap) return '';
+      const tRows = snap.teachers || [];
+      const cRows = snap.classes || [];
+      const presentCount = tRows.filter((t) => t.status === 'Present').length;
+      const unmarkedCount = tRows.filter((t) => t.status === 'Unmarked').length;
+      const markedClasses = cRows.filter((c) => c.status === 'marked').length;
 
-      const suggestionsHtml = enabledKeys
-        .flatMap((mk) =>
-          (SUGGESTED_VP_TASKS_BY_MODULE[mk] || []).map((item) => ({
-            moduleKey: mk,
-            moduleLabel: modLabels.get(mk) || mk,
-            ...item,
-          }))
-        )
-        .map(
-          (item) => `<button type="button" data-vp-suggest data-suggest-title="${e(item.title)}" data-suggest-detail="${e(item.detail)}" data-suggest-module="${e(item.moduleKey)}" data-suggest-scope="${e(item.scope)}" data-suggest-hay="${e(`${item.title} ${item.detail} ${item.moduleLabel} ${item.scope}`.toLowerCase())}" class="text-left px-2.5 py-1.5 rounded-lg border text-[11px] cursor-pointer transition hover:border-[#FFBA05] ${
-            item.scope === 'whole'
-              ? 'bg-[#081A42]/5 dark:bg-amber-400/10 border-[#081A42]/20 dark:border-amber-400/30 text-[#081A42] dark:text-amber-200'
-              : 'bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-          }">
-            <span class="font-bold block">${e(item.title)}</span>
-            <span class="text-[10px] text-slate-500 dark:text-slate-400">${e(item.moduleLabel)} · ${item.scope === 'whole' ? 'Whole Module' : 'Single Task'}</span>
-          </button>`
-        )
-        .join('');
-
-      const assignForm = admin
-        ? vps.length === 0
-          ? '<p class="text-xs text-amber-700 dark:text-amber-300 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800">Create a Vice Principal account above first to delegate custom tasks.</p>'
-          : `<form data-desk="task-create" id="vp-task-form" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
-              <p class="text-xs font-extrabold text-[#081A42] dark:text-[#FFBA05]">Assign Custom Task to Vice Principal (Enabled School Modules Only)</p>
-              <div class="grid sm:grid-cols-2 gap-3">
-                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Vice Principal *
-                  <select name="assignedTo" required class="${field}">
-                    ${vps.map((vp) => `<option value="${e(vp.id)}">${e(vp.name)} (${e(vp.id)})</option>`).join('')}
-                  </select>
-                </label>
-                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Enabled Module *
-                  <select name="moduleKey" id="vp-task-module" required class="${field}">
-                    ${enabledKeys.map((mk) => `<option value="${e(mk)}">${e(modLabels.get(mk) || mk)}</option>`).join('')}
-                  </select>
-                </label>
-              </div>
-              <div>
-                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Task Title * <span class="font-normal text-slate-400">(type to filter smart suggestions)</span>
-                  <input name="title" id="vp-task-title" required maxlength="160" placeholder="e.g. Timetable Creation, Monitor Teacher Performance..." autocomplete="off" class="${field}">
-                </label>
-                <div class="mt-2 space-y-1.5">
-                  <p class="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">Smart Suggestions (Click to autofill · Module-wise &amp; Whole-module)</p>
-                  <div id="vp-task-suggestions" class="grid sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-1">
-                    ${suggestionsHtml}
-                  </div>
-                </div>
-              </div>
-              ${text('Task Instructions / Details', 'detail', '', 'id="vp-task-detail" rows="2" maxlength="1000" placeholder="Specific expectations, classes, or reports needed..."')}
-              <div class="grid sm:grid-cols-3 gap-3">
-                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Scope
-                  <select name="scope" id="vp-task-scope" class="${field}">
-                    <option value="single">Single Module Task</option>
-                    <option value="whole">Whole Module Oversight</option>
-                  </select>
-                </label>
-                <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Priority
-                  <select name="priority" class="${field}">
-                    <option value="normal">Normal</option>
-                    <option value="high">High</option>
-                    <option value="urgent">Urgent</option>
-                  </select>
-                </label>
-                ${input('Due Date', 'dueDate', '', 'type="date"')}
-              </div>
-              <button type="submit" class="${btn}">Hand Over Task &amp; Notify VP</button>
-            </form>`
-        : '';
-
-      const listHtml = tasks.length
-        ? `<div class="space-y-2.5">${tasks
-            .map(
-              (t) => `<div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 flex flex-wrap items-start justify-between gap-3 text-xs">
-                <div class="space-y-1 min-w-0 flex-1">
+      const teacherListHtml = tRows.length
+        ? `<div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-96 overflow-y-auto">${tRows
+            .map((t) => {
+              const badgeCls =
+                t.status === 'Present'
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : t.status === 'Late'
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  : t.status === 'Leave'
+                  ? 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
+                  : t.status === 'Absent'
+                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
+              return `<div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                <div class="min-w-0 space-y-1">
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="font-bold text-slate-900 dark:text-white text-sm">${e(t.title)}</span>
-                    ${priorityBadge(t.priority)}
-                    ${statusBadge(t.status)}
+                    <span class="font-bold text-slate-900 dark:text-white">${e(t.name)}</span>
+                    <span class="font-mono text-[10px] text-slate-500">(${e(t.id)})</span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}">${e(t.status)}${t.checkInTime ? ` · ${e(t.checkInTime)}` : ''}</span>
                   </div>
-                  <p class="text-slate-600 dark:text-slate-300">${e(t.detail)}</p>
-                  <p class="text-[11px] text-slate-500 dark:text-slate-400">
-                    Module: <strong>${e(modLabels.get(t.moduleKey) || t.moduleKey)}</strong> · ${t.scope === 'whole' ? 'Whole Module' : 'Single Task'} · Assigned to: <strong>${e(t.assignedToName)}</strong>${t.dueDate ? ` · Due: ${e(t.dueDate)}` : ''}
+                  <p class="text-[11px] text-slate-600 dark:text-slate-300">
+                    Courses Uploaded Today: <strong>${t.coursesUploadedToday}</strong> (Total: ${t.totalCoursesUploaded})${t.latestCourseTitle ? ` · Latest Taught: <strong>${e(t.latestCourseTitle)}</strong>` : ''}
                   </p>
+                  ${
+                    t.upcomingSubjects.length
+                      ? `<p class="text-[11px] text-slate-500 dark:text-slate-400">Assigned / Upcoming: ${e(t.upcomingSubjects.join(', '))}</p>`
+                      : ''
+                  }
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                  ${
-                    t.status !== 'in_progress' && t.status !== 'completed'
-                      ? `<button type="button" data-task-status="${e(t.id)}" data-status="in_progress" class="px-2.5 py-1.5 rounded-lg bg-blue-600 text-white font-bold text-[11px] cursor-pointer">Start Working</button>`
-                      : ''
-                  }
-                  ${
-                    t.status !== 'completed'
-                      ? `<button type="button" data-task-status="${e(t.id)}" data-status="completed" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold text-[11px] cursor-pointer">Mark Completed</button>`
-                      : ''
-                  }
-                  ${
-                    admin
-                      ? `<button type="button" data-task-delete="${e(t.id)}" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300 font-bold text-[11px] cursor-pointer">Delete</button>`
-                      : ''
-                  }
+                  <button type="button" data-vp-remind="${e(t.id)}" data-vp-preset="class" data-vp-name="${e(t.name)}" class="h-8 px-2.5 rounded-lg bg-[#081A42] hover:bg-[#0B1F4B] text-[#FFBA05] text-[11px] font-bold cursor-pointer">Remind Class</button>
+                  <button type="button" data-vp-remind="${e(t.id)}" data-vp-preset="office" data-vp-name="${e(t.name)}" class="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer">Principal Office</button>
+                  <button type="button" data-vp-remind="${e(t.id)}" data-vp-preset="custom" data-vp-name="${e(t.name)}" class="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 text-[11px] font-semibold cursor-pointer">Custom</button>
                 </div>
+              </div>`;
+            })
+            .join('')}</div>`
+        : '<p class="text-xs text-slate-500">No active teachers found.</p>';
+
+      const classListHtml = cRows.length
+        ? `<div class="grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">${cRows
+            .map(
+              (c) => `<div class="p-3 rounded-xl border ${
+                c.status === 'marked'
+                  ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/40 dark:bg-emerald-950/20'
+                  : 'border-amber-200 dark:border-amber-800/70 bg-amber-50/40 dark:bg-amber-950/20'
+              } text-xs space-y-1">
+                <div class="flex items-center justify-between gap-2">
+                  <strong class="text-slate-900 dark:text-white truncate">${e(c.gradeLabel)} · ${e(c.sectionLabel)}</strong>
+                  <span class="px-2 py-0.5 rounded text-[10px] font-bold ${c.status === 'marked' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900'}">${c.status === 'marked' ? 'Marked' : 'Pending'}</span>
+                </div>
+                <p class="text-[11px] text-slate-600 dark:text-slate-300">Teacher: ${e(c.teacherName)}${c.submittedTime ? ` · ${e(c.submittedTime)}` : ''}</p>
+                <p class="text-[11px] font-mono text-slate-500">P: ${c.present} · A: ${c.absent} · L: ${c.leave} (${c.total} total)</p>
               </div>`
             )
             .join('')}</div>`
-        : '<p class="text-xs text-slate-500">No delegated tasks yet.</p>';
+        : '<p class="text-xs text-slate-500">No classes scheduled.</p>';
 
       return section(
-        admin
-          ? `Vice Principal Custom Task Handover (${tasks.length} tasks)`
-          : `My Delegated Tasks from Principal (${tasks.filter((t) => t.status !== 'completed').length} active)`,
-        assignForm + listHtml,
+        `Core Monitoring & Teacher Reminders (${snap.dateKey} · ${presentCount}/${tRows.length} Teachers In · ${markedClasses}/${cRows.length} Classes Done)`,
+        `<div class="space-y-4">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div class="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800"><span class="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-300">Teachers Present</span><p class="text-lg font-extrabold text-emerald-800 dark:text-emerald-200">${presentCount}</p></div>
+            <div class="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800"><span class="text-[10px] uppercase font-bold text-amber-700 dark:text-amber-300">Unmarked Teachers</span><p class="text-lg font-extrabold text-amber-800 dark:text-amber-200">${unmarkedCount}</p></div>
+            <div class="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-800"><span class="text-[10px] uppercase font-bold text-sky-700 dark:text-sky-300">Classes Marked</span><p class="text-lg font-extrabold text-sky-800 dark:text-sky-200">${markedClasses} / ${cRows.length}</p></div>
+            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700"><span class="text-[10px] uppercase font-bold text-slate-600 dark:text-slate-300">Total Courses Today</span><p class="text-lg font-extrabold text-[#081A42] dark:text-white">${tRows.reduce((n, t) => n + t.coursesUploadedToday, 0)}</p></div>
+          </div>
+          <div class="space-y-1.5">
+            <p class="text-xs font-extrabold text-[#081A42] dark:text-[#FFBA05]">Faculty Arrival, Teaching Progress &amp; Quick Reminders</p>
+            ${teacherListHtml}
+          </div>
+          <div class="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <p class="text-xs font-extrabold text-[#081A42] dark:text-[#FFBA05]">Student Roll-Call Status by Class</p>
+            ${classListHtml}
+          </div>
+        </div>`,
         true
       );
     })()}
@@ -728,34 +752,34 @@ export function desk(s: PortalState, date: string, resets: string) {
     )}
 
     ${
-      can('records')
+      can('records') || can('records_students') || can('records_teachers')
         ? `<details class="${box}">
             <summary class="cursor-pointer font-bold text-[#081A42] dark:text-white flex items-center justify-between gap-2">
               <div>
-                <h3 class="font-bold text-base text-[#081A42] dark:text-white">Records (Students &amp; Teachers) — 500+ Students &amp; Faculty Directories</h3>
+                <h3 class="font-bold text-base text-[#081A42] dark:text-white">Records (${can('records') || (can('records_students') && can('records_teachers')) ? 'Students &amp; Teachers' : can('records_students') ? 'Students Only' : 'Teachers Only'})</h3>
                 <p class="text-xs text-slate-500 dark:text-slate-400">Separated directories with instant search by ID, Full Name, Nickname, or Class (Click to expand/collapse).</p>
               </div>
             </summary>
             <div class="pt-3 space-y-3">
               <div class="flex flex-wrap items-center justify-between gap-3">
                 <div class="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800">
-                  <button type="button" data-records-subtab="students" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'students' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Students Record (${studentRows.length})</button>
-                  <button type="button" data-records-subtab="teachers" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'teachers' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Teachers Record (${teacherRows.length})</button>
+                  ${can('records') || can('records_students') ? `<button type="button" data-records-subtab="students" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'students' || !can('records_teachers') ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Students Record (${studentRows.length})</button>` : ''}
+                  ${can('records') || can('records_teachers') ? `<button type="button" data-records-subtab="teachers" class="h-8 px-3 rounded-lg text-xs font-bold cursor-pointer ${recordsSubTab === 'teachers' && (can('records') || can('records_teachers')) && (!can('records_students') && !can('records') ? true : recordsSubTab === 'teachers') ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Teachers Record (${teacherRows.length})</button>` : ''}
                 </div>
               </div>
               <input class="${field}" id="people-search" value="${e(recordsSearchText)}" placeholder="Search by Login ID, Full Name, Nickname, or Class…">
-              <div id="records-list-students" class="space-y-2.5 ${recordsSubTab === 'students' ? '' : 'hidden'}">
+              ${can('records') || can('records_students') ? `<div id="records-list-students" class="space-y-2.5 ${recordsSubTab === 'students' || (!can('records') && !can('records_teachers')) ? '' : 'hidden'}">
                 ${studentRows.length ? renderPersonList(studentRows, 'students') : '<p class="text-xs text-slate-500 py-4 text-center">No student records yet.</p>'}
-              </div>
-              <div id="records-list-teachers" class="space-y-2.5 ${recordsSubTab === 'teachers' ? '' : 'hidden'}">
+              </div>` : ''}
+              ${can('records') || can('records_teachers') ? `<div id="records-list-teachers" class="space-y-2.5 ${recordsSubTab === 'teachers' || (!can('records') && !can('records_students')) ? '' : 'hidden'}">
                 ${teacherRows.length ? renderPersonList(teacherRows, 'teachers') : '<p class="text-xs text-slate-500 py-4 text-center">No teacher records yet.</p>'}
-              </div>
+              </div>` : ''}
             </div>
           </details>`
         : ''
     }
 
-    ${admin ? renderFormBuilder(s) : ''}
+    ${admin || s.currentUser.role === 'vice_principal' || can('forms') ? renderFormBuilder(s) : ''}
 
     ${can('attendance') ? section('Daily attendance', attendance()) : ''}
 
@@ -844,9 +868,104 @@ export function bindDesk(
     sync();
   }
 
+  // Granular grant keyword quick-filter line inside Create/Edit Staff cards
+  document.querySelectorAll<HTMLInputElement>('[data-grant-keyword]').forEach((inp) => {
+    inp.oninput = () => {
+      const q = inp.value.trim().toLowerCase();
+      const root = inp.closest('[data-grant-root]');
+      if (!root) return;
+      root.querySelectorAll<HTMLElement>('[data-grant-item]').forEach((lbl) => {
+        const hay = lbl.dataset.grantItem || '';
+        lbl.classList.toggle('hidden', Boolean(q && !hay.includes(q)));
+      });
+    };
+  });
+
+  // Inline Edit button for existing Form Builder questions
+  document.querySelectorAll<HTMLElement>('[data-form-edit]').forEach((b) => {
+    b.onclick = async () => {
+      editingFormFieldId = b.dataset.formEdit || null;
+      await reload();
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-form-edit-cancel]').forEach((b) => {
+    b.onclick = async () => {
+      editingFormFieldId = null;
+      await reload();
+    };
+  });
+  document.querySelectorAll<HTMLSelectElement>('[data-edit-field-type]').forEach((sel) => {
+    const form = sel.closest('form');
+    const wrap = form?.querySelector('[data-edit-options-wrap]');
+    if (!wrap) return;
+    sel.onchange = () => wrap.classList.toggle('hidden', sel.value !== 'select');
+  });
+
+  // Vice Principal core quick teacher reminder buttons
+  document.querySelectorAll<HTMLElement>('[data-vp-remind]').forEach((b) => {
+    b.onclick = async () => {
+      const teacherId = b.dataset.vpRemind;
+      const teacherName = b.dataset.vpName || teacherId;
+      const preset = b.dataset.vpPreset || 'class';
+      if (!teacherId) return;
+      let note = '';
+      if (preset === 'custom') {
+        document.getElementById('vp-custom-remind-modal')?.remove();
+        const modal = document.createElement('div');
+        modal.id = 'vp-custom-remind-modal';
+        modal.className = 'fixed inset-0 z-[90] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4';
+        modal.innerHTML = `<div class="w-full max-w-md rounded-2xl bg-white dark:bg-[#0B1F4B] border border-[#081A42]/20 dark:border-[#FFBA05]/40 shadow-2xl p-5 space-y-3">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 class="font-display text-sm font-extrabold text-[#081A42] dark:text-[#FFBA05]">Send Reminder to Teacher</h3>
+              <p class="text-[11px] text-slate-600 dark:text-slate-300">${e(teacherName || '')} <span class="font-mono">(${e(teacherId)})</span></p>
+            </div>
+            <button type="button" data-close-vpr class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 font-bold cursor-pointer">&times;</button>
+          </div>
+          <form class="space-y-3">
+            <textarea name="note" rows="3" required placeholder="e.g. Please come to class Room 4 immediately..." class="${field}"></textarea>
+            <div class="flex justify-end gap-2">
+              <button type="button" data-close-vpr class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+              <button type="submit" class="${btn}">Send Reminder</button>
+            </div>
+          </form>
+        </div>`;
+        modal.querySelectorAll('[data-close-vpr]').forEach((c) => c.addEventListener('click', () => modal.remove()));
+        modal.addEventListener('click', (ev) => { if (ev.target === modal) modal.remove(); });
+        modal.querySelector('form')?.addEventListener('submit', async (ev) => {
+          ev.preventDefault();
+          const fd = new FormData(ev.target as HTMLFormElement);
+          const customNote = String(fd.get('note') || '').trim();
+          if (!customNote) return;
+          modal.remove();
+          try {
+            await send({ action: 'vp-remind', teacherId, preset: 'custom', note: customNote });
+            toast(`Reminder sent to ${teacherName}!`);
+            await reload();
+          } catch (err) {
+            toast(String(err));
+          }
+        });
+        document.body.appendChild(modal);
+        return;
+      }
+      b.setAttribute('disabled', 'disabled');
+      try {
+        await send({ action: 'vp-remind', teacherId, preset, note });
+        toast(`Reminder sent to ${teacherName}!`);
+        await reload();
+      } catch (err) {
+        toast(String(err));
+      } finally {
+        b.removeAttribute('disabled');
+      }
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-form-delete]').forEach((b) => {
     b.onclick = async () => {
       try {
+        if (editingFormFieldId === b.dataset.formDelete) editingFormFieldId = null;
         await send({ action: 'form-delete', fieldId: b.dataset.formDelete });
         await reload();
         toast('Form question removed.');
@@ -870,55 +989,6 @@ export function bindDesk(
       try {
         await send({ action: 'form-move', fieldId: b.dataset.formMove, dir: b.dataset.dir });
         await reload();
-      } catch (err) {
-        toast(String(err));
-      }
-    };
-  });
-
-  // Vice Principal Task Suggestion live filtering & autofill
-  const vpTitleInput = document.getElementById('vp-task-title') as HTMLInputElement | null;
-  const vpDetailInput = document.getElementById('vp-task-detail') as HTMLTextAreaElement | null;
-  const vpModuleSel = document.getElementById('vp-task-module') as HTMLSelectElement | null;
-  const vpScopeSel = document.getElementById('vp-task-scope') as HTMLSelectElement | null;
-  const filterVpSuggestions = () => {
-    const q = (vpTitleInput?.value || '').trim().toLowerCase();
-    const selMod = vpModuleSel?.value || '';
-    document.querySelectorAll<HTMLElement>('[data-vp-suggest]').forEach((pill) => {
-      const hay = pill.dataset.suggestHay || '';
-      const modMatch = !q && selMod ? pill.dataset.suggestModule === selMod || true : true;
-      const textMatch = !q || hay.includes(q);
-      pill.hidden = !(textMatch && modMatch);
-    });
-  };
-  if (vpTitleInput) vpTitleInput.oninput = filterVpSuggestions;
-  document.querySelectorAll<HTMLButtonElement>('[data-vp-suggest]').forEach((pill) => {
-    pill.onclick = () => {
-      if (vpTitleInput) vpTitleInput.value = pill.dataset.suggestTitle || '';
-      if (vpDetailInput) vpDetailInput.value = pill.dataset.suggestDetail || '';
-      if (vpModuleSel && pill.dataset.suggestModule) vpModuleSel.value = pill.dataset.suggestModule;
-      if (vpScopeSel && pill.dataset.suggestScope) vpScopeSel.value = pill.dataset.suggestScope;
-      vpTitleInput?.focus();
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-task-status]').forEach((b) => {
-    b.onclick = async () => {
-      try {
-        await send({ action: 'task-status', taskId: b.dataset.taskStatus, status: b.dataset.status });
-        await reload();
-        toast(b.dataset.status === 'completed' ? 'Task marked completed!' : 'Task status updated.');
-      } catch (err) {
-        toast(String(err));
-      }
-    };
-  });
-  document.querySelectorAll<HTMLElement>('[data-task-delete]').forEach((b) => {
-    b.onclick = async () => {
-      try {
-        await send({ action: 'task-delete', taskId: b.dataset.taskDelete });
-        await reload();
-        toast('Task deleted.');
       } catch (err) {
         toast(String(err));
       }
@@ -1102,8 +1172,15 @@ export function bindDesk(
           filename: file?.name,
           custom,
         });
+        if (deskAction === 'form-edit') editingFormFieldId = null;
         await reload();
-        toast(deskAction === 'form-add' ? 'Custom form question added!' : 'Saved successfully');
+        toast(
+          deskAction === 'form-add'
+            ? 'Custom form question added!'
+            : deskAction === 'form-edit'
+            ? 'Form question updated!'
+            : 'Saved successfully'
+        );
       } catch (err) {
         toast(err instanceof Error ? err.message : String(err));
       } finally {
