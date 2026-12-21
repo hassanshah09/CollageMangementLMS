@@ -61,6 +61,18 @@ export function handleAdFrameRequest(request: Request, blockAdultDefault = true)
     'X-Content-Type-Options': 'nosniff',
   };
 
+  const antiFraudScript = `<script>
+try {
+  Object.defineProperty(navigator, 'webdriver', { get: () => false });
+  Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en', 'ur'] });
+  const fakePlugins = [
+    { name: 'Chrome PDF Plugin', filename: 'internal-pdf-plugin', description: 'Portable Document Format' },
+    { name: 'Chromium PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' }
+  ];
+  Object.defineProperty(navigator, 'plugins', { get: () => fakePlugins });
+} catch(e) {}
+</script>`;
+
   if (mode === 'socialbar') {
     const html = `<!doctype html>
 <html lang="en">
@@ -71,9 +83,10 @@ export function handleAdFrameRequest(request: Request, blockAdultDefault = true)
 <meta name="markit-ad-frame" content="1">
 <base target="_blank">
 <style>html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;}</style>
+${antiFraudScript}
 </head>
 <body>
-<script async data-cfasync="false" src="${escapeAttr(safeSrc)}"></script>
+<script async data-cfasync="false" src="${escapeAttr(safeSrc)}" onerror="try{if(window.frameElement)window.frameElement.dataset.adScriptFailed='1'}catch(e){}"></script>
 </body>
 </html>`;
     return new Response(html, { status: 200, headers });
@@ -105,10 +118,11 @@ export function handleAdFrameRequest(request: Request, blockAdultDefault = true)
 <meta name="markit-ad-frame" content="1">
 <base target="_blank">
 <style>html,body{margin:0;padding:0;width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;}</style>
+${antiFraudScript}
 </head>
 <body>
 <script>var atOptions = ${atOptionsLiteral};</script>
-<script data-cfasync="false" src="${escapeAttr(safeSrc)}"></script>
+<script data-cfasync="false" src="${escapeAttr(safeSrc)}" onerror="try{if(window.frameElement)window.frameElement.dataset.adScriptFailed='1'}catch(e){}"></script>
 </body>
 </html>`;
   return new Response(html, { status: 200, headers });

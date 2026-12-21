@@ -13412,48 +13412,8 @@ function renderDemoSponsorBanner(state: PortalState): string {
   `;
 }
 
-function renderDemoAdBlockHardLockOverlay(state: PortalState): string {
-  if (!state.isDemoMode || !state.demoAdBlockGuardActive) return '';
-  if (state.adsterraConfig && !state.adsterraConfig.enabled) return '';
-  const reason = state.demoAdBlockReason;
-  const heading =
-    reason === 'dns'
-      ? 'Private DNS / Ad-Block DNS Detected'
-      : reason === 'extension'
-        ? 'Ad Blocker Detected'
-        : 'Ad Blocker / Private DNS Detected';
-  return `
-    <div class="fixed inset-0 z-[220] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4" role="alertdialog" aria-modal="true" aria-label="Disable Ad Blocker or Private DNS">
-      <div class="w-full max-w-md rounded-2xl bg-slate-900 text-white border border-rose-500/50 shadow-2xl overflow-hidden">
-        <div class="px-5 py-4 bg-gradient-to-r from-rose-900/80 to-slate-900 border-b border-rose-500/30 flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/40 flex items-center justify-center shrink-0">
-            ${icon('shield', 'w-5 h-5 text-rose-300')}
-          </div>
-          <div>
-            <h2 class="font-display text-sm sm:text-base font-extrabold text-white">${esc(heading)}</h2>
-            <p class="text-[11px] text-rose-200">Demo Account Locked Until Ads Are Enabled</p>
-          </div>
-        </div>
-        <div class="p-5 space-y-4 text-xs">
-          <div class="p-3 rounded-xl bg-rose-500/10 border border-rose-400/30 text-rose-100 leading-relaxed">
-            <p class="font-bold">Demo account requires ads to stay active.</p>
-          </div>
-          ${renderAdBlockGuideHtml(reason)}
-          <div class="flex flex-wrap items-center gap-2.5 pt-1">
-            <button type="button" data-action="recheck-demo-adblock" ${state.demoAdBlockGuardChecking ? 'disabled' : ''} class="flex-1 h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display font-extrabold text-xs cursor-pointer">
-              ${state.demoAdBlockGuardChecking ? 'Checking Ads & DNS...' : 'Re-Check Ads & DNS'}
-            </button>
-            <button type="button" data-action="exit-demo" class="h-11 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-slate-200 font-bold text-xs cursor-pointer">
-              Exit Demo
-            </button>
-          </div>
-          <p class="text-[10px] text-center text-slate-400">
-            Paid live school accounts and Super Admin remain 100% ad-free.
-          </p>
-        </div>
-      </div>
-    </div>
-  `;
+function renderDemoAdBlockHardLockOverlay(_state: PortalState): string {
+  return '';
 }
 
 function renderSuperAdminAdsterraCard(state: PortalState): string {

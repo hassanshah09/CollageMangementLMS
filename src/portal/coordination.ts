@@ -314,12 +314,58 @@ function renderFormBuilder(state: PortalState): string {
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 class="text-base font-extrabold text-[#081A42] dark:text-white">Profile Form Builder (Google-Form Style)</h3>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Choose whether Teacher CV is mandatory and add custom required or optional questions for Teachers &amp; Students.</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">View default built-in profile fields, choose whether Teacher CV is mandatory, and add custom required or optional questions for Teachers &amp; Students.</p>
         </div>
         <label class="inline-flex items-center gap-3 px-3.5 py-2 rounded-xl border ${cvMandatory ? 'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 dark:border-emerald-800' : 'border-slate-200 bg-slate-50 dark:bg-slate-800 dark:border-slate-700'} cursor-pointer text-xs font-bold">
           <input type="checkbox" id="cv-mandatory-toggle" ${cvMandatory ? 'checked' : ''} class="w-4 h-4 accent-[#081A42]">
           <span class="${cvMandatory ? 'text-emerald-900 dark:text-emerald-200' : 'text-slate-700 dark:text-slate-200'}">CV Mandatory for Teachers: ${cvMandatory ? 'ON' : 'OFF (Optional)'}</span>
         </label>
+      </div>
+
+      <!-- Default Built-In Profile Fields Summary (Standard for Teachers & Students) -->
+      <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <h4 class="font-display text-xs font-extrabold uppercase tracking-wider text-[#081A42] dark:text-amber-300">Default Built-In Profile Fields (Standard)</h4>
+          <span class="text-[10px] font-bold text-slate-500 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">Always Included in Profile</span>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">1. Full Name</span>
+            <span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 text-[10px] font-bold">Required</span>
+          </div>
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">2. User ID / Email</span>
+            <span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 text-[10px] font-bold">Required</span>
+          </div>
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">3. Phone Number</span>
+            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
+          </div>
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">4. CNIC / B-Form</span>
+            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
+          </div>
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">5. Date of Birth</span>
+            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
+          </div>
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">6. Home Address</span>
+            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
+          </div>
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">7. Qualification / Grade</span>
+            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
+          </div>
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">8. Emergency Contact</span>
+            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
+          </div>
+          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
+            <span class="font-bold text-slate-800 dark:text-white">9. Blood Group</span>
+            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
+          </div>
+        </div>
       </div>
 
       <form data-desk="form-add" class="rounded-2xl bg-[#F8FAFC] dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 p-4 space-y-3">

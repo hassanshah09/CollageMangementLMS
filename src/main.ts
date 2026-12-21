@@ -1056,6 +1056,7 @@ function buildAdFrameUrl(params: Record<string, string | number>): string {
   for (const [k, v] of Object.entries(params)) {
     qs.set(k, String(v));
   }
+  qs.set('_j', String(Math.floor(Math.random() * 900000 + 100000)));
   return buildApiUrl(`/api/public/ad-frame?${qs.toString()}`);
 }
 
