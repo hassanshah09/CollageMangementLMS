@@ -1619,6 +1619,27 @@ export interface ClassYearSummary {
   attendanceRate: number;
 }
 
+export interface TeacherYearSummary {
+  teacherId: string;
+  teacherName: string;
+  email: string;
+  phone: string;
+  qualification: string;
+  presentDays: number;
+  lateDays: number;
+  absentDays: number;
+  leaveDays: number;
+  totalMarkedDays: number;
+  attendanceRate: number;
+  currentMonthPresent: number;
+  currentMonthAbsent: number;
+  currentMonthLeave: number;
+  todayStatus: string;
+  todayCheckInTime?: string;
+  monthlyCatalog: MonthlyCatalogPoint[];
+  recentDays: { dateKey: string; dateLabel: string; status: string; note?: string }[];
+}
+
 export interface YearAnalyticsPayload {
   year: number;
   availableYears: number[];
@@ -1630,6 +1651,7 @@ export interface YearAnalyticsPayload {
   monthlyCatalog: MonthlyCatalogPoint[];
   byClass: ClassYearSummary[];
   students: StudentYearSummary[];
+  teachers: TeacherYearSummary[];
 }
 
 export interface TeacherAllocation {

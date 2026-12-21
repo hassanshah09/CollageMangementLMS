@@ -45,3 +45,30 @@ export async function checkClassStartAlerts(
   await Promise.allSettled(sends);
   return total;
 }
+
+export async function checkHolidayAlerts(
+  manager: MarkItMultiTenantManager,
+  broadcast: (id: string, event: { kind: string; message: string }, alert: PushAlertPayload) => void,
+  now = Date.now()
+): Promise<number> {
+  let total = 0;
+  const sends: Promise<unknown>[] = [];
+  for (const tenant of manager.getSchools()) {
+    const store = manager.getSchoolStore(tenant.id);
+    if (!store) continue;
+    const alerts = store.checkAndPrepareHolidayAlerts(now);
+    for (const a of alerts) {
+      total++;
+      const push: PushAlertPayload = {
+        title: a.title,
+        body: a.body,
+        tag: a.tag,
+        targetRoles: a.targetRoles,
+      };
+      broadcast(tenant.id, { kind: 'holiday:notice', message: a.title }, push);
+      sends.push(deliverWebPushForAlert(manager, store, push));
+    }
+  }
+  await Promise.allSettled(sends);
+  return total;
+}

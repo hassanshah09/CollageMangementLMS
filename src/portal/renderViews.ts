@@ -232,10 +232,12 @@ export interface PortalState {
   createSchoolCustomDays: number;
   factoryResetModalOpen: boolean;
   onboardingSlide: number;
-  analyticsViewMode: 'class' | 'student';
+  analyticsViewMode: 'class' | 'student' | 'teacher';
   analyticsClassFilter: string;
   analyticsStudentId: string;
   analyticsStudentSearch: string;
+  analyticsTeacherId: string;
+  analyticsTeacherSearch: string;
   activeClassId: string | null;
   teacherReviewStage: boolean;
   auditFilter: 'all' | 'edit' | 'leave' | 'roster';
@@ -6033,18 +6035,25 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
   const lateCount = teachers.filter((t) => attMap.get(t.id.toLowerCase())?.status === 'Late').length;
   const leaveCount = teachers.filter((t) => attMap.get(t.id.toLowerCase())?.status === 'Leave').length;
 
+  const absentCount = teachers.filter((t) => attMap.get(t.id.toLowerCase())?.status === 'Absent').length;
+  const teacherStatsById = new Map(
+    (state.yearAnalytics?.teachers || []).map((ts) => [ts.teacherId.toLowerCase(), ts])
+  );
+
   return `
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <div id="admin-teacher-attendance-section" class="grid grid-cols-1 lg:grid-cols-12 gap-5 scroll-mt-20">
       <div class="lg:col-span-7 card-surface p-5 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Faculty Attendance &amp; Late Notifications (${esc(state.selectedDate)})</h3>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400">Marking a teacher Late sends instant Late Teacher alert. Marking Present auto-ends active substitution.</p>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Teacher Attendance &amp; Late Alerts (${esc(state.selectedDate)})</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400">Daily, monthly &amp; yearly teacher records are saved automatically. Marking Late sends an instant alert.</p>
           </div>
-          <div class="flex items-center gap-1.5 text-[11px] font-bold">
+          <div class="flex items-center gap-1.5 text-[11px] font-bold flex-wrap">
             <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">${presentCount} Present</span>
-            <span class="px-2 py-0.5 rounded bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300">${lateCount} Late</span>
-            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">${leaveCount} Leave</span>
+            <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">${lateCount} Late</span>
+            <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300">${leaveCount} Leave</span>
+            <span class="px-2 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">${absentCount} Absent</span>
+            <button type="button" data-open-teacher-analytics class="h-7 px-2.5 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[11px] font-semibold cursor-pointer">Yearly Records</button>
           </div>
         </div>
         ${
@@ -6071,6 +6080,7 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
                         : statusText === 'Absent'
                         ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
                         : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
+                    const tYear = teacherStatsById.get(t.id.toLowerCase());
                     return `
                   <div class="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                     <div class="min-w-0">
@@ -6079,6 +6089,15 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
                         <span class="px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}">${esc(statusText)}${rec?.checkInTime ? ` · ${esc(rec.checkInTime)}` : ''}</span>
                         ${isLeaveLocked ? `<span class="px-2 py-0.5 rounded bg-amber-200 dark:bg-amber-900 text-amber-950 dark:text-amber-200 text-[10px] font-extrabold">Accepted Leave · Locked</span>` : ''}
                       </div>
+                      ${
+                        tYear
+                          ? `<p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                              This Month: <strong class="text-emerald-700 dark:text-emerald-400">${tYear.currentMonthPresent}P</strong> · <strong class="text-red-600 dark:text-red-400">${tYear.currentMonthAbsent}A</strong> · <strong class="text-amber-600 dark:text-amber-400">${tYear.currentMonthLeave}L</strong>
+                              <span class="mx-1 text-slate-300 dark:text-slate-600">|</span>
+                              Yearly: <strong>${tYear.totalMarkedDays > 0 ? `${tYear.attendanceRate}%` : '—'}</strong>
+                            </p>`
+                          : ''
+                      }
                       ${
                         subCovering
                           ? `<p class="text-[11px] text-amber-700 dark:text-amber-300 font-medium mt-0.5">Covered by ${esc(subCovering.substituteTeacherName)} until ${esc(subCovering.endDate)}</p>`
@@ -6228,6 +6247,31 @@ function renderAdminContent(state: PortalState): string {
         </div>
         ${renderDatePickerBar(state)}
       </section>
+
+      ${(() => {
+        const allTeachers = state.directory.filter((u) => u.role === 'teacher' && u.isActive !== false);
+        const tAttMap = new Map((state.teacherAttendance || []).map((r) => [r.teacherId.toLowerCase(), r]));
+        const tP = allTeachers.filter((t) => tAttMap.get(t.id.toLowerCase())?.status === 'Present').length;
+        const tLate = allTeachers.filter((t) => tAttMap.get(t.id.toLowerCase())?.status === 'Late').length;
+        const tA = allTeachers.filter((t) => tAttMap.get(t.id.toLowerCase())?.status === 'Absent').length;
+        const tL = allTeachers.filter((t) => tAttMap.get(t.id.toLowerCase())?.status === 'Leave').length;
+        return `
+        <section class="card-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="font-display font-bold text-base text-slate-900 dark:text-white">Teacher Attendance</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              ${allTeachers.length} active teachers · <strong class="text-emerald-700 dark:text-emerald-400">${tP} Present</strong> · <strong class="text-amber-600 dark:text-amber-400">${tLate} Late</strong> · <strong class="text-blue-600 dark:text-blue-400">${tL} Leave</strong> · <strong class="text-red-600 dark:text-red-400">${tA} Absent</strong>
+            </p>
+          </div>
+          <div class="flex items-center gap-2 shrink-0 flex-wrap">
+            <a href="#admin-teacher-attendance-section" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5">Mark Today</a>
+            <button type="button" data-open-teacher-analytics class="h-9 px-3.5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+              ${icon('chart', 'w-3.5 h-3.5')}
+              <span>Teacher Monthly &amp; Yearly</span>
+            </button>
+          </div>
+        </section>`;
+      })()}
 
       <div class="metric-row grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         <div class="card-surface p-4 flex items-start justify-between gap-2">
@@ -6434,6 +6478,16 @@ function renderAdminContent(state: PortalState): string {
       filteredStudents[0] ||
       ya.students[0];
 
+    const filteredTeachers = (ya.teachers || []).filter((t) => {
+      const q = state.analyticsTeacherSearch.trim().toLowerCase();
+      return !q || t.teacherId.toLowerCase().includes(q) || t.teacherName.toLowerCase().includes(q);
+    });
+
+    const selectedTeacher =
+      (ya.teachers || []).find((t) => t.teacherId.toLowerCase() === state.analyticsTeacherId.toLowerCase()) ||
+      filteredTeachers[0] ||
+      (ya.teachers || [])[0];
+
     const selectedClassObj =
       state.analyticsClassFilter === 'All'
         ? null
@@ -6490,12 +6544,154 @@ function renderAdminContent(state: PortalState): string {
                 ? 'bg-[#0a2463] text-white'
                 : 'text-slate-700 dark:text-slate-300'
             }">By Student</button>
+            <button type="button" data-analytics-mode="teacher" class="h-8 px-3.5 rounded-lg text-xs font-semibold cursor-pointer ${
+              state.analyticsViewMode === 'teacher'
+                ? 'bg-[#0a2463] text-white'
+                : 'text-slate-700 dark:text-slate-300'
+            }">By Teacher</button>
           </div>
         </div>
       </div>
 
       ${
-        state.analyticsViewMode === 'class'
+        state.analyticsViewMode === 'teacher'
+          ? `
+        <div class="card-surface p-4 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+          <div class="relative flex-1">
+            <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">${icon('search', 'w-4 h-4')}</span>
+            <input data-action="analytics-teacher-search" value="${esc(state.analyticsTeacherSearch)}" placeholder="Type teacher name or ID..." class="w-full h-10 pl-10 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+          </div>
+          <select data-action="select-analytics-teacher" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs sm:w-72">
+            ${filteredTeachers
+              .map(
+                (t) =>
+                  `<option value="${esc(t.teacherId)}" ${selectedTeacher?.teacherId === t.teacherId ? 'selected' : ''}>${esc(t.teacherId)} — ${esc(t.teacherName)}${t.qualification ? ` (${esc(t.qualification)})` : ''}</option>`
+              )
+              .join('')}
+          </select>
+        </div>
+
+        <div class="card-surface p-5 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-display text-base font-bold">All Teachers Summary (${filteredTeachers.length})</h3>
+            <span class="text-[11px] text-slate-500">Daily, This Month &amp; Full Year ${ya.year}</span>
+          </div>
+          ${
+            filteredTeachers.length === 0
+              ? `<p class="text-xs text-slate-500 py-3">No teachers match your search.</p>`
+              : `<div class="overflow-x-auto">
+                  <table class="w-full text-left text-xs">
+                    <thead class="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <tr>
+                        <th class="py-2.5 pr-3">Teacher</th>
+                        <th class="py-2.5 pr-3">Today</th>
+                        <th class="py-2.5 pr-3">This Month (P/A/L)</th>
+                        <th class="py-2.5 pr-3">Yearly Present</th>
+                        <th class="py-2.5 pr-3">Absences / Leaves</th>
+                        <th class="py-2.5 pr-3">Rate</th>
+                        <th class="py-2.5">Details</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+                      ${filteredTeachers
+                        .map((t) => {
+                          const todayTone =
+                            t.todayStatus === 'Present'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : t.todayStatus === 'Late'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : t.todayStatus === 'Absent'
+                              ? 'text-red-600 dark:text-red-400'
+                              : t.todayStatus === 'Leave'
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-slate-500';
+                          return `
+                        <tr>
+                          <td class="py-2.5 pr-3"><span class="font-semibold text-slate-900 dark:text-white">${esc(t.teacherName)}</span> <span class="font-mono text-slate-500">(${esc(t.teacherId)})</span></td>
+                          <td class="py-2.5 pr-3 font-semibold ${todayTone}">${esc(t.todayStatus)}${t.todayCheckInTime ? ` <span class="font-mono text-[10px] text-slate-400">${esc(t.todayCheckInTime)}</span>` : ''}</td>
+                          <td class="py-2.5 pr-3 font-mono tabular-nums"><span class="text-emerald-700 dark:text-emerald-400 font-semibold">${t.currentMonthPresent}P</span> / <span class="text-red-600 dark:text-red-400 font-semibold">${t.currentMonthAbsent}A</span> / <span class="text-amber-600 dark:text-amber-400 font-semibold">${t.currentMonthLeave}L</span></td>
+                          <td class="py-2.5 pr-3 font-mono text-emerald-700 dark:text-emerald-400 font-semibold">${t.presentDays}d${t.lateDays > 0 ? ` <span class="text-[10px] text-amber-600">(${t.lateDays} late)</span>` : ''}</td>
+                          <td class="py-2.5 pr-3 font-mono"><span class="text-red-600 dark:text-red-400 font-semibold">${t.absentDays}A</span> · <span class="text-amber-600 dark:text-amber-400 font-semibold">${t.leaveDays}L</span></td>
+                          <td class="py-2.5 pr-3 font-mono font-bold">${t.totalMarkedDays > 0 ? `${t.attendanceRate}%` : '—'}</td>
+                          <td class="py-2.5"><button type="button" data-pick-analytics-teacher="${esc(t.teacherId)}" class="px-2.5 py-1 rounded-lg bg-[#0a2463] text-white text-[11px] font-semibold cursor-pointer">Open Card</button></td>
+                        </tr>`;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>`
+          }
+        </div>
+
+        ${
+          selectedTeacher
+            ? `
+          <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 class="font-display text-lg font-bold text-slate-900 dark:text-white">${esc(selectedTeacher.teacherName)}</h3>
+              <p class="text-xs text-slate-500 mt-0.5 font-mono">${esc(selectedTeacher.teacherId)}${selectedTeacher.email ? ` · ${esc(selectedTeacher.email)}` : ''}${selectedTeacher.qualification ? ` · ${esc(selectedTeacher.qualification)}` : ''}</p>
+            </div>
+            <div class="text-left sm:text-right">
+              <span class="text-[11px] text-slate-500 block">Yearly Attendance Rate</span>
+              <span class="font-display text-2xl font-bold text-[#0a2463] dark:text-amber-400 tabular-nums">${selectedTeacher.totalMarkedDays > 0 ? `${selectedTeacher.attendanceRate}%` : '—'}</span>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <div class="card-surface p-4"><span class="text-xs text-slate-500">Present Days (incl. Late)</span><p class="font-display text-2xl font-bold text-emerald-600 tabular-nums mt-1">${selectedTeacher.presentDays}</p>${selectedTeacher.lateDays > 0 ? `<p class="text-[11px] text-amber-600 mt-0.5">${selectedTeacher.lateDays} late check-in(s)</p>` : ''}</div>
+            <div class="card-surface p-4"><span class="text-xs text-slate-500">Absences</span><p class="font-display text-2xl font-bold text-red-600 tabular-nums mt-1">${selectedTeacher.absentDays}</p><p class="text-[11px] text-slate-500 mt-0.5">This month: ${selectedTeacher.currentMonthAbsent}</p></div>
+            <div class="card-surface p-4"><span class="text-xs text-slate-500">Leaves Taken</span><p class="font-display text-2xl font-bold text-amber-600 tabular-nums mt-1">${selectedTeacher.leaveDays}</p><p class="text-[11px] text-slate-500 mt-0.5">This month: ${selectedTeacher.currentMonthLeave}</p></div>
+            <div class="card-surface p-4"><span class="text-xs text-slate-500">Total Marked Days</span><p class="font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">${selectedTeacher.totalMarkedDays}</p><p class="text-[11px] text-slate-500 mt-0.5">Today: ${esc(selectedTeacher.todayStatus)}</p></div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            ${renderWheelGraph(
+              selectedTeacher.presentDays,
+              selectedTeacher.absentDays,
+              selectedTeacher.leaveDays,
+              `${selectedTeacher.teacherName} · Attendance Wheel`,
+              `Day-wise record in ${ya.year}`
+            )}
+            ${renderMonthlyCatalogGraph(
+              selectedTeacher.monthlyCatalog,
+              'Monthly Teacher Attendance Catalog',
+              `Month-by-month record for ${selectedTeacher.teacherId}`
+            )}
+          </div>
+
+          <div class="card-surface p-5 space-y-3">
+            <h3 class="font-display text-base font-bold">Recent Teacher Attendance Log</h3>
+            <div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-72 overflow-y-auto">
+              ${
+                selectedTeacher.recentDays.length === 0
+                  ? `<p class="text-xs text-slate-500 py-3">No marked attendance days recorded yet for this teacher.</p>`
+                  : selectedTeacher.recentDays
+                      .map(
+                        (d) => `
+                    <div class="py-2.5 flex items-center justify-between text-xs">
+                      <div>
+                        <p class="font-semibold text-slate-900 dark:text-white">${esc(d.dateKey)} (${esc(d.dateLabel)})</p>
+                        <p class="text-slate-500">${d.note ? esc(d.note) : 'Checked in'}</p>
+                      </div>
+                      <span class="font-bold ${
+                        d.status === 'Present' || d.status === 'Late'
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : d.status === 'Absent'
+                          ? 'text-red-700 dark:text-red-400'
+                          : 'text-amber-700 dark:text-amber-400'
+                      }">${esc(d.status)}</span>
+                    </div>
+                  `
+                      )
+                      .join('')
+              }
+            </div>
+          </div>
+        `
+            : ''
+        }
+      `
+          : state.analyticsViewMode === 'class'
           ? `
         <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
           <button type="button" data-analytics-class="All" class="h-9 px-3.5 rounded-lg text-xs font-semibold shrink-0 cursor-pointer ${
@@ -9001,12 +9197,6 @@ function renderWorkingScheduleCard(state: PortalState): string {
     { weekday: 6, nth: 3, label: '3rd Saturday Off' },
     { weekday: 6, nth: 4, label: '4th Saturday Off' },
     { weekday: 6, nth: 5, label: 'Last Saturday Off' },
-    { weekday: 5, nth: 1, label: '1st Friday Off' },
-    { weekday: 5, nth: 2, label: '2nd Friday Off' },
-    { weekday: 5, nth: 3, label: '3rd Friday Off' },
-    { weekday: 5, nth: 4, label: '4th Friday Off' },
-    { weekday: 5, nth: 5, label: 'Last Friday Off' },
-    { weekday: 4, nth: 5, label: 'Last Thursday Off' },
   ];
 
   const orderedWeekdays = [1, 2, 3, 4, 5, 6, 0]; // Mon..Sun
@@ -9057,8 +9247,9 @@ function renderWorkingScheduleCard(state: PortalState): string {
         </div>
 
         <div>
-          <label class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-2">Monthly Recurring Off Days (Optional)</label>
-          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+          <label class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">Monthly Saturday Off Days (Optional)</label>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 mb-2">Teachers &amp; students automatically receive a push notification when enabled, during the upcoming week of the off Saturday, and at 12:00 PM on that day.</p>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
             ${recurringOptions
               .map((opt) => {
                 const key = `${opt.weekday}:${opt.nth}`;
@@ -9080,6 +9271,7 @@ function renderWorkingScheduleCard(state: PortalState): string {
 
         <div class="space-y-2">
           <label class="block text-xs font-bold text-slate-700 dark:text-slate-200">Specific Custom Holiday Dates (YYYY-MM-DD)</label>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Push alerts go automatically to teachers &amp; students when saved, 2 days before, 1 day before, and at 12:00 PM on the holiday.</p>
           <input type="hidden" name="customOffDatesJson" id="custom-off-dates-json" value="${esc(JSON.stringify(customOffDates))}" />
           ${
             isAdmin

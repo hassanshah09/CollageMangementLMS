@@ -4254,12 +4254,36 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       offWeekdaysOfMonth?: Array<{ weekday: number; nth: 1 | 2 | 3 | 4 | 5 }>;
       customOffDates?: string[];
     }>(req);
+    const prevSchedule = auth.store.getWorkingSchedule();
     const saved = auth.store.setWorkingSchedule(body, auth.userRecord.id);
+    const holidayAlerts = auth.store.queueImmediateHolidayNotifications(
+      prevSchedule,
+      saved,
+      auth.userRecord.id
+    );
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'working_schedule:updated',
       message: 'School working days & off-day schedule updated',
     });
-    return jsonResponse({ ok: true, workingSchedule: saved }, 200, cors);
+    if (holidayAlerts.length > 0) {
+      await Promise.allSettled(
+        holidayAlerts.map((a) => {
+          const push: PushAlertPayload = {
+            title: a.title,
+            body: a.body,
+            tag: a.tag,
+            targetRoles: a.targetRoles,
+          };
+          broadcastForSchool(auth.tenant.id, auth.store, { kind: 'holiday:notice', message: a.title }, push);
+          return deliverWebPushForAlert(manager, auth.store, push);
+        })
+      );
+    }
+    return jsonResponse(
+      { ok: true, workingSchedule: saved, notificationsSent: holidayAlerts.length },
+      200,
+      cors
+    );
   }
 
   if (method === 'POST' && path === '/api/admin/teacher-leave-policy') {

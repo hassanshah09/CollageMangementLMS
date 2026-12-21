@@ -19,6 +19,7 @@ import {
   type ClassSection,
   type ClassSectionConfig,
   type ClassYearSummary,
+  type TeacherYearSummary,
   type CourseMaterial,
   type CourseMaterialType,
   type CoursePdfAccessMode,
@@ -216,6 +217,7 @@ export interface StoreState {
   customProfileFields?: CustomProfileField[];
   cvMandatoryForTeachers?: boolean;
   classStartAlertsSent?: Record<string, boolean>;
+  holidayAlertsSent?: Record<string, boolean>;
   hxaiTeacherUsageLogs?: HxAITeacherUsageLog[];
   delegatedTasks?: DelegatedTask[];
   workingSchedule?: WorkingScheduleConfig;
@@ -1108,6 +1110,7 @@ export class MarkItStore {
             customProfileFields: Array.isArray(parsed.customProfileFields) ? parsed.customProfileFields : [],
             cvMandatoryForTeachers: typeof parsed.cvMandatoryForTeachers === 'boolean' ? parsed.cvMandatoryForTeachers : false,
             classStartAlertsSent: parsed.classStartAlertsSent && typeof parsed.classStartAlertsSent === 'object' ? parsed.classStartAlertsSent : {},
+            holidayAlertsSent: parsed.holidayAlertsSent && typeof parsed.holidayAlertsSent === 'object' ? parsed.holidayAlertsSent : {},
             annualLeaveLimit:
               typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
                 ? parsed.annualLeaveLimit
@@ -1450,6 +1453,7 @@ export class MarkItStore {
       customProfileFields: Array.isArray(parsed.customProfileFields) ? parsed.customProfileFields : [],
       cvMandatoryForTeachers: typeof parsed.cvMandatoryForTeachers === 'boolean' ? parsed.cvMandatoryForTeachers : false,
       classStartAlertsSent: parsed.classStartAlertsSent && typeof parsed.classStartAlertsSent === 'object' ? parsed.classStartAlertsSent : {},
+      holidayAlertsSent: parsed.holidayAlertsSent && typeof parsed.holidayAlertsSent === 'object' ? parsed.holidayAlertsSent : {},
       annualLeaveLimit:
         typeof parsed.annualLeaveLimit === 'number' && parsed.annualLeaveLimit >= 1
           ? parsed.annualLeaveLimit
@@ -2124,6 +2128,10 @@ export class MarkItStore {
       const y = parseInt(dKey.slice(0, 4), 10);
       if (!Number.isNaN(y)) yearsSet.add(y);
     }
+    for (const dKey of Object.keys(this.state.teacherAttendanceByDate || {})) {
+      const y = parseInt(dKey.slice(0, 4), 10);
+      if (!Number.isNaN(y)) yearsSet.add(y);
+    }
     const availableYears = Array.from(yearsSet).sort((a, b) => b - a);
     const year = yearInput && yearsSet.has(yearInput) ? yearInput : currentYear;
     const yearPrefix = `${year}-`;
@@ -2359,6 +2367,103 @@ export class MarkItStore {
     }
     const overallTotal = overallPresent + overallAbsent + overallLeave;
 
+    const todayKey = getTodayDateKey();
+    const currentMonthIdx = Math.max(0, Math.min(11, parseInt(todayKey.slice(5, 7), 10) - 1));
+    const teacherDateKeys = Array.from(
+      new Set(
+        Object.keys(this.state.teacherAttendanceByDate || {}).filter((d) => d.startsWith(yearPrefix))
+      )
+    ).sort((a, b) => b.localeCompare(a));
+
+    const activeTeachers = this.state.users.filter(
+      (u) => u.role === 'teacher' && u.isActive !== false
+    );
+    const teacherSummaries: TeacherYearSummary[] = activeTeachers.map((teacher) => {
+      const tid = teacher.id.toLowerCase();
+      let tp = 0;
+      let tLate = 0;
+      let ta = 0;
+      let tl = 0;
+      const monthPresent = new Array(12).fill(0);
+      const monthAbsent = new Array(12).fill(0);
+      const monthLeave = new Array(12).fill(0);
+      const recentDays: { dateKey: string; dateLabel: string; status: string; note?: string }[] = [];
+
+      for (const dKey of teacherDateKeys) {
+        const mIdx = Math.max(0, Math.min(11, parseInt(dKey.slice(5, 7), 10) - 1));
+        const dayMap = this.state.teacherAttendanceByDate?.[dKey] || {};
+        const rec = dayMap[tid];
+        if (!rec) continue;
+        const st = rec.status;
+        if (st === 'Present') {
+          tp++;
+          monthPresent[mIdx]++;
+        } else if (st === 'Late') {
+          tLate++;
+          monthPresent[mIdx]++;
+        } else if (st === 'Absent') {
+          ta++;
+          monthAbsent[mIdx]++;
+        } else if (st === 'Leave') {
+          tl++;
+          monthLeave[mIdx]++;
+        }
+
+        if (recentDays.length < 30) {
+          recentDays.push({
+            dateKey: dKey,
+            dateLabel: formatShortDateLabel(dKey),
+            status: st,
+            note: rec.note || (rec.checkInTime ? `Checked in at ${rec.checkInTime}` : undefined),
+          });
+        }
+      }
+
+      const attendedDays = tp + tLate;
+      const totalMarked = attendedDays + ta + tl;
+      const attendanceRate =
+        totalMarked > 0 ? Number(((attendedDays / totalMarked) * 100).toFixed(1)) : 0;
+
+      const monthlyCatalog: MonthlyCatalogPoint[] = SHORT_MONTHS.map((label, idx) => {
+        const present = monthPresent[idx];
+        const absent = monthAbsent[idx];
+        const leave = monthLeave[idx];
+        const tot = present + absent + leave;
+        return {
+          monthKey: `${year}-${String(idx + 1).padStart(2, '0')}`,
+          label,
+          present,
+          absent,
+          leave,
+          rate: tot > 0 ? Number(((present / tot) * 100).toFixed(1)) : 0,
+        };
+      });
+
+      const todayRec = this.state.teacherAttendanceByDate?.[todayKey]?.[tid];
+      const academic = (teacher as { academic?: { qualification?: string; contact?: string; phone?: string } }).academic;
+
+      return {
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        email: teacher.email || '',
+        phone: academic?.phone || academic?.contact || '',
+        qualification: academic?.qualification || '',
+        presentDays: attendedDays,
+        lateDays: tLate,
+        absentDays: ta,
+        leaveDays: tl,
+        totalMarkedDays: totalMarked,
+        attendanceRate,
+        currentMonthPresent: monthPresent[currentMonthIdx] || 0,
+        currentMonthAbsent: monthAbsent[currentMonthIdx] || 0,
+        currentMonthLeave: monthLeave[currentMonthIdx] || 0,
+        todayStatus: todayRec?.status || 'Unmarked',
+        todayCheckInTime: todayRec?.checkInTime,
+        monthlyCatalog,
+        recentDays,
+      };
+    });
+
     return {
       year,
       availableYears,
@@ -2370,6 +2475,7 @@ export class MarkItStore {
       monthlyCatalog: overallMonthly,
       byClass,
       students: studentSummaries,
+      teachers: teacherSummaries,
     };
   }
 
@@ -7809,7 +7915,9 @@ export class MarkItStore {
     if (ws && Array.isArray(ws.workingDays) && ws.workingDays.length > 0) {
       return {
         workingDays: [...ws.workingDays],
-        offWeekdaysOfMonth: Array.isArray(ws.offWeekdaysOfMonth) ? [...ws.offWeekdaysOfMonth] : [],
+        offWeekdaysOfMonth: Array.isArray(ws.offWeekdaysOfMonth)
+          ? ws.offWeekdaysOfMonth.filter((r) => Number(r?.weekday) === 6 && [1, 2, 3, 4, 5].includes(Number(r?.nth)))
+          : [],
         customOffDates: Array.isArray(ws.customOffDates) ? [...ws.customOffDates] : [],
         updatedAt: ws.updatedAt,
       };
@@ -7825,17 +7933,16 @@ export class MarkItStore {
       ? Array.from(new Set(input.workingDays.map((d) => Number(d)).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))).sort()
       : [...DEFAULT_WORKING_SCHEDULE.workingDays];
     const safeDays = validDays.length > 0 ? validDays : [1, 2, 3, 4, 5];
+    // Strictly Saturday monthly recurring off rules (no Friday/Thursday off)
     const offRules: MonthlyOffWeekdayRule[] = Array.isArray(input.offWeekdaysOfMonth)
       ? input.offWeekdaysOfMonth
           .filter(
             (r): r is MonthlyOffWeekdayRule =>
               Boolean(r) &&
-              Number.isInteger(Number(r.weekday)) &&
-              Number(r.weekday) >= 0 &&
-              Number(r.weekday) <= 6 &&
+              Number(r.weekday) === 6 &&
               [1, 2, 3, 4, 5].includes(Number(r.nth))
           )
-          .map((r) => ({ weekday: Number(r.weekday), nth: Number(r.nth) as 1 | 2 | 3 | 4 | 5 }))
+          .map((r) => ({ weekday: 6, nth: Number(r.nth) as 1 | 2 | 3 | 4 | 5 }))
       : [];
     const customOffDates = Array.isArray(input.customOffDates)
       ? Array.from(
@@ -7859,11 +7966,241 @@ export class MarkItStore {
       title: 'Working Days & Off-Day Schedule Updated',
       target: 'School Calendar',
       actor: actorId,
-      changeSummary: `${safeDays.length} working days/week · ${offRules.length} monthly off rule(s) · ${customOffDates.length} custom holiday(s)`,
+      changeSummary: `${safeDays.length} working days/week · ${offRules.length} Saturday off rule(s) · ${customOffDates.length} custom holiday(s)`,
       reason: 'School working schedule settings',
     });
     this.save();
     return saved;
+  }
+
+  private getPktClock(now = Date.now()): { dateKey: string; hour: number; minute: number; weekday: number } {
+    const pkt = new Date(now + 5 * 3600 * 1000);
+    const yyyy = pkt.getUTCFullYear();
+    const mm = String(pkt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(pkt.getUTCDate()).padStart(2, '0');
+    return {
+      dateKey: `${yyyy}-${mm}-${dd}`,
+      hour: pkt.getUTCHours(),
+      minute: pkt.getUTCMinutes(),
+      weekday: pkt.getUTCDay(),
+    };
+  }
+
+  private getSaturdayNthLabel(nth: number): string {
+    return nth === 5 ? 'Last' : nth === 1 ? '1st' : nth === 2 ? '2nd' : nth === 3 ? '3rd' : '4th';
+  }
+
+  private doesDateMatchSaturdayRule(dateKey: string, nth: 1 | 2 | 3 | 4 | 5): boolean {
+    const dt = new Date(`${dateKey}T12:00:00Z`);
+    if (!Number.isFinite(dt.getTime()) || dt.getUTCDay() !== 6) return false;
+    const occ = Math.ceil(dt.getUTCDate() / 7);
+    const nextWeek = new Date(dt.getTime() + 7 * 86_400_000);
+    const isLast = nextWeek.getUTCMonth() !== dt.getUTCMonth();
+    return nth === occ || (nth === 5 && isLast);
+  }
+
+  private findNextMatchingSaturday(fromDateKey: string, nth: 1 | 2 | 3 | 4 | 5): string | null {
+    for (let i = 0; i <= 40; i++) {
+      const candidate = addDaysToDateKey(fromDateKey, i);
+      if (this.doesDateMatchSaturdayRule(candidate, nth)) return candidate;
+    }
+    return null;
+  }
+
+  private formatFriendlyDate(dateKey: string): string {
+    const dt = new Date(`${dateKey}T12:00:00Z`);
+    if (!Number.isFinite(dt.getTime())) return dateKey;
+    return dt.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      timeZone: 'UTC',
+    });
+  }
+
+  private queueHolidayBroadcastNotification(params: {
+    idPrefix: string;
+    title: string;
+    body: string;
+    actorId?: string;
+  }): void {
+    const createdAt = `${formatNowTime()} · Today`;
+    const targets = this.state.users.filter(
+      (u) => u.isActive !== false && (u.role === 'teacher' || u.role === 'student')
+    );
+    for (const u of targets) {
+      this.state.notifications.unshift({
+        id: `${params.idPrefix}-${u.id}-${Date.now().toString(36)}`,
+        targetUserId: u.id,
+        title: params.title,
+        message: params.body,
+        type: 'announcement',
+        senderRole: 'admin',
+        senderLabel: 'School Schedule',
+        senderId: params.actorId || 'admin',
+        createdAt,
+        read: false,
+      });
+    }
+    if (this.state.notifications.length > 500) {
+      this.state.notifications = this.state.notifications.slice(0, 500);
+    }
+  }
+
+  public queueImmediateHolidayNotifications(
+    prev: WorkingScheduleConfig,
+    next: WorkingScheduleConfig,
+    actorId: string,
+    now = Date.now()
+  ): Array<{ title: string; body: string; tag: string; targetRoles: Array<'teacher' | 'student'> }> {
+    const { dateKey: todayKey } = this.getPktClock(now);
+    const sentMap = (this.state.holidayAlertsSent ||= {});
+    const alerts: Array<{ title: string; body: string; tag: string; targetRoles: Array<'teacher' | 'student'> }> = [];
+
+    const prevSatSet = new Set((prev.offWeekdaysOfMonth || []).filter((r) => r.weekday === 6).map((r) => r.nth));
+    const addedSatRules = (next.offWeekdaysOfMonth || []).filter((r) => r.weekday === 6 && !prevSatSet.has(r.nth));
+
+    for (const rule of addedSatRules) {
+      const nextSat = this.findNextMatchingSaturday(todayKey, rule.nth);
+      const label = this.getSaturdayNthLabel(rule.nth);
+      const friendly = nextSat ? this.formatFriendlyDate(nextSat) : `${label} Saturday`;
+      const daysUntil = nextSat ? diffDaysDateKeys(todayKey, nextSat) : null;
+      const title = `Upcoming ${label} Saturday Off`;
+      const body =
+        daysUntil !== null && daysUntil === 0
+          ? `School Notice: Today (${friendly}) is now marked as ${label} Saturday Off for Teachers and Students.`
+          : daysUntil !== null && daysUntil <= 7
+          ? `School Notice: This upcoming week, ${label} Saturday (${friendly}) will be an off day for Teachers and Students.`
+          : `School Notice: ${label} Saturday of each month is now scheduled off. Next off day: ${friendly}.`;
+      const tag = `holiday-sat-rule-${rule.nth}-${nextSat || todayKey}`;
+      this.queueHolidayBroadcastNotification({ idPrefix: tag, title, body, actorId });
+      if (nextSat && daysUntil !== null && daysUntil <= 7) {
+        sentMap[`sat-week::${nextSat}`] = true;
+        if (daysUntil === 0) sentMap[`sat-d0::${nextSat}`] = true;
+      }
+      alerts.push({ title, body, tag, targetRoles: ['teacher', 'student'] });
+    }
+
+    const prevCustomSet = new Set(prev.customOffDates || []);
+    const addedCustomDates = (next.customOffDates || []).filter((d) => !prevCustomSet.has(d));
+
+    for (const dKey of addedCustomDates) {
+      const daysUntil = diffDaysDateKeys(todayKey, dKey);
+      if (daysUntil < 0) continue; // Past holiday dates do not trigger push alerts
+      const friendly = this.formatFriendlyDate(dKey);
+      const title = daysUntil === 0 ? 'Today is a School Off Day' : 'New Holiday Scheduled';
+      const body =
+        daysUntil === 0
+          ? `School Notice: Today (${friendly}) has been announced as an official off day for Teachers and Students.`
+          : daysUntil === 1
+          ? `School Notice: Tomorrow (${friendly}) has been declared an official holiday / off day.`
+          : `School Notice: ${friendly} (${daysUntil} days from now) has been declared an official holiday / off day.`;
+      const tag = `holiday-custom-add-${dKey}`;
+      this.queueHolidayBroadcastNotification({ idPrefix: tag, title, body, actorId });
+      sentMap[`custom-add::${dKey}`] = true;
+      alerts.push({ title, body, tag, targetRoles: ['teacher', 'student'] });
+    }
+
+    if (alerts.length > 0) {
+      this.save();
+    }
+    return alerts;
+  }
+
+  public checkAndPrepareHolidayAlerts(now = Date.now()): Array<{
+    title: string;
+    body: string;
+    tag: string;
+    targetRoles: Array<'teacher' | 'student'>;
+  }> {
+    const { dateKey: todayKey, hour } = this.getPktClock(now);
+    const schedule = this.getWorkingSchedule();
+    const sentMap = (this.state.holidayAlertsSent ||= {});
+    let dirty = false;
+
+    // Prune stale sent keys older than 40 days
+    for (const k of Object.keys(sentMap)) {
+      const dPart = k.split('::')[1] || '';
+      if (/^\d{4}-\d{2}-\d{2}$/.test(dPart) && diffDaysDateKeys(dPart, todayKey) > 40) {
+        delete sentMap[k];
+        dirty = true;
+      }
+    }
+
+    const alerts: Array<{ title: string; body: string; tag: string; targetRoles: Array<'teacher' | 'student'> }> = [];
+    const isNoonWindow = hour >= 12 && hour <= 14;
+
+    // 1. Custom Holiday Date reminders: 2 days before, 1 day before, and same day at 12:00 PM PKT
+    for (const dKey of schedule.customOffDates || []) {
+      const daysUntil = diffDaysDateKeys(todayKey, dKey);
+      const friendly = this.formatFriendlyDate(dKey);
+
+      if (daysUntil === 2 && !sentMap[`custom-d2::${dKey}`]) {
+        const title = 'Holiday Reminder: In 2 Days';
+        const body = `Reminder: In 2 days (${friendly}), school will remain closed for an official holiday / off day.`;
+        const tag = `holiday-custom-d2-${dKey}`;
+        this.queueHolidayBroadcastNotification({ idPrefix: tag, title, body });
+        sentMap[`custom-d2::${dKey}`] = true;
+        dirty = true;
+        alerts.push({ title, body, tag, targetRoles: ['teacher', 'student'] });
+      } else if (daysUntil === 1 && !sentMap[`custom-d1::${dKey}`]) {
+        const title = 'Holiday Reminder: Tomorrow is Off';
+        const body = `Reminder: Tomorrow (${friendly}) is a scheduled off day. Classes will remain closed for Teachers and Students.`;
+        const tag = `holiday-custom-d1-${dKey}`;
+        this.queueHolidayBroadcastNotification({ idPrefix: tag, title, body });
+        sentMap[`custom-d1::${dKey}`] = true;
+        dirty = true;
+        alerts.push({ title, body, tag, targetRoles: ['teacher', 'student'] });
+      } else if (daysUntil === 0 && isNoonWindow && !sentMap[`custom-d0::${dKey}`]) {
+        const title = 'Today is a School Off Day';
+        const body = `Holiday Notice: Today (${friendly}) is an official school off day. No attendance will be recorded.`;
+        const tag = `holiday-custom-d0-${dKey}`;
+        this.queueHolidayBroadcastNotification({ idPrefix: tag, title, body });
+        sentMap[`custom-d0::${dKey}`] = true;
+        dirty = true;
+        alerts.push({ title, body, tag, targetRoles: ['teacher', 'student'] });
+      }
+    }
+
+    // 2. Monthly Saturday Off rules: upcoming-week notice + same-day 12:00 PM PKT notice
+    const satRules = (schedule.offWeekdaysOfMonth || []).filter((r) => r.weekday === 6);
+    if (satRules.length > 0) {
+      for (let offset = 1; offset <= 6; offset++) {
+        const candidate = addDaysToDateKey(todayKey, offset);
+        const matchingRule = satRules.find((r) => this.doesDateMatchSaturdayRule(candidate, r.nth));
+        if (!matchingRule) continue;
+        const sentKey = `sat-week::${candidate}`;
+        if (sentMap[sentKey]) continue;
+        const label = this.getSaturdayNthLabel(matchingRule.nth);
+        const friendly = this.formatFriendlyDate(candidate);
+        const title = `Upcoming Week: ${label} Saturday Off`;
+        const body = `Schedule Notice: This upcoming week, ${label} Saturday (${friendly}) will be an off day for Teachers and Students.`;
+        const tag = `holiday-sat-week-${candidate}`;
+        this.queueHolidayBroadcastNotification({ idPrefix: tag, title, body });
+        sentMap[sentKey] = true;
+        dirty = true;
+        alerts.push({ title, body, tag, targetRoles: ['teacher', 'student'] });
+      }
+
+      const todaySatRule = satRules.find((r) => this.doesDateMatchSaturdayRule(todayKey, r.nth));
+      if (todaySatRule && isNoonWindow && !sentMap[`sat-d0::${todayKey}`]) {
+        const label = this.getSaturdayNthLabel(todaySatRule.nth);
+        const friendly = this.formatFriendlyDate(todayKey);
+        const title = `Today is ${label} Saturday Off`;
+        const body = `Holiday Notice: Today (${friendly}) is ${label} Saturday Off. School remains closed for Teachers and Students.`;
+        const tag = `holiday-sat-d0-${todayKey}`;
+        this.queueHolidayBroadcastNotification({ idPrefix: tag, title, body });
+        sentMap[`sat-d0::${todayKey}`] = true;
+        dirty = true;
+        alerts.push({ title, body, tag, targetRoles: ['teacher', 'student'] });
+      }
+    }
+
+    if (dirty) {
+      this.save();
+    }
+    return alerts;
   }
 
   public deleteCustomProfileField(id: string): boolean {

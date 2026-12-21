@@ -450,6 +450,8 @@ const state: PortalState = {
   analyticsClassFilter: 'All',
   analyticsStudentId: '',
   analyticsStudentSearch: '',
+  analyticsTeacherId: '',
+  analyticsTeacherSearch: '',
   activeClassId: null,
   teacherReviewStage: false,
   auditFilter: 'all',
@@ -3300,6 +3302,7 @@ function render() {
     focusAction === 'fee-search' ||
     focusAction === 'scholarship-percent-input' ||
     focusAction === 'analytics-student-search' ||
+    focusAction === 'analytics-teacher-search' ||
     focusAction === 'registry-class-search' ||
     focusAction === 'inspect-student-search' ||
     focusAction === 'customer-search' ||
@@ -6171,7 +6174,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-analytics-mode]').forEach((el) => {
     el.onclick = () => {
-      state.analyticsViewMode = el.dataset.analyticsMode as 'class' | 'student';
+      state.analyticsViewMode = el.dataset.analyticsMode as 'class' | 'student' | 'teacher';
       render();
     };
   });
@@ -6190,6 +6193,41 @@ function bindEvents() {
       render();
     };
   });
+
+  document.querySelectorAll<HTMLElement>('[data-pick-analytics-teacher]').forEach((el) => {
+    el.onclick = () => {
+      state.analyticsTeacherId = el.dataset.pickAnalyticsTeacher!;
+      state.analyticsViewMode = 'teacher';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-teacher-analytics]').forEach((el) => {
+    el.onclick = async () => {
+      state.adminTab = 'analytics';
+      state.analyticsViewMode = 'teacher';
+      if (!state.yearAnalytics) {
+        await fetchYearAnalytics();
+      }
+      render();
+    };
+  });
+
+  const teacherSearchInput = document.querySelector<HTMLInputElement>('input[data-action="analytics-teacher-search"]');
+  if (teacherSearchInput) {
+    teacherSearchInput.oninput = (e) => {
+      state.analyticsTeacherSearch = (e.target as HTMLInputElement).value;
+      render();
+    };
+  }
+
+  const selectTeacherEl = document.querySelector<HTMLSelectElement>('select[data-action="select-analytics-teacher"]');
+  if (selectTeacherEl) {
+    selectTeacherEl.onchange = (e) => {
+      state.analyticsTeacherId = (e.target as HTMLSelectElement).value;
+      render();
+    };
+  }
 
   document.querySelectorAll<HTMLElement>('[data-assign-incharge]').forEach((el) => {
     el.onclick = async () => {
@@ -10645,8 +10683,13 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok) {
       if (res.data?.workingSchedule) state.workingSchedule = res.data.workingSchedule;
+      const sentCount = Number(res.data?.notificationsSent || 0);
       await reloadWorkspace();
-      showToast('Working days & monthly off-day schedule saved!');
+      showToast(
+        sentCount > 0
+          ? `Schedule saved & ${sentCount} push notice${sentCount === 1 ? '' : 's'} sent to Teachers & Students!`
+          : 'Working days & off-day schedule saved!'
+      );
     } else {
       render();
       showToast(res.data?.error || 'Could not save working schedule');

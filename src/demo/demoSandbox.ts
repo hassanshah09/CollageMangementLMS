@@ -929,6 +929,90 @@ function buildDemoYearAnalytics(demo: DemoSandboxState, year: number): YearAnaly
     .slice(0, 60)
     .map((stu) => buildStudentSummary(stu, demo));
 
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const currentMonthPrefix = todayKey.slice(0, 7);
+  const tDates = Object.keys(demo.teacherAttendanceByDate || {}).filter((d) =>
+    d.startsWith(`${year}-`)
+  ).sort((a, b) => b.localeCompare(a));
+
+  const teacherSummaries = demo.users
+    .filter((u) => u.role === 'teacher')
+    .map((teacher) => {
+      const tid = teacher.id.toLowerCase();
+      let present = 0;
+      let late = 0;
+      let absent = 0;
+      let leave = 0;
+      let cmPresent = 0;
+      let cmAbsent = 0;
+      let cmLeave = 0;
+      const recentDays: { dateKey: string; dateLabel: string; status: string; note?: string }[] = [];
+      for (const dk of tDates) {
+        const rec = (demo.teacherAttendanceByDate[dk] || []).find(
+          (r) => r.teacherId.toLowerCase() === tid
+        );
+        if (!rec) continue;
+        const isCurMonth = dk.startsWith(currentMonthPrefix);
+        if (rec.status === 'Present') {
+          present++;
+          if (isCurMonth) cmPresent++;
+        } else if (rec.status === 'Late') {
+          late++;
+          if (isCurMonth) cmPresent++;
+        } else if (rec.status === 'Absent') {
+          absent++;
+          if (isCurMonth) cmAbsent++;
+        } else if (rec.status === 'Leave') {
+          leave++;
+          if (isCurMonth) cmLeave++;
+        }
+        recentDays.push({
+          dateKey: dk,
+          dateLabel: dk === todayKey ? 'Today' : dk,
+          status: rec.status,
+          note: rec.note || (rec.checkInTime ? `Checked in at ${rec.checkInTime}` : undefined),
+        });
+      }
+      const attended = present + late;
+      const total = attended + absent + leave;
+      const rate = total > 0 ? Number(((attended / total) * 100).toFixed(1)) : 0;
+      const todayRec = (demo.teacherAttendanceByDate[todayKey] || []).find(
+        (r) => r.teacherId.toLowerCase() === tid
+      );
+      return {
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        email: teacher.email || '',
+        phone: (teacher as { contactNumber?: string }).contactNumber || '',
+        qualification: (teacher as { qualification?: string }).qualification || '',
+        presentDays: attended,
+        lateDays: late,
+        absentDays: absent,
+        leaveDays: leave,
+        totalMarkedDays: total,
+        attendanceRate: rate,
+        currentMonthPresent: cmPresent,
+        currentMonthAbsent: cmAbsent,
+        currentMonthLeave: cmLeave,
+        todayStatus: todayRec?.status || 'Unmarked',
+        todayCheckInTime: todayRec?.checkInTime,
+        monthlyCatalog: [
+          {
+            monthKey: currentMonthPrefix,
+            label: new Date().toLocaleString('en-US', { month: 'short' }),
+            present: cmPresent,
+            absent: cmAbsent,
+            leave: cmLeave,
+            rate:
+              cmPresent + cmAbsent + cmLeave > 0
+                ? Number(((cmPresent / (cmPresent + cmAbsent + cmLeave)) * 100).toFixed(1))
+                : 0,
+          },
+        ],
+        recentDays,
+      };
+    });
+
   return {
     year,
     availableYears: [year],
@@ -949,6 +1033,7 @@ function buildDemoYearAnalytics(demo: DemoSandboxState, year: number): YearAnaly
     ],
     byClass,
     students: stuSummaries,
+    teachers: teacherSummaries,
   };
 }
 

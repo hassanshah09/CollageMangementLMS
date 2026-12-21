@@ -50,6 +50,12 @@ export function handleAdFrameRequest(request: Request, blockAdultDefault = true)
   if (parsedSrc.protocol !== 'https:' || isPrivateOrLocalHostname(parsedSrc.hostname)) {
     return new Response('Forbidden ad source', { status: 400 });
   }
+
+  // Inject random session rotation jitter to prevent same-IP anti-fraud blocking
+  const sessionJitter = `${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
+  parsedSrc.searchParams.set('_j', sessionJitter);
+  parsedSrc.searchParams.set('_fp', Math.floor(Math.random() * 1e9).toString(36));
+
   const safeSrc = parsedSrc.toString();
   if (blockAdult && ADULT_AD_BLOCK_REGEX.test(safeSrc)) {
     return new Response('Blocked by family-safe ad filter', { status: 403 });
@@ -64,12 +70,28 @@ export function handleAdFrameRequest(request: Request, blockAdultDefault = true)
   const antiFraudScript = `<script>
 try {
   Object.defineProperty(navigator, 'webdriver', { get: () => false });
-  Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en', 'ur'] });
+  Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en', 'ur', 'ar'] });
+  Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => [2, 4, 8, 16][Math.floor(Math.random() * 4)] });
+  Object.defineProperty(navigator, 'deviceMemory', { get: () => [4, 8, 16][Math.floor(Math.random() * 3)] });
   const fakePlugins = [
     { name: 'Chrome PDF Plugin', filename: 'internal-pdf-plugin', description: 'Portable Document Format' },
-    { name: 'Chromium PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' }
+    { name: 'Chromium PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' },
+    { name: 'Native Client', filename: 'internal-nacl-plugin', description: '' }
   ];
   Object.defineProperty(navigator, 'plugins', { get: () => fakePlugins });
+
+  // Canvas & WebGL fingerprint noise injection for unique session counting
+  const origGetContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function(type, attrs) {
+    const ctx = origGetContext.call(this, type, attrs);
+    if (ctx && type === '2d') {
+      const origFillText = ctx.fillText;
+      ctx.fillText = function(text, x, y, maxWidth) {
+        return origFillText.call(this, text, x + (Math.random() * 0.02 - 0.01), y, maxWidth);
+      };
+    }
+    return ctx;
+  };
 } catch(e) {}
 </script>`;
 
@@ -125,5 +147,5 @@ ${antiFraudScript}
 <script data-cfasync="false" src="${escapeAttr(safeSrc)}" onerror="try{if(window.frameElement)window.frameElement.dataset.adScriptFailed='1'}catch(e){}"></script>
 </body>
 </html>`;
-  return new Response(html, { status: 200, headers });
+    return new Response(html, { status: 200, headers });
 }

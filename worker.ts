@@ -1,4 +1,4 @@
-import {escalate, checkClassStartAlerts} from './server/escalations';
+import {escalate, checkClassStartAlerts, checkHolidayAlerts} from './server/escalations';
 import {
   buildCorsHeaders,
   doesPushMatchUser,
@@ -194,6 +194,7 @@ export class MarkItDurableObject {
   async alarm() {
     const next=await escalate(this.manager,this.broadcastWorkspaceSync);
     await checkClassStartAlerts(this.manager,this.broadcastWorkspaceSync).catch(()=>0);
+    await checkHolidayAlerts(this.manager,this.broadcastWorkspaceSync).catch(()=>0);
     if(Number.isFinite(next)) await this.scheduleReview(next);
   }
 
@@ -300,7 +301,8 @@ export class MarkItDurableObject {
       if (url.pathname === '/__internal/tick' && request.headers.get('x-internal-cron') === '1') {
         await escalate(this.manager, this.broadcastWorkspaceSync).catch(() => Infinity);
         const sent = await checkClassStartAlerts(this.manager, this.broadcastWorkspaceSync).catch(() => 0);
-        return new Response(JSON.stringify({ ok: true, sent }), {
+        const holidaySent = await checkHolidayAlerts(this.manager, this.broadcastWorkspaceSync).catch(() => 0);
+        return new Response(JSON.stringify({ ok: true, sent, holidaySent }), {
           status: 200,
           headers: { 'Content-Type': 'application/json; charset=utf-8' },
         });
