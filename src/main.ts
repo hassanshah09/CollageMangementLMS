@@ -742,6 +742,7 @@ function syncDemoAdCountdownUI() {
   const progressPct = Math.min(100, Math.max(0, Math.round((elapsedSec / requiredSec) * 100)));
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
+  const isAiPurpose = state.demoAdPurpose === 'ai';
   state.demoAdCountdown = remaining;
 
   const topTimer = document.getElementById('demo-ad-top-timer');
@@ -751,7 +752,9 @@ function syncDemoAdCountdownUI() {
     ? 'Tap ✕ to enter demo'
     : isAnotherPurpose
       ? 'Tap ✕ to open new form'
-      : 'Tap ✕ to submit request';
+      : isAiPurpose
+        ? 'Tap ✕ to continue to HxAI'
+        : 'Tap ✕ to submit request';
 
   const timerLabel = document.getElementById('demo-ad-timer-label');
   if (timerLabel) {
@@ -1340,6 +1343,54 @@ function mountDemoInlineBanner() {
   );
 }
 
+function mountDemoWorkspaceAds() {
+  if (!state.isDemoMode || state.demoAdBlockGuardActive || state.demoAdModalOpen) return;
+  const cfg = state.adsterraConfig;
+  if (cfg && cfg.enabled === false) return;
+
+  const isMobile = window.innerWidth < 768;
+  const horizUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+
+  const hasWebAdMob = Boolean(
+    cfg?.admobEnabled &&
+      ((cfg.admobWebPublisherId && cfg.admobWebBannerSlot) ||
+        (cfg.admobWebBannerSlot && cfg.admobWebBannerSlot.startsWith('/')))
+  );
+  const mixMode = cfg?.adNetworkMixMode || 'smart_pk_yield';
+  const configSig = `demo|${mixMode}|${hasWebAdMob ? '1' : '0'}|${cfg?.admobWebPublisherId || ''}|${cfg?.admobWebBannerSlot || ''}|${cfg?.directLinkUrl || ''}`;
+
+  const targets: Array<{ id: string; title: string; preferAdMob: boolean }> = [
+    { id: 'markit-demo-hxai-tools-ad', title: 'Sponsored HxTools Ad', preferAdMob: hasWebAdMob && mixMode !== 'adsterra_first' },
+    { id: 'markit-demo-hxai-chat-ad', title: 'Sponsored HxAI Ad', preferAdMob: hasWebAdMob && mixMode !== 'adsterra_first' },
+    { id: 'markit-demo-workspace-bottom-ad', title: 'Sponsored Demo Ad', preferAdMob: hasWebAdMob && mixMode !== 'admob_first' },
+  ];
+
+  for (const t of targets) {
+    const el = document.getElementById(t.id);
+    if (!el) continue;
+    if (el.dataset.loaded === '1' && el.dataset.configSig === configSig) continue;
+    delete el.dataset.loaded;
+    el.dataset.configSig = configSig;
+    const mountFallback = () =>
+      mountProtectedAdsterraIframe(el, t.id, horizUnit, t.title, true, false);
+    if (
+      !t.preferAdMob ||
+      !mountGoogleWebAdInSlot(
+        t.id,
+        cfg?.admobWebPublisherId || '',
+        cfg?.admobWebBannerSlot || '',
+        horizUnit.width,
+        horizUnit.height,
+        mountFallback
+      )
+    ) {
+      mountFallback();
+    }
+  }
+}
+
 function mountAdsterraBannerInSlot() {
   const slot = document.getElementById('markit-adsterra-slot');
   const rawScript = state.adsterraConfig?.scriptUrl;
@@ -1534,11 +1585,12 @@ function mountSaasLandingMixedAds() {
 
   const sMobileHero = document.getElementById('markit-saas-mix-slot-mobile-hero');
   const sLogin = document.getElementById('markit-login-mix-slot');
+  const sDemoReqBottom = document.getElementById('markit-demo-request-bottom-ad');
   const s1 = document.getElementById('markit-saas-mix-slot-1');
   const s2a = document.getElementById('markit-saas-mix-slot-2a');
   const s2b = document.getElementById('markit-saas-mix-slot-2b');
   const s3 = document.getElementById('markit-saas-mix-slot-3');
-  if (!sMobileHero && !sLogin && !s1 && !s2a && !s2b && !s3) return;
+  if (!sMobileHero && !sLogin && !sDemoReqBottom && !s1 && !s2a && !s2b && !s3) return;
 
   const isMobile = window.innerWidth < 768;
   const horizUnit = isMobile
@@ -1598,6 +1650,15 @@ function mountSaasLandingMixedAds() {
     sLogin,
     'markit-login-mix-slot',
     mobileUnit,
+    'Sponsored Partner',
+    hasWebAdMob && mixMode !== 'adsterra_first'
+  );
+
+  // Compact bottom slot inside Demo Request card (replaces old info box)
+  mountSmartHorizSlot(
+    sDemoReqBottom,
+    'markit-demo-request-bottom-ad',
+    compactUnit,
     'Sponsored Partner',
     hasWebAdMob && mixMode !== 'adsterra_first'
   );
@@ -1744,6 +1805,8 @@ function syncDemoSocialBar() {
 let demoAdDelegatedBound = false;
 let lastDemoAdActionTs = 0;
 
+let pendingDemoAiAction: (() => void | Promise<void>) | null = null;
+
 function handleCloseDemoAdModal() {
   stopDemoAdCountdown();
   state.demoAdModalOpen = false;
@@ -1751,6 +1814,7 @@ function handleCloseDemoAdModal() {
   state.demoAdStatusText = null;
   state.demoAdStartedAtMs = 0;
   state.busyAction = null;
+  pendingDemoAiAction = null;
   syncDemoSocialBar();
   render();
 }
@@ -1759,6 +1823,30 @@ async function handleCompleteDemoAdWatch(nativeRewarded = false) {
   if (state.busyAction === 'demo-ad-complete') return;
   if (!state.demoAdSessionId) {
     handleCloseDemoAdModal();
+    return;
+  }
+
+  if (state.demoAdPurpose === 'ai') {
+    const reqSec = Math.max(5, state.demoAdRequiredSec || 5);
+    const elapsedSec = Math.max(0, (Date.now() - (state.demoAdStartedAtMs || 0)) / 1000);
+    if (!nativeRewarded && elapsedSec + 0.35 < reqSec) {
+      const rem = Math.max(1, Math.ceil(reqSec - elapsedSec));
+      showToast(`Please wait ${rem}s more.`);
+      return;
+    }
+    const nextAction = pendingDemoAiAction;
+    pendingDemoAiAction = null;
+    stopDemoAdCountdown();
+    state.demoAdModalOpen = false;
+    state.demoAdSessionId = null;
+    state.demoAdStatusText = null;
+    state.demoAdStartedAtMs = 0;
+    state.busyAction = null;
+    syncDemoSocialBar();
+    render();
+    if (nextAction) {
+      await nextAction();
+    }
     return;
   }
 
@@ -1867,11 +1955,15 @@ async function retryAllDemoAdUnits() {
     'markit-adsterra-rail-right',
     'markit-saas-mix-slot-mobile-hero',
     'markit-login-mix-slot',
+    'markit-demo-request-bottom-ad',
     'markit-saas-mix-slot-1',
     'markit-saas-mix-slot-2a',
     'markit-saas-mix-slot-2b',
     'markit-saas-mix-slot-3',
     'markit-demo-inline-ad',
+    'markit-demo-hxai-tools-ad',
+    'markit-demo-hxai-chat-ad',
+    'markit-demo-workspace-bottom-ad',
   ];
   for (const id of slotIds) {
     const el = document.getElementById(id);
@@ -1897,6 +1989,7 @@ async function retryAllDemoAdUnits() {
     mountAdsterraExtraSlots();
   } else {
     mountDemoInlineBanner();
+    mountDemoWorkspaceAds();
     mountSaasLandingMixedAds();
   }
 }
@@ -2239,6 +2332,67 @@ async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = '
   state.demoAdModalOpen = true;
   render();
   startDemoAdCountdown();
+}
+
+function maybeGateDemoAiAction(runAfterAd: () => void | Promise<void>): boolean {
+  if (!state.isDemoMode) return false;
+  const cfg = state.adsterraConfig;
+  if (cfg && cfg.enabled === false) return false;
+
+  const sessionId = `ai-local-${Date.now()}`;
+  const reqSec = 5;
+  pendingDemoAiAction = runAfterAd;
+  state.demoAdPurpose = 'ai';
+  state.demoAdBlockerDetected = false;
+  state.demoAdUnavailable = false;
+  state.demoAdVerified = false;
+  state.demoAdToken = null;
+  state.demoAdSessionId = sessionId;
+  state.demoAdRequiredSec = reqSec;
+  state.demoAdCountdown = reqSec;
+  state.demoAdStartedAtMs = Date.now();
+  state.demoAdLinkOpened = true;
+  state.demoAdStatusText = null;
+
+  const mixMode = cfg?.adNetworkMixMode || 'smart_pk_yield';
+  const shouldTryNativeAdMob =
+    isAndroidApp() &&
+    Boolean(cfg?.admobEnabled && (cfg.admobRewardedUnitId || cfg.admobAppOpenUnitId || cfg.admobBannerUnitId)) &&
+    mixMode !== 'adsterra_first';
+
+  if (shouldTryNativeAdMob) {
+    let handedOff = false;
+    const combinedUnitWaterfall = [
+      cfg?.admobRewardedUnitId,
+      cfg?.admobAppOpenUnitId,
+      cfg?.admobBannerUnitId,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const dispatched = requestAndroidRewardedAd(
+      cfg?.admobAppId || '',
+      combinedUnitWaterfall,
+      sessionId,
+      (admobRes) => {
+        if (handedOff) return;
+        handedOff = true;
+        if (admobRes.supported && admobRes.rewarded) {
+          void handleCompleteDemoAdWatch(true);
+          return;
+        }
+        state.demoAdModalOpen = true;
+        render();
+        startDemoAdCountdown();
+      },
+      cfg?.blockAdultAds !== false
+    );
+    if (dispatched) return true;
+  }
+
+  state.demoAdModalOpen = true;
+  render();
+  startDemoAdCountdown();
+  return true;
 }
 const alertedNotifIds = new Set<string>();
 type PenTool = 'red-pen' | 'red-marker' | 'green-pen' | 'eraser';
@@ -4203,6 +4357,12 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="demo-ad-retry-blocker"]').forEach((btn) => {
     btn.onclick = () => {
       syncDemoGateFormDraft();
+      if (state.demoAdPurpose === 'ai') {
+        if (pendingDemoAiAction) {
+          maybeGateDemoAiAction(pendingDemoAiAction);
+        }
+        return;
+      }
       void beginDemoAdWatchFlow(state.demoAdPurpose || 'request');
     };
   });
@@ -4293,6 +4453,7 @@ function bindEvents() {
 
   if (state.isDemoMode && !state.demoAdBlockGuardActive) {
     mountDemoInlineBanner();
+    mountDemoWorkspaceAds();
   }
 
   mountSaasLandingMixedAds();
@@ -10859,9 +11020,12 @@ function bindEvents() {
     }
   };
 
-  const submitHxAIChatPrompt = async (promptText: string) => {
+  const submitHxAIChatPrompt = async (promptText: string, skipDemoAd = false) => {
     const clean = promptText.trim();
     if (!clean || state.busyAction === 'hxai-chat') return;
+    if (!skipDemoAd && maybeGateDemoAiAction(() => submitHxAIChatPrompt(promptText, true))) {
+      return;
+    }
     const userMsg: HxAIChatMessage = {
       id: `hxai-u-${Date.now()}`,
       role: 'user',
@@ -11314,10 +11478,7 @@ function bindEvents() {
     };
   }
 
-  document.getElementById('hxai-teacher-quiz-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.busyAction === 'hxai-quiz') return;
-    const fd = new FormData(e.target as HTMLFormElement);
+  const runTeacherQuizSubmit = async (fd: FormData, isManual: boolean) => {
     const subjectId = String(fd.get('subjectId') || state.hxaiQuizSubjectId || '').trim();
     const materialIds = fd
       .getAll('materialIds')
@@ -11327,7 +11488,7 @@ function bindEvents() {
     state.hxaiQuizSubjectId=subjectId;state.hxaiQuizInstruction=instruction;
     const minutes=Number(fd.get('minutes'))||30;
     try{
-      if((e as SubmitEvent).submitter?.getAttribute('name')==='manual'){
+      if(isManual){
         state.hxaiQuizResult=manualQuiz(state,subjectId,String(fd.get('manualQuestions')||''));
       }else{
         const f=fd.get('referenceFile') as File;
@@ -11348,6 +11509,17 @@ function bindEvents() {
       if(state.hxaiQuizResult)state.hxaiQuizResult.durationMinutes=minutes;
       render();await openQuiz(state);
     }catch(err){state.busyAction=null;showToast((err as Error).message)}
+  };
+
+  document.getElementById('hxai-teacher-quiz-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'hxai-quiz') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const isManual = (e as SubmitEvent).submitter?.getAttribute('name') === 'manual';
+    if (!isManual && maybeGateDemoAiAction(() => runTeacherQuizSubmit(fd, false))) {
+      return;
+    }
+    await runTeacherQuizSubmit(fd, isManual);
   });
 
   document.querySelectorAll<HTMLElement>('[data-hxai-quiz-export]').forEach((el) => {
@@ -11486,23 +11658,12 @@ function bindEvents() {
     render();
     document.querySelector<HTMLFormElement>('#hxai-teacher-analyze-form')?.requestSubmit();
   });
-  document.getElementById('hxai-teacher-analyze-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.busyAction === 'hxai-analyze') return;
-    const fd = new FormData(e.target as HTMLFormElement);
-    const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
-    const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
-    const customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
-    const directPhoto = state.hxaiDirectPhotoUrl || '';
-    state.hxaiSelectedMaterialId = materialId;
-    state.hxaiSelectedStudentId = studentId;
-    state.hxaiCustomText = customText;
-
-    if (!studentId && !customText && !directPhoto) {
-      showToast('Select a student submission, upload a photo, or paste text to run HxAI review.');
-      return;
-    }
-
+  const runTeacherAnalyzeSubmit = async (
+    materialId: string,
+    studentId: string,
+    customText: string,
+    directPhoto: string
+  ) => {
     state.busyAction = 'hxai-analyze';
     render();
     let localOcrText = '';
@@ -11553,6 +11714,33 @@ function bindEvents() {
       render();
       showToast(res.data?.error || 'Could not analyze assignment.');
     }
+  };
+
+  document.getElementById('hxai-teacher-analyze-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'hxai-analyze') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
+    const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
+    const customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
+    const directPhoto = state.hxaiDirectPhotoUrl || '';
+    state.hxaiSelectedMaterialId = materialId;
+    state.hxaiSelectedStudentId = studentId;
+    state.hxaiCustomText = customText;
+
+    if (!studentId && !customText && !directPhoto) {
+      showToast('Select a student submission, upload a photo, or paste text to run HxAI review.');
+      return;
+    }
+
+    if (
+      maybeGateDemoAiAction(() =>
+        runTeacherAnalyzeSubmit(materialId, studentId, customText, directPhoto)
+      )
+    ) {
+      return;
+    }
+    await runTeacherAnalyzeSubmit(materialId, studentId, customText, directPhoto);
   });
 
   document.querySelectorAll<HTMLElement>('[data-action="hxai-confirm-apply-marks"]').forEach((btn) => {

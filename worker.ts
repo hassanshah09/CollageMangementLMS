@@ -504,6 +504,15 @@ export class MarkItDurableObject {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === '/app-ads.txt') {
+      return new Response('google.com, pub-7139692476555096, DIRECT, f08c47fec0942fa0\n', {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=300',
+        },
+      });
+    }
     if (url.pathname === '/ad-frame') {
       return handleAdFrameRequest(request, true);
     }

@@ -630,7 +630,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       const ok = manager.consumeDemoAdToken(typeof body.adToken === 'string' ? body.adToken : '');
       if (!ok) {
         return jsonResponse(
-          { error: 'Please complete the 15s sponsor ad watch to unlock the demo workspace.', adRequired: true },
+          { error: 'Please complete the sponsor ad to unlock the demo workspace.', adRequired: true },
           400,
           cors
         );

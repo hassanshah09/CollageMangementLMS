@@ -236,12 +236,11 @@ export function createDefaultAdsterraConfig(): AdsterraConfig {
     scriptUrl: DEMO_ADSTERRA_UNITS.banners.rect300x250.scriptUrl,
     watchDurationSec: 15,
     admobEnabled: true,
-    admobAppId:
-      'ca-app-pub-7139692476555096~6322559248, ca-app-pub-7139692476555096~4067046511, ca-app-pub-7139692476555096~5138545486',
-    admobRewardedUnitId: 'ca-app-pub-7139692476555096/4276889953',
-    admobBannerUnitId: 'ca-app-pub-7139692476555096/3835285604',
-    admobAppOpenUnitId: 'ca-app-pub-7139692476555096/2863792742',
-    admobNativeUnitId: '',
+    admobAppId: 'ca-app-pub-7139692476555096~2617798046',
+    admobRewardedUnitId: 'ca-app-pub-7139692476555096/8972966179',
+    admobBannerUnitId: 'ca-app-pub-7139692476555096/4804977680',
+    admobAppOpenUnitId: 'ca-app-pub-7139692476555096/7047997647',
+    admobNativeUnitId: 'ca-app-pub-7139692476555096/5543344282',
     admobWebPublisherId: '',
     admobWebRewardedSlot: '',
     admobWebBannerSlot: '',
@@ -3613,33 +3612,59 @@ export class MarkItMultiTenantManager {
     const storedKey = typeof raw.scriptKey === 'string' ? raw.scriptKey.trim() : '';
     const storedVideo = typeof raw.videoAdUrl === 'string' ? raw.videoAdUrl.trim() : '';
     const admobSectionUninitialized = raw.admobAppId === undefined && raw.admobEnabled === undefined;
+    const oldAppIds = new Set([
+      'ca-app-pub-7139692476555096~6322559248',
+      'ca-app-pub-7139692476555096~4067046511',
+      'ca-app-pub-7139692476555096~5138545486',
+    ]);
+    const oldUnitIds = new Set([
+      'ca-app-pub-7139692476555096/4276889953',
+      'ca-app-pub-7139692476555096/3835285604',
+      'ca-app-pub-7139692476555096/2863792742',
+    ]);
+    const hasOldId = (val: string, set: Set<string>) =>
+      val
+        .split(',')
+        .map((s) => s.trim())
+        .some((s) => s && set.has(s));
+
     let admobAppId = admobSectionUninitialized
       ? def.admobAppId || ''
       : typeof raw.admobAppId === 'string'
         ? raw.admobAppId.trim()
         : '';
-    if (
-      admobAppId &&
-      admobAppId.includes('ca-app-pub-7139692476555096~6322559248') &&
-      !admobAppId.includes('ca-app-pub-7139692476555096~5138545486')
-    ) {
-      admobAppId = `${admobAppId}, ca-app-pub-7139692476555096~5138545486`;
+    if (admobAppId && hasOldId(admobAppId, oldAppIds)) {
+      admobAppId = def.admobAppId || '';
     }
-    const admobRewardedUnitId = admobSectionUninitialized
+    let admobRewardedUnitId = admobSectionUninitialized
       ? def.admobRewardedUnitId || ''
       : typeof raw.admobRewardedUnitId === 'string'
         ? raw.admobRewardedUnitId.trim()
         : '';
-    const admobBannerUnitId = admobSectionUninitialized
+    if (admobRewardedUnitId && hasOldId(admobRewardedUnitId, oldUnitIds)) {
+      admobRewardedUnitId = def.admobRewardedUnitId || '';
+    }
+    let admobBannerUnitId = admobSectionUninitialized
       ? def.admobBannerUnitId || ''
       : typeof raw.admobBannerUnitId === 'string'
         ? raw.admobBannerUnitId.trim()
         : '';
-    const admobAppOpenUnitId =
+    if (admobBannerUnitId && hasOldId(admobBannerUnitId, oldUnitIds)) {
+      admobBannerUnitId = def.admobBannerUnitId || '';
+    }
+    let admobAppOpenUnitId =
       typeof raw.admobAppOpenUnitId === 'string'
         ? raw.admobAppOpenUnitId.trim()
         : def.admobAppOpenUnitId || '';
-    const admobNativeUnitId = typeof raw.admobNativeUnitId === 'string' ? raw.admobNativeUnitId.trim() : '';
+    if (admobAppOpenUnitId && hasOldId(admobAppOpenUnitId, oldUnitIds)) {
+      admobAppOpenUnitId = def.admobAppOpenUnitId || '';
+    }
+    const admobNativeUnitId =
+      admobSectionUninitialized
+        ? def.admobNativeUnitId || ''
+        : typeof raw.admobNativeUnitId === 'string' && raw.admobNativeUnitId.trim()
+          ? raw.admobNativeUnitId.trim()
+          : def.admobNativeUnitId || '';
     const admobWebPublisherId = typeof raw.admobWebPublisherId === 'string' ? raw.admobWebPublisherId.trim() : '';
     const admobWebRewardedSlot = typeof raw.admobWebRewardedSlot === 'string' ? raw.admobWebRewardedSlot.trim() : '';
     const admobWebBannerSlot = typeof raw.admobWebBannerSlot === 'string' ? raw.admobWebBannerSlot.trim() : '';

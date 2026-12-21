@@ -315,7 +315,7 @@ export interface PortalState {
   demoAdSessionId?: string | null;
   demoAdLinkOpened?: boolean;
   demoAdStatusText?: string | null;
-  demoAdPurpose?: 'request' | 'login' | 'another';
+  demoAdPurpose?: 'request' | 'login' | 'another' | 'ai';
   demoAdStartedAtMs?: number;
   demoSubmittedRecord?: {
     email: string;
@@ -2656,7 +2656,7 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
                         </p>
                         <div class="flex flex-wrap items-center gap-2">
                           <button type="submit" ${state.busyAction === 'demo-login' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs cursor-pointer">
-                            ${state.busyAction === 'demo-login' ? 'Please wait...' : state.demoLoginOtpRequired ? 'Verify OTP & Watch Ad' : 'Send Email OTP & Continue'}
+                            ${state.busyAction === 'demo-login' ? 'Please wait...' : state.demoLoginOtpRequired ? 'Verify OTP & Continue' : 'Send Email OTP & Continue'}
                           </button>
                           <button type="button" data-action="demo-resend-otp" class="h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-[11px] font-bold cursor-pointer">Resend Email OTP</button>
                         </div>
@@ -2706,9 +2706,17 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
               </div>`
         }
 
-        <div class="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 text-[11px] text-slate-700 dark:text-slate-200 leading-relaxed">
-          <strong class="text-[#0a2463] dark:text-amber-300">How School Accounts Work:</strong> In a live school, the <strong>School Principal</strong> creates and distributes Login IDs &amp; Passwords to all Teachers and Students directly.
-        </div>
+        ${
+          !state.adsterraConfig || state.adsterraConfig.enabled !== false
+            ? `<div class="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200/80 dark:border-white/15 p-2 space-y-1 overflow-hidden">
+                <div class="flex items-center justify-between text-[9px] uppercase tracking-wider font-bold text-slate-400 px-1">
+                  <span>Sponsored</span>
+                  <span>Ad</span>
+                </div>
+                <div id="markit-demo-request-bottom-ad" class="min-h-[54px] w-full flex items-center justify-center overflow-hidden rounded-lg bg-white/80 dark:bg-slate-950/60"></div>
+              </div>`
+            : ''
+        }
 
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-300 pt-1">
           <span>Unlimited Interactive Access</span>
@@ -2721,17 +2729,16 @@ export function renderSchoolMarkazDemoModal(state: PortalState): string {
   `;
 }
 
+function videoPlusIcon(cls = 'w-4 h-4 shrink-0'): string {
+  return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="6" width="13" height="12" rx="2.2"/><path d="m15 10 5-3v10l-5-3z"/><circle cx="8.5" cy="12" r="3.4" fill="currentColor" fill-opacity="0.18" stroke="none"/><path d="M8.5 9.6v4.8M6.1 12h4.8" stroke-width="2"/></svg>`;
+}
+
 function renderDemoAlreadySentCard(state: PortalState, size: 'compact' | 'full'): string {
   const rec = state.demoSubmittedRecord;
   if (!rec) return '';
   const remainingMs = Math.max(0, rec.expiresAtMs - Date.now());
   const remainingHrs = Math.max(1, Math.ceil(remainingMs / 3_600_000));
   const hClass = size === 'compact' ? 'h-10' : 'h-11';
-  const cfg = state.adsterraConfig;
-  const hasVideo = Boolean(safeHttpsAdUrl(cfg?.videoAdUrl));
-  const watchSec = hasVideo
-    ? Math.max(5, Number(cfg?.videoWatchDurationSec || cfg?.watchDurationSec || 15))
-    : Math.max(5, Number(cfg?.watchDurationSec || 15));
 
   return `
     <div class="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700/80 space-y-3 text-xs">
@@ -2755,12 +2762,9 @@ function renderDemoAlreadySentCard(state: PortalState, size: 'compact' | 'full')
 
       <div class="pt-2.5 border-t border-emerald-200/80 dark:border-emerald-800/80 space-y-1.5">
         <button type="button" data-action="request-another-demo" ${state.busyAction === 'demo-ad-start' ? 'disabled' : ''} class="w-full ${hClass} rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm">
-          ${icon('shield', 'w-4 h-4 shrink-0')}
-          <span>${state.busyAction === 'demo-ad-start' ? 'Loading Sponsor Ad...' : `Request Another Demo${cfg?.activeGate ? ` (Watch ${watchSec}s Ad)` : ''}`}</span>
+          ${videoPlusIcon('w-4 h-4 shrink-0')}
+          <span>${state.busyAction === 'demo-ad-start' ? 'Please wait...' : 'Request Another Demo'}</span>
         </button>
-        <p class="text-[10px] text-center text-slate-600 dark:text-slate-400">
-          ${cfg?.activeGate ? 'Watch a short sponsor ad to unlock the form for another demo request.' : 'Click above to submit a new demo request.'}
-        </p>
       </div>
     </div>
   `;
@@ -2860,20 +2864,15 @@ function renderDemoAdGateControls(state: PortalState, size: 'compact' | 'full'):
         </div>`
       : '';
 
-  const hasVideo = Boolean(safeHttpsAdUrl(cfg?.videoAdUrl));
-  const activeSec = hasVideo
-    ? Math.max(5, Number(cfg?.videoWatchDurationSec || cfg?.watchDurationSec || 15))
-    : Math.max(5, Number(cfg?.watchDurationSec || 15));
+  const reqBtnLabel =
+    size === 'compact' ? 'Request Demo Approval' : 'Request Super Admin Approval';
 
   return `
     ${blockedBanner}
     <button type="button" data-action="start-demo-ad-watch" ${state.busyAction === 'demo-ad-start' ? 'disabled' : ''} class="w-full ${hClass} rounded-xl bg-gradient-to-r from-amber-400 via-amber-500 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-[#071947] font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
-      ${icon('shield', 'w-4 h-4 shrink-0')}
-      <span>${state.busyAction === 'demo-ad-start' ? 'Loading Sponsor Ad...' : `${hasVideo ? 'Watch Video Ad & Submit' : 'Watch Sponsor Ad & Submit'} (${activeSec}s)`}</span>
+      ${videoPlusIcon('w-4 h-4 shrink-0')}
+      <span>${state.busyAction === 'demo-ad-start' ? 'Please wait...' : reqBtnLabel}</span>
     </button>
-    <p class="text-[10px] text-center text-slate-500 dark:text-slate-400 leading-snug">
-      Demo access is free and supported by a quick sponsor ad.
-    </p>
   `;
 }
 
@@ -2960,12 +2959,15 @@ function renderDemoAdModal(state: PortalState): string {
   const progressPct = Math.min(100, Math.max(0, Math.round(((requiredSec - remaining) / requiredSec) * 100)));
   const isLoginPurpose = state.demoAdPurpose === 'login';
   const isAnotherPurpose = state.demoAdPurpose === 'another';
+  const isAiPurpose = state.demoAdPurpose === 'ai';
   const canClose = !state.demoAdBlockerDetected && !state.demoAdUnavailable && remaining <= 0;
   const readyHint = isLoginPurpose
     ? 'Tap ✕ to enter demo'
     : isAnotherPurpose
       ? 'Tap ✕ to open new form'
-      : 'Tap ✕ to submit request';
+      : isAiPurpose
+        ? 'Tap ✕ to continue to HxAI'
+        : 'Tap ✕ to submit request';
 
   if (state.demoAdBlockerDetected || state.demoAdUnavailable) {
     const isBlocked = Boolean(state.demoAdBlockerDetected);
@@ -5827,6 +5829,19 @@ export function renderAppShell(state: PortalState): string {
             </section>
             ${roleInsights(state)}`:''}
           ${bodyHtml}
+          ${
+            state.isDemoMode && (!state.adsterraConfig || state.adsterraConfig.enabled !== false)
+              ? `<div class="pt-2 no-print">
+                  <div class="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 p-2.5 flex flex-col items-center gap-1.5">
+                    <div class="w-full max-w-[740px] flex items-center justify-between text-[9px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                      <span>Sponsored</span>
+                      <span>Demo Mode</span>
+                    </div>
+                    <div id="markit-demo-workspace-bottom-ad" class="min-h-[54px] md:min-h-[90px] w-full max-w-[730px] flex items-center justify-center overflow-hidden rounded-xl bg-slate-50 dark:bg-slate-950/60"></div>
+                  </div>
+                </div>`
+              : ''
+          }
         </main>
       </div>
 
@@ -5844,6 +5859,7 @@ export function renderAppShell(state: PortalState): string {
             </button>`
           : ''
       }
+      ${state.isDemoMode ? renderDemoAdModal(state) : ''}
     </div>
   `;
 }
@@ -11694,6 +11710,18 @@ function renderHxAIAssistantScreen(state: PortalState): string {
           </div>
         </div>
 
+        ${
+          state.isDemoMode && (!state.adsterraConfig || state.adsterraConfig.enabled !== false)
+            ? `<div class="rounded-2xl border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-slate-900/70 p-2.5 flex flex-col items-center gap-1 no-print">
+                <div class="w-full max-w-[740px] flex items-center justify-between text-[9px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                  <span>Sponsored · HxTools Demo</span>
+                  <span>Ad</span>
+                </div>
+                <div id="markit-demo-hxai-tools-ad" class="min-h-[54px] md:min-h-[90px] w-full max-w-[730px] flex items-center justify-center overflow-hidden rounded-xl bg-white/80 dark:bg-slate-950/60"></div>
+              </div>`
+            : ''
+        }
+
         <div class="card-surface p-4 sm:p-5 space-y-4">
           <div class="flex flex-wrap items-center gap-2">
             ${(
@@ -12235,6 +12263,18 @@ function renderHxAIAssistantScreen(state: PortalState): string {
           }
         </div>
       </div>
+
+      ${
+        state.isDemoMode && (!state.adsterraConfig || state.adsterraConfig.enabled !== false)
+          ? `<div class="rounded-2xl border border-indigo-200/70 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-slate-900/70 p-2.5 flex flex-col items-center gap-1 no-print">
+              <div class="w-full max-w-[740px] flex items-center justify-between text-[9px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                <span>Sponsored · HxAI Demo</span>
+                <span>Ad</span>
+              </div>
+              <div id="markit-demo-hxai-chat-ad" class="min-h-[54px] md:min-h-[90px] w-full max-w-[730px] flex items-center justify-center overflow-hidden rounded-xl bg-white/80 dark:bg-slate-950/60"></div>
+            </div>`
+          : ''
+      }
 
       <div class="flex flex-wrap gap-1.5">
         ${quickPrompts
@@ -13620,12 +13660,11 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
     watchDurationSec: 15,
     videoWatchDurationSec: 15,
     admobEnabled: true,
-    admobAppId:
-      'ca-app-pub-7139692476555096~6322559248, ca-app-pub-7139692476555096~4067046511, ca-app-pub-7139692476555096~5138545486',
-    admobRewardedUnitId: 'ca-app-pub-7139692476555096/4276889953',
-    admobBannerUnitId: 'ca-app-pub-7139692476555096/3835285604',
-    admobAppOpenUnitId: 'ca-app-pub-7139692476555096/2863792742',
-    admobNativeUnitId: '',
+    admobAppId: 'ca-app-pub-7139692476555096~2617798046',
+    admobRewardedUnitId: 'ca-app-pub-7139692476555096/8972966179',
+    admobBannerUnitId: 'ca-app-pub-7139692476555096/4804977680',
+    admobAppOpenUnitId: 'ca-app-pub-7139692476555096/7047997647',
+    admobNativeUnitId: 'ca-app-pub-7139692476555096/5543344282',
     admobWebPublisherId: '',
     admobWebRewardedSlot: '',
     admobWebBannerSlot: '',
@@ -13715,7 +13754,7 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
           </div>
           <div>
             <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob App Open Unit ID(s)</label>
-            <input name="admobAppOpenUnitId" type="text" value="${esc(cfg.admobAppOpenUnitId || '')}" placeholder="ca-app-pub-7139692476555096/2863792742" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
+            <input name="admobAppOpenUnitId" type="text" value="${esc(cfg.admobAppOpenUnitId || '')}" placeholder="ca-app-pub-7139692476555096/7047997647" class="w-full h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
           </div>
           <div class="sm:col-span-2">
             <label class="block text-[10px] font-bold text-slate-700 dark:text-slate-200 mb-1">AdMob Native Unit ID(s) (Optional)</label>
@@ -13723,7 +13762,7 @@ function renderSuperAdminAdsterraCard(state: PortalState): string {
           </div>
         </div>
         <p class="text-[10px] text-indigo-800 dark:text-indigo-200/90 leading-relaxed">
-          Android Package ID: <strong class="font-mono select-all">com.markit.campus</strong> &middot; Seller file <strong class="font-mono">/app-ads.txt</strong> auto-active. Multiple comma-separated Unit IDs run in waterfall order with automatic Adsterra fallback so ads never stop.
+          Android Package ID: <strong class="font-mono select-all">com.markitcampus</strong> &middot; Seller file <strong class="font-mono">/app-ads.txt</strong> auto-active. Multiple comma-separated Unit IDs run in waterfall order with automatic Adsterra fallback so ads never stop.
         </p>
 
         <details class="rounded-xl border border-indigo-200/80 dark:border-indigo-800/60 bg-white/70 dark:bg-slate-900/50 px-3 py-2">
@@ -15619,7 +15658,7 @@ export function renderDemoSandboxPage(state: PortalState): string {
                           </p>
                           <div class="flex flex-wrap items-center gap-2">
                             <button type="submit" ${state.busyAction === 'demo-login' ? 'disabled' : ''} class="flex-1 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-extrabold text-xs inline-flex items-center justify-center gap-2 shadow-md cursor-pointer">
-                              <span>${state.busyAction === 'demo-login' ? 'Please wait...' : state.demoLoginOtpRequired ? 'Verify OTP & Watch Ad' : 'Send Email OTP & Continue'}</span>
+                              <span>${state.busyAction === 'demo-login' ? 'Please wait...' : state.demoLoginOtpRequired ? 'Verify OTP & Continue' : 'Send Email OTP & Continue'}</span>
                             </button>
                             <button type="button" data-action="demo-resend-otp" class="h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-bold cursor-pointer">Resend Email OTP</button>
                           </div>

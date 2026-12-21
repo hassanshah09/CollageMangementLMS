@@ -218,7 +218,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
         const r = await fetch('/downloads/version.json?t=' + Date.now(), { cache: 'no-store' });
         if (!r.ok) return;
         const m = await r.json();
-        if (m.applicationId !== 'com.markit.campus' || !m.desktopAvailable) return;
+        if (m.applicationId !== 'com.markitcampus' || !m.desktopAvailable) return;
 
         const serverVer = String(m.desktopVersion || '').trim();
         if (!serverVer || serverVer.localeCompare(installedDesktopVersion, 'en', { numeric: true }) <= 0) {

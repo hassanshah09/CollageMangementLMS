@@ -91,15 +91,15 @@ jobs:
           $gCode = [int]([regex]::Match($gradleRaw, "versionCode\s+(\d+)")).Groups[1].Value
           $gName = ([regex]::Match($gradleRaw, "versionName\s+['""]([^'""]+)['""]")).Groups[1].Value
 
-          if ($pkg -ne 'com.markit.campus' -or $gPkg -ne 'com.markit.campus') {
-            throw "Android package ID must be com.markit.campus (manifest=$pkg, gradle=$gPkg)"
+          if ($pkg -ne 'com.markitcampus' -or $gPkg -ne 'com.markitcampus') {
+            throw "Android package ID must be com.markitcampus (manifest=$pkg, gradle=$gPkg)"
           }
           if ($vCode -ne $gCode -or $vName -ne $gName) {
             throw "Version mismatch: manifest=($vName / $vCode) vs gradle=($gName / $gCode)"
           }
 
-          $mainActivity = Get-Content -LiteralPath 'mobile-android/app/src/main/java/com/markit/campus/MainActivity.java' -Raw
-          $originSource = Get-Content -LiteralPath 'mobile-android/app/src/main/java/com/markit/campus/Alerts.java' -Raw
+          $mainActivity = Get-Content -LiteralPath 'mobile-android/app/src/main/java/com/markitcampus/MainActivity.java' -Raw
+          $originSource = Get-Content -LiteralPath 'mobile-android/app/src/main/java/com/markitcampus/Alerts.java' -Raw
           if ($mainActivity -notmatch 'BASE\s*=\s*Alerts\.BASE' -or $originSource -notmatch 'https://collagemangementlms\.65912\.workers\.dev') {
             throw 'MainActivity.java must use live origin https://collagemangementlms.65912.workers.dev'
           }
@@ -284,7 +284,7 @@ jobs:
           $apkFile = Get-Item -LiteralPath $outApkPath
           Set-Content -LiteralPath (Join-Path $releaseDir 'SHA256SUMS.txt') -Value "$apkHash  $($apkFile.Name)" -Encoding ASCII
           $metaObj = [ordered]@{
-            applicationId = 'com.markit.campus'
+            applicationId = 'com.markitcampus'
             versionName = '${{ needs.build.outputs.version_name }}'
             versionCode = [int]'${{ needs.build.outputs.version_code }}'
             filename = $apkFile.Name
@@ -355,7 +355,7 @@ jobs:
           ## MarkIt Campus for Android v$ver (versionCode $vCode)
 
           - **APK File:** ``$apkName``
-          - **Application ID:** ``com.markit.campus``
+          - **Application ID:** ``com.markitcampus``
           - **Live Portal Backend:** https://collagemangementlms.65912.workers.dev/
           - **APK SHA-256:** ``$actualSha``
           - **Signer Certificate SHA-256:** ``$($meta.signerSha256)``

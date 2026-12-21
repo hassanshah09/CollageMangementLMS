@@ -1,4 +1,4 @@
-package com.markit.campus;
+package com.markitcampus;
 import android.app.*;
 import android.content.*;
 

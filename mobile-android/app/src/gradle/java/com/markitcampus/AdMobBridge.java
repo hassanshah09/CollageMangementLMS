@@ -1,4 +1,4 @@
-package com.markit.campus;
+package com.markitcampus;
 
 import android.app.Activity;
 import android.os.Handler;
@@ -215,7 +215,7 @@ public final class AdMobBridge {
         }
         String unitId = units.get(idx);
         // App Open unit fallback if preloaded or specified in waterfall
-        if (unitId.endsWith("/2863792742")) {
+        if (unitId.endsWith("/7047997647")) {
             if (preloadedAppOpen != null) {
                 final AppOpenAd openAd = preloadedAppOpen;
                 preloadedAppOpen = null;

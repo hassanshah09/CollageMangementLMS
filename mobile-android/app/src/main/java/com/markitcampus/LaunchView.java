@@ -1,4 +1,4 @@
-package com.markit.campus;
+package com.markitcampus;
 
 import android.animation.ValueAnimator;
 import android.content.Context;

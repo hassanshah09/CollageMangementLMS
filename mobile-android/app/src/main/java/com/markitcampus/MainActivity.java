@@ -1,4 +1,4 @@
-package com.markit.campus;
+package com.markitcampus;
 
 import android.app.*;
 import android.os.*;
@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
         }
         if(admobEnabled&&!admobAppOpenId.isEmpty()){
             try{
-                Class<?> c=Class.forName("com.markit.campus.AdMobBridge");
+                Class<?> c=Class.forName("com.markitcampus.AdMobBridge");
                 c.getMethod("maybeShowAppOpenOnResume",Activity.class,String.class,boolean.class)
                     .invoke(null,this,admobAppOpenId,admobBlockAdult);
             }catch(Throwable ignored){}
@@ -316,14 +316,14 @@ public class MainActivity extends Activity {
             admobBlockAdult=j.optBoolean("blockAdultAds",true);
             android.util.Log.i("MarkIt","AdMob config synced: "+admobAppId);
             try{
-                Class<?> c=Class.forName("com.markit.campus.AdMobBridge");
+                Class<?> c=Class.forName("com.markitcampus.AdMobBridge");
                 c.getMethod("configure",Activity.class,String.class,String.class,String.class,boolean.class,boolean.class)
                     .invoke(null,this,admobAppId,admobBannerId,admobAppOpenId,admobEnabled,admobBlockAdult);
             }catch(Throwable ignored){}
             break;
         case "admob_rewarded":
             try{
-                Class<?> c=Class.forName("com.markit.campus.AdMobBridge");
+                Class<?> c=Class.forName("com.markitcampus.AdMobBridge");
                 c.getMethod("showRewardedOrAppOpen",Activity.class,org.json.JSONArray.class,boolean.class,WebView.class)
                     .invoke(null,this,j.optJSONArray("unitIds"),j.optBoolean("blockAdultAds",true),web);
             }catch(Throwable t){
