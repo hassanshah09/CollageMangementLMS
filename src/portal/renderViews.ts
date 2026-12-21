@@ -5670,8 +5670,8 @@ export function renderAppShell(state: PortalState): string {
   }
 
   return `
-    <div data-portal="${role}" class="campus-shell w-full max-w-full min-h-screen flex overflow-x-clip text-slate-900 dark:text-slate-100">
-      <aside class="hidden lg:block w-64 shrink-0 sidebar-navy-gold sticky top-0 h-screen">
+    <div data-portal="${role}" class="campus-shell w-full max-w-full min-h-screen flex overflow-x-clip text-slate-900 dark:text-slate-100 ${role === 'superadmin' ? 'bg-gradient-to-br from-slate-950 via-[#07132c] to-[#040814]' : ''}">
+      <aside class="hidden lg:block w-64 shrink-0 sidebar-navy-gold sticky top-0 h-screen ${role === 'superadmin' ? 'backdrop-blur-xl bg-[#091d4a]/85 border-r border-white/10 shadow-[0_8px_32px_0_rgba(0,0,0,0.37)]' : ''}">
         ${sidebarContent}
       </aside>
 
