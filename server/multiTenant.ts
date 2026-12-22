@@ -3229,8 +3229,9 @@ export class MarkItMultiTenantManager {
       passwordHash: null,
     }, undefined, undefined, { includeYearAnalytics: false });
     const unread = (ws.notifications || []).filter((n) => !n.read).slice(0, 20);
-    const schoolLogoUrl = tenant.logoUrl
-      ? `/api/device/school-logo?schoolId=${encodeURIComponent(tenant.id)}&v=${tenant.logoUrl.length}`
+    const effectiveLogo = (store.getSchoolLogo() || tenant.logoUrl || '').trim();
+    const schoolLogoUrl = effectiveLogo
+      ? `/api/device/school-logo?schoolId=${encodeURIComponent(tenant.id)}&v=${effectiveLogo.length}`
       : '/assets/markit-logo.jpg';
     return {
       authorized: true,
@@ -3238,7 +3239,7 @@ export class MarkItMultiTenantManager {
       schoolId: tenant.id,
       schoolName: tenant.name,
       schoolLogoUrl,
-      hasCustomLogo: Boolean(tenant.logoUrl),
+      hasCustomLogo: Boolean(effectiveLogo),
       notifications: unread,
     };
   }
@@ -3347,6 +3348,10 @@ export class MarkItMultiTenantManager {
     enabledModules?: SchoolModuleKey[];
     customFirebaseConfig?: SchoolFirebaseConfig | null;
     cloudDbConfig?: SchoolCloudDbConfig | null;
+    multiCampusEnabled?: boolean;
+    parentSchoolId?: string;
+    branchLabel?: string;
+    maxCampuses?: number;
     gmailAccessToken?: string;
     gmailFromEmail?: string;
   }): Promise<{ school: SchoolTenant; emailLog?: DispatchEmailLog } | { error: string }> {
@@ -3444,6 +3449,14 @@ export class MarkItMultiTenantManager {
           : 250,
       createdAt: nowIso,
       ...(normalizedModules ? { enabledModules: normalizedModules } : {}),
+      ...(params.multiCampusEnabled ? { multiCampusEnabled: true } : {}),
+      ...(params.parentSchoolId ? { parentSchoolId: params.parentSchoolId } : {}),
+      ...(params.branchLabel ? { branchLabel: params.branchLabel.trim().slice(0, 60) } : {}),
+      ...(params.maxCampuses !== undefined && Number.isFinite(Number(params.maxCampuses))
+        ? { maxCampuses: Math.max(1, Math.min(50, Math.round(Number(params.maxCampuses)))) }
+        : params.multiCampusEnabled
+          ? { maxCampuses: 5 }
+          : {}),
     };
 
     const store = new MarkItStore({
@@ -4246,6 +4259,9 @@ export class MarkItMultiTenantManager {
       enabledModules?: SchoolModuleKey[];
       customFirebaseConfig?: SchoolFirebaseConfig | null;
       cloudDbConfig?: SchoolCloudDbConfig | null;
+      multiCampusEnabled?: boolean;
+      maxCampuses?: number;
+      branchLabel?: string;
       sendEmail?: boolean;
     }
   ): { school: SchoolTenant; adminIdChanged?: { prev: string; next: string }; changesSummary: string[] } | { error: string } {
@@ -4274,6 +4290,7 @@ export class MarkItMultiTenantManager {
       if (nextCode !== tenant.code) {
         changesSummary.push(`School Code: ${nextCode}`);
         tenant.code = nextCode;
+        store.setSchoolCode(nextCode);
       }
     }
     if (updates.principalName && updates.principalName.trim().length >= 2) {
@@ -4429,8 +4446,86 @@ export class MarkItMultiTenantManager {
       changesSummary.push(`Plan Extended by ${Math.round(updates.extendDays)} days`);
     }
 
+    if (typeof updates.multiCampusEnabled === 'boolean') {
+      tenant.multiCampusEnabled = updates.multiCampusEnabled;
+      if (updates.multiCampusEnabled && (!tenant.maxCampuses || tenant.maxCampuses < 2)) {
+        tenant.maxCampuses = 5;
+      }
+      changesSummary.push(`Multi-Campus Mode: ${updates.multiCampusEnabled ? 'Head + Branches' : 'Single Campus'}`);
+    }
+    if (typeof updates.maxCampuses === 'number' && Number.isFinite(updates.maxCampuses)) {
+      tenant.maxCampuses = Math.max(1, Math.min(50, Math.round(updates.maxCampuses)));
+      changesSummary.push(`Max Campuses: ${tenant.maxCampuses}`);
+    }
+    if (typeof updates.branchLabel === 'string') {
+      tenant.branchLabel = updates.branchLabel.trim().slice(0, 60) || undefined;
+    }
+
     this.saveRegistry();
     return { school: tenant, adminIdChanged, changesSummary };
+  }
+
+  public getBranchesForHead(headSchoolId: string): SchoolTenant[] {
+    return this.registry.schools
+      .filter((s) => s.parentSchoolId === headSchoolId)
+      .map((s) => {
+        const st = this.getSchoolStore(s.id);
+        const counts = st ? st.getStats() : { studentCount: 0, teacherCount: 0 };
+        return {
+          ...s,
+          studentCount: counts.studentCount,
+          teacherCount: counts.teacherCount,
+        };
+      });
+  }
+
+  public async createBranchCampusForHead(
+    headSchoolId: string,
+    params: {
+      branchName: string;
+      branchCode?: string;
+      principalName: string;
+      adminId: string;
+      adminPassword: string;
+      adminEmail?: string;
+      adminPhone?: string;
+      maxStudents?: number;
+      maxTeachers?: number;
+    }
+  ): Promise<{ branch: SchoolTenant } | { error: string }> {
+    const head = this.getSchoolById(headSchoolId);
+    if (!head) return { error: 'Head school not found.' };
+    if (!head.multiCampusEnabled) {
+      return { error: 'Multi-Campus mode is not enabled for this school. Ask Super Admin to enable it.' };
+    }
+    const existing = this.getBranchesForHead(headSchoolId);
+    const maxCampuses = Math.max(2, head.maxCampuses || 5);
+    if (existing.length + 1 >= maxCampuses) {
+      return { error: `Campus limit reached (${existing.length + 1}/${maxCampuses}). Ask Super Admin to allow more campuses.` };
+    }
+    const cleanBranch = params.branchName.trim();
+    if (cleanBranch.length < 2) return { error: 'Branch campus name is required.' };
+    const created = await this.createSchool({
+      name: `${head.name} - ${cleanBranch}`,
+      code: (params.branchCode || '').trim().toUpperCase() || `${head.code}B${existing.length + 1}`,
+      principalName: params.principalName,
+      adminId: params.adminId,
+      adminPassword: params.adminPassword,
+      adminEmail: params.adminEmail,
+      adminPhone: params.adminPhone,
+      logoUrl: head.logoUrl,
+      planType: head.planType,
+      maxStudents: params.maxStudents ?? 0,
+      maxTeachers: params.maxTeachers ?? 0,
+      seedMode: 'empty',
+      storageLimitMb: head.storageLimitMb,
+      enabledModules: head.enabledModules,
+      parentSchoolId: headSchoolId,
+      branchLabel: cleanBranch,
+      multiCampusEnabled: false,
+    });
+    if ('error' in created) return created;
+    return { branch: created.school };
   }
 
   public async sendSchoolCredentialsEmail(

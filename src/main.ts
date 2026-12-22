@@ -34,6 +34,7 @@ import './index.css';
 import './portal/campus.css';
 import {
   AnnouncementAudience,
+  AnnouncementCategory,
   ASSETS,
   AttendanceStatus,
   calculateSaasSubscriptionQuote,
@@ -49,7 +50,9 @@ import {
   DEMO_ADSTERRA_UNITS,
   ExamMarkRow,
   FEATURE_ONBOARDING_VERSION,
+  FeeChallan,
   formatSchoolUserId,
+  formatUserDisplayName,
   getTodayDateKey,
   HxAIChatMessage,
   HxAIPendingAction,
@@ -413,6 +416,15 @@ const state: PortalState = {
   selectedClassForLock: null,
   rejectTrxModalChallanId: null,
   feeLaunchScope: 'class',
+  financeSubTab: 'challans',
+  feeLaunchClassFilter: 'All',
+  teacherAttendanceWindow: null,
+  autoFeeConfig: null,
+  teacherSalaries: [],
+  defaultTeacherSalary: 35000,
+  salaryMonthFilter: getTodayDateKey().slice(0, 7),
+  headBranches: [],
+  headMaxCampuses: 5,
   timetableGradeFilter: 'Nursery',
   editingTimetableSlot: null,
   timetableModalOpen: false,
@@ -502,6 +514,13 @@ const state: PortalState = {
   announcementDraftImageUrl: '',
   announcementDraftAudience: 'all',
   announcementDraftPopup: true,
+  announcementDraftCategory: 'general',
+  announcementDraftClassName: 'PG',
+  announcementDraftSectionCode: '',
+  announcementDraftTargetUserIds: [],
+  announcementDraftTourDate: '',
+  announcementDraftTourDest: '',
+  announcementDraftTourFee: '',
   adminNewUserRole: 'student',
   adminNewUserNumber: '',
   bulkProvisionRole: 'student',
@@ -628,6 +647,11 @@ let demoAdTimerId: number | null = null;
 let demoAdBlockMonitorId: number | null = null;
 let demoAdGuardVisibilityBound = false;
 let lastRenderedAuth = false;
+let lastRenderedViewKey = '';
+let toastHideTimer: number | null = null;
+let pendingSyncRenderWhileEditing = false;
+let syncBlurListenerBound = false;
+let minHeightReleaseRaf: number | null = null;
 
 function syncNativeAndroidAdMobState() {
   if (!isAndroidApp() || !state.adsterraConfig?.admobEnabled) return;
@@ -2456,15 +2480,59 @@ function applyThemeClass() {
   document.documentElement.classList.toggle('dark', state.theme === 'dark');
 }
 
+function renderToastOverlay(msg: string | null) {
+  let host = document.getElementById('markit-toast-root');
+  if (!msg) {
+    if (host) host.remove();
+    return;
+  }
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'markit-toast-root';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = `<div role="status" class="fixed bottom-24 md:bottom-8 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-[250] px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 pointer-events-none"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(msg)}</span></div>`;
+}
+
 function showToast(msg: string) {
   state.toast = msg;
-  render();
-  window.setTimeout(() => {
+  renderToastOverlay(msg);
+  if (toastHideTimer !== null) {
+    window.clearTimeout(toastHideTimer);
+  }
+  toastHideTimer = window.setTimeout(() => {
+    toastHideTimer = null;
     if (state.toast === msg) {
       state.toast = null;
-      render();
+      renderToastOverlay(null);
     }
   }, 3600);
+}
+
+function isEditingFormField(): boolean {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el || el.closest('#app') === null) return false;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'hidden'].includes(type);
+  }
+  return Boolean(el.isContentEditable);
+}
+
+function ensureSyncBlurFlushListener() {
+  if (syncBlurListenerBound) return;
+  syncBlurListenerBound = true;
+  document.addEventListener('focusout', () => {
+    if (!pendingSyncRenderWhileEditing) return;
+    window.setTimeout(() => {
+      if (pendingSyncRenderWhileEditing && !isEditingFormField()) {
+        pendingSyncRenderWhileEditing = false;
+        render();
+      }
+    }, 180);
+  });
 }
 
 function handleForcedSchoolLock(params: {
@@ -2856,6 +2924,18 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.timetableSlots = w.timetableSlots || [];
   state.bankAccounts = w.bankAccounts || [];
   state.feeChallans = w.feeChallans || [];
+  if (w.teacherAttendanceWindow !== undefined) {
+    state.teacherAttendanceWindow = w.teacherAttendanceWindow || null;
+  }
+  if (w.autoFeeConfig !== undefined) {
+    state.autoFeeConfig = w.autoFeeConfig || null;
+  }
+  if (w.teacherSalaries !== undefined) {
+    state.teacherSalaries = w.teacherSalaries || [];
+  }
+  if (typeof w.defaultTeacherSalary === 'number') {
+    state.defaultTeacherSalary = w.defaultTeacherSalary;
+  }
   const resolvedLogo = w.schoolLogo ?? payload.user.schoolLogo ?? undefined;
   state.schoolLogo = resolvedLogo;
   if (resolvedLogo) {
@@ -2985,6 +3065,9 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
         notifications: state.notifications,
       });
     }
+  }
+  if (payload.user.isMultiCampusHead && state.isOnline && (state.adminTab === 'campuses' || !(state.headBranches || []).length)) {
+    void loadHeadBranches();
   }
 }
 
@@ -3362,7 +3445,12 @@ function connectWs() {
             showToast(`${msg.pushAlert.title}: ${msg.pushAlert.body}`);
           }
         }
-        render();
+        if (isEditingFormField()) {
+          pendingSyncRenderWhileEditing = true;
+          ensureSyncBlurFlushListener();
+        } else {
+          render();
+        }
       }
     } catch {
       // ignore invalid frames
@@ -3432,26 +3520,176 @@ function downloadExcelCsv(filename: string, rows: string[]) {
   URL.revokeObjectURL(url);
 }
 
+let lastBackPressAt = 0;
+let historySentinelActive = false;
+
+function ensureHistorySentinel() {
+  if (typeof window === 'undefined' || !state.isAuthenticated) return;
+  try {
+    if (!window.history.state || !window.history.state.markitSentinel) {
+      window.history.pushState({ markitSentinel: true }, '', window.location.href);
+    }
+    historySentinelActive = true;
+  } catch {
+    // ignore restricted history environments
+  }
+}
+
+function isAnyOverlayOpen(): boolean {
+  return Boolean(
+    state.notifPanelOpen ||
+      state.mobileDrawerOpen ||
+      state.invoiceChallanId ||
+      state.scholarshipModalChallanId ||
+      state.editFeeModalChallanId ||
+      state.classLockModalOpen ||
+      state.rejectTrxModalChallanId ||
+      state.leaveModalStudentId ||
+      state.lockedModuleModal ||
+      state.passwordModalUser ||
+      state.lockingSchool ||
+      state.editingSchool ||
+      state.schoolToDelete ||
+      state.courseViewingMaterial ||
+      state.assignmentModalMaterial ||
+      state.studentSubmittingMaterial ||
+      state.viewingUserProfileUser ||
+      state.timetableModalOpen ||
+      state.factoryResetModalOpen ||
+      state.forgotModalOpen
+  );
+}
+
+function syncOverlayScrollLock() {
+  if (typeof document === 'undefined') return;
+  const locked = isAnyOverlayOpen();
+  document.documentElement.classList.toggle('markit-scroll-locked', locked);
+  document.body.classList.toggle('markit-scroll-locked', locked);
+}
+
+function closeTopOverlay(): boolean {
+  if (state.openFeeMenuId) { state.openFeeMenuId = null; return true; }
+  if (state.notifPanelOpen) { state.notifPanelOpen = false; return true; }
+  if (state.mobileDrawerOpen) { state.mobileDrawerOpen = false; return true; }
+  if (state.invoiceChallanId) { state.invoiceChallanId = null; return true; }
+  if (state.scholarshipModalChallanId) { state.scholarshipModalChallanId = null; return true; }
+  if (state.editFeeModalChallanId) { state.editFeeModalChallanId = null; return true; }
+  if (state.rejectTrxModalChallanId) { state.rejectTrxModalChallanId = null; return true; }
+  if (state.classLockModalOpen) { state.classLockModalOpen = false; return true; }
+  if (state.leaveModalStudentId) { state.leaveModalStudentId = null; return true; }
+  if (state.lockedModuleModal) { state.lockedModuleModal = null; return true; }
+  if (state.passwordModalUser) { state.passwordModalUser = null; return true; }
+  if (state.lockingSchool) { state.lockingSchool = null; return true; }
+  if (state.editingSchool) { state.editingSchool = null; return true; }
+  if (state.schoolToDelete) { state.schoolToDelete = null; return true; }
+  if (state.timetableModalOpen) { state.timetableModalOpen = false; state.editingTimetableSlot = null; return true; }
+  if (state.factoryResetModalOpen) { state.factoryResetModalOpen = false; return true; }
+  if (state.forgotModalOpen) { state.forgotModalOpen = false; return true; }
+  if (state.viewingUserProfileUser) { state.viewingUserProfileUser = null; return true; }
+  if (state.assignmentModalMaterial) { state.assignmentModalMaterial = null; return true; }
+  if (state.studentSubmittingMaterial) { state.studentSubmittingMaterial = null; return true; }
+  if (state.courseViewingMaterial) {
+    if (state.courseViewingMaterial.blobUrl) URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+    state.courseViewingMaterial = null;
+    return true;
+  }
+  return false;
+}
+
+function isOnHomeScreen(): boolean {
+  if (state.activeClassId || state.inspectingClassId) return false;
+  if (state.currentUser.role === 'superadmin') return state.superAdminTab === 'schools';
+  if (state.currentUser.role === 'admin' || isCoordinationStaffRole(state.currentUser.role)) {
+    return state.adminTab === 'overview';
+  }
+  if (state.currentUser.role === 'teacher') return state.teacherTab === 'today';
+  return state.studentTab === 'today';
+}
+
+function navigateToHomeScreen() {
+  state.activeClassId = null;
+  state.inspectingClassId = null;
+  state.financeSubTab = 'challans';
+  if (state.currentUser.role === 'superadmin') {
+    state.superAdminTab = 'schools';
+  } else if (state.currentUser.role === 'admin' || isCoordinationStaffRole(state.currentUser.role)) {
+    state.adminTab = 'overview';
+  } else if (state.currentUser.role === 'teacher') {
+    state.teacherTab = 'today';
+  } else {
+    state.studentTab = 'today';
+  }
+}
+
+async function loadHeadBranches() {
+  if (!state.isAuthenticated || !state.currentUser.isMultiCampusHead) return;
+  const res = await api('/api/head/campuses');
+  if (res.ok && res.data) {
+    state.headBranches = Array.isArray(res.data.branches) ? res.data.branches : [];
+    if (typeof res.data.maxCampuses === 'number') state.headMaxCampuses = res.data.maxCampuses;
+    render();
+  }
+}
+
+function getVoucherArrearsOptions(challan: FeeChallan) {
+  const unpaid = (state.feeChallans || []).filter(
+    (c) =>
+      c.studentId.toLowerCase() === challan.studentId.toLowerCase() &&
+      c.id !== challan.id &&
+      c.status !== 'Paid' &&
+      (c.monthLabel || '') < (challan.monthLabel || '9999-99')
+  );
+  if (unpaid.length === 0) return undefined;
+  return {
+    arrearsCount: unpaid.length,
+    arrearsMonths: unpaid.map((c) => c.monthLabel).filter(Boolean).sort(),
+    arrearsTotal: unpaid.reduce((sum, c) => sum + Number(c.netAmount || 0), 0),
+  };
+}
+
 function render() {
   const root = document.getElementById('app');
   if (!root) return;
   applyThemeClass();
+  syncOverlayScrollLock();
+  if (state.isAuthenticated && !historySentinelActive) {
+    ensureHistorySentinel();
+  } else if (!state.isAuthenticated) {
+    historySentinelActive = false;
+  }
 
   const authChanged = lastRenderedAuth !== state.isAuthenticated;
   lastRenderedAuth = state.isAuthenticated;
-  const savedScrollX = authChanged ? 0 : window.scrollX;
-  const savedScrollY = authChanged ? 0 : window.scrollY;
+  const viewKey = `${state.isAuthenticated ? '1' : '0'}|${state.routePath || ''}|${state.currentUser.role}|${state.adminTab}|${state.teacherTab}|${state.studentTab}|${state.superAdminTab}`;
+  const isSameView = !authChanged && lastRenderedViewKey === viewKey;
+  lastRenderedViewKey = viewKey;
+
+  const savedScrollX = isSameView ? window.scrollX : (authChanged ? 0 : window.scrollX);
+  const savedScrollY = isSameView ? window.scrollY : (authChanged ? 0 : window.scrollY);
   const savedBoxScrolls = new Map<string, number>();
+  const savedScrollContainers: Array<{ idx: number; top: number; left: number }> = [];
   if (!authChanged) {
     document.querySelectorAll<HTMLElement>('[data-scroll-box]').forEach((box) => {
       const key = box.dataset.scrollBox;
       if (key) savedBoxScrolls.set(key, box.scrollTop);
     });
+    if (isSameView) {
+      root
+        .querySelectorAll<HTMLElement>('.overflow-y-auto, .overflow-x-auto')
+        .forEach((el, idx) => {
+          if (el.scrollTop > 0 || el.scrollLeft > 0) {
+            savedScrollContainers.push({ idx, top: el.scrollTop, left: el.scrollLeft });
+          }
+        });
+    }
   }
 
-  const activeEl = document.activeElement as HTMLInputElement | null;
-  const focusAction = activeEl?.dataset?.action;
-  const preserveFocus =
+  const activeEl = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+  const focusAction = activeEl?.dataset?.action || '';
+  const focusId = activeEl?.id || '';
+  const focusName = activeEl?.getAttribute('name') || '';
+  const focusFormId = activeEl?.closest('form')?.id || '';
+  const isSearchFocus =
     focusAction === 'dir-search' ||
     focusAction === 'fee-search' ||
     focusAction === 'scholarship-percent-input' ||
@@ -3462,7 +3700,11 @@ function render() {
     focusAction === 'customer-search' ||
     focusAction === 'login-user-id' ||
     focusAction === 'login-password';
-  const selStart = preserveFocus && activeEl ? activeEl.selectionStart : null;
+  const preserveFocus = isSearchFocus || (isSameView && Boolean(activeEl && root.contains(activeEl) && (focusId || focusName || focusAction)));
+  const selStart =
+    preserveFocus && activeEl && 'selectionStart' in activeEl
+      ? activeEl.selectionStart
+      : null;
 
   const lowerPath = (state.routePath || window.location.pathname || '/').toLowerCase();
   const isApp = isNativeAppWrapper();
@@ -3484,11 +3726,23 @@ function render() {
   const draft=!authChanged&&state.currentUser.role==='teacher'
     ? root.querySelector<HTMLFormElement>('#teacher-create-assignment-form,#teacher-exam-paper-form,#teacher-upload-course-form'):null;
 
-  root.innerHTML =
-    content +
-    (state.toast
-      ? `<div class="fixed bottom-36 md:bottom-24 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(state.toast)}</span></div>`
-      : '');
+  // Prevent document height collapse & fade/slide glitch during same-view re-renders (especially on mobile WebView)
+  if (minHeightReleaseRaf !== null) {
+    window.cancelAnimationFrame(minHeightReleaseRaf);
+    minHeightReleaseRaf = null;
+  }
+  if (isSameView && (savedScrollY > 0 || root.offsetHeight > 0)) {
+    root.style.minHeight = `${Math.max(root.offsetHeight, window.innerHeight)}px`;
+    root.classList.add('skip-enter-anim');
+  } else {
+    root.style.minHeight = '';
+    root.classList.remove('skip-enter-anim');
+  }
+
+  root.innerHTML = content;
+  if (state.toast) {
+    renderToastOverlay(state.toast);
+  }
   if(draft&&!draft.dataset.discard){
     const fresh=document.getElementById(draft.id) as HTMLFormElement|null;
     if(fresh){
@@ -3511,31 +3765,60 @@ function render() {
 
   bindEvents();
 
-  if (authChanged) {
-    window.scrollTo(0, 0);
-  } else {
-    window.scrollTo(savedScrollX, savedScrollY);
+  const restoreScrollNow = () => {
+    if (authChanged) {
+      window.scrollTo({ left: 0, top: 0, behavior: 'instant' as ScrollBehavior });
+      return;
+    }
+    window.scrollTo({ left: savedScrollX, top: savedScrollY, behavior: 'instant' as ScrollBehavior });
     savedBoxScrolls.forEach((top, key) => {
       const nextBox = document.querySelector<HTMLElement>(`[data-scroll-box="${key}"]`);
       if (nextBox) nextBox.scrollTop = top;
     });
+    if (savedScrollContainers.length > 0) {
+      const freshContainers = root.querySelectorAll<HTMLElement>('.overflow-y-auto, .overflow-x-auto');
+      for (const item of savedScrollContainers) {
+        const el = freshContainers[item.idx];
+        if (el) {
+          if (item.top > 0) el.scrollTop = item.top;
+          if (item.left > 0) el.scrollLeft = item.left;
+        }
+      }
+    }
+  };
+
+  restoreScrollNow();
+  if (isSameView) {
+    minHeightReleaseRaf = window.requestAnimationFrame(() => {
+      minHeightReleaseRaf = null;
+      restoreScrollNow();
+      root.style.minHeight = '';
+    });
   }
 
-  if (preserveFocus && focusAction) {
-    const nextInput = document.querySelector<HTMLInputElement>(`[data-action="${focusAction}"]`);
-    if (nextInput) {
-      nextInput.focus();
-      if (selStart !== null && nextInput.type !== 'password') {
+  if (preserveFocus) {
+    let nextInput: HTMLInputElement | HTMLTextAreaElement | null = null;
+    if (focusAction) {
+      nextInput = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-action="${focusAction}"]`);
+    }
+    if (!nextInput && focusId) {
+      nextInput = document.getElementById(focusId) as HTMLInputElement | HTMLTextAreaElement | null;
+    }
+    if (!nextInput && focusName) {
+      const scope = (focusFormId && document.getElementById(focusFormId)) || root;
+      nextInput = scope.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${focusName}"]`);
+    }
+    if (nextInput && typeof nextInput.focus === 'function') {
+      try {
+        nextInput.focus({ preventScroll: true });
+      } catch {
+        nextInput.focus();
+      }
+      if (selStart !== null && 'setSelectionRange' in nextInput) {
         try {
           nextInput.setSelectionRange(selStart, selStart);
         } catch {
           // ignore input types that reject selection range
-        }
-      } else if (selStart !== null) {
-        try {
-          nextInput.setSelectionRange(selStart, selStart);
-        } catch {
-          // ignore
         }
       }
     }
@@ -3594,6 +3877,12 @@ async function handleSignOut() {
   state.freePoolTeacherIds = [];
   state.adminOtpChallenge = null;
   state.announcementDraftImageUrl = '';
+  state.announcementDraftCategory = 'general';
+  state.announcementDraftTargetUserIds = [];
+  state.announcementDraftTourDate = '';
+  state.announcementDraftTourDest = '';
+  state.announcementDraftTourFee = '';
+  state.headBranches = [];
   state.mobileDrawerOpen = false;
   state.notifPanelOpen = false;
   state.activeClassId = null;
@@ -3919,8 +4208,19 @@ function bindEvents() {
     const fd = new FormData(form);
     const title = String(fd.get('title') || '').trim();
     const message = String(fd.get('message') || '').trim();
+    const category = String(fd.get('category') || state.announcementDraftCategory || 'general') as AnnouncementCategory;
     const targetAudience = String(fd.get('targetAudience') || state.announcementDraftAudience || 'all') as AnnouncementAudience;
+    const targetClassName = fd.get('targetClassName') ? String(fd.get('targetClassName')) : undefined;
+    const targetSectionCode = fd.get('targetSectionCode') ? String(fd.get('targetSectionCode')) : undefined;
+    const targetUserIds = fd.getAll('targetUserIds').map(String).filter(Boolean);
+    const tourDestination = String(fd.get('tourDestination') || '').trim() || undefined;
+    const tourDate = String(fd.get('tourDate') || '').trim() || undefined;
+    const tourFee = fd.get('tourFee') ? Number(fd.get('tourFee')) : undefined;
     const showAsPopup = form.querySelector<HTMLInputElement>('input[name="showAsPopup"]')?.checked ?? true;
+    if ((targetAudience === 'specific_students' || targetAudience === 'specific_teachers') && targetUserIds.length === 0) {
+      showToast('Please select at least one recipient first');
+      return;
+    }
     state.busyAction = 'create-announcement';
     render();
     const res = await api('/api/admin/announcements', {
@@ -3928,19 +4228,32 @@ function bindEvents() {
       body: JSON.stringify({
         title,
         message,
+        category,
         imageUrl: state.announcementDraftImageUrl || undefined,
         targetAudience,
+        targetClassName: targetAudience === 'class' ? targetClassName : undefined,
+        targetSectionCode: targetAudience === 'class' ? targetSectionCode : undefined,
+        targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+        tourDestination: category === 'tour' ? tourDestination : undefined,
+        tourDate: category === 'tour' ? tourDate : undefined,
+        tourFee: category === 'tour' ? tourFee : undefined,
         showAsPopup,
       }),
     });
     state.busyAction = null;
     if (res.ok) {
       state.announcementDraftImageUrl = '';
+      state.announcementDraftCategory = 'general';
+      state.announcementDraftAudience = 'all';
+      state.announcementDraftTargetUserIds = [];
+      state.announcementDraftTourDate = '';
+      state.announcementDraftTourDest = '';
+      state.announcementDraftTourFee = '';
       await reloadWorkspace();
-      showToast('Announcement launched & device push alerts sent!');
+      showToast('Notice sent & push alerts delivered!');
     } else {
       render();
-      showToast(res.data?.error || 'Could not publish announcement');
+      showToast(res.data?.error || 'Could not publish notice');
     }
   });
 
@@ -4300,6 +4613,9 @@ function bindEvents() {
       render();
       if (state.currentUser.role === 'admin' && state.adminTab === 'analytics' && !state.yearAnalytics) {
         void fetchYearAnalytics();
+      }
+      if (state.currentUser.isMultiCampusHead && state.adminTab === 'campuses') {
+        void loadHeadBranches();
       }
       if (
         state.currentUser.role === 'superadmin' &&
@@ -5309,9 +5625,22 @@ function bindEvents() {
         URL.revokeObjectURL(url);
         showToast('Complete school backup (.json) downloaded');
       };
+    } else if (act === 'announcement-category-change') {
+      el.onchange = () => {
+        state.announcementDraftCategory = (el as HTMLSelectElement).value as AnnouncementCategory;
+        render();
+      };
+    } else if (act === 'announcement-class-change') {
+      el.onchange = () => {
+        state.announcementDraftClassName = (el as HTMLSelectElement).value;
+        state.announcementDraftSectionCode = '';
+        render();
+      };
     } else if (act === 'announcement-audience-change') {
       el.onchange = () => {
         state.announcementDraftAudience = (el as HTMLSelectElement).value as AnnouncementAudience;
+        state.announcementDraftTargetUserIds = [];
+        render();
       };
     } else if (act === 'clear-announcement-image') {
       el.onclick = () => {
@@ -6390,9 +6719,9 @@ function bindEvents() {
     };
   }
 
-  document.querySelectorAll<HTMLElement>('[data-assign-incharge]').forEach((el) => {
+  document.querySelectorAll<HTMLElement>('[data-assign-incharge], [data-save-incharge]').forEach((el) => {
     el.onclick = async () => {
-      const gradeCode = el.dataset.assignIncharge!;
+      const gradeCode = el.dataset.assignIncharge || el.dataset.saveIncharge!;
       const sel = document.getElementById(`incharge-select-${gradeCode}`) as HTMLSelectElement | null;
       const teacherId = sel?.value || '';
       if (!teacherId) return;
@@ -6450,6 +6779,295 @@ function bindEvents() {
         showToast(res.data?.error || 'Could not update Free Pool');
       }
     };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-finance-subtab]').forEach((el) => {
+    el.onclick = () => {
+      state.financeSubTab = (el.dataset.financeSubtab as PortalState['financeSubTab']) || 'challans';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-action="fee-launch-class-filter"]').forEach((sel) => {
+    sel.onchange = () => {
+      state.feeLaunchClassFilter = sel.value || 'All';
+      render();
+    };
+  });
+
+  document.getElementById('teacher-att-window-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const startTime = String(fd.get('startTime') || '08:00');
+    const endTime = String(fd.get('endTime') || '09:00');
+    const reminderEnabled = form.querySelector<HTMLInputElement>('input[name="reminderEnabled"]')?.checked ?? true;
+    state.busyAction = 'save-att-window';
+    render();
+    const res = await api('/api/admin/teacher-attendance-window', {
+      method: 'POST',
+      body: JSON.stringify({ startTime, endTime, reminderEnabled }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Attendance window saved (${startTime} – ${endTime})`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save attendance window');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="remind-unmarked-teachers"]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.busyAction === 'remind-teachers') return;
+      state.busyAction = 'remind-teachers';
+      render();
+      const res = await api('/api/admin/teacher-attendance-remind', {
+        method: 'POST',
+        body: JSON.stringify({ dateKey: state.selectedDate || getTodayDateKey() }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Reminder sent to ${res.data?.remindedCount ?? 0} unmarked teacher(s)`);
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not send reminders');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-assign-cover-teacher]').forEach((el) => {
+    el.onclick = async () => {
+      const permanentTeacherId = el.dataset.assignCoverTeacher!;
+      const sel = document.getElementById(`cover-pick-${permanentTeacherId}`) as HTMLSelectElement | null;
+      const substituteTeacherId = sel?.value || '';
+      if (!substituteTeacherId) {
+        showToast('Please select a cover teacher first');
+        return;
+      }
+      const res = await api('/api/teacher/substitutions', {
+        method: 'POST',
+        body: JSON.stringify({
+          permanentTeacherId,
+          substituteTeacherId,
+          startDate: state.selectedDate || getTodayDateKey(),
+          durationDays: 1,
+          reason: 'Daily Cover Teacher',
+        }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Cover teacher assigned with no schedule clash!');
+      } else {
+        showToast(res.data?.error || 'Could not assign cover teacher');
+      }
+    };
+  });
+
+  document.getElementById('auto-fee-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const enabled = form.querySelector<HTMLInputElement>('input[name="enabled"]')?.checked ?? false;
+    const autoLockOnOverdue = form.querySelector<HTMLInputElement>('input[name="autoLockOnOverdue"]')?.checked ?? true;
+    state.busyAction = 'save-auto-fee';
+    render();
+    const res = await api('/api/admin/auto-fee-config', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled,
+        dayOfMonth: Number(fd.get('dayOfMonth') || 1),
+        defaultTuitionFee: Number(fd.get('defaultTuitionFee') || 0),
+        dueDateDaysAfter: Number(fd.get('dueDateDaysAfter') || 10),
+        graceDays: Number(fd.get('graceDays') || 5),
+        dailyFineRate: Number(fd.get('dailyFineRate') || 100),
+        autoLockOnOverdue,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Automatic monthly fee settings saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save auto-fee settings');
+    }
+  });
+
+  document.getElementById('default-salary-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const defaultSalary = Number(fd.get('defaultSalary') || 0);
+    state.busyAction = 'save-default-salary';
+    render();
+    const res = await api('/api/admin/salaries/set', {
+      method: 'POST',
+      body: JSON.stringify({ defaultSalary }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Default monthly salary set to Rs. ${defaultSalary.toLocaleString()}`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save default salary');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-save-teacher-salary]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.saveTeacherSalary!;
+      const input = document.getElementById(`sal-input-${teacherId}`) as HTMLInputElement | null;
+      const amount = Number(input?.value || 0);
+      const res = await api('/api/admin/salaries/set', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, amount }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Salary updated for ${teacherId}`);
+      } else {
+        showToast(res.data?.error || 'Could not save salary');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pay-salary]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.paySalary!;
+      const monthKey = el.dataset.salaryMonth || state.salaryMonthFilter || getTodayDateKey().slice(0, 7);
+      const input = document.getElementById(`sal-input-${teacherId}`) as HTMLInputElement | null;
+      const amount = input ? Number(input.value || 0) : undefined;
+      const res = await api('/api/admin/salaries/pay', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, monthKey, ...(amount ? { amount } : {}) }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Salary marked paid for ${teacherId}`);
+      } else {
+        showToast(res.data?.error || 'Could not record salary payment');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pay-all-salaries]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.busyAction === 'pay-all-salaries') return;
+      const monthKey = el.dataset.payAllSalaries || state.salaryMonthFilter || getTodayDateKey().slice(0, 7);
+      state.busyAction = 'pay-all-salaries';
+      render();
+      const res = await api('/api/admin/salaries/pay-all', {
+        method: 'POST',
+        body: JSON.stringify({ monthKey }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Paid ${res.data?.paidCount ?? 0} pending teacher salary/salaries!`);
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not process pending salaries');
+      }
+    };
+  });
+
+  document.getElementById('finance-expense-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'finance-expense-add') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'finance-expense-add';
+    render();
+    const res = await api('/api/coordination', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'expense-add',
+        category: String(fd.get('category') || 'Other'),
+        title: String(fd.get('title') || '').trim(),
+        amount: Number(fd.get('amount') || 0),
+        dateKey: String(fd.get('dateKey') || getTodayDateKey()),
+        paymentMode: String(fd.get('paymentMode') || 'Cash'),
+        notes: String(fd.get('notes') || '').trim() || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Expense recorded!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not add expense');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-finance-expense-delete]').forEach((el) => {
+    el.onclick = async () => {
+      const expenseId = el.dataset.financeExpenseDelete!;
+      const res = await api('/api/coordination', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'expense-delete', expenseId }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Expense removed');
+      } else {
+        showToast(res.data?.error || 'Could not delete expense');
+      }
+    };
+  });
+
+  document.getElementById('create-section-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-section') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const gradeCode = String(fd.get('gradeCode') || state.sectionGradeFilter || '').trim();
+    const sectionLetter = String(fd.get('sectionLetter') || '').trim().toUpperCase();
+    const maxCapacity = Number(fd.get('maxCapacity') || 50);
+    if (!sectionLetter) return;
+    state.busyAction = 'create-section';
+    render();
+    const res = await api('/api/admin/sections/create', {
+      method: 'POST',
+      body: JSON.stringify({ gradeCode, sectionLetter, maxCapacity }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Section ${sectionLetter} created for ${gradeCode}!`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not create section');
+    }
+  });
+
+  document.getElementById('head-create-branch-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-branch') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'create-branch';
+    render();
+    const res = await api('/api/head/campuses', {
+      method: 'POST',
+      body: JSON.stringify({
+        branchName: String(fd.get('branchName') || '').trim(),
+        branchCode: String(fd.get('branchCode') || '').trim() || undefined,
+        principalName: String(fd.get('principalName') || '').trim(),
+        adminId: String(fd.get('adminId') || '').trim(),
+        adminPassword: String(fd.get('adminPassword') || '').trim(),
+        maxStudents: Number(fd.get('maxStudents') || 0),
+        maxTeachers: Number(fd.get('maxTeachers') || 0),
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await loadHeadBranches();
+      showToast('Branch campus & Principal login created!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not create branch campus');
+    }
   });
 
   document.querySelectorAll<HTMLElement>('[data-action="auto-assign-faculty"]').forEach((el) => {
@@ -7468,8 +8086,8 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-bank-preset]').forEach((el) => {
     el.onclick = () => {
-      const prov = el.dataset.bankPreset || 'easypaisa';
-      const label = el.dataset.bankLabel || 'Easypaisa';
+      const prov = el.dataset.bankPreset || 'bank';
+      const label = el.dataset.bankLabel || '';
       const form = document.getElementById('bank-account-form') as HTMLFormElement | null;
       const sel = form?.querySelector<HTMLSelectElement>('select[name="provider"]');
       const nameInput = form?.querySelector<HTMLInputElement>('input[name="bankName"]');
@@ -7697,8 +8315,8 @@ function bindEvents() {
       if (!ch) return;
       const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
       const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
-      await downloadVoucherAsPdf(ch, schoolName, logo, state.bankAccounts);
-      showToast('Fee Voucher (.pdf) downloaded to device');
+      await downloadVoucherAsPdf(ch, schoolName, logo, state.bankAccounts, getVoucherArrearsOptions(ch));
+      showToast('3-Copy Fee Voucher (.pdf) downloaded to device');
     };
   });
 
@@ -7712,8 +8330,8 @@ function bindEvents() {
       if (!ch) return;
       const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
       const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
-      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts);
-      showToast('Fee Voucher (.png) downloaded to device');
+      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts, getVoucherArrearsOptions(ch));
+      showToast('3-Copy Fee Voucher (.png) downloaded to device');
     };
   });
 
@@ -7727,8 +8345,8 @@ function bindEvents() {
       if (!ch) return;
       const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
       const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
-      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts);
-      showToast('Fee Voucher (.png) downloaded to device');
+      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts, getVoucherArrearsOptions(ch));
+      showToast('3-Copy Fee Voucher (.png) downloaded to device');
     };
   });
 
@@ -8147,6 +8765,8 @@ function bindEvents() {
     const rawMaxTeachers = String(fd.get('maxTeachers') ?? '').trim();
     const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : 0;
     const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : 0;
+    const multiCampusEnabled = fd.get('multiCampusEnabled') === 'on';
+    const maxCampuses = Number(fd.get('maxCampuses') || 5);
 
     const fbEnabled = fd.get('fbEnabled') === 'on';
     const fbProjectId = String(fd.get('fbProjectId') || '').trim();
@@ -8187,6 +8807,8 @@ function bindEvents() {
         customDays,
         maxStudents,
         maxTeachers,
+        multiCampusEnabled,
+        maxCampuses: multiCampusEnabled ? maxCampuses : undefined,
         enabledModules,
         customFirebaseConfig,
       }),
@@ -12353,8 +12975,7 @@ function bindEvents() {
           .map(
             (s) => `<button type="button" data-pick-stu-id="${escapeHtml(s.id)}" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-[#081A42]/20 dark:border-[#FFBA05]/40 hover:bg-[#081A42] hover:text-[#FFBA05] dark:hover:bg-[#FFBA05] dark:hover:text-[#081A42] text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5">
               <span class="font-mono font-extrabold">${escapeHtml(s.id)}</span>
-              <span>${escapeHtml(s.name)}</span>
-              ${s.nickname ? `<span class="opacity-70">(${escapeHtml(s.nickname)})</span>` : ''}
+              <span>${escapeHtml(formatUserDisplayName(s.name, s.nickname, s.id))}</span>
             </button>`
           )
           .join('')}
@@ -12998,8 +13619,32 @@ async function bootstrap() {
   });
 
   window.addEventListener('popstate', () => {
-    state.routePath = window.location.pathname.toLowerCase();
-    render();
+    if (!state.isAuthenticated) {
+      state.routePath = window.location.pathname.toLowerCase();
+      render();
+      return;
+    }
+    if (closeTopOverlay()) {
+      ensureHistorySentinel();
+      render();
+      return;
+    }
+    if (!isOnHomeScreen()) {
+      navigateToHomeScreen();
+      ensureHistorySentinel();
+      render();
+      return;
+    }
+    const now = Date.now();
+    if (now - lastBackPressAt < 2200) {
+      lastBackPressAt = 0;
+      historySentinelActive = false;
+      window.history.back();
+      return;
+    }
+    lastBackPressAt = now;
+    ensureHistorySentinel();
+    showToast('Press back again to exit');
   });
 
   // Real-time Teacher Class-Start Notifications (checks every 30s)

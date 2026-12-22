@@ -197,8 +197,18 @@
   }
 }
 
+#app {
+  overflow-anchor: none;
+}
+
 .animate-enter {
   animation: fadeSlideUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.skip-enter-anim .animate-enter {
+  animation: none !important;
+  opacity: 1 !important;
+  transform: none !important;
 }
 
 .animate-splash-logo {
@@ -470,4 +480,109 @@
   }
 }
 
+/* Unified Design System Components (Light & Dark Consistent) */
+@layer components {
+  .ui-btn-primary {
+    @apply h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] dark:bg-blue-700 dark:hover:bg-blue-600 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98];
+  }
+  .ui-btn-accent {
+    @apply h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98];
+  }
+  .ui-btn-secondary {
+    @apply h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0a2463] dark:hover:border-amber-400 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98];
+  }
+  .ui-btn-danger {
+    @apply h-10 px-3.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98];
+  }
+  .ui-btn-sm {
+    @apply h-9 px-3 rounded-lg text-xs;
+  }
+  .ui-input {
+    @apply h-10 w-full px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-[#0a2463]/20 dark:focus:ring-amber-400/25 focus:border-[#0a2463] dark:focus:border-amber-400 transition-colors;
+  }
+  .ui-subnav {
+    @apply inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90 border border-slate-200/70 dark:border-slate-700/70;
+  }
+  .ui-subnav-btn {
+    @apply h-9 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer;
+  }
+  .ui-subnav-btn-active {
+    @apply bg-[#0a2463] dark:bg-amber-400 text-white dark:text-[#071947] shadow-xs;
+  }
+  .ui-subnav-btn-idle {
+    @apply text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white;
+  }
+  .ui-kpi {
+    @apply bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col justify-between gap-1 min-w-0;
+  }
+  .ui-kpi-label {
+    @apply text-[11px] font-medium text-slate-500 dark:text-slate-400;
+  }
+  .ui-kpi-value {
+    @apply font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums leading-tight;
+  }
+  .ui-meta-dot {
+    @apply text-slate-300 dark:text-slate-600 select-none;
+  }
+  .ui-help-line {
+    @apply text-xs text-slate-500 dark:text-slate-400 leading-relaxed;
+  }
+}
+
+/* Smooth chart bar grow */
+@keyframes barGrowY {
+  from {
+    transform: scaleY(0);
+    opacity: 0.4;
+  }
+  to {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.animate-bar-grow {
+  transform-origin: bottom center;
+  animation: barGrowY 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-bar-grow,
+  .animate-enter,
+  .animate-tab-enter {
+    animation: none !important;
+  }
+}
+
+/* Background scroll lock when notification panel or modal overlay is open */
+html.markit-scroll-locked,
+body.markit-scroll-locked {
+  overflow: hidden !important;
+  overscroll-behavior: none !important;
+  touch-action: none !important;
+}
+
+.markit-drawer-scroll {
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+/* Clean 3-Copy Family Voucher Landscape Print Support */
+@media print {
+  #printable-family-voucher-3copy,
+  #printable-family-voucher-3copy * {
+    visibility: visible !important;
+  }
+  #printable-family-voucher-3copy {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    padding: 4mm !important;
+    box-shadow: none !important;
+  }
+}
 

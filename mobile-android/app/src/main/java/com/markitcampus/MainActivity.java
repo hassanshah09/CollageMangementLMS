@@ -280,7 +280,12 @@ public class MainActivity extends Activity {
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},41);
             break;
         case "alert":
-            Alerts.show(this,Alerts.prefs(this).getString("user",""),j.optString("tag"),j.optString("title"),j.optString("body"),j.optString("logo"));
+            final String alertUser=Alerts.prefs(this).getString("user","");
+            final String alertTag=j.optString("tag");
+            final String alertTitle=j.optString("title");
+            final String alertBody=j.optString("body");
+            final String alertLogo=j.optString("logo");
+            new Thread(()->Alerts.show(getApplicationContext(),alertUser,alertTag,alertTitle,alertBody,alertLogo)).start();
             break;
         case "print":
             getSystemService(PrintManager.class).print("MarkIt",web.createPrintDocumentAdapter("MarkIt"),new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build());

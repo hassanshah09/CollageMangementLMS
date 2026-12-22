@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'markit-shell-v6';
+const SHELL_CACHE = 'markit-shell-v7';
 const DB_NAME = 'markit-sw-db';
 const STORE_NAME = 'device_state';
 
@@ -87,7 +87,7 @@ async function checkDeviceNotifications() {
           body: item.message,
           tag,
           icon: resolvedIcon,
-          badge: resolvedIcon,
+          badge: `${base || self.location.origin}/assets/notif-badge.png`,
           requireInteraction: true,
           renotify: true,
           vibrate: [800, 250, 800, 250, 1000, 250, 800],
@@ -213,7 +213,7 @@ self.addEventListener('push', (event) => {
         body: data.body,
         tag: data.tag || `markit-push-${Date.now()}`,
         icon: toAbsIcon(data.icon),
-        badge: toAbsIcon(data.badge),
+        badge: toAbsIcon(data.badge && !data.badge.endsWith('markit-logo.jpg') ? data.badge : '/assets/notif-badge.png'),
         requireInteraction: true,
         renotify: true,
         vibrate: [800, 250, 800, 250, 1000, 250, 800],

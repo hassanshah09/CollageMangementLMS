@@ -4,6 +4,12 @@ import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
   type AnnouncementAudience,
+  type AnnouncementCategory,
+  type AutoFeeConfig,
+  DEFAULT_AUTO_FEE_CONFIG,
+  DEFAULT_TEACHER_ATTENDANCE_WINDOW,
+  type TeacherAttendanceWindowConfig,
+  type TeacherSalaryRecord,
   type AssignmentSubmission,
   type CheckingAnnotation,
   type CheckingHistoryEntry,
@@ -130,6 +136,7 @@ export interface StoredUserRecord {
   feeLockReason?: string;
   previousIds?: string[];
   promotedAt?: string;
+  monthlySalary?: number;
   customAnswers?: Record<string, UserProfileCustomAnswer>;
 }
 
@@ -221,6 +228,10 @@ export interface StoreState {
   hxaiTeacherUsageLogs?: HxAITeacherUsageLog[];
   delegatedTasks?: DelegatedTask[];
   workingSchedule?: WorkingScheduleConfig;
+  teacherAttendanceWindow?: TeacherAttendanceWindowConfig;
+  autoFeeConfig?: AutoFeeConfig;
+  teacherSalaries?: TeacherSalaryRecord[];
+  defaultTeacherSalary?: number;
   expenses?: SchoolExpenseRecord[];
 }
 
@@ -1120,6 +1131,19 @@ export class MarkItStore {
                 ? parsed.workingSchedule
                 : { ...DEFAULT_WORKING_SCHEDULE },
             expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+            teacherAttendanceWindow:
+              parsed.teacherAttendanceWindow && typeof parsed.teacherAttendanceWindow === 'object'
+                ? { ...DEFAULT_TEACHER_ATTENDANCE_WINDOW, ...parsed.teacherAttendanceWindow }
+                : { ...DEFAULT_TEACHER_ATTENDANCE_WINDOW },
+            autoFeeConfig:
+              parsed.autoFeeConfig && typeof parsed.autoFeeConfig === 'object'
+                ? { ...DEFAULT_AUTO_FEE_CONFIG, ...parsed.autoFeeConfig }
+                : { ...DEFAULT_AUTO_FEE_CONFIG },
+            teacherSalaries: Array.isArray(parsed.teacherSalaries) ? parsed.teacherSalaries : [],
+            defaultTeacherSalary:
+              typeof parsed.defaultTeacherSalary === 'number' && parsed.defaultTeacherSalary >= 0
+                ? parsed.defaultTeacherSalary
+                : 35000,
             teacherAnnualLeaveLimit:
               typeof parsed.teacherAnnualLeaveLimit === 'number' && parsed.teacherAnnualLeaveLimit >= 1
                 ? parsed.teacherAnnualLeaveLimit
@@ -1463,6 +1487,19 @@ export class MarkItStore {
           ? parsed.workingSchedule
           : { ...DEFAULT_WORKING_SCHEDULE },
       expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
+      teacherAttendanceWindow:
+        parsed.teacherAttendanceWindow && typeof parsed.teacherAttendanceWindow === 'object'
+          ? { ...DEFAULT_TEACHER_ATTENDANCE_WINDOW, ...parsed.teacherAttendanceWindow }
+          : { ...DEFAULT_TEACHER_ATTENDANCE_WINDOW },
+      autoFeeConfig:
+        parsed.autoFeeConfig && typeof parsed.autoFeeConfig === 'object'
+          ? { ...DEFAULT_AUTO_FEE_CONFIG, ...parsed.autoFeeConfig }
+          : { ...DEFAULT_AUTO_FEE_CONFIG },
+      teacherSalaries: Array.isArray(parsed.teacherSalaries) ? parsed.teacherSalaries : [],
+      defaultTeacherSalary:
+        typeof parsed.defaultTeacherSalary === 'number' && parsed.defaultTeacherSalary >= 0
+          ? parsed.defaultTeacherSalary
+          : 35000,
       teacherAnnualLeaveLimit:
         typeof parsed.teacherAnnualLeaveLimit === 'number' && parsed.teacherAnnualLeaveLimit >= 1
           ? parsed.teacherAnnualLeaveLimit
@@ -1542,6 +1579,8 @@ export class MarkItStore {
         : undefined,
       previousIds: u.previousIds,
       promotedAt: u.promotedAt,
+      qualification: u.academic?.qualification || u.subjectDetails || undefined,
+      monthlySalary: u.monthlySalary,
       customAnswers: u.customAnswers,
     };
   }
@@ -3415,7 +3454,8 @@ export class MarkItStore {
     const allSections = this.enrichSectionsWithCounts(indexMaps);
     const allChallans = this.syncOverdueStatusesOnChallans(this.state.feeChallans || []);
 
-    const visibleAnnouncements = this.getAnnouncementsForRole(user.role);
+    this.maybeRunAutoFeeGeneration();
+    const visibleAnnouncements = this.getAnnouncementsForUser(user);
 
     const allCourses = (this.state.courseMaterials || []).map((m) =>
       this.toPublicCourseMaterial(m)
@@ -3497,6 +3537,10 @@ export class MarkItStore {
         subjectClasses: timetable ? this.computeEnrichedSubjectClasses(undefined,indexMaps).map(annotateSubjectWithSub) : [],
         bankAccounts: fees ? this.getBankAccounts(false) : [],
         feeChallans: fees ? allChallans : [],
+        autoFeeConfig: fees ? this.getAutoFeeConfig() : undefined,
+        teacherSalaries: fees ? this.getTeacherSalaries() : [],
+        defaultTeacherSalary: fees ? this.getDefaultTeacherSalary() : undefined,
+        teacherAttendanceWindow: attendance ? this.getTeacherAttendanceWindow() : undefined,
         announcements: allowed('announcements') ? this.getAnnouncementsForRole('admin') : [],
         passwordResetRequests: allowed('requests') ? this.state.passwordResetRequests.filter(r=>r.status==='Pending'&&
           ['student','teacher'].includes(r.userRole)).map(r=>({...r,issuedPassword:undefined})) : [],
@@ -3536,6 +3580,10 @@ export class MarkItStore {
         testSeriesSchedules: this.getTestSeriesSchedules(),
         bankAccounts: this.getBankAccounts(false),
         feeChallans: allChallans,
+        autoFeeConfig: this.getAutoFeeConfig(),
+        teacherSalaries: this.getTeacherSalaries(),
+        defaultTeacherSalary: this.getDefaultTeacherSalary(),
+        teacherAttendanceWindow: this.getTeacherAttendanceWindow(),
         schoolLogo: this.state.schoolLogo,
         platformLaunchDate: PLATFORM_LAUNCH_DATE,
         subjectClasses: this.computeEnrichedSubjectClasses(undefined, indexMaps).map(annotateSubjectWithSub),
@@ -4491,6 +4539,75 @@ export class MarkItStore {
       actor: `Admin (${actorId})`,
       changeSummary: active ? `Section ${cfg.label} enabled (Max 100 students)` : `Section ${cfg.label} disabled`,
       reason: 'Section management updated by Admin',
+    });
+    this.save();
+    return { ok: true as const, section: cfg };
+  }
+
+  public setSchoolCode(code: string) {
+    const clean = (code || '').trim().toUpperCase().slice(0, 16);
+    if (!clean) return;
+    this.state.schoolCode = clean;
+    this.save();
+  }
+
+  public createCustomClassSection(
+    gradeCode: string,
+    sectionLetterRaw: string,
+    maxCapacityRaw: number | undefined,
+    actorId: string,
+    schoolMaxStudents = 0
+  ) {
+    const grade = GRADE_CATALOG.find(
+      (g) =>
+        g.code.toLowerCase() === gradeCode.trim().toLowerCase() ||
+        g.name.toLowerCase() === gradeCode.trim().toLowerCase()
+    );
+    if (!grade) return { error: 'Grade not found.' };
+    const cleanLetter = sectionLetterRaw
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 3);
+    if (!cleanLetter) {
+      return { error: 'Enter a valid section name (e.g. D, E, F).' };
+    }
+    if (!this.state.enabledSections) {
+      this.state.enabledSections = makeInitialSectionConfigs(this.state.users, false);
+    }
+    const secCode = `${grade.code}-${cleanLetter}`;
+    if (this.state.enabledSections.some((s) => s.code.toLowerCase() === secCode.toLowerCase())) {
+      return { error: `Section ${cleanLetter} already exists for ${grade.name}.` };
+    }
+    const existingActiveStudents = this.state.users.filter((u) => u.role === 'student' && u.isActive !== false).length;
+    const requestedCap = Math.max(10, Math.min(500, Math.round(Number(maxCapacityRaw) || 50)));
+    if (schoolMaxStudents > 0 && existingActiveStudents >= schoolMaxStudents) {
+      return {
+        error: `Your allotted student strength (${existingActiveStudents}/${schoolMaxStudents}) is full. Ask Super Admin to raise strength before adding capacity.`,
+      };
+    }
+    const cfg: ClassSectionConfig = {
+      code: secCode,
+      gradeCode: grade.code,
+      gradeName: grade.name,
+      sectionLetter: cleanLetter,
+      label: formatSectionShortLabel(grade.name, grade.code, cleanLetter),
+      maxCapacity: requestedCap,
+      active: true,
+      teacherId: '',
+      teacherName: 'Unassigned',
+    };
+    this.state.enabledSections.push(cfg);
+    this.rebuildActiveClassSectionsList();
+    this.enforceOneTeacherOneClassInvariant();
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'New Section Created',
+      title: `${grade.name} · Section ${cfg.label}`,
+      target: secCode,
+      actor: `Admin (${actorId})`,
+      changeSummary: `Created custom Section ${cleanLetter} (Capacity ${requestedCap} students)`,
+      reason: 'Custom section added by Admin',
     });
     this.save();
     return { ok: true as const, section: cfg };
@@ -8218,20 +8335,66 @@ export class MarkItStore {
     const all = this.state.announcements || [];
     if (role === 'admin' || role === 'superadmin') return all;
     if (role === 'teacher') {
-      return all.filter((a) => a.targetAudience === 'all' || a.targetAudience === 'teachers');
+      return all.filter(
+        (a) =>
+          a.targetAudience === 'all' ||
+          a.targetAudience === 'teachers' ||
+          a.targetAudience === 'specific_teachers'
+      );
     }
-    return all.filter((a) => a.targetAudience === 'all' || a.targetAudience === 'students');
+    return all.filter(
+      (a) =>
+        a.targetAudience === 'all' ||
+        a.targetAudience === 'students' ||
+        a.targetAudience === 'class' ||
+        a.targetAudience === 'specific_students'
+    );
+  }
+
+  public getAnnouncementsForUser(user: StoredUserRecord): SchoolAnnouncement[] {
+    const all = this.state.announcements || [];
+    if (user.role === 'admin' || user.role === 'superadmin' || isCoordinationStaffRole(user.role)) {
+      return all;
+    }
+    const uidLower = user.id.toLowerCase();
+    const uClass = (user.className || '').trim().toLowerCase();
+    const uSec = (user.sectionCode || '').trim().toLowerCase();
+    return all.filter((a) => {
+      if (a.targetAudience === 'all') return true;
+      if (a.targetAudience === 'teachers') return user.role === 'teacher';
+      if (a.targetAudience === 'students') return user.role === 'student';
+      if (a.targetAudience === 'class') {
+        if (user.role === 'student') {
+          const matchClass = !a.targetClassName || a.targetClassName.trim().toLowerCase() === uClass;
+          const matchSec = !a.targetSectionCode || a.targetSectionCode.trim().toLowerCase() === uSec;
+          return matchClass && matchSec;
+        }
+        return false;
+      }
+      if (a.targetAudience === 'specific_students' || a.targetAudience === 'specific_teachers') {
+        const list = (a.targetUserIds || []).map((id) => id.trim().toLowerCase());
+        return list.includes(uidLower);
+      }
+      return false;
+    });
   }
 
   public createAnnouncement(params: {
     title: string;
     message: string;
     imageUrl?: string;
+    category?: AnnouncementCategory;
     targetAudience: AnnouncementAudience;
+    targetClassName?: string;
+    targetSectionCode?: string;
+    targetUserIds?: string[];
+    tourDate?: string;
+    tourDestination?: string;
+    tourFee?: number;
     showAsPopup: boolean;
     actorId: string;
     actorName: string;
-  }): { announcement: SchoolAnnouncement } | { error: string } {
+  }): { announcement: SchoolAnnouncement; targetUserIds: string[] } | { error: string } {
     const cleanTitle = params.title.trim();
     const cleanMsg = params.message.trim();
     if (cleanTitle.length < 2 && cleanMsg.length < 2) {
@@ -8241,12 +8404,25 @@ export class MarkItStore {
     if (cleanImg && cleanImg.length > FIREBASE_10K_QUOTA_LIMITS.maxImageBase64Chars) {
       return { error: 'Announcement image exceeds ~100 KB compressed quota limit.' };
     }
+    const cleanIds = Array.isArray(params.targetUserIds)
+      ? Array.from(new Set(params.targetUserIds.map((id) => String(id || '').trim()).filter(Boolean)))
+      : undefined;
     const ann: SchoolAnnouncement = {
       id: `ANN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-      title: cleanTitle || 'Important School Notice',
+      title: cleanTitle || (params.category === 'tour' ? 'School Tour / Trip Notice' : 'Important School Notice'),
       message: cleanMsg || cleanTitle,
       imageUrl: cleanImg || undefined,
+      category: params.category || 'general',
       targetAudience: params.targetAudience,
+      targetClassName: params.targetClassName?.trim() || undefined,
+      targetSectionCode: params.targetSectionCode?.trim() || undefined,
+      targetUserIds: cleanIds && cleanIds.length > 0 ? cleanIds : undefined,
+      tourDate: params.tourDate?.trim() || undefined,
+      tourDestination: params.tourDestination?.trim() || undefined,
+      tourFee:
+        typeof params.tourFee === 'number' && Number.isFinite(params.tourFee) && params.tourFee >= 0
+          ? Math.round(params.tourFee)
+          : undefined,
       showAsPopup: params.showAsPopup !== false,
       createdBy: params.actorId,
       createdByName: params.actorName || 'Principal',
@@ -8260,18 +8436,35 @@ export class MarkItStore {
     this.state.announcements.unshift(ann);
     this.state.announcements = this.state.announcements.slice(0, 60);
 
-    // Queue notification records for target users so background polling also catches it
+    // Queue notification records strictly for targeted recipients
     const nowTime = formatNowTime();
+    const cleanIdsLower = new Set((cleanIds || []).map((x) => x.toLowerCase()));
+    const tClsLower = (ann.targetClassName || '').toLowerCase();
+    const tSecLower = (ann.targetSectionCode || '').toLowerCase();
     const targets = this.state.users.filter((u) => {
+      if (u.isActive === false) return false;
       if (params.targetAudience === 'teachers') return u.role === 'teacher';
       if (params.targetAudience === 'students') return u.role === 'student';
+      if (params.targetAudience === 'class') {
+        if (u.role !== 'student') return false;
+        const matchCls = !tClsLower || (u.className || '').toLowerCase() === tClsLower;
+        const matchSec = !tSecLower || (u.sectionCode || '').toLowerCase() === tSecLower;
+        return matchCls && matchSec;
+      }
+      if (params.targetAudience === 'specific_students') {
+        return u.role === 'student' && cleanIdsLower.has(u.id.toLowerCase());
+      }
+      if (params.targetAudience === 'specific_teachers') {
+        return u.role === 'teacher' && cleanIdsLower.has(u.id.toLowerCase());
+      }
       return u.role === 'teacher' || u.role === 'student';
     });
+    const iconPrefix = ann.category === 'tour' ? '🚌' : ann.category === 'urgent' ? '🚨' : '📢';
     for (const u of targets) {
       this.state.notifications.unshift({
         id: `NOTIF-${ann.id}-${u.id}`,
         targetUserId: u.id,
-        title: `📢 ${ann.title}`,
+        title: `${iconPrefix} ${ann.title}`,
         message: ann.message.slice(0, 180),
         type: 'announcement',
         createdAt: `${nowTime} · Today`,
@@ -8279,22 +8472,306 @@ export class MarkItStore {
       });
     }
     this.state.notifications = this.state.notifications.slice(0, 600);
+    const audienceLabel =
+      params.targetAudience === 'all'
+        ? 'Teachers & Students'
+        : params.targetAudience === 'teachers'
+        ? 'Teachers Only'
+        : params.targetAudience === 'students'
+        ? 'Students Only'
+        : params.targetAudience === 'class'
+        ? `${ann.targetClassName || 'Class'}${ann.targetSectionCode ? ` · ${ann.targetSectionCode}` : ''}`
+        : `${targets.length} selected ${params.targetAudience === 'specific_teachers' ? 'teacher(s)' : 'student(s)'}`;
     this.addAudit({
       category: 'roster',
-      badgeLabel: 'Announcement Published',
+      badgeLabel: ann.category === 'tour' ? 'Tour Announcement' : 'Announcement Published',
       title: ann.title,
-      target:
-        params.targetAudience === 'all'
-          ? 'Teachers & Students'
-          : params.targetAudience === 'teachers'
-          ? 'Teachers Only'
-          : 'Students Only',
+      target: audienceLabel,
       actor: this.staffLabel(params.actorId),
       changeSummary: `${ann.showAsPopup ? 'Center Alert Card' : 'Notice'} · ${ann.imageUrl ? 'With Image' : 'Text Card'}`,
       reason: 'Published by Principal / Admin',
     });
     this.save();
-    return { announcement: ann };
+    return { announcement: ann, targetUserIds: targets.map((t) => t.id) };
+  }
+
+  public getTeacherAttendanceWindow(): TeacherAttendanceWindowConfig {
+    return {
+      ...DEFAULT_TEACHER_ATTENDANCE_WINDOW,
+      ...(this.state.teacherAttendanceWindow || {}),
+    };
+  }
+
+  public updateTeacherAttendanceWindow(params: {
+    startTime: string;
+    endTime: string;
+    reminderEnabled: boolean;
+    actorId: string;
+  }): TeacherAttendanceWindowConfig {
+    const start = /^\d{2}:\d{2}$/.test(params.startTime) ? params.startTime : '08:00';
+    const end = /^\d{2}:\d{2}$/.test(params.endTime) ? params.endTime : '09:00';
+    this.state.teacherAttendanceWindow = {
+      startTime: start,
+      endTime: end,
+      reminderEnabled: Boolean(params.reminderEnabled),
+      lastReminderDateKey: this.state.teacherAttendanceWindow?.lastReminderDateKey,
+      updatedAt: new Date().toISOString(),
+    };
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Teacher Timing Updated',
+      title: 'Attendance Window Changed',
+      target: `${start} – ${end}`,
+      actor: this.staffLabel(params.actorId),
+      changeSummary: `Daily reminder: ${params.reminderEnabled ? 'ON' : 'OFF'}`,
+      reason: 'Updated by Admin',
+    });
+    this.save();
+    return this.getTeacherAttendanceWindow();
+  }
+
+  public sendTeacherAttendanceReminders(actorId: string): { notifiedCount: number; targetUserIds: string[] } {
+    const today = getTodayDateKey();
+    const win = this.getTeacherAttendanceWindow();
+    const marked = this.state.teacherAttendanceByDate?.[today] || {};
+    const unmarkedTeachers = this.state.users.filter(
+      (u) => u.role === 'teacher' && u.isActive !== false && !marked[u.id.toLowerCase()]
+    );
+    const nowTime = formatNowTime();
+    for (const t of unmarkedTeachers) {
+      this.state.notifications.unshift({
+        id: `NOTIF-TATT-${today}-${t.id}-${Date.now()}`,
+        targetUserId: t.id,
+        title: `⏰ Mark Your Attendance (${win.startTime} – ${win.endTime})`,
+        message: `Please mark your daily attendance before ${win.endTime}. Unmarked teachers appear absent until checked in.`,
+        type: 'attendance',
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+    }
+    this.state.notifications = this.state.notifications.slice(0, 600);
+    if (!this.state.teacherAttendanceWindow) {
+      this.state.teacherAttendanceWindow = { ...DEFAULT_TEACHER_ATTENDANCE_WINDOW };
+    }
+    this.state.teacherAttendanceWindow.lastReminderDateKey = today;
+    this.save();
+    return {
+      notifiedCount: unmarkedTeachers.length,
+      targetUserIds: unmarkedTeachers.map((t) => t.id),
+    };
+  }
+
+  public getAutoFeeConfig(): AutoFeeConfig {
+    return {
+      ...DEFAULT_AUTO_FEE_CONFIG,
+      ...(this.state.autoFeeConfig || {}),
+    };
+  }
+
+  public updateAutoFeeConfig(params: Partial<AutoFeeConfig> & { actorId: string }): AutoFeeConfig {
+    const prev = this.getAutoFeeConfig();
+    const dayOfMonth = Math.max(1, Math.min(28, Math.round(Number(params.dayOfMonth ?? prev.dayOfMonth) || 27)));
+    const defaultTuitionFee = Math.max(0, Math.round(Number(params.defaultTuitionFee ?? prev.defaultTuitionFee) || 0));
+    const dueDateDaysAfter = Math.max(1, Math.min(45, Math.round(Number(params.dueDateDaysAfter ?? prev.dueDateDaysAfter) || 10)));
+    const graceDays = Math.max(0, Math.min(60, Math.round(Number(params.graceDays ?? prev.graceDays) || 5)));
+    const dailyFineRate = Math.max(0, Math.round(Number(params.dailyFineRate ?? prev.dailyFineRate) || 0));
+    this.state.autoFeeConfig = {
+      ...prev,
+      enabled: params.enabled !== undefined ? Boolean(params.enabled) : prev.enabled,
+      dayOfMonth,
+      defaultTuitionFee,
+      dueDateDaysAfter,
+      graceDays,
+      dailyFineRate,
+      autoLockOnOverdue: params.autoLockOnOverdue !== undefined ? Boolean(params.autoLockOnOverdue) : prev.autoLockOnOverdue,
+      updatedAt: new Date().toISOString(),
+    };
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Auto-Fee Config',
+      title: 'Monthly Auto-Fee Generation',
+      target: `Day ${dayOfMonth} of every month`,
+      actor: this.staffLabel(params.actorId),
+      changeSummary: `${this.state.autoFeeConfig.enabled ? 'Enabled' : 'Disabled'} · Rs. ${defaultTuitionFee.toLocaleString()}`,
+      reason: 'Updated by Admin',
+    });
+    this.save();
+    return this.getAutoFeeConfig();
+  }
+
+  public maybeRunAutoFeeGeneration(): number {
+    const cfg = this.getAutoFeeConfig();
+    if (!cfg.enabled || cfg.defaultTuitionFee <= 0) return 0;
+    const today = getTodayDateKey();
+    const currentDay = Number(today.slice(8, 10));
+    if (currentDay < cfg.dayOfMonth) return 0;
+    // Generate upcoming month challans when configured at end of month (day >= 20), otherwise current month
+    const dt = new Date(`${today}T12:00:00Z`);
+    if (cfg.dayOfMonth >= 20) {
+      dt.setUTCMonth(dt.getUTCMonth() + 1);
+    }
+    const targetMonth = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+    if (cfg.lastGeneratedMonth === targetMonth) return 0;
+    const existingForMonth = (this.state.feeChallans || []).some((c) => c.monthLabel === targetMonth);
+    if (existingForMonth) {
+      this.state.autoFeeConfig = { ...cfg, lastGeneratedMonth: targetMonth };
+      this.save();
+      return 0;
+    }
+    const dueDate = addDaysToDateKey(today, cfg.dueDateDaysAfter || 10);
+    const res = this.launchFees({
+      scope: 'all',
+      title: 'Monthly Tuition Fee',
+      monthLabel: targetMonth,
+      issueDate: today,
+      dueDate,
+      tuitionFee: cfg.defaultTuitionFee,
+      dailyFineRate: cfg.dailyFineRate,
+      graceDays: cfg.graceDays,
+      autoLockOnOverdue: cfg.autoLockOnOverdue,
+      actorId: 'system',
+    });
+    this.state.autoFeeConfig = { ...cfg, lastGeneratedMonth: targetMonth };
+    this.save();
+    return 'createdCount' in res ? Number(res.createdCount) || 0 : 0;
+  }
+
+  public getDefaultTeacherSalary(): number {
+    return typeof this.state.defaultTeacherSalary === 'number' && this.state.defaultTeacherSalary >= 0
+      ? this.state.defaultTeacherSalary
+      : 35000;
+  }
+
+  public getTeacherSalaries(): TeacherSalaryRecord[] {
+    return [...(this.state.teacherSalaries || [])];
+  }
+
+  public setTeacherSalary(params: {
+    teacherId?: string;
+    defaultSalary?: number;
+    amount?: number;
+    actorId: string;
+  }): { ok: true; defaultTeacherSalary: number } | { error: string } {
+    if (typeof params.defaultSalary === 'number' && Number.isFinite(params.defaultSalary) && params.defaultSalary >= 0) {
+      this.state.defaultTeacherSalary = Math.round(params.defaultSalary);
+    }
+    if (params.teacherId) {
+      const user = this.state.users.find(
+        (u) => u.role === 'teacher' && u.id.toLowerCase() === params.teacherId!.trim().toLowerCase()
+      );
+      if (!user) return { error: 'Teacher not found.' };
+      const amt = Math.max(0, Math.round(Number(params.amount) || 0));
+      user.monthlySalary = amt;
+    }
+    this.save();
+    return { ok: true, defaultTeacherSalary: this.getDefaultTeacherSalary() };
+  }
+
+  public payTeacherSalary(params: {
+    teacherId: string;
+    monthKey: string;
+    amount?: number;
+    paymentMode?: 'Cash' | 'Bank' | 'Online' | 'Cheque';
+    recordAsExpense?: boolean;
+    actorId: string;
+  }): { record: TeacherSalaryRecord } | { error: string } {
+    const teacher = this.state.users.find(
+      (u) => u.role === 'teacher' && u.id.toLowerCase() === params.teacherId.trim().toLowerCase()
+    );
+    if (!teacher) return { error: 'Teacher not found.' };
+    const monthKey = /^\d{4}-\d{2}$/.test(params.monthKey) ? params.monthKey : getTodayDateKey().slice(0, 7);
+    const amount = Math.max(
+      0,
+      Math.round(
+        Number(
+          params.amount !== undefined
+            ? params.amount
+            : teacher.monthlySalary !== undefined
+            ? teacher.monthlySalary
+            : this.getDefaultTeacherSalary()
+        ) || 0
+      )
+    );
+    if (amount <= 0) return { error: 'Salary amount must be greater than Rs. 0.' };
+    if (!this.state.teacherSalaries) this.state.teacherSalaries = [];
+    const existing = this.state.teacherSalaries.find(
+      (r) => r.teacherId.toLowerCase() === teacher.id.toLowerCase() && r.monthKey === monthKey
+    );
+    const paymentMode = params.paymentMode || 'Cash';
+    const todayKey = getTodayDateKey();
+    let expenseId: string | undefined;
+    if (params.recordAsExpense !== false && !existing?.recordedAsExpense) {
+      const exp: SchoolExpenseRecord = {
+        id: `EXP-SAL-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+        dateKey: todayKey,
+        category: 'Salaries',
+        title: `Salary: ${teacher.name} (${monthKey})`,
+        amount,
+        paymentMode,
+        notes: `Teacher ID: ${teacher.id}`,
+        createdBy: this.staffLabel(params.actorId),
+        createdById: params.actorId,
+        createdAt: new Date().toISOString(),
+        submittedToPrincipal: true,
+        submittedAt: new Date().toISOString(),
+      };
+      (this.state.expenses ||= []).unshift(exp);
+      expenseId = exp.id;
+    }
+    const rec: TeacherSalaryRecord = {
+      id: existing?.id || `SAL-${monthKey}-${teacher.id}`,
+      teacherId: teacher.id,
+      teacherName: teacher.name,
+      monthKey,
+      amount,
+      status: 'paid',
+      paidAt: todayKey,
+      paymentMode,
+      recordedAsExpense: Boolean(expenseId || existing?.recordedAsExpense),
+      expenseId: expenseId || existing?.expenseId,
+    };
+    if (existing) {
+      Object.assign(existing, rec);
+    } else {
+      this.state.teacherSalaries.unshift(rec);
+    }
+    this.save();
+    return { record: rec };
+  }
+
+  public payAllDueSalaries(params: {
+    monthKey: string;
+    paymentMode?: 'Cash' | 'Bank' | 'Online' | 'Cheque';
+    recordAsExpense?: boolean;
+    actorId: string;
+  }): { paidCount: number; totalAmount: number } {
+    const monthKey = /^\d{4}-\d{2}$/.test(params.monthKey) ? params.monthKey : getTodayDateKey().slice(0, 7);
+    const teachers = this.state.users.filter((u) => u.role === 'teacher' && u.isActive !== false);
+    const paidIds = new Set(
+      (this.state.teacherSalaries || [])
+        .filter((r) => r.monthKey === monthKey && r.status === 'paid')
+        .map((r) => r.teacherId.toLowerCase())
+    );
+    let paidCount = 0;
+    let totalAmount = 0;
+    for (const t of teachers) {
+      if (paidIds.has(t.id.toLowerCase())) continue;
+      const amt = t.monthlySalary !== undefined ? t.monthlySalary : this.getDefaultTeacherSalary();
+      if (amt <= 0) continue;
+      const res = this.payTeacherSalary({
+        teacherId: t.id,
+        monthKey,
+        amount: amt,
+        paymentMode: params.paymentMode || 'Cash',
+        recordAsExpense: params.recordAsExpense !== false,
+        actorId: params.actorId,
+      });
+      if ('record' in res) {
+        paidCount += 1;
+        totalAmount += res.record.amount;
+      }
+    }
+    return { paidCount, totalAmount };
   }
 
   public acknowledgeAnnouncement(announcementId: string, userId: string): SchoolAnnouncement | null {

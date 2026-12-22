@@ -14,6 +14,7 @@ import {
 } from '../types/coordination';
 import {
   SCHOOL_EXPENSE_CATEGORIES,
+  formatUserDisplayName,
   type CustomProfileField,
 } from '../types/markit';
 
@@ -578,7 +579,7 @@ export function desk(s: PortalState, date: string, resets: string) {
         const hay = [u.id, u.name, u.nickname || '', u.className || '', u.role].join(' ').toLowerCase();
         return `<div data-person-group="${roleKey}" data-person="${e(hay)}" ${recordsSearchText && !hay.includes(recordsSearchText.toLowerCase()) ? 'hidden' : ''}>
           ${section(
-            `${u.name}${u.nickname ? ` (${u.nickname})` : ''} · ${u.id} · ${u.className || u.role}${r ? '' : ' · Incomplete'}`,
+            `${formatUserDisplayName(u.name, u.nickname, u.id)} · ${u.id} · ${u.className || u.role}${r ? '' : ' · Incomplete'}`,
             record(u, r, { cvMandatory: d.cvMandatory, customFields: s.customProfileFields })
           )}
         </div>`;

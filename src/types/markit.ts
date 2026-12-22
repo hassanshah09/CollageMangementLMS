@@ -157,7 +157,8 @@ export function getGradeBlockBounds(className: string): { start: number; end: nu
 export const PLATFORM_LAUNCH_DATE = '2027-03-02';
 export const FEATURE_ONBOARDING_VERSION = '2026-12-pak-suite-v4';
 
-export type SectionLetter = 'A' | 'B' | 'C';
+export type SectionLetter = string;
+export const STANDARD_SECTION_LETTERS = ['A', 'B', 'C'] as const;
 
 export interface ClassSectionConfig {
   code: string; // e.g. 'C1-A', 'C1-B', 'NUR-A'
@@ -366,6 +367,11 @@ export interface UserProfile {
   mustSetupProfile?: boolean;
   email?: string;
   customAnswers?: Record<string, UserProfileCustomAnswer>;
+  multiCampusEnabled?: boolean;
+  isMultiCampusHead?: boolean;
+  parentSchoolId?: string;
+  branchLabel?: string;
+  maxCampuses?: number;
 }
 
 export interface SchoolFirebaseConfig {
@@ -513,6 +519,10 @@ export interface SchoolTenant {
   enabledModules?: SchoolModuleKey[];
   customFirebaseConfig?: SchoolFirebaseConfig;
   cloudDbConfig?: SchoolCloudDbConfig;
+  multiCampusEnabled?: boolean;
+  parentSchoolId?: string;
+  branchLabel?: string;
+  maxCampuses?: number;
 }
 
 export interface DispatchEmailLog {
@@ -552,14 +562,29 @@ export interface DispatchWhatsAppLog {
   status: 'Sent' | 'Delivered' | 'Queued' | 'Failed';
 }
 
-export type AnnouncementAudience = 'all' | 'teachers' | 'students';
+export type AnnouncementAudience =
+  | 'all'
+  | 'teachers'
+  | 'students'
+  | 'class'
+  | 'specific_students'
+  | 'specific_teachers';
+
+export type AnnouncementCategory = 'general' | 'tour' | 'exam' | 'holiday' | 'urgent';
 
 export interface SchoolAnnouncement {
   id: string;
   title: string;
   message: string;
   imageUrl?: string;
+  category?: AnnouncementCategory;
   targetAudience: AnnouncementAudience;
+  targetClassName?: string;
+  targetSectionCode?: string;
+  targetUserIds?: string[];
+  tourDate?: string;
+  tourDestination?: string;
+  tourFee?: number;
   showAsPopup: boolean;
   createdBy: string;
   createdByName: string;
@@ -1006,6 +1031,8 @@ export interface ProvisionedUser {
   assignedPassword?: string;
   previousIds?: string[];
   promotedAt?: string;
+  qualification?: string;
+  monthlySalary?: number;
   customAnswers?: Record<string, UserProfileCustomAnswer>;
 }
 
@@ -1371,6 +1398,11 @@ export const LOCKED_MODULES: LockedModuleItem[] = [
 export const DEFAULT_RELATIVE_PASSWORD = 'academy123';
 
 export function deriveSchoolPrefix(schoolName?: string, schoolCode?: string): string {
+  // Always prioritize the explicit School Code assigned by Super Admin when it contains letters.
+  const codeLetters = (schoolCode || '').trim().replace(/[^a-zA-Z]/g, '').toUpperCase();
+  if (codeLetters.length >= 1) {
+    return codeLetters.slice(0, 4);
+  }
   const cleanName = (schoolName || '').trim();
   if (cleanName) {
     const words = cleanName
@@ -1389,8 +1421,7 @@ export function deriveSchoolPrefix(schoolName?: string, schoolCode?: string): st
       return w.slice(0, Math.min(4, Math.max(2, w.length)));
     }
   }
-  const codeLetters = (schoolCode || '').replace(/[^a-zA-Z]/g, '').toUpperCase();
-  return codeLetters.slice(0, 3) || 'SCH';
+  return 'SCH';
 }
 
 export function formatSchoolUserId(prefix: string, role: 'student' | 'teacher', seqNum: number): string {
@@ -2182,5 +2213,105 @@ export interface TeacherDutyItem {
   roomName: string;
   classesInRoom: string[];
 }
+
+export interface TeacherAttendanceWindowConfig {
+  startTime: string; // '08:00'
+  endTime: string; // '09:00'
+  reminderEnabled: boolean;
+  lastReminderDateKey?: string;
+  updatedAt?: string;
+}
+
+export const DEFAULT_TEACHER_ATTENDANCE_WINDOW: TeacherAttendanceWindowConfig = {
+  startTime: '08:00',
+  endTime: '09:00',
+  reminderEnabled: true,
+};
+
+export interface AutoFeeConfig {
+  enabled: boolean;
+  dayOfMonth: number; // 1..28
+  defaultTuitionFee: number;
+  dueDateDaysAfter: number; // e.g. 10
+  graceDays: number; // e.g. 5
+  dailyFineRate: number; // e.g. 100
+  autoLockOnOverdue: boolean;
+  lastGeneratedMonth?: string; // 'YYYY-MM'
+  updatedAt?: string;
+}
+
+export const DEFAULT_AUTO_FEE_CONFIG: AutoFeeConfig = {
+  enabled: false,
+  dayOfMonth: 27,
+  defaultTuitionFee: 6000,
+  dueDateDaysAfter: 10,
+  graceDays: 5,
+  dailyFineRate: 100,
+  autoLockOnOverdue: true,
+};
+
+export interface TeacherSalaryRecord {
+  id: string;
+  teacherId: string;
+  teacherName: string;
+  monthKey: string; // 'YYYY-MM'
+  amount: number;
+  status: 'due' | 'paid';
+  paidAt?: string;
+  paymentMode?: 'Cash' | 'Bank' | 'Online' | 'Cheque';
+  recordedAsExpense?: boolean;
+  expenseId?: string;
+}
+
+export interface StudentArrearsSummary {
+  studentId: string;
+  unpaidMonthsCount: number;
+  unpaidMonths: string[];
+  oldestDueDate: string;
+  totalRemaining: number;
+}
+
+/**
+ * Prevents duplicate display names like "Abbas baji (Abbas baji)".
+ * Only appends nickname when it meaningfully differs from the full name.
+ */
+export function formatUserDisplayName(
+  name?: string | null,
+  nickname?: string | null,
+  fallback = 'User'
+): string {
+  const cleanName = String(name || '').trim();
+  const cleanNick = String(nickname || '').trim();
+  if (!cleanName && !cleanNick) return fallback;
+  if (!cleanName) return cleanNick;
+  if (!cleanNick) return cleanName;
+  if (cleanName.toLowerCase() === cleanNick.toLowerCase()) return cleanName;
+  return `${cleanName} (${cleanNick})`;
+}
+
+/**
+ * Extracts a short, readable subject/qualification label for teacher selectors.
+ */
+export function getTeacherFieldLabel(
+  qualification?: string | null,
+  assignedSubjects?: string[] | null,
+  fallbackSubject?: string | null
+): string {
+  const cleanSubjects = Array.from(
+    new Set((assignedSubjects || []).map((s) => String(s || '').trim()).filter(Boolean))
+  );
+  if (cleanSubjects.length > 0) {
+    return (
+      cleanSubjects.slice(0, 2).join(', ') +
+      (cleanSubjects.length > 2 ? ` +${cleanSubjects.length - 2}` : '')
+    );
+  }
+  const cleanFallback = String(fallbackSubject || '').trim();
+  if (cleanFallback) return cleanFallback;
+  const cleanQual = String(qualification || '').trim().split(/\n|,/)[0]?.trim() || '';
+  if (cleanQual) return cleanQual.length > 28 ? `${cleanQual.slice(0, 26)}…` : cleanQual;
+  return '';
+}
+
 
 

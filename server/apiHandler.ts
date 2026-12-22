@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import {
   type AnnouncementAudience,
+  type AnnouncementCategory,
   type AttendanceStatus,
   type BankProvider,
   type CourseMaterialType,
@@ -117,8 +118,9 @@ export async function deliverWebPushForAlert(
   let failed = 0;
 
   const tenant = manager.getSchools().find((s) => manager.getSchoolStore(s.id) === store);
-  const logoIcon = tenant?.logoUrl
-    ? `/api/device/school-logo?schoolId=${encodeURIComponent(tenant.id)}&v=${tenant.logoUrl.length}`
+  const effectiveLogo = (store.getSchoolLogo() || tenant?.logoUrl || '').trim();
+  const logoIcon = tenant && effectiveLogo
+    ? `/api/device/school-logo?schoolId=${encodeURIComponent(tenant.id)}&v=${effectiveLogo.length}`
     : '/assets/markit-logo.jpg';
 
   await Promise.allSettled(
@@ -131,7 +133,7 @@ export async function deliverWebPushForAlert(
           tag: pushAlert.tag || `markit-push-${Date.now()}`,
           url: '/',
           icon: logoIcon,
-          badge: logoIcon,
+          badge: '/assets/notif-badge.png',
         },
         vapidKeys
       );
@@ -218,11 +220,17 @@ export function toUserProfile(
     campusName: schoolName,
     schoolId: tenant?.id,
     schoolName,
+    schoolPrefix: deriveSchoolPrefix(schoolName, schoolCode),
     schoolLogo: schoolLogoOverride !== undefined ? schoolLogoOverride : tenant?.logoUrl,
     schoolExpiresAt: tenant?.expiresAt ?? null,
     mustSetupProfile: Boolean(u.mustSetupProfile),
     email: u.email || (u.role === 'admin' ? tenant?.adminEmail : undefined),
     customAnswers: u.customAnswers,
+    multiCampusEnabled: Boolean(tenant?.multiCampusEnabled),
+    isMultiCampusHead: Boolean(u.role === 'admin' && tenant?.multiCampusEnabled && !tenant?.parentSchoolId),
+    parentSchoolId: tenant?.parentSchoolId,
+    branchLabel: tenant?.branchLabel,
+    maxCampuses: tenant?.maxCampuses,
   };
 }
 
@@ -1467,6 +1475,9 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       seedMode?: 'empty' | 'demo';
       customFirebaseConfig?: SchoolFirebaseConfig | null;
       cloudDbConfig?: SchoolCloudDbConfig | null;
+      multiCampusEnabled?: boolean;
+      maxCampuses?: number;
+      branchLabel?: string;
     }>(req);
 
     const planType: SchoolPlanType =
@@ -1493,6 +1504,9 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       seedMode: body.seedMode === 'demo' ? 'demo' : 'empty',
       customFirebaseConfig: body.customFirebaseConfig ?? null,
       cloudDbConfig: body.cloudDbConfig ?? null,
+      multiCampusEnabled: Boolean(body.multiCampusEnabled),
+      maxCampuses: typeof body.maxCampuses === 'number' ? body.maxCampuses : undefined,
+      branchLabel: typeof body.branchLabel === 'string' ? body.branchLabel : undefined,
       gmailAccessToken: gmail.gmailAccessToken,
       gmailFromEmail: gmail.gmailFromEmail,
     });
@@ -1540,6 +1554,9 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         enabledModules?: SchoolModuleKey[];
         customFirebaseConfig?: SchoolFirebaseConfig | null;
         cloudDbConfig?: SchoolCloudDbConfig | null;
+        multiCampusEnabled?: boolean;
+        maxCampuses?: number;
+        branchLabel?: string;
         rechargePhone?: string;
         rechargeMessage?: string;
         hxaiOverride?: {
@@ -3025,12 +3042,13 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       sectionLetter?: SectionLetter;
       active?: boolean;
     }>(req);
-    if (!gradeCode || !sectionLetter || !['A', 'B', 'C'].includes(sectionLetter)) {
-      return jsonResponse({ error: 'Valid gradeCode and sectionLetter (A, B, or C) are required.' }, 400, cors);
+    const cleanSec = String(sectionLetter || '').trim().toUpperCase();
+    if (!gradeCode || !cleanSec || !/^[A-Z0-9]{1,3}$/.test(cleanSec)) {
+      return jsonResponse({ error: 'Valid gradeCode and section name (e.g. A, B, C, D) are required.' }, 400, cors);
     }
     const result = auth.store.toggleClassSection(
       gradeCode,
-      sectionLetter,
+      cleanSec,
       Boolean(active),
       auth.userRecord.id
     );
@@ -3040,6 +3058,37 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     broadcastForSchool(auth.tenant.id, auth.store, {
       kind: 'sections:updated',
       message: `${result.section.gradeName} Section ${result.section.label} ${result.section.active ? 'enabled' : 'disabled'}`,
+    });
+    return jsonResponse(result, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/sections/create') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { gradeCode, sectionLetter, maxCapacity } = await readJsonBody<{
+      gradeCode?: string;
+      sectionLetter?: string;
+      maxCapacity?: number;
+    }>(req);
+    if (!gradeCode || !sectionLetter) {
+      return jsonResponse({ error: 'gradeCode and section name (e.g. D, E, F) are required.' }, 400, cors);
+    }
+    const result = auth.store.createCustomClassSection(
+      gradeCode,
+      sectionLetter,
+      maxCapacity,
+      auth.userRecord.id,
+      auth.tenant.maxStudents || 0
+    );
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'sections:updated',
+      message: `Created ${result.section.gradeName} Section ${result.section.label}`,
     });
     return jsonResponse(result, 200, cors);
   }
@@ -3054,10 +3103,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       studentId?: string;
       sectionLetter?: SectionLetter;
     }>(req);
-    if (!studentId || !sectionLetter || !['A', 'B', 'C'].includes(sectionLetter)) {
-      return jsonResponse({ error: 'studentId and sectionLetter (A, B, or C) are required.' }, 400, cors);
+    const cleanSec = String(sectionLetter || '').trim().toUpperCase();
+    if (!studentId || !cleanSec || !/^[A-Z0-9]{1,3}$/.test(cleanSec)) {
+      return jsonResponse({ error: 'studentId and valid section name are required.' }, 400, cors);
     }
-    const result = auth.store.assignStudentSection(studentId, sectionLetter, auth.userRecord.id);
+    const result = auth.store.assignStudentSection(studentId, cleanSec, auth.userRecord.id);
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 400, cors);
     }
@@ -5217,7 +5267,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const resolvedSchoolId =
       schoolIdParam || (deviceIdParam ? manager.getDeviceBinding(deviceIdParam)?.schoolId || '' : '');
     const tenant = resolvedSchoolId ? manager.getSchoolById(resolvedSchoolId) : null;
-    const rawLogo = tenant?.logoUrl?.trim() || '';
+    const schoolStore = tenant ? manager.getSchoolStore(tenant.id) : null;
+    const rawLogo = (schoolStore?.getSchoolLogo() || tenant?.logoUrl || '').trim();
     if (rawLogo.startsWith('data:image/')) {
       const m = /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/.exec(rawLogo);
       if (m) {
@@ -5243,7 +5294,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     }
     return new Response(null, {
       status: 302,
-      headers: { Location: '/assets/markit-logo.jpg', 'Cache-Control': 'public, max-age=300', ...cors },
+      headers: { Location: `${url.origin}/assets/markit-logo.jpg`, 'Cache-Control': 'public, max-age=300', ...cors },
     });
   }
 
@@ -5300,20 +5351,55 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
     const roleErr = auth.store.can(auth.userRecord,'announcements') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
     if (roleErr) return roleErr;
-    const { title, message, imageUrl, targetAudience, showAsPopup } = await readJsonBody<{
+    const {
+      title,
+      message,
+      imageUrl,
+      category,
+      targetAudience,
+      targetClassName,
+      targetSectionCode,
+      targetUserIds,
+      tourDate,
+      tourDestination,
+      tourFee,
+      showAsPopup,
+    } = await readJsonBody<{
       title?: string;
       message?: string;
       imageUrl?: string;
+      category?: AnnouncementCategory;
       targetAudience?: AnnouncementAudience;
+      targetClassName?: string;
+      targetSectionCode?: string;
+      targetUserIds?: string[];
+      tourDate?: string;
+      tourDestination?: string;
+      tourFee?: number;
       showAsPopup?: boolean;
     }>(req);
+    const validAudiences: AnnouncementAudience[] = [
+      'all',
+      'teachers',
+      'students',
+      'class',
+      'specific_students',
+      'specific_teachers',
+    ];
     const resolvedAudience: AnnouncementAudience =
-      targetAudience === 'teachers' || targetAudience === 'students' ? targetAudience : 'all';
+      targetAudience && validAudiences.includes(targetAudience) ? targetAudience : 'all';
     const created = auth.store.createAnnouncement({
       title: String(title || ''),
       message: String(message || ''),
       imageUrl: typeof imageUrl === 'string' ? imageUrl : undefined,
+      category: category || 'general',
       targetAudience: resolvedAudience,
+      targetClassName: typeof targetClassName === 'string' ? targetClassName : undefined,
+      targetSectionCode: typeof targetSectionCode === 'string' ? targetSectionCode : undefined,
+      targetUserIds: Array.isArray(targetUserIds) ? targetUserIds : undefined,
+      tourDate: typeof tourDate === 'string' ? tourDate : undefined,
+      tourDestination: typeof tourDestination === 'string' ? tourDestination : undefined,
+      tourFee: typeof tourFee === 'number' ? tourFee : undefined,
       showAsPopup: showAsPopup !== false,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
@@ -5322,9 +5408,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: created.error }, 400, cors);
     }
     const targetRoles: UserRole[] =
-      resolvedAudience === 'teachers'
+      resolvedAudience === 'teachers' || resolvedAudience === 'specific_teachers'
         ? ['teacher']
-        : resolvedAudience === 'students'
+        : resolvedAudience === 'students' ||
+          resolvedAudience === 'class' ||
+          resolvedAudience === 'specific_students'
         ? ['student']
         : ['teacher', 'student'];
     broadcastForSchool(
@@ -5335,12 +5423,215 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         message: `${auth.tenant.name}: ${created.announcement.title}`,
       },
       {
-        title: `📢 ${auth.tenant.name} — ${created.announcement.title}`,
+        title: `${created.announcement.category === 'tour' ? '🚌' : '📢'} ${auth.tenant.name} — ${created.announcement.title}`,
         body: created.announcement.message.slice(0, 180),
         targetRoles,
+        targetUserIds:
+          resolvedAudience === 'class' ||
+          resolvedAudience === 'specific_students' ||
+          resolvedAudience === 'specific_teachers'
+            ? created.targetUserIds
+            : undefined,
       }
     );
     return jsonResponse({ ok: true, announcement: created.announcement }, 200, cors);
+  }
+
+  // ==================== TEACHER ATTENDANCE TIMING & REMINDERS ====================
+  if (method === 'POST' && path === '/api/admin/teacher-attendance-window') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'vice_principal'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      startTime?: string;
+      endTime?: string;
+      reminderEnabled?: boolean;
+    }>(req);
+    const cfg = auth.store.updateTeacherAttendanceWindow({
+      startTime: String(body.startTime || '08:00'),
+      endTime: String(body.endTime || '09:00'),
+      reminderEnabled: body.reminderEnabled !== false,
+      actorId: auth.userRecord.id,
+    });
+    return jsonResponse({ ok: true, teacherAttendanceWindow: cfg }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/teacher-attendance-remind') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'vice_principal'], cors);
+    if (roleErr) return roleErr;
+    const res = auth.store.sendTeacherAttendanceReminders(auth.userRecord.id);
+    if (res.targetUserIds.length > 0) {
+      const win = auth.store.getTeacherAttendanceWindow();
+      broadcastForSchool(
+        auth.tenant.id,
+        auth.store,
+        { kind: 'attendance:teacher-remind', message: `Reminder sent to ${res.notifiedCount} teacher(s).` },
+        {
+          title: `⏰ Mark Your Attendance (${win.startTime} – ${win.endTime})`,
+          body: `Please mark your attendance before ${win.endTime}.`,
+          targetRoles: ['teacher'],
+          targetUserIds: res.targetUserIds,
+        }
+      );
+    }
+    return jsonResponse({ ok: true, ...res }, 200, cors);
+  }
+
+  // ==================== AUTO-FEE GENERATION CONFIG ====================
+  if (method === 'POST' && path === '/api/admin/auto-fee-config') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = auth.store.can(auth.userRecord, 'fees')
+      ? null
+      : jsonResponse({ error: 'Module not assigned.' }, 403, cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      enabled?: boolean;
+      dayOfMonth?: number;
+      defaultTuitionFee?: number;
+      dueDateDaysAfter?: number;
+      graceDays?: number;
+      dailyFineRate?: number;
+      autoLockOnOverdue?: boolean;
+    }>(req);
+    const cfg = auth.store.updateAutoFeeConfig({ ...body, actorId: auth.userRecord.id });
+    return jsonResponse({ ok: true, autoFeeConfig: cfg }, 200, cors);
+  }
+
+  // ==================== MULTI-CAMPUS HEAD BRANCH MANAGEMENT ====================
+  if (method === 'GET' && path === '/api/head/campuses') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const branches = manager.getBranchesForHead(auth.tenant.id);
+    return jsonResponse(
+      {
+        ok: true,
+        multiCampusEnabled: Boolean(auth.tenant.multiCampusEnabled),
+        maxCampuses: auth.tenant.maxCampuses || 5,
+        branches,
+      },
+      200,
+      cors
+    );
+  }
+
+  if (method === 'POST' && path === '/api/head/campuses') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      branchName?: string;
+      branchCode?: string;
+      principalName?: string;
+      adminId?: string;
+      adminPassword?: string;
+      adminEmail?: string;
+      adminPhone?: string;
+      maxStudents?: number;
+      maxTeachers?: number;
+    }>(req);
+    const created = await manager.createBranchCampusForHead(auth.tenant.id, {
+      branchName: String(body.branchName || ''),
+      branchCode: typeof body.branchCode === 'string' ? body.branchCode : undefined,
+      principalName: String(body.principalName || 'Principal'),
+      adminId: String(body.adminId || ''),
+      adminPassword: String(body.adminPassword || ''),
+      adminEmail: typeof body.adminEmail === 'string' ? body.adminEmail : undefined,
+      adminPhone: typeof body.adminPhone === 'string' ? body.adminPhone : undefined,
+      maxStudents: typeof body.maxStudents === 'number' ? body.maxStudents : undefined,
+      maxTeachers: typeof body.maxTeachers === 'number' ? body.maxTeachers : undefined,
+    });
+    if ('error' in created) {
+      return jsonResponse({ error: created.error }, 400, cors);
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        branch: created.branch,
+        branches: manager.getBranchesForHead(auth.tenant.id),
+      },
+      200,
+      cors
+    );
+  }
+
+  // ==================== TEACHER SALARIES ====================
+  if (method === 'POST' && path === '/api/admin/salaries/set') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = auth.store.can(auth.userRecord, 'fees')
+      ? null
+      : jsonResponse({ error: 'Module not assigned.' }, 403, cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      teacherId?: string;
+      defaultSalary?: number;
+      amount?: number;
+    }>(req);
+    const res = auth.store.setTeacherSalary({ ...body, actorId: auth.userRecord.id });
+    if ('error' in res) return jsonResponse({ error: res.error }, 400, cors);
+    return jsonResponse(res, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/salaries/pay') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = auth.store.can(auth.userRecord, 'fees')
+      ? null
+      : jsonResponse({ error: 'Module not assigned.' }, 403, cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      teacherId?: string;
+      monthKey?: string;
+      amount?: number;
+      paymentMode?: 'Cash' | 'Bank' | 'Online' | 'Cheque';
+      recordAsExpense?: boolean;
+    }>(req);
+    const res = auth.store.payTeacherSalary({
+      teacherId: String(body.teacherId || ''),
+      monthKey: String(body.monthKey || getTodayDateKey().slice(0, 7)),
+      amount: body.amount,
+      paymentMode: body.paymentMode,
+      recordAsExpense: body.recordAsExpense,
+      actorId: auth.userRecord.id,
+    });
+    if ('error' in res) return jsonResponse({ error: res.error }, 400, cors);
+    return jsonResponse({ ok: true, record: res.record }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/salaries/pay-all') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = auth.store.can(auth.userRecord, 'fees')
+      ? null
+      : jsonResponse({ error: 'Module not assigned.' }, 403, cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      monthKey?: string;
+      paymentMode?: 'Cash' | 'Bank' | 'Online' | 'Cheque';
+      recordAsExpense?: boolean;
+    }>(req);
+    const res = auth.store.payAllDueSalaries({
+      monthKey: String(body.monthKey || getTodayDateKey().slice(0, 7)),
+      paymentMode: body.paymentMode,
+      recordAsExpense: body.recordAsExpense,
+      actorId: auth.userRecord.id,
+    });
+    return jsonResponse({ ok: true, ...res }, 200, cors);
   }
 
   const ackAnnMatch = /^\/api\/announcements\/([^/]+)\/ack$/.exec(path);

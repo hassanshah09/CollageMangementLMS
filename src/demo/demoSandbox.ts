@@ -2017,7 +2017,14 @@ export async function handleDemoApiRequest(
       title: String(body.title || 'Announcement'),
       message: String(body.message || ''),
       imageUrl: body.imageUrl,
+      category: body.category || 'general',
       targetAudience: body.targetAudience || 'all',
+      targetClassName: body.targetClassName,
+      targetSectionCode: body.targetSectionCode,
+      targetUserIds: body.targetUserIds,
+      tourDate: body.tourDate,
+      tourDestination: body.tourDestination,
+      tourFee: body.tourFee,
       showAsPopup: body.showAsPopup !== false,
       createdBy: me.id,
       createdByName: me.name,
@@ -2027,6 +2034,66 @@ export async function handleDemoApiRequest(
       acknowledgedBy: [],
     });
     return okResp({ ok: true });
+  }
+
+  if (pathname === '/api/admin/teacher-attendance-window' && method === 'POST') {
+    return okResp({
+      ok: true,
+      teacherAttendanceWindow: {
+        startTime: body.startTime || '08:00',
+        endTime: body.endTime || '09:00',
+        reminderEnabled: body.reminderEnabled !== false,
+      },
+    });
+  }
+
+  if (pathname === '/api/admin/teacher-attendance-remind' && method === 'POST') {
+    return okResp({ ok: true, notifiedCount: demo.users.filter((u) => u.role === 'teacher').length });
+  }
+
+  if (pathname === '/api/admin/auto-fee-config' && method === 'POST') {
+    return okResp({ ok: true, autoFeeConfig: body });
+  }
+
+  if (pathname === '/api/admin/salaries/set' && method === 'POST') {
+    if (body.teacherId) {
+      const t = demo.users.find((u) => u.id.toLowerCase() === String(body.teacherId).toLowerCase());
+      if (t) (t as ProvisionedUser).monthlySalary = Number(body.amount) || 0;
+    }
+    return okResp({ ok: true, defaultTeacherSalary: Number(body.defaultSalary) || 35000 });
+  }
+
+  if (pathname === '/api/admin/salaries/pay' && method === 'POST') {
+    return okResp({ ok: true, record: { teacherId: body.teacherId, monthKey: body.monthKey, status: 'paid', amount: Number(body.amount) || 35000 } });
+  }
+
+  if (pathname === '/api/admin/salaries/pay-all' && method === 'POST') {
+    return okResp({ ok: true, paidCount: demo.users.filter((u) => u.role === 'teacher').length, totalAmount: 0 });
+  }
+
+  if (pathname === '/api/admin/sections/create' && method === 'POST') {
+    const cleanLetter = String(body.sectionLetter || 'D').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3);
+    const gradeCode = String(body.gradeCode || 'PG').trim().toUpperCase();
+    const label = `${gradeCode}-${cleanLetter}`;
+    return okResp({
+      ok: true,
+      section: {
+        code: label,
+        gradeCode,
+        gradeName: gradeCode,
+        sectionLetter: cleanLetter,
+        label: cleanLetter,
+        maxCapacity: Number(body.maxCapacity) || 50,
+        active: true,
+        teacherId: '',
+        teacherName: 'Unassigned',
+        enrolledCount: 0,
+      },
+    });
+  }
+
+  if (pathname === '/api/head/campuses') {
+    return okResp({ ok: true, multiCampusEnabled: false, maxCampuses: 5, branches: [] });
   }
 
   if (pathname.startsWith('/api/admin/announcements/') && method === 'DELETE') {

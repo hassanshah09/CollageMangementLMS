@@ -305,7 +305,7 @@ export async function triggerDeviceNotification(
         body,
         tag: resolvedTag,
         icon: resolvedIcon,
-        badge: resolvedIcon,
+        badge: '/assets/notif-badge.png',
         requireInteraction: true,
         renotify: true,
         vibrate: LONG_ALERT_VIBRATION,

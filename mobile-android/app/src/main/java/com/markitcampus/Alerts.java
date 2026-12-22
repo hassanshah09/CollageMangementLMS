@@ -4,6 +4,10 @@ import android.app.job.*;
 import android.content.*;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -64,10 +68,39 @@ public class Alerts extends JobService {
         }catch(Exception ignored){}
     }
 
+    private static Bitmap toCircularBadge(Bitmap src){
+        if(src==null)return null;
+        int size=192;
+        int w=src.getWidth(),h=src.getHeight();
+        if(w<=0||h<=0)return src;
+        Bitmap out=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);
+        Canvas canvas=new Canvas(out);
+        Paint bg=new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(0xFFFFFFFF);
+        canvas.drawCircle(size/2f,size/2f,size/2f,bg);
+        float scale=Math.min((float)(size-16)/w,(float)(size-16)/h);
+        int dw=Math.max(1,Math.round(w*scale));
+        int dh=Math.max(1,Math.round(h*scale));
+        Bitmap scaled=Bitmap.createScaledBitmap(src,dw,dh,true);
+        Bitmap padded=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);
+        Canvas pc=new Canvas(padded);
+        pc.drawColor(0xFFFFFFFF);
+        pc.drawBitmap(scaled,(size-dw)/2f,(size-dh)/2f,null);
+        Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new BitmapShader(padded,Shader.TileMode.CLAMP,Shader.TileMode.CLAMP));
+        canvas.drawCircle(size/2f,size/2f,size/2f,p);
+        return out;
+    }
+
+    static Bitmap getDefaultLogoBitmap(Context c){
+        Bitmap raw=BitmapFactory.decodeResource(c.getResources(),R.drawable.markit_logo);
+        return toCircularBadge(raw);
+    }
+
     static Bitmap loadSchoolLogoBitmap(Context c,String logoInput){
-        Bitmap fallback=BitmapFactory.decodeResource(c.getResources(),R.mipmap.markit);
+        Bitmap fallback=getDefaultLogoBitmap(c);
         String raw=logoInput!=null&&!logoInput.trim().isEmpty()?logoInput.trim():prefs(c).getString("logo","");
-        if(raw==null||raw.isEmpty()||"/assets/markit-logo.jpg".equals(raw))return fallback;
+        if(raw==null||raw.isEmpty()||"/assets/markit-logo.jpg".equals(raw)||raw.endsWith("/assets/markit-logo.jpg"))return fallback;
         String base=resolvedBase(c);
         String resolved=raw.startsWith("data:image/")||raw.startsWith("https://")
             ?raw
@@ -84,32 +117,44 @@ public class Alerts extends JobService {
                     bmp=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
                 }
             }else if(resolved.startsWith("https://")){
-                HttpURLConnection conn=null;
-                try{
-                    conn=(HttpURLConnection)new URL(resolved).openConnection();
-                    conn.setConnectTimeout(5000);conn.setReadTimeout(7000);
-                    if(conn.getResponseCode()==200){
-                        ByteArrayOutputStream out=new ByteArrayOutputStream();
-                        byte[] buf=new byte[8192];int n;
-                        try(InputStream in=conn.getInputStream()){
-                            while((n=in.read(buf))!=-1){
-                                out.write(buf,0,n);
-                                if(out.size()>2*1024*1024)break;
-                            }
+                String targetUrl=resolved;
+                for(int hop=0;hop<3;hop++){
+                    HttpURLConnection conn=null;
+                    try{
+                        conn=(HttpURLConnection)new URL(targetUrl).openConnection();
+                        conn.setInstanceFollowRedirects(true);
+                        conn.setConnectTimeout(5000);conn.setReadTimeout(7000);
+                        int code=conn.getResponseCode();
+                        if(code>=300&&code<400){
+                            String loc=conn.getHeaderField("Location");
+                            if(loc==null||loc.isEmpty())break;
+                            if(loc.startsWith("/"))targetUrl=base+loc;
+                            else if(loc.startsWith("https://"))targetUrl=loc;
+                            else break;
+                            continue;
                         }
-                        byte[] bytes=out.toByteArray();
-                        bmp=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
-                    }
-                }finally{if(conn!=null)conn.disconnect();}
+                        if(code==200){
+                            ByteArrayOutputStream out=new ByteArrayOutputStream();
+                            byte[] buf=new byte[8192];int n;
+                            try(InputStream in=conn.getInputStream()){
+                                while((n=in.read(buf))!=-1){
+                                    out.write(buf,0,n);
+                                    if(out.size()>2*1024*1024)break;
+                                }
+                            }
+                            byte[] bytes=out.toByteArray();
+                            bmp=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
+                        }
+                        break;
+                    }finally{if(conn!=null)conn.disconnect();}
+                }
             }
             if(bmp!=null){
-                int maxDim=256;
-                if(bmp.getWidth()>maxDim||bmp.getHeight()>maxDim){
-                    float scale=Math.min((float)maxDim/bmp.getWidth(),(float)maxDim/bmp.getHeight());
-                    bmp=Bitmap.createScaledBitmap(bmp,Math.max(1,Math.round(bmp.getWidth()*scale)),Math.max(1,Math.round(bmp.getHeight()*scale)),true);
+                Bitmap badge=toCircularBadge(bmp);
+                if(badge!=null){
+                    synchronized(Alerts.class){cachedLogoUrl=resolved;cachedLogoBmp=badge;}
+                    return badge;
                 }
-                synchronized(Alerts.class){cachedLogoUrl=resolved;cachedLogoBmp=bmp;}
-                return bmp;
             }
         }catch(Exception ignored){}
         return fallback;
@@ -175,13 +220,14 @@ public class Alerts extends JobService {
             PendingIntent.FLAG_IMMUTABLE);
         Bitmap largeIcon=loadSchoolLogoBitmap(c,logoUrl);
         Notification.Builder nb=new Notification.Builder(c,CHANNEL_ID)
-            .setSmallIcon(R.mipmap.markit)
+            .setSmallIcon(R.drawable.ic_notif_markit)
+            .setColor(0xFF0A2463)
             .setLargeIcon(largeIcon)
             .setContentIntent(open)
             .setAutoCancel(true)
             .setContentTitle(title)
             .setContentText(message)
-            .setCategory(Notification.CATEGORY_ALARM)
+            .setCategory(Notification.CATEGORY_EVENT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setStyle(new Notification.BigTextStyle().bigText(message));
         nm.notify(tag,1,nb.build());

@@ -5,6 +5,8 @@ export interface DetectedCV {
   address: string;
   qualification: string;
   history: string;
+  specialization?: string;
+  phone?: string;
   emptyText?: boolean;
   detectedFields?: string[];
 }
@@ -42,6 +44,35 @@ const HEADER_SKIP_RE = /\b(curriculum\s+vitae|resume|bio\s*-?\s*data|personal\s+
 const DEGREE_RE = /\b(Ph\.?\s*D|M\.?\s*Phil|M\.?\s*Sc|B\.?\s*Sc|B\.?\s*Ed|M\.?\s*Ed|MBA|EMBA|M\.?\s*Com|B\.?\s*Com|BS|B\.S\.?|MS|M\.S\.?|MA|M\.A\.?|BA|B\.A\.?|BBA|BCS|MCS|BIT|MIT|MBBS|LLB|LLM|DPT|ADE|CT|PTC|F\.?\s*Sc|F\.?\s*A\.?|ICS|I\.?\s*Com|D\.?\s*Com|O[\s-]?Level|A[\s-]?Level|Bachelor(?:'s)?|Master(?:'s)?|Diploma|Matric(?:ulation)?|Intermediate|Qualifications?|Certificate\s+in\s+Teaching)\b/i;
 
 const EDU_ORG_RE = /\b(university|college|institute|school|academy|campus|polytechnic|seminary|madrasa|board\s+of|bi\.?s\.?e|fbise|hec|vu|aiou|nust|pu|uop|uet|comsats|lums|fast|gcu|numl|iiui|qau)\b/i;
+
+const SPECIALIZATION_KEYWORDS: Array<{ label: string; re: RegExp }> = [
+  { label: 'Computer Science / IT', re: /\b(computer\s*science|software\s*eng|information\s*tech(?:nology)?|bcs|mcs|bs\s*cs|bs\s*it|bs\s*se|cyber\s*security|data\s*science|artificial\s*intelligence|programming|web\s*dev|python|java)\b/i },
+  { label: 'Mathematics', re: /\b(mathematics|maths?|statistics|algebra|calculus|geometry|applied\s*math)\b/i },
+  { label: 'Physics', re: /\b(physics|astrophysics|mechanics|quantum|optics|electronics)\b/i },
+  { label: 'Chemistry', re: /\b(chemistry|biochemistry|organic\s*chem|inorganic\s*chem|chemical)\b/i },
+  { label: 'Biology', re: /\b(biology|botany|zoology|genetics|microbiology|biotechnology|life\s*science)\b/i },
+  { label: 'English', re: /\b(english(?:\s*literature|\s*linguistics)?|tefl|tesol|ielts|applied\s*linguistics)\b/i },
+  { label: 'Urdu', re: /\b(urdu(?:\s*literature)?|adab|iqbaliat)\b/i },
+  { label: 'Islamiat / Arabic', re: /\b(islamiat|islamic\s*studies|quran|nazra|hifz|arabic|shariah|usuluddin)\b/i },
+  { label: 'Pakistan Studies / History', re: /\b(pakistan\s*studies|pak\s*studies|history|political\s*science|geography|social\s*studies|sociology|civics)\b/i },
+  { label: 'Economics / Commerce', re: /\b(economics|commerce|accounting|finance|bba|mba|b\.?\s*com|m\.?\s*com|acca|business\s*admin|banking|audit)\b/i },
+  { label: 'Arts & Fine Arts', re: /\b(fine\s*arts|graphic\s*design|drawing|painting|visual\s*arts|calligraphy|architecture)\b/i },
+  { label: 'Physical Education / Sports', re: /\b(physical\s*education|sports\s*science|health\s*and\s*physical|kinesiology)\b/i },
+  { label: 'Education / Pedagogy', re: /\b(b\.?\s*ed|m\.?\s*ed|early\s*childhood|montessori|pedagogy|educational\s*leadership)\b/i },
+];
+
+function extractSpecialization(raw: string): string {
+  const hits: string[] = [];
+  for (const item of SPECIALIZATION_KEYWORDS) {
+    if (item.re.test(raw)) hits.push(item.label);
+  }
+  return hits.slice(0, 2).join(', ');
+}
+
+function extractPhone(raw: string): string {
+  const m = raw.match(/(?:\+92|0092|0)?\s*3\d{2}[\s\-]?\d{7}\b/);
+  return m ? m[0].replace(/\s+/g, '') : '';
+}
 
 function normalizeDate(yearRaw: string, monthRaw: string, dayRaw: string): string {
   let y = yearRaw.trim();
@@ -266,7 +297,10 @@ export function detect(raw: string): DetectedCV {
   const dob = extractDob(cleanedRaw);
   const address = extractAddress(lines);
   const city = extractCity(lines, address, cleanedRaw);
-  const qualification = pick(DEGREE_RE, 8).slice(0, 1200);
+  const qualificationRaw = pick(DEGREE_RE, 8).slice(0, 1200);
+  const specialization = extractSpecialization(cleanedRaw);
+  const phone = extractPhone(cleanedRaw);
+  const qualification = qualificationRaw || (specialization ? specialization : '');
   const history = pick(EDU_ORG_RE, 10).slice(0, 2000);
 
   const detectedFields: string[] = [];
@@ -275,6 +309,8 @@ export function detect(raw: string): DetectedCV {
   if (city) detectedFields.push('City');
   if (address) detectedFields.push('Address');
   if (qualification) detectedFields.push('Qualification');
+  if (specialization) detectedFields.push(`Field: ${specialization}`);
+  if (phone) detectedFields.push('Phone');
   if (history) detectedFields.push('Education History');
 
   return {
@@ -284,6 +320,8 @@ export function detect(raw: string): DetectedCV {
     address,
     qualification,
     history,
+    specialization,
+    phone,
     emptyText: false,
     detectedFields,
   };
