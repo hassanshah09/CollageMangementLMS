@@ -201,12 +201,12 @@ export function renderSubmissionFileMetaBadge(sub: AssignmentSubmission, materia
   return `
     <div class="flex flex-wrap items-center gap-2 text-[10px]">
       <span class="px-2 py-0.5 rounded bg-[#F1F5F9] dark:bg-slate-800 border border-[#E2E8F0] dark:border-slate-700 font-mono text-[#081A42] dark:text-slate-200">
-        Orig: ${formatFileSize(fm.originalSizeBytes)} → Stored: ${formatFileSize(fm.compressedSizeBytes)}${savedPct > 0 ? ` (${savedPct}% saved)` : ''}
+        Size: ${formatFileSize(fm.originalSizeBytes)} → Saved: ${formatFileSize(fm.compressedSizeBytes)}${savedPct > 0 ? ` (${savedPct}% smaller)` : ''}
       </span>
       <span class="px-2 py-0.5 rounded ${fm.isLosslessCompressed ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-amber-100 text-amber-800'} font-bold">
-        ${fm.isLosslessCompressed ? 'Lossless Exact Original' : 'Optimized Copy'}
+        ${fm.isLosslessCompressed ? 'Original File Preserved' : 'Compressed Copy'}
       </span>
-      <span class="font-mono text-[#64748B]" title="SHA-256: ${esc(fm.sha256)}">SHA-256: ${esc((fm.sha256 || '').slice(0, 10))}…</span>
+      <span class="font-mono text-[#64748B]" title="File ID: ${esc(fm.sha256)}">Verified File</span>
       <span class="text-[#64748B]">Downloads: ${fm.downloadCount || 0}</span>
       <button type="button" data-download-verified-sub="${esc(materialId)}|${esc(sub.id)}" data-filename="${esc(fm.originalName)}" data-sha="${esc(fm.sha256)}" class="h-7 px-2.5 rounded-lg bg-[#081A42] hover:bg-[#0B1F4B] text-white text-[10px] font-bold cursor-pointer">
         Download Original

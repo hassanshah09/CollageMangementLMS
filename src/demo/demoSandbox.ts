@@ -772,7 +772,7 @@ function buildUserProfile(u: DemoUserRecord, demo: DemoSandboxState): UserProfil
         : u.role === 'teacher'
         ? 'Demo Faculty'
         : 'Demo Student',
-    subtitle: `${demo.schoolName} · Sandbox Mode`,
+    subtitle: `${demo.schoolName} · Practice Mode`,
     initials: getInitials(u.nickname || u.name),
     className: u.className,
     sectionCode: u.sectionCode,
@@ -836,7 +836,7 @@ function buildStudentSummary(stu: DemoUserRecord, demo: DemoSandboxState): Stude
         id: `dr-${dk}-${stu.id}`,
         dateKey: dk,
         dayNumber: dk.slice(-2),
-        subject: cls?.subject || 'Morning Roll Call',
+        subject: cls?.subject || 'Morning Attendance',
         dateLabel: dk,
         teacher: cls?.teacherName || 'Class Teacher',
         period: cls?.period || 'Morning',
@@ -1317,7 +1317,7 @@ export async function handleDemoApiRequest(
     const targetId = String(body.userId || me.id || '').trim();
     const target = demo.users.find((u) => u.id.toLowerCase() === targetId.toLowerCase());
     if (target?.role === 'admin') {
-      return errResp('Demo protection: Demo Principal password resets are locked in Sandbox mode.', 403);
+      return errResp('Demo protection: Demo Principal password resets are locked in Practice Mode.', 403);
     }
     const reqItem: PasswordResetRequest = {
       id: `demo-pr-${Date.now()}`,
@@ -1335,7 +1335,7 @@ export async function handleDemoApiRequest(
       id: `dn-${Date.now()}`,
       targetUserId: DEMO_ADMIN_ID,
       title: 'Demo Password Reset Request',
-      message: `${reqItem.userName} (${reqItem.userId}) requested a password reset inside Demo Sandbox.`,
+      message: `${reqItem.userName} (${reqItem.userId}) requested a password reset inside Practice Mode.`,
       type: 'password_reset',
       createdAt: 'Just now',
       read: false,
@@ -2135,7 +2135,7 @@ export async function handleDemoApiRequest(
   }
 
   if (pathname === '/api/admin/cloud-db-config' || pathname === '/api/admin/cloud-db-synced') {
-    return errResp('Own Firebase Cloud DB configuration is disabled in Live Demo Sandbox.', 403);
+    return errResp('Own Cloud Database setup is disabled in Live School Demo (Practice Mode).', 403);
   }
 
   if (pathname === '/api/hxai/chat' && method === 'POST') {

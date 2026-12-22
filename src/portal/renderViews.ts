@@ -2636,22 +2636,22 @@ export function renderSplashScreen(state: PortalState): string {
     {
       badge: 'Welcome to MarkIt',
       title: 'Smart School Attendance',
-      subtitle: 'Complete daily roll call, leave tracking & campus administration platform.',
+      subtitle: 'Complete daily attendance, leave tracking & campus management platform.',
       items: [
         {
           icon: 'classes',
-          title: 'Live Day-Wise Roll Call',
-          desc: 'Class teachers mark Present, Absent or Leave in seconds with real-time sync.',
+          title: 'Live Day-by-Day Attendance',
+          desc: 'Class teachers mark Present, Absent or Leave in seconds with instant updates.',
         },
         {
           icon: 'roster',
-          title: 'Class Incharges & Roster',
-          desc: 'Dedicated daily attendance rosters assigned to each grade section.',
+          title: 'Class Teachers & Student Lists',
+          desc: 'Daily attendance lists assigned clearly to each class.',
         },
         {
           icon: 'chart',
-          title: 'Yearly Analytics & Attendance Wheel',
-          desc: 'Visual monthly catalogs, day counts, and individual student progress.',
+          title: 'Yearly Reports & Attendance Chart',
+          desc: 'Clear monthly attendance view, day counts, and individual student progress.',
         },
       ],
     },
@@ -2668,7 +2668,7 @@ export function renderSplashScreen(state: PortalState): string {
         {
           icon: 'check-circle',
           title: 'Auto-Leave (L) on Approval',
-          desc: 'Accepted leave automatically updates roll call and marks student as Leave (L).',
+          desc: 'Accepted leave automatically updates attendance and marks student as Leave (L).',
         },
         {
           icon: 'alert',
@@ -2833,7 +2833,7 @@ export const LANDING_FEATURES: Array<{
     icon: '📋',
     toneClass: 'bg-blue-100 dark:bg-blue-600/20 text-blue-700 dark:text-blue-400',
     title: 'Real-Time Attendance & Locked Leaves',
-    desc: 'Class Teachers submit roll call with real device timestamps and locked previous days. Multi-day accepted leaves auto-lock as Leave (L) across future rosters.',
+    desc: 'Class Teachers submit daily attendance with real clock times and locked past days. Multi-day accepted leaves auto-mark Leave (L) across future days.',
   },
   {
     icon: '📝',
@@ -2869,7 +2869,7 @@ export const LANDING_FEATURES: Array<{
     icon: '📲',
     toneClass: 'bg-emerald-100 dark:bg-emerald-600/20 text-emerald-700 dark:text-emerald-400',
     title: 'Automated SMS & WhatsApp Alerts',
-    desc: 'Instant parent delivery for daily absent roll-call alerts, monthly fee challan reminders, exam date sheets, and emergency campus circulars with delivery receipts.',
+    desc: 'Instant parent delivery for daily absent alerts, monthly fee slip reminders, exam date sheets, and emergency school notices.',
   },
   {
     icon: '🪪',
@@ -2910,9 +2910,9 @@ export const LANDING_MODULES: Array<{
   {
     badge: '03 · Faculty Desk',
     badgeClass: 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300',
-    title: 'Teacher Voice Diary & Roll Call Desk',
+    title: 'Teacher Daily Diary & Attendance Desk',
     bullets: [
-      'Fast roll call with locked past dates & real-time sync',
+      'Fast daily attendance with locked past dates & instant sync',
       'Speak daily lessons into clean date-wise student bullet points',
       'Upload board/notes photos & review graded homework turn-ins',
       'View assigned Invigilator Exam Duty & upload Exam Papers',
@@ -4685,7 +4685,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
         <nav class="hidden md:flex items-center gap-4 lg:gap-6 text-xs font-semibold text-slate-600 dark:text-slate-300">
           <a href="#features" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Features</a>
           <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Modules</a>
-          <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Exam &amp; OCR</a>
+          <a href="#modules" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Exams &amp; Results</a>
           <a href="#reviews" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Reviews</a>
           <a href="#subscribe-card" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Get School Portal</a>
           <a href="#contact" class="hover:text-[#0a2463] dark:hover:text-amber-300 transition-colors whitespace-nowrap shrink-0">Contact</a>
@@ -4768,7 +4768,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
 
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-xs">
               <span class="px-3 py-2 rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold text-slate-800 dark:text-amber-300">✓ Principal Issues Staff &amp; Student IDs</span>
-              <span class="px-3 py-2 rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold text-slate-800 dark:text-blue-300">✓ Daily Fee &amp; Bank Challans</span>
+              <span class="px-3 py-2 rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold text-slate-800 dark:text-blue-300">✓ Daily Fee Slips &amp; Bank Challans</span>
               <span class="px-3 py-2 rounded-xl bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold text-slate-800 dark:text-emerald-300">✓ Unlimited Free Demo Access</span>
             </div>
           </div>
@@ -4778,7 +4778,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
             <div class="relative rounded-3xl bg-white dark:bg-gradient-to-br dark:from-slate-900/95 dark:via-[#0a1b3f]/95 dark:to-slate-900/95 border border-slate-200 dark:border-white/20 shadow-2xl p-4 sm:p-6 space-y-4 overflow-hidden">
               <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-white/10">
                 <div class="min-w-0">
-                  <p class="text-[11px] font-bold tracking-wider text-[#0a2463] dark:text-amber-300 uppercase">Campus Architecture</p>
+                  <p class="text-[11px] font-bold tracking-wider text-[#0a2463] dark:text-amber-300 uppercase">School Portals</p>
                   <h3 class="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-white leading-tight">Three Role-Based Portals</h3>
                 </div>
                 <span class="text-[11px] font-mono font-bold text-emerald-700 dark:text-emerald-300 shrink-0">Nursery – Class 12</span>
@@ -4791,7 +4791,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
                   </span>
                   <div class="min-w-0">
                     <p class="font-display text-xs font-bold text-slate-900 dark:text-white">Principal Control</p>
-                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Issue staff &amp; student Login IDs, assign 1-Teacher = 1-Class incharges, generate Fee Challans, and track teacher course uploads.</p>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Create staff &amp; student Login IDs, assign 1-Teacher = 1-Class teachers, make Fee Slips (Challans), and track teacher lesson uploads.</p>
                   </div>
                 </div>
 
@@ -4801,7 +4801,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
                   </span>
                   <div class="min-w-0">
                     <p class="font-display text-xs font-bold text-slate-900 dark:text-white">Teacher Daily Desk</p>
-                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Take 1-click daily attendance, speak lesson notes into bullets, check exam duties &amp; scan marks via OCR.</p>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed mt-0.5">Take 1-click daily attendance, speak lesson notes into bullet points, check exam duties &amp; enter marks quickly.</p>
                   </div>
                 </div>
 
@@ -5516,7 +5516,7 @@ function getNavItems(
       items.push({ id: 'courses', label: 'Courses & Voice Diary', shortLabel: 'Courses', iconName: 'subjects' });
     }
     if (hasMod('exams')) {
-      items.push({ id: 'exams', label: 'Exams, Duty & OCR', shortLabel: 'Exams', iconName: 'schedule' });
+      items.push({ id: 'exams', label: 'Exams, Duty & Marks', shortLabel: 'Exams', iconName: 'schedule' });
     }
     if (hasMod('leaves')) {
       items.push({ id: 'leaves', label: 'Leave Requests', shortLabel: 'Leaves', iconName: 'leave' });
@@ -5918,7 +5918,7 @@ export function renderAppShell(state: PortalState): string {
     : getNavItems(role, hxaiEnabled, schoolMods, Boolean(state.currentUser.isMultiCampusHead));
   if (coordinator) {
     const allowed = state.desk?.grants || [];
-    if ((allowed.includes('fees') || role === 'finance') && hasMod('fees')) navItems.push({ id: 'fees', label: 'Fees & Challans', shortLabel: 'Fees', iconName: 'receipt' });
+    if ((allowed.includes('fees') || role === 'finance') && hasMod('fees')) navItems.push({ id: 'fees', label: 'Fees & Slips', shortLabel: 'Fees', iconName: 'receipt' });
     if ((allowed.includes('timetable') || role === 'coordinator') && hasMod('incharges')) navItems.push({ id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' });
     if ((role === 'coordinator' || role === 'vice_principal') && hasMod('exams')) navItems.push({ id: 'exams', label: 'Exams & Halls', shortLabel: 'Exams', iconName: 'schedule' });
     if (allowed.includes('announcements') && hasMod('leaves')) navItems.push({ id: 'announcements', label: 'Announcements', shortLabel: 'News', iconName: 'alerts' });
@@ -6032,7 +6032,7 @@ export function renderAppShell(state: PortalState): string {
                 if (role === 'admin') {
                   if (item.id === 'registry') {
                     return [
-                      { label: "Today's Roll Call", attrs: `data-nav-tab="registry"`, isActive: state.adminTab === 'registry' },
+                      { label: "Today's Attendance", attrs: `data-nav-tab="registry"`, isActive: state.adminTab === 'registry' },
                       { label: 'Teacher Attendance', attrs: `data-open-teacher-att-sub="1"`, isActive: false },
                       { label: 'Off Days & Holidays', attrs: `data-open-card-target="working-schedule-card" data-open-card-tab="overview"`, isActive: false },
                       { label: 'Yearly Reports', attrs: `data-nav-tab="analytics"`, isActive: state.adminTab === 'analytics' },
@@ -6063,7 +6063,7 @@ export function renderAppShell(state: PortalState): string {
                   }
                   if (item.id === 'fees') {
                     return [
-                      { label: 'Fee Challans', attrs: `data-finance-subtab="challans"`, isActive: state.adminTab === 'fees' && (state.financeSubTab || 'challans') === 'challans' },
+                      { label: 'Fee Slips (Challans)', attrs: `data-finance-subtab="challans"`, isActive: state.adminTab === 'fees' && (state.financeSubTab || 'challans') === 'challans' },
                       { label: 'Teacher Salaries', attrs: `data-finance-subtab="salaries"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'salaries' },
                       { label: 'Expenses & Budget', attrs: `data-finance-subtab="expenses"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'expenses' },
                       { label: 'Banks & Auto-Fee', attrs: `data-finance-subtab="setup"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'setup' },
@@ -6077,7 +6077,7 @@ export function renderAppShell(state: PortalState): string {
                   }
                   if (item.id === 'reports') {
                     return [
-                      { label: 'Leaves & Audit', attrs: `data-nav-tab="reports"`, isActive: state.adminTab === 'reports' },
+                      { label: 'Leaves & Activity Log', attrs: `data-nav-tab="reports"`, isActive: state.adminTab === 'reports' },
                       { label: 'Notices & Tours', attrs: `data-nav-tab="announcements"`, isActive: state.adminTab === 'announcements' },
                       { label: 'School Settings', attrs: `data-nav-tab="profile"`, isActive: state.adminTab === 'profile' },
                     ];
@@ -6101,7 +6101,7 @@ export function renderAppShell(state: PortalState): string {
                     return [
                       { label: 'Exam Duty', attrs: `data-teacher-exam-subtab="duty"`, isActive: state.teacherTab === 'exams' && (state.teacherExamSubTab || 'duty') === 'duty' },
                       { label: 'Exam Papers', attrs: `data-teacher-exam-subtab="papers"`, isActive: state.teacherTab === 'exams' && state.teacherExamSubTab === 'papers' },
-                      { label: 'Marks & OCR', attrs: `data-teacher-exam-subtab="ocr"`, isActive: state.teacherTab === 'exams' && state.teacherExamSubTab === 'ocr' },
+                      { label: 'Upload / Speak Marks', attrs: `data-teacher-exam-subtab="ocr"`, isActive: state.teacherTab === 'exams' && state.teacherExamSubTab === 'ocr' },
                     ];
                   }
                 }
@@ -6373,7 +6373,7 @@ export function renderAppShell(state: PortalState): string {
                 <div class="flex items-center justify-between gap-2 min-w-0 w-full sm:w-auto">
                   <div class="flex items-center gap-2 min-w-0">
                     <span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] font-bold text-[10px] uppercase tracking-wider shrink-0">Demo</span>
-                    <span class="text-slate-200 truncate text-[11px]">Sandbox memory · Real school DB untouched</span>
+                    <span class="text-slate-200 truncate text-[11px]">Practice Mode · Your real school data is safe</span>
                   </div>
                   <button type="button" data-action="exit-demo" class="sm:hidden h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold shrink-0 whitespace-nowrap cursor-pointer">Exit Demo</button>
                 </div>
@@ -6921,13 +6921,13 @@ function renderAdminContent(state: PortalState): string {
     const pendingLeavesCount = state.leaveRequests.filter((l) => l.status === 'Pending').length;
     const shortcutTiles = (
       [
-        ['hxai', 'hxai', 'HxAI Assistant', 'Campus AI, voice & reports', '#0a2463', true],
-        ['coordination', 'directory', 'Staff & Coordination', 'Accounts & requests', '#7962e7', hasMod('coordination')],
-        ['fees', 'receipt', 'Fees & Finance', 'Challans & receipts', '#069486', hasMod('fees')],
-        ['incharges', 'schedule', 'Faculty & Timetable', 'Classes & periods', '#347ada', hasMod('incharges')],
-        ['exams', 'schedule', 'Exams & Results', 'Seating & marks', '#0a2463', hasMod('exams')],
-        ['courses', 'subjects', 'Courses & Diary', 'Subjects & homework', '#059669', hasMod('courses')],
-        ['reports', 'leave', 'Leaves & Settings', 'Notices & backups', '#d68b28', hasMod('leaves')],
+        ['hxai', 'hxai', 'HxAI Assistant', 'Ask questions, voice & reports', '#0a2463', true],
+        ['coordination', 'directory', 'Staff Office', 'Messages, roles & password help', '#7962e7', hasMod('coordination')],
+        ['fees', 'receipt', 'Fees & Accounts', 'Fee slips, salaries & receipts', '#069486', hasMod('fees')],
+        ['incharges', 'schedule', 'Teachers & Timetable', 'Sections, periods & subjects', '#347ada', hasMod('incharges')],
+        ['exams', 'schedule', 'Exams & Results', 'Date sheet, rooms & marks', '#0a2463', hasMod('exams')],
+        ['courses', 'subjects', 'Subjects & Diary', 'Daily notes & homework uploads', '#059669', hasMod('courses')],
+        ['reports', 'leave', 'Leaves & Notices', 'Leave approvals, notices & backup', '#d68b28', hasMod('leaves')],
       ] as const
     ).filter((item) => item[5]);
 
@@ -7097,13 +7097,13 @@ function renderAdminContent(state: PortalState): string {
             graphPresent,
             graphAbsent,
             graphLeave,
-            yStats ? `School Attendance Wheel (${yStats.year})` : `Today Attendance Wheel (${state.selectedDate})`,
-            yStats ? 'Overall year-to-date day-wise attendance breakdown' : 'Live campus roll-call distribution across classes'
+            yStats ? `Attendance Summary (${yStats.year})` : `Today Attendance Summary (${state.selectedDate})`,
+            yStats ? 'Overall year-to-date day-wise attendance breakdown' : 'Live school-wide attendance across all classes'
           )}
           ${renderMonthlyCatalogGraph(
             monthlyPoints,
-            yStats ? `Monthly Attendance Catalog (${yStats.year})` : 'Class-Wise Attendance Bar Chart',
-            yStats ? 'Month-by-month percentage of students present' : 'Present attendance % per class section'
+            yStats ? `Monthly Attendance Summary (${yStats.year})` : 'Class-by-Class Attendance',
+            yStats ? 'Month-by-month percentage of students present' : 'Present attendance % per class'
           )}
         </div>`;
       })() : ''}
@@ -7114,9 +7114,9 @@ function renderAdminContent(state: PortalState): string {
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="text-amber-600 dark:text-amber-400">${icon('schedule', 'w-4 h-4')}</span>
-              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Classes Waiting for Roll Call (${pending.length})</h3>
+              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Classes Waiting for Attendance (${pending.length})</h3>
             </div>
-            <span class="text-xs text-slate-500">Pending roll call</span>
+            <span class="text-xs text-slate-500">Not marked yet</span>
           </div>
           ${
             pending.length === 0
@@ -7257,14 +7257,14 @@ function renderAdminContent(state: PortalState): string {
 
     return `
       <div class="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
-        <button type="button" data-nav-tab="registry" class="h-9 px-4 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Today's Roll Call</button>
-        <button type="button" data-nav-tab="analytics" class="h-9 px-4 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Yearly Attendance Analytics</button>
+        <button type="button" data-nav-tab="registry" class="h-9 px-4 rounded-lg text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Today's Attendance</button>
+        <button type="button" data-nav-tab="analytics" class="h-9 px-4 rounded-lg text-xs font-semibold bg-[#0a2463] text-white cursor-pointer">Yearly Attendance Reports</button>
       </div>
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Yearly Attendance Records (${ya.year})</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Easy view by Class or by Student — showing Present days, Absences (holidays), and Leave quota</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Easy view by Class, Student, or Teacher — showing Present days, Absences, and Leaves used</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
           <select data-action="change-analytics-year" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-semibold text-slate-900 dark:text-white">
@@ -7388,12 +7388,12 @@ function renderAdminContent(state: PortalState): string {
               selectedTeacher.presentDays,
               selectedTeacher.absentDays,
               selectedTeacher.leaveDays,
-              `${selectedTeacher.teacherName} · Attendance Wheel`,
+              `${selectedTeacher.teacherName} · Attendance Chart`,
               `Day-wise record in ${ya.year}`
             )}
             ${renderMonthlyCatalogGraph(
               selectedTeacher.monthlyCatalog,
-              'Monthly Teacher Attendance Catalog',
+              'Teacher Monthly Attendance Summary',
               `Month-by-month record for ${selectedTeacher.teacherId}`
             )}
           </div>
@@ -7461,12 +7461,12 @@ function renderAdminContent(state: PortalState): string {
             wheelP,
             wheelA,
             wheelL,
-            `${state.analyticsClassFilter === 'All' ? 'Whole School' : state.analyticsClassFilter} Wheel Graph`,
+            `${state.analyticsClassFilter === 'All' ? 'Whole School' : state.analyticsClassFilter} Attendance Summary`,
             `Day-wise attendance ratio for ${ya.year}`
           )}
           ${renderMonthlyCatalogGraph(
             classMonthlyCatalog,
-            `Monthly Attendance Catalog (${ya.year})`,
+            `Monthly Attendance Summary (${ya.year})`,
             `Month-by-month attendance for ${state.analyticsClassFilter}`
           )}
         </div>
@@ -7521,7 +7521,7 @@ function renderAdminContent(state: PortalState): string {
                     <th class="py-2.5 pr-3">Present</th>
                     <th class="py-2.5 pr-3">Holidays / Absent</th>
                     <th class="py-2.5 pr-3">Leaves Sent</th>
-                    <th class="py-2.5 pr-3">Quota Used</th>
+                    <th class="py-2.5 pr-3">Leaves Used</th>
                     <th class="py-2.5 pr-3">Rate</th>
                     <th class="py-2.5">Details</th>
                   </tr>
@@ -7584,7 +7584,7 @@ function renderAdminContent(state: PortalState): string {
             <div class="card-surface p-4"><span class="text-xs text-slate-500">Present Days</span><p class="font-display text-2xl font-bold text-emerald-600 tabular-nums mt-1">${selectedStudent.presentDays}</p></div>
             <div class="card-surface p-4"><span class="text-xs text-slate-500">Holidays / Absences</span><p class="font-display text-2xl font-bold text-red-600 tabular-nums mt-1">${selectedStudent.absentDays}</p></div>
             <div class="card-surface p-4"><span class="text-xs text-slate-500">Leaves Submitted</span><p class="font-display text-2xl font-bold text-amber-600 tabular-nums mt-1">${selectedStudent.leaveRequestsSent} <span class="text-xs font-normal text-slate-500">(${selectedStudent.leaveApproved} OK)</span></p></div>
-            <div class="card-surface p-4"><span class="text-xs text-slate-500">Yearly Leave Quota</span><p class="font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">${selectedStudent.leaveDaysUsed} / ${selectedStudent.annualLeaveLimit}</p><p class="text-[11px] text-slate-500 mt-0.5">${selectedStudent.remainingLeaves} days left</p></div>
+            <div class="card-surface p-4"><span class="text-xs text-slate-500">Yearly Leaves Used</span><p class="font-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums mt-1">${selectedStudent.leaveDaysUsed} / ${selectedStudent.annualLeaveLimit}</p><p class="text-[11px] text-slate-500 mt-0.5">${selectedStudent.remainingLeaves} days left</p></div>
           </div>
 
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -7592,12 +7592,12 @@ function renderAdminContent(state: PortalState): string {
               selectedStudent.presentDays,
               selectedStudent.absentDays,
               selectedStudent.leaveDays,
-              `${selectedStudent.studentName} · Attendance Wheel`,
+              `${selectedStudent.studentName} · Attendance Chart`,
               `Day-wise record in ${ya.year}`
             )}
             ${renderMonthlyCatalogGraph(
               selectedStudent.monthlyCatalog,
-              'Monthly Attendance Catalog',
+              'Monthly Attendance Summary',
               `Day-wise monthly record for ${selectedStudent.studentId}`
             )}
           </div>
@@ -7700,7 +7700,7 @@ function renderAdminContent(state: PortalState): string {
     return `
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div class="ui-subnav">
-          <button type="button" data-nav-tab="registry" class="ui-subnav-btn ui-subnav-btn-active">Today's Roll Call</button>
+          <button type="button" data-nav-tab="registry" class="ui-subnav-btn ui-subnav-btn-active">Today's Attendance</button>
           <a href="#admin-teacher-attendance-section" class="ui-subnav-btn ui-subnav-btn-idle inline-flex items-center">Teacher Attendance</a>
           <button type="button" data-nav-tab="analytics" class="ui-subnav-btn ui-subnav-btn-idle">Yearly Reports</button>
         </div>
@@ -7721,7 +7721,7 @@ function renderAdminContent(state: PortalState): string {
           <div>
             <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Classes Marked</span>
             <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${markedClasses.length} <span class="text-sm font-medium text-slate-400">/ ${state.classes.length}</span></p>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">${completionPct}% roll call complete</p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">${completionPct}% classes done</p>
           </div>
           <div class="w-9 h-9 rounded-lg bg-slate-100 dark:bg-slate-800 text-[#0a2463] dark:text-amber-400 flex items-center justify-center shrink-0">
             ${icon('classes', 'w-4 h-4')}
@@ -7741,7 +7741,7 @@ function renderAdminContent(state: PortalState): string {
           <div>
             <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Absent &amp; Leave</span>
             <p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${totalAbsent} <span class="text-xs font-semibold text-rose-600 dark:text-rose-400">A</span> · ${totalLeave} <span class="text-xs font-semibold text-amber-600 dark:text-amber-400">L</span></p>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Campus-wide on ${esc(state.selectedDate)}</p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">School-wide on ${esc(state.selectedDate)}</p>
           </div>
           <div class="w-9 h-9 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400 flex items-center justify-center shrink-0">
             ${icon('alert', 'w-4 h-4')}
@@ -7749,9 +7749,9 @@ function renderAdminContent(state: PortalState): string {
         </div>
         <div class="card-surface p-4 flex items-start justify-between gap-3">
           <div>
-            <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Waiting Roll Call</span>
+            <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Waiting Attendance</span>
             <p class="font-display text-2xl font-bold ${pendingClasses.length > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-emerald-700 dark:text-emerald-400'} mt-1 tabular-nums">${pendingClasses.length}</p>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${pendingClasses.length > 0 ? 'Awaiting class teacher' : 'All classes submitted'}</p>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${pendingClasses.length > 0 ? 'Waiting for class teacher' : 'All classes finished'}</p>
           </div>
           <div class="w-9 h-9 rounded-lg bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400 flex items-center justify-center shrink-0">
             ${icon('schedule', 'w-4 h-4')}
@@ -7823,7 +7823,7 @@ function renderAdminContent(state: PortalState): string {
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-2.5">
-                <h3 class="font-display text-lg font-bold text-slate-900 dark:text-white">${esc(inspecting.gradeLabel)} Student Roster</h3>
+                <h3 class="font-display text-lg font-bold text-slate-900 dark:text-white">${esc(inspecting.gradeLabel)} Student List</h3>
                 <span class="inline-flex items-center gap-1 text-xs font-semibold ${
                   inspecting.status === 'marked'
                     ? 'text-emerald-700 dark:text-emerald-400'
@@ -7839,7 +7839,7 @@ function renderAdminContent(state: PortalState): string {
             </div>
             <button type="button" data-inspect-class="" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 self-start sm:self-center whitespace-nowrap shrink-0 cursor-pointer">
               ${icon('close', 'w-3.5 h-3.5')}
-              <span>Close Roster</span>
+              <span>Close List</span>
             </button>
           </div>
 
@@ -8354,13 +8354,13 @@ function renderAdminContent(state: PortalState): string {
     return `
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Courses &amp; Syllabus Oversight</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Assign classes &amp; subjects to teachers, review uploaded PDFs/Links, and monitor daily teacher uploads.</p>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Subjects &amp; Daily Diary</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Review today's teacher homework, lesson notes, PDFs, and class links. To assign subjects or edit periods, open Teachers &amp; Timetable.</p>
         </div>
         <div class="flex items-center gap-2 flex-wrap">
-          <button type="button" data-action="auto-assign-faculty" ${state.busyAction === 'auto-assign-faculty' ? 'disabled' : ''} class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer">
-            ${icon('roster', 'w-4 h-4')}
-            <span>${busyBtnContent(state, 'auto-assign-faculty', 'Auto-Assign Subjects (Periods - 1)')}</span>
+          <button type="button" data-nav-tab="subjects" class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer">
+            ${icon('schedule', 'w-4 h-4')}
+            <span>Assign Subjects &amp; Timetable &rarr;</span>
           </button>
           <label class="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Activity Date:</label>
           <input
@@ -8406,8 +8406,8 @@ function renderAdminContent(state: PortalState): string {
       <div class="card-surface p-5 space-y-3">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Daily Teacher Course Activity (${esc(dateFilter === 'All' ? getTodayDateKey() : dateFilter)})</h3>
-            <p class="text-xs text-slate-500 dark:text-slate-400">See how many courses each teacher uploaded on the selected date and total materials shared</p>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Daily Teacher Diary &amp; Upload Activity (${esc(dateFilter === 'All' ? getTodayDateKey() : dateFilter)})</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Check which teachers shared homework, lesson notes, or files on this date.</p>
           </div>
           ${
             state.courseTeacherFilter !== 'All'
@@ -8417,7 +8417,7 @@ function renderAdminContent(state: PortalState): string {
         </div>
         ${
           teacherStats.length === 0
-            ? `<p class="text-xs text-slate-500 py-3">No teachers found in school directory yet.</p>`
+            ? `<p class="text-xs text-slate-500 py-3">No teachers added yet. Add teachers inside Students &amp; Logins.</p>`
             : `<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                 ${teacherStats
                   .map(
@@ -8466,138 +8466,32 @@ function renderAdminContent(state: PortalState): string {
         }
       </div>
 
-      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <form id="admin-assign-course-form" class="lg:col-span-5 card-surface p-5 space-y-3.5 h-fit">
+      <div class="card-surface p-5 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div>
-            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Assign Course / Subject to Teacher</h3>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Teachers can only upload courses for subjects &amp; classes assigned here. Students only see their own class courses.</p>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Uploaded Notes, Homework &amp; Files (${filteredMaterials.length})</h3>
+            <p class="text-[11px] text-slate-500">Open PDFs, view daily class diary uploads, or remove any upload. Assigned subjects count: ${assignedCourses.length}.</p>
           </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Class *</label>
-              <select name="className" data-action="course-assign-class" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
-                ${GRADE_CATALOG.map(
-                  (g) =>
-                    `<option value="${esc(g.name)}" ${assignClass === g.name ? 'selected' : ''}>${esc(g.name)}</option>`
-                ).join('')}
-              </select>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Subject Name *</label>
-              <input name="subjectName" required placeholder="e.g. English, Math, Science" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
-            </div>
-          </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Assign Teacher * <span class="font-normal text-slate-400">(Class Teacher teaches 1st Period)</span></label>
-            <select name="teacherId" required class="ui-input w-full">
-              ${
-                teachers.length === 0
-                  ? `<option value="">No teachers created yet</option>`
-                  : renderTeacherOptions(state, { showFreeFirst: true })
-              }
+          <div class="flex items-center gap-2 flex-wrap">
+            <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+              <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All Classes</option>
+              ${GRADE_CATALOG.map(
+                (g) =>
+                  `<option value="${esc(g.name)}" ${state.courseClassFilter === g.name ? 'selected' : ''}>${esc(g.name)}</option>`
+              ).join('')}
+            </select>
+            <select data-action="course-teacher-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+              <option value="All" ${state.courseTeacherFilter === 'All' ? 'selected' : ''}>All Teachers</option>
+              ${teachers
+                .map(
+                  (t) =>
+                    `<option value="${esc(t.id)}" ${state.courseTeacherFilter.toLowerCase() === t.id.toLowerCase() ? 'selected' : ''}>${esc(t.name)}</option>`
+                )
+                .join('')}
             </select>
           </div>
-          <div class="grid grid-cols-2 gap-2.5">
-            <input name="schedule" placeholder="Course Syllabus" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
-            <input name="room" placeholder="Assigned Class" class="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
-          </div>
-          <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-2">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
-              <span class="text-xs font-bold text-slate-800 dark:text-slate-200">Student Access Scope (${esc(assignClass)} · ${classStudents.length})</span>
-              ${
-                classStudents.length > 0
-                  ? `<div class="flex items-center gap-1.5">
-                      <button type="button" data-course-toggle-all="check" class="px-2.5 py-1 rounded-lg bg-[#0a2463] text-white text-[10px] font-semibold cursor-pointer">Select All</button>
-                      <button type="button" data-course-toggle-all="uncheck" class="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 text-[10px] font-semibold cursor-pointer">Clear</button>
-                    </div>`
-                  : `<span class="text-[10px] text-slate-500">Auto-enrolled when added</span>`
-              }
-            </div>
-            ${
-              classStudents.length === 0
-                ? `<p class="text-[11px] text-slate-500">No students enrolled in ${esc(assignClass)} yet (entire class will receive it automatically once added).</p>`
-                : `<div class="max-h-36 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-1.5 pr-1">
-                    ${classStudents
-                      .map(
-                        (st) => `
-                      <label class="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] cursor-pointer">
-                        <input type="checkbox" name="targetStudentIds" value="${esc(st.id)}" checked class="rounded border-slate-300 text-[#0a2463]" />
-                        <span class="truncate text-slate-800 dark:text-slate-200">${esc(st.name)} <span class="font-mono text-slate-400">(${esc(st.id)})</span></span>
-                      </label>`
-                      )
-                      .join('')}
-                  </div>`
-            }
-          </div>
-          <button type="submit" ${teachers.length === 0 ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer">
-            ${busyBtnContent(state, 'assign-course', 'Assign Course to Teacher')}
-          </button>
-        </form>
-
-        <div class="lg:col-span-7 space-y-4">
-          <div class="card-surface p-5 space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Assigned Class Subjects (${assignedCourses.length})</h3>
-              <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
-                <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All Classes</option>
-                ${GRADE_CATALOG.map(
-                  (g) =>
-                    `<option value="${esc(g.name)}" ${state.courseClassFilter === g.name ? 'selected' : ''}>${esc(g.name)}</option>`
-                ).join('')}
-              </select>
-            </div>
-            ${
-              assignedCourses.length === 0
-                ? `<p class="text-xs text-slate-500 py-3">No subjects assigned for this filter yet.</p>`
-                : `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
-                    ${assignedCourses
-                      .map((sc) => {
-                        const targetedCount = sc.targetStudentIds?.length || 0;
-                        const materialCount = (state.courseMaterials || []).filter(
-                          (m) => m.subjectClassId === sc.id
-                        ).length;
-                        return `
-                      <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-1.5 text-xs">
-                        <div class="flex items-start justify-between gap-2">
-                          <div class="min-w-0">
-                            <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(sc.className)}</span>
-                            <h4 class="font-display font-bold text-sm text-slate-900 dark:text-white truncate mt-1">${esc(sc.subjectName)}</h4>
-                          </div>
-                          <button type="button" data-delete-subject="${esc(sc.id)}" title="Remove Assignment" class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0 cursor-pointer">
-                            ${icon('trash', 'w-3.5 h-3.5')}
-                          </button>
-                        </div>
-                        <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate">Teacher: <strong>${esc(sc.teacherName)}</strong> (${esc(sc.teacherId)})</p>
-                        <div class="flex items-center justify-between text-[10px] font-semibold text-slate-500">
-                          <span>${targetedCount > 0 ? `${targetedCount} Assigned Student(s)` : `All ${sc.enrolledCount ?? 0} Class Students`}</span>
-                          <span class="text-emerald-700 dark:text-emerald-400">${materialCount} file(s)</span>
-                        </div>
-                      </div>`;
-                      })
-                      .join('')}
-                  </div>`
-            }
-          </div>
-
-          <div class="card-surface p-5 space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Uploaded Course Materials (${filteredMaterials.length})</h3>
-                <p class="text-[11px] text-slate-500">Preview PDFs, check links, or moderate teacher uploads</p>
-              </div>
-              <div class="flex items-center gap-2 flex-wrap">
-                <select data-action="course-teacher-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
-                  <option value="All" ${state.courseTeacherFilter === 'All' ? 'selected' : ''}>All Teachers</option>
-                  ${teachers
-                    .map(
-                      (t) =>
-                        `<option value="${esc(t.id)}" ${state.courseTeacherFilter.toLowerCase() === t.id.toLowerCase() ? 'selected' : ''}>${esc(t.name)}</option>`
-                    )
-                    .join('')}
-                </select>
-              </div>
-            </div>
-            ${
+        </div>
+        ${
               filteredMaterials.length === 0
                 ? `<p class="text-xs text-slate-500 py-4 text-center">No course materials uploaded for the active filters.</p>`
                 : `<div class="space-y-4">
@@ -8662,8 +8556,6 @@ function renderAdminContent(state: PortalState): string {
                   </div>`
             }
           </div>
-        </div>
-      </div>
     `;
   }
 
@@ -8768,7 +8660,7 @@ function renderAdminContent(state: PortalState): string {
       </div>
 
       <div class="ui-subnav">
-        <button type="button" data-finance-subtab="challans" class="ui-subnav-btn ${financeTab === 'challans' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Fee Challans</button>
+        <button type="button" data-finance-subtab="challans" class="ui-subnav-btn ${financeTab === 'challans' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Fee Slips (Challans)</button>
         <button type="button" data-finance-subtab="salaries" class="ui-subnav-btn ${financeTab === 'salaries' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Teacher Salaries${unpaidTeachersCount > 0 ? ` (${unpaidTeachersCount})` : ''}</button>
         <button type="button" data-finance-subtab="expenses" class="ui-subnav-btn ${financeTab === 'expenses' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Expenses &amp; Budget</button>
         <button type="button" data-finance-subtab="setup" class="ui-subnav-btn ${financeTab === 'setup' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Banks &amp; Auto-Fee</button>
@@ -8778,7 +8670,7 @@ function renderAdminContent(state: PortalState): string {
         <div class="ui-kpi">
           <span class="ui-kpi-label">Total Billed</span>
           <p class="ui-kpi-value">Rs. ${totalBilled.toLocaleString()}</p>
-          <span class="text-[11px] text-slate-500">${challans.length} challan(s)</span>
+          <span class="text-[11px] text-slate-500">${challans.length} fee slip(s)</span>
         </div>
         <div class="ui-kpi">
           <span class="ui-kpi-label">Collected (Paid)</span>
@@ -8802,7 +8694,7 @@ function renderAdminContent(state: PortalState): string {
           ? `<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
               <form id="launch-fees-form" class="lg:col-span-5 card-surface p-5 space-y-3 h-fit">
                 <div>
-                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Create Fee Challans</h3>
+                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Create Fee Slips (Challans)</h3>
                   <p class="text-[11px] text-slate-500 mt-0.5">Issue monthly fee slips for the whole school, one class, one section, or one student.</p>
                 </div>
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -8885,7 +8777,7 @@ function renderAdminContent(state: PortalState): string {
                   <span>Auto-lock student portal if unpaid after due date + grace days</span>
                 </label>
                 <button type="submit" ${state.busyAction === 'launch-fees' ? 'disabled' : ''} class="ui-btn-accent w-full h-10">
-                  ${busyBtnContent(state, 'launch-fees', 'Create Fee Challans')}
+                  ${busyBtnContent(state, 'launch-fees', 'Create Fee Slips (Challans)')}
                 </button>
               </form>
 
@@ -8916,7 +8808,7 @@ function renderAdminContent(state: PortalState): string {
                 </div>
 
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <input data-action="fee-search" value="${esc(state.feeSearch)}" placeholder="Search student, ID, challan..." class="ui-input" />
+                  <input data-action="fee-search" value="${esc(state.feeSearch)}" placeholder="Search student, ID, fee slip..." class="ui-input" />
                   <select data-action="fee-status-filter" class="ui-input">
                     <option value="all" ${state.feeStatusFilter === 'all' ? 'selected' : ''}>All Statuses</option>
                     <option value="PendingVerification" ${state.feeStatusFilter === 'PendingVerification' ? 'selected' : ''}>Checking Proof</option>
@@ -8933,7 +8825,7 @@ function renderAdminContent(state: PortalState): string {
                 <div class="space-y-2.5 overflow-visible">
                   ${
                     filteredChallans.length === 0
-                      ? `<p class="py-10 text-center text-xs text-slate-500">No fee challans found for this filter.</p>`
+                      ? `<p class="py-10 text-center text-xs text-slate-500">No fee slips found for this filter.</p>`
                       : filteredChallans
                           .slice(0, 120)
                           .map((ch) => {
@@ -9395,13 +9287,13 @@ function renderAdminContent(state: PortalState): string {
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Pakistani School Timetable &amp; Subjects</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Standard 08:00 AM morning schedule (10:40–11:20 Break · Class 8 Period 6 = 1 Hour). Edit any period or click Auto-Assign Shifting.</p>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">School Timetable &amp; Subjects</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Morning schedule (08:00 AM start · 10:40–11:20 Break). Edit any period or click Auto-Fill Timetable.</p>
         </div>
         ${state.currentUser.role==="admin"?`
         <button type="button" data-action="auto-assign-faculty" ${state.busyAction === 'auto-assign-faculty' ? 'disabled' : ''} class="h-10 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-2 shrink-0 cursor-pointer">
           ${icon('roster', 'w-4 h-4')}
-          <span>${busyBtnContent(state, 'auto-assign-faculty', 'Auto-Assign Shifting (Periods - 1)')}</span>
+          <span>${busyBtnContent(state, 'auto-assign-faculty', 'Auto-Fill Timetable')}</span>
         </button>
         `:""}
       </div>
@@ -9524,8 +9416,8 @@ function renderAdminContent(state: PortalState): string {
           return `
         <form id="create-subject-form" class="lg:col-span-4 card-surface p-5 space-y-3.5 h-fit">
           <div>
-            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Intelligent Subject Assignment</h3>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Filters out already assigned subjects &amp; checks occupied timetable periods to avoid clashes.</p>
+            <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Assign Subject to Teacher</h3>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Hides subjects already assigned &amp; checks teacher free periods to avoid time clashes.</p>
           </div>
           <div>
             <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Subject Teacher *</label>
@@ -9572,14 +9464,14 @@ function renderAdminContent(state: PortalState): string {
           ${
             activeTeacherId
               ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-1.5 text-[11px]">
-                  <p class="font-bold text-slate-800 dark:text-slate-200">Occupied Load (${teacherSubjects.length} subjects · ${teacherOccupiedSlots.length} periods)</p>
+                  <p class="font-bold text-slate-800 dark:text-slate-200">Teacher's Current Classes (${teacherSubjects.length} subjects · ${teacherOccupiedSlots.length} periods)</p>
                   ${
                     teacherSubjects.length > 0
                       ? `<p class="text-slate-600 dark:text-slate-300 leading-relaxed">Already teaches: ${teacherSubjects
                           .slice(0, 6)
                           .map((s) => `${esc(s.className)} (${esc(s.subjectName)})`)
                           .join(', ')}${teacherSubjects.length > 6 ? ` +${teacherSubjects.length - 6} more` : ''}</p>`
-                      : `<p class="text-emerald-700 dark:text-emerald-400">Free faculty schedule — zero clashes.</p>`
+                      : `<p class="text-emerald-700 dark:text-emerald-400">Free schedule — no time clashes.</p>`
                   }
                   ${
                     teacherOccupiedSlots.length > 0
@@ -9600,7 +9492,7 @@ function renderAdminContent(state: PortalState): string {
           ${
             radarRows.length > 0
               ? `<div class="pt-3 border-t border-slate-200 dark:border-slate-700 space-y-2">
-                  <p class="text-[11px] font-bold text-slate-800 dark:text-slate-200">Unassigned Curriculum Radar (${radarRows.length} classes)</p>
+                  <p class="text-[11px] font-bold text-slate-800 dark:text-slate-200">Subjects Still Missing (${radarRows.length} classes)</p>
                   <div class="max-h-44 overflow-y-auto space-y-1.5 pr-1">
                     ${radarRows
                       .slice(0, 8)
@@ -9701,7 +9593,7 @@ function renderAdminContent(state: PortalState): string {
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Users, Passwords &amp; Next Class</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Create single or bulk IDs, verify active accounts, manage passwords, or purge a class cleanly</p>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Create one or many Login IDs, check active accounts, change passwords, or remove an entire class</p>
         </div>
         ${
           isStudentClassTab
@@ -9806,7 +9698,7 @@ function renderAdminContent(state: PortalState): string {
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div class="lg:col-span-4 space-y-3 h-fit">
           <div class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800/90">
-            <button type="button" data-dir-form-tab="bulk" class="h-9 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${formTab === 'bulk' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Batch IDs</button>
+            <button type="button" data-dir-form-tab="bulk" class="h-9 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${formTab === 'bulk' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Many IDs</button>
             <button type="button" data-dir-form-tab="single" class="h-9 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${formTab === 'single' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">+ Single User</button>
             <button type="button" data-dir-form-tab="passwords" class="h-9 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${formTab === 'passwords' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">Passwords</button>
           </div>
@@ -9846,14 +9738,14 @@ function renderAdminContent(state: PortalState): string {
               ? `<form id="bulk-provision-users-form" class="card-surface p-5 space-y-3.5 border-[#0a2463]/20 dark:border-amber-500/20">
                   <div class="flex items-center gap-2">
                     <span class="text-[#0a2463] dark:text-amber-400">${icon('users', 'w-4 h-4')}</span>
-                    <h3 class="font-display text-sm font-bold">Auto-Create Batch IDs</h3>
+                    <h3 class="font-display text-sm font-bold">Create Many IDs at Once</h3>
                   </div>
-                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Generate up to 500 IDs for a class or faculty batch. Users confirm their name &amp; private password on first login.</p>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Create up to 500 IDs for a class or teacher group. Users set their name &amp; private password on first login.</p>
                   <div>
-                    <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Batch Type</label>
+                    <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Group Type</label>
                     <select name="role" data-action="bulk-provision-role" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
                       <option value="student" ${bulkRole === 'student' ? 'selected' : ''}>Students (Whole Class)</option>
-                      <option value="teacher" ${bulkRole === 'teacher' ? 'selected' : ''}>Teachers (Faculty Batch)</option>
+                      <option value="teacher" ${bulkRole === 'teacher' ? 'selected' : ''}>Teachers (Staff Group)</option>
                     </select>
                   </div>
                   ${
@@ -9861,7 +9753,7 @@ function renderAdminContent(state: PortalState): string {
                       ? `<div>
                           <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Target Class</label>
                           <select name="className" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
-                            <option value="ALL">★ ALL CLASSES (Whole School System — 100-block IDs per grade)</option>
+                            <option value="ALL">★ ALL CLASSES (Whole School — 100-block IDs per grade)</option>
                             ${GRADE_CATALOG.map(
                               (g) =>
                                 `<option value="${esc(g.name)}" ${defaultTargetClass === g.name ? 'selected' : ''}>${esc(g.name)} (${String(g.rangeStart).padStart(3, '0')}–${String(g.rangeEnd).padStart(3, '0')})</option>`
@@ -9880,17 +9772,17 @@ function renderAdminContent(state: PortalState): string {
                       <input name="password" required minlength="4" value="${DEFAULT_RELATIVE_PASSWORD}" placeholder="${DEFAULT_RELATIVE_PASSWORD}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
                     </div>
                   </div>
-                  <p class="text-[10px] text-slate-500">100-block grade IDs: <strong>PG 001–099 · Nursery 100–199 · Prep 200–299 · Class 1 300–399…</strong> (never collides across classes!). Faculty next: <strong class="font-mono text-[#0a2463] dark:text-amber-300">${esc(sampleStartId)} → ${esc(sampleEndId)}</strong></p>
+                  <p class="text-[10px] text-slate-500">100-block grade IDs: <strong>PG 001–099 · Nursery 100–199 · Prep 200–299 · Class 1 300–399…</strong> (never overlaps across classes!). Next teacher IDs: <strong class="font-mono text-[#0a2463] dark:text-amber-300">${esc(sampleStartId)} → ${esc(sampleEndId)}</strong></p>
                   <button type="submit" ${state.busyAction === 'bulk-provision' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
-                    ${busyBtnContent(state, 'bulk-provision', 'Auto-Create Batch IDs')}
+                    ${busyBtnContent(state, 'bulk-provision', 'Create Many IDs at Once')}
                   </button>
                 </form>`
               : `<form id="bulk-password-form" class="card-surface p-5 space-y-3.5">
                   <div class="flex items-center gap-2">
                     <span class="text-[#0a2463] dark:text-amber-400">${icon('key', 'w-4 h-4')}</span>
-                    <h3 class="font-display text-sm font-bold">Bulk &amp; Class-Wise Passwords</h3>
+                    <h3 class="font-display text-sm font-bold">Change Many Passwords at Once</h3>
                   </div>
-                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Reset passwords across the whole school, teachers, or a specific class.</p>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Reset passwords across the whole school, teachers, or one specific class.</p>
                   <div>
                     <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Target Group</label>
                     <select name="scope" data-action="bulk-pwd-scope-change" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs">
@@ -9918,7 +9810,7 @@ function renderAdminContent(state: PortalState): string {
                     <input name="password" required minlength="4" value="${DEFAULT_RELATIVE_PASSWORD}" placeholder="Enter new password" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
                   </div>
                   <button type="submit" ${state.busyAction === 'bulk-pwd' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#091d4a] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer">
-                    ${busyBtnContent(state, 'bulk-pwd', 'Apply Bulk Password Change')}
+                    ${busyBtnContent(state, 'bulk-pwd', 'Save New Passwords')}
                   </button>
                 </form>`
           }
@@ -10109,17 +10001,17 @@ function renderAdminContent(state: PortalState): string {
 
     <div class="card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
       <div>
-        <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Database Backup &amp; Cloud Transfer</h3>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Download a full database backup (.json) or restore your existing records directly into this live database.</p>
+        <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">School Data Backup (Save or Restore)</h3>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Save a full backup file (.json) of your school records or restore saved data anytime.</p>
       </div>
       <div class="flex flex-wrap items-center gap-2 shrink-0">
         <button type="button" data-action="download-db-backup" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer">
           ${icon('download', 'w-4 h-4 text-amber-400')}
-          <span>${busyBtnContent(state, 'db-backup', 'Download Database (.json)')}</span>
+          <span>${busyBtnContent(state, 'db-backup', 'Save Backup File (.json)')}</span>
         </button>
         <label class="h-10 px-4 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-[#0a2463] text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap cursor-pointer">
           ${icon('upload', 'w-4 h-4')}
-          <span>${state.busyAction === 'db-restore' ? 'Restoring...' : 'Restore Database (.json)'}</span>
+          <span>${state.busyAction === 'db-restore' ? 'Restoring...' : 'Restore Backup (.json)'}</span>
           <input type="file" accept="application/json,.json" data-action="restore-db-input" class="hidden" />
         </label>
       </div>
@@ -10130,8 +10022,8 @@ function renderAdminContent(state: PortalState): string {
       <div class="card-surface card-surface-3d p-5 space-y-4">
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Formatted Campus Data Export (Excel &amp; PDF)</h3>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Download human-readable, structured school records as Formatted Excel (.xlsx) or Formatted PDF (.pdf) reports — ready for audit, printing, or board review.</p>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Download School Records (Excel &amp; PDF)</h3>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Download clean, printable school records as Excel (.xlsx) or PDF (.pdf) — ready for school records, printing, or review.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
             <button type="button" data-action="admin-export-formatted-xlsx" class="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer">
@@ -10319,7 +10211,7 @@ function renderTeacherPeriod(state: PortalState): string {
                   featuredRollCallClass
                     ? `<button type="button" data-open-class="${esc(featuredRollCallClass.id)}" class="h-10 px-4 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
                         ${icon('classes', 'w-4 h-4 text-amber-300')}
-                        <span>Roll Call</span>
+                        <span>Attendance</span>
                       </button>`
                     : ''
                 }
@@ -11416,7 +11308,7 @@ function renderTeacherContent(state: PortalState): string {
     ${renderDatePickerBar(state)}
     <div class="flex items-center justify-between gap-3 flex-wrap">
       <div>
-        <h2 class="font-display text-xl font-bold">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · Daily Roll Call (${myClasses.length})</h2>
+        <h2 class="font-display text-xl font-bold">${esc(state.currentUser.schoolName || state.currentUser.campusName)} · Daily Attendance (${myClasses.length})</h2>
         <p class="text-xs text-slate-500 mt-0.5">Includes your assigned attendance class plus any active substituted classes you are covering today</p>
       </div>
       ${
@@ -11909,13 +11801,13 @@ function renderStudentContent(state: PortalState): string {
 
     return `
       <div>
-        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Fee Challans &amp; Family Invoices</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Pay directly to the bank accounts authorized by your School Principal and submit your TRX reference.</p>
+        <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Fee Slips &amp; Family Invoices</h2>
+        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Pay directly to the bank accounts authorized by your School Principal and submit your receipt or Transaction ID.</p>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
         <div class="card-surface p-4"><span class="text-xs text-slate-500">Pending Balance</span><p class="font-display text-2xl font-bold ${totalUnpaid > 0 ? 'text-red-600' : 'text-emerald-600'} mt-1 tabular-nums">Rs. ${totalUnpaid.toLocaleString()}</p></div>
-        <div class="card-surface p-4"><span class="text-xs text-slate-500">Total Challans</span><p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${myChallans.length}</p></div>
+        <div class="card-surface p-4"><span class="text-xs text-slate-500">Total Fee Slips</span><p class="font-display text-2xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${myChallans.length}</p></div>
         <div class="card-surface p-4"><span class="text-xs text-slate-500">Scholarship Saved</span><p class="font-display text-2xl font-bold text-emerald-600 mt-1 tabular-nums">Rs. ${totalScholarship.toLocaleString()}</p></div>
       </div>
 
@@ -12367,14 +12259,14 @@ function renderStudentContent(state: PortalState): string {
         present,
         absent,
         leave,
-        'My Attendance Wheel',
-        'Your yearly day-wise attendance breakdown'
+        'My Attendance Chart',
+        'Your yearly day-by-day attendance breakdown'
       )}
       ${
         ys
           ? renderMonthlyCatalogGraph(
               ys.monthlyCatalog,
-              'My Monthly Attendance Catalog',
+              'My Monthly Attendance',
               'See how your daily attendance looks each month'
             )
           : (() => {
@@ -12417,7 +12309,7 @@ function renderStudentContent(state: PortalState): string {
     </div>
 
     <div class="card-surface p-5 space-y-3">
-      <h3 class="font-display text-base font-bold">Recent Days (Day-Wise Roll Call)</h3>
+      <h3 class="font-display text-base font-bold">Recent Days (Day-by-Day Attendance)</h3>
       <div class="divide-y divide-slate-100 dark:divide-slate-800">
         ${
           state.studentRecentDays.length === 0
@@ -12658,8 +12550,8 @@ function renderHxAILockedScreen(role: UserRole, _access: HxAIResolvedAccess | nu
     role === 'admin'
       ? [
           {
-            title: 'Natural Language School Analytics',
-            desc: 'Query student enrollment, absent lists, incomplete profiles, and monthly attendance comparisons.',
+            title: 'Ask School Questions in Plain Words',
+            desc: 'Check student strength, absent lists, incomplete profiles, and monthly attendance comparisons.',
           },
           {
             title: 'Excel (.xlsx) Report Generation',
@@ -13202,7 +13094,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                           <div class="min-w-0">
                             <div class="flex flex-wrap items-center gap-2">
                               <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white truncate">${esc(res.assignmentTitle)}</h3>
-                              ${res.usedGeminiVision ? `<span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 text-[10px] font-bold">Gemini Vision OCR</span>` : ''}
+                              ${res.usedGeminiVision ? `<span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 text-[10px] font-bold">Smart Scan Read</span>` : ''}
                               ${res.verdictLabel ? `<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[10px] font-bold">${esc(res.verdictLabel)}</span>` : ''}
                             </div>
                             <p class="text-xs text-slate-500 mt-0.5">${esc(res.studentName || 'Manual Draft')}${res.studentId ? ` (${esc(res.studentId)})` : ''}</p>
@@ -13276,7 +13168,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                                 ${
                                   res.ocrExtractedText
                                     ? `<details class="p-3 rounded-xl bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs" open>
-                                        <summary class="cursor-pointer font-bold text-slate-800 dark:text-slate-100">OCR Extracted Text</summary>
+                                        <summary class="cursor-pointer font-bold text-slate-800 dark:text-slate-100">Scanned Text</summary>
                                         <pre class="mt-2 whitespace-pre-wrap font-mono text-[11px] text-slate-700 dark:text-slate-300 max-h-44 overflow-y-auto">${esc(res.ocrExtractedText)}</pre>
                                       </details>`
                                     : ''
@@ -13460,7 +13352,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
           'Show school overview and class-wise enrollment',
           'Prepare a formal PDF/Word report of absent students today',
           'Find students below 75% attendance',
-          'How do I use Attendance, Fee Challans & Exam Scheduler in MarkIt Campus?',
+          'How do I use Attendance, Fee Slips & Exam Date Sheet in MarkIt Campus?',
         ]
       : [
           'Hello, how can you help me?',
@@ -15578,7 +15470,7 @@ function renderSuperAdminContent(state: PortalState): string {
           </div>
 
           <button type="submit" ${state.busyAction === 'create-school' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer">
-            ${busyBtnContent(state, 'create-school', 'Provision School (Admin ID &amp; Password)')}
+            ${busyBtnContent(state, 'create-school', 'Create School (Admin ID &amp; Password)')}
           </button>
         </form>
       </div>
@@ -15797,7 +15689,7 @@ function renderSuperAdminContent(state: PortalState): string {
           <div class="w-12 h-12 rounded-2xl bg-amber-400/10 text-amber-500 mx-auto flex items-center justify-center">
             ${icon('overview', 'w-6 h-6')}
           </div>
-          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Schools Provisioned Yet</h3>
+          <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Schools Added Yet</h3>
           <p class="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">Add a School with Admin ID &amp; Password to grant instant portal access.</p>
           <div class="flex items-center justify-center gap-2 pt-1">
             <button type="button" data-action="refresh-superadmin" class="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Refresh</button>
@@ -16824,7 +16716,7 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
           </div>
 
           <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2">
-            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach PDF, DOC, DOCX, Image, ZIP, TXT, or MP3 · Lossless compression + SHA-256 verification</label>
+            <label class="block font-semibold text-slate-700 dark:text-slate-200">Attach PDF, Word, Photo, Audio, or ZIP file</label>
             <input id="student-submission-file-input" type="file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.zip,.txt,.mp3,image/*" class="block w-full text-xs cursor-pointer"/>
             <div id="student-file-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
               <span id="student-file-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
@@ -16860,17 +16752,17 @@ export function renderDemoSandboxPage(state: PortalState): string {
           <a href="/" class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-400 text-[#071947] shadow-xl mb-1 hover:scale-105 transition-transform cursor-pointer">
             ${icon('overview', 'w-7 h-7')}
           </a>
-          <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">Live Unlimited Demo Sandbox</h1>
+          <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">Live School Demo (Practice Mode)</h1>
           <p class="text-xs sm:text-sm text-slate-300 max-w-md mx-auto leading-relaxed">
-            Test and explore ${esc(pricing.saasConfig.brandName)} across 15 grades, student profiles, teachers, timetables, and daily fees in temporary browser memory — with no expiration.
+            Try ${esc(pricing.saasConfig.brandName)} across 15 grades, student lists, teachers, timetables, and daily fees safely — your real school data is never touched.
           </p>
         </div>
 
         <div class="card-surface p-5 sm:p-8 space-y-5 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-slate-200/80 dark:border-slate-800 shadow-2xl rounded-2xl text-slate-900 dark:text-white">
           <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-4">
             <div class="min-w-0">
-              <h2 class="font-display text-base font-bold text-slate-900 dark:text-white">${emailGateActive ? 'Verify Email to Unlock Demo' : 'Select Demo Persona'}</h2>
-              <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${emailGateActive ? 'Enter your email address once for unlimited interactive testing' : 'Unlimited interactive testing · 100% isolated sandbox memory'}</p>
+              <h2 class="font-display text-base font-bold text-slate-900 dark:text-white">${emailGateActive ? 'Verify Email to Open Demo' : 'Pick Who You Want to Try As'}</h2>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${emailGateActive ? 'Enter your email address once for unlimited interactive testing' : 'Safe Practice Mode · Your real school data is untouched'}</p>
             </div>
             <span class="px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-amber-800 dark:text-amber-300 text-[11px] font-bold uppercase tracking-wide shrink-0">Unlimited Demo</span>
           </div>
@@ -16978,7 +16870,7 @@ export function renderDemoSandboxPage(state: PortalState): string {
                       ${icon('graduation', 'w-4 h-4 shrink-0')}
                       <span>Demo Student</span>
                     </div>
-                    <span class="text-[10px] opacity-75 font-normal">Challans &amp; Grades</span>
+                    <span class="text-[10px] opacity-75 font-normal">Fee Slips &amp; Grades</span>
                   </button>
                 </div>`
           }
@@ -16986,10 +16878,10 @@ export function renderDemoSandboxPage(state: PortalState): string {
           <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/80 text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5">
             <p class="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               ${icon('overview', 'w-3.5 h-3.5 text-[#0a2463] dark:text-amber-400')}
-              <span>Sandbox Isolation Guarantee</span>
+              <span>Safe Practice Mode Guarantee</span>
             </p>
             <p class="leading-relaxed">
-              Nothing you do in this sandbox affects live school databases. Admin password changes stay locked and password reset tests stay inside the Sandbox Principal Inbox.
+              Nothing you try here affects any real school. Principal password changes stay locked for safety and password reset tests stay inside the Demo Principal Inbox.
             </p>
           </div>
 
@@ -17040,7 +16932,7 @@ function renderAdminExamsView(state: PortalState): string {
       </div>
       <div class="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800/80 p-1 rounded-xl">
         <button type="button" data-admin-exam-subtab="rooms" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'rooms' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">1. Rooms &amp; Halls (${activeRooms.length})</button>
-        <button type="button" data-admin-exam-subtab="scheduler" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'scheduler' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">2. DateSheet Scheduler (${cycles.length})</button>
+        <button type="button" data-admin-exam-subtab="scheduler" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'scheduler' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">2. Exam Date Sheet (${cycles.length})</button>
         <button type="button" data-admin-exam-subtab="seating" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'seating' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">3. Seating &amp; Invigilators</button>
         <button type="button" data-admin-exam-subtab="results" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'results' ? 'bg-[#0a2463] text-white' : 'text-slate-600 dark:text-slate-300'}">4. Results${pendingResults > 0 ? ` (${pendingResults})` : ''}</button>
         <button type="button" data-admin-exam-subtab="test_series" class="h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer ${sub === 'test_series' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">5. Test Series (${(state.testSeriesSchedules || []).length})</button>
@@ -17369,7 +17261,7 @@ function renderAdminExamsView(state: PortalState): string {
         ${subBar}
         ${
           !selectedCycle
-            ? `<div class="card-surface p-8 text-center text-xs text-slate-500">Create or generate an Exam Cycle first under DateSheet Scheduler.</div>`
+            ? `<div class="card-surface p-8 text-center text-xs text-slate-500">Create or generate an Exam Date Sheet first under Exam Date Sheet.</div>`
             : `<div class="card-surface p-5 space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-3">
                   <div>
@@ -17620,7 +17512,7 @@ function renderTeacherExamsView(state: PortalState): string {
       <div class="space-y-5">
         ${subBar}
         <form id="teacher-exam-paper-form" class="card-surface p-5 space-y-4">
-          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-2">Create Exam Question Paper Blueprint</h3>
+          <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white border-b border-slate-100 dark:border-slate-800 pb-2">Create Exam Question Paper</h3>
           <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div>
               <label class="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">Exam Title / Cycle</label>
@@ -17764,7 +17656,7 @@ function renderTeacherExamsView(state: PortalState): string {
                 ${state.ocrResultNote ? `<p class="px-3 py-2 rounded-xl bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800 text-[11px] font-medium text-violet-900 dark:text-violet-200">${esc(state.ocrResultNote)}</p>` : ''}
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-xs font-bold text-slate-900 dark:text-white">Computerized Marks Preview (${ocrRows.length} Student(s))</span>
-                  <button type="button" id="marks-word" class="text-xs font-bold text-indigo-500">Word draft</button><button type="button" data-action="submit-ocr-results" ${state.busyAction === 'submit-ocr-results' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
+                  <button type="button" id="marks-word" class="text-xs font-bold text-indigo-500">Download Word</button><button type="button" data-action="submit-ocr-results" ${state.busyAction === 'submit-ocr-results' ? 'disabled' : ''} class="h-9 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer">
                     ${busyBtnContent(state, 'submit-ocr-results', 'Send Marks List to Principal for Approval')}
                   </button>
                 </div>

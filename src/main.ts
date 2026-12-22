@@ -7265,7 +7265,7 @@ function bindEvents() {
       if (res.ok) {
         await reloadWorkspace();
         showToast(
-          `Auto-assigned ${res.data.assignedInchargesCount || 0} class(es) & ${res.data.assignedPeriodSlotsCount || 0} shifting periods (max ${res.data.maxLecturesPerTeacher}/${res.data.totalTeachingPeriods} per teacher)`
+          `Timetable filled for ${res.data.assignedInchargesCount || 0} class(es) and ${res.data.assignedPeriodSlotsCount || 0} periods (max ${res.data.maxLecturesPerTeacher}/${res.data.totalTeachingPeriods} per teacher)`
         );
       } else {
         render();
@@ -8348,7 +8348,7 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok) {
       await reloadWorkspace();
-      showToast(`Launched ${res.data.createdCount} Fee Challan(s)!`);
+      showToast(`Created ${res.data.createdCount} Fee Slip(s)!`);
     } else {
       render();
       showToast(res.data?.error || 'Could not launch fees');
@@ -11026,8 +11026,8 @@ function bindEvents() {
           const savedPct = Math.max(0, Math.round((1 - (out.fileMeta.compressionRatio || 1)) * 100));
           studentFilePreviewName.textContent =
             `${out.photoOriginalMeta.fileName} · ${Math.ceil(out.fileMeta.compressedSizeBytes / 1024)} KB` +
-            (savedPct > 0 ? ` (${savedPct}% saved)` : '') +
-            ` · SHA-256 ready`;
+            (savedPct > 0 ? ` (${savedPct}% smaller)` : '') +
+            ` · Ready to send`;
           studentFilePreviewWrap.classList.remove('hidden');
         }
       } catch (err) {
@@ -11327,7 +11327,7 @@ function bindEvents() {
           a.click();
           setTimeout(() => URL.revokeObjectURL(url), 3000);
           if (expectedSha && actualSha.toLowerCase() === expectedSha.toLowerCase()) {
-            showToast('Original file downloaded & SHA-256 verified!');
+            showToast('Original file downloaded and checked!');
           } else {
             showToast('Original file downloaded.');
           }
@@ -14301,7 +14301,7 @@ function findClassMention(q: string) {
 function findRelatedSuggestion(q: string, isUrdu: boolean, makeNav: (a: AdminTab, t: TeacherTab, s: StudentTab) => () => void) {
   if (/(salary|payroll|expense|budget|income|profit|تنخواہ|بجٹ|خرچہ|اکاؤنٹ)/i.test(q)) {
     return {
-      label: isUrdu ? 'فیس اور چالان سیکشن' : 'Fees & Challans',
+      label: isUrdu ? 'فیس اور چالان سیکشن' : 'Fees & Slips',
       action: makeNav('fees', 'today', 'fees'),
     };
   }
@@ -14453,8 +14453,8 @@ function interpretAppQuery(raw: string): {
   if (/(fee|challan|voucher|فیس|چالان|وؤچر|payment|پیمنٹ)/i.test(q)) {
     const pendingCount = (state.feeChallans || []).filter((c) => c.status !== 'Paid').length;
     return {
-      reply: isUrdu ? `اس وقت ${pendingCount} فیس چالان پینڈنگ ہیں۔` : `There are currently ${pendingCount} unpaid fee challans.`,
-      label: 'Open Fees & Challans',
+      reply: isUrdu ? `اس وقت ${pendingCount} فیس چالان پینڈنگ ہیں۔` : `There are currently ${pendingCount} unpaid fee slips.`,
+      label: 'Open Fees & Slips',
       action: makeNav('fees', 'today', 'fees'),
     };
   }
