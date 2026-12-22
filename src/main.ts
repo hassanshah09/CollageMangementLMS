@@ -586,6 +586,9 @@ const state: PortalState = {
   adminExamSubTab: 'rooms',
   teacherExamSubTab: 'duty',
   studentExamSubTab: 'datesheet',
+  sidebarExpandedGroups: [],
+  missingTeacherBannerDismissed: false,
+  missingTeacherBannerExpanded: false,
   selectedExamCycleId: '',
   selectedExamSlotId: '',
   ocrMarksRows: [],
@@ -6864,14 +6867,98 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-toggle-sidebar-group]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const groupId = btn.dataset.toggleSidebarGroup;
+      if (!groupId) return;
+      const current = new Set(state.sidebarExpandedGroups || []);
+      if (current.has(groupId)) {
+        current.delete(groupId);
+      } else {
+        current.add(groupId);
+      }
+      state.sidebarExpandedGroups = Array.from(current);
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sidebar-course-class]').forEach((btn) => {
+    btn.onclick = () => {
+      const cls = btn.dataset.sidebarCourseClass || 'All';
+      state.adminTab = 'courses';
+      state.courseClassFilter = cls;
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sidebar-teacher-subject]').forEach((btn) => {
+    btn.onclick = () => {
+      const scId = btn.dataset.sidebarTeacherSubject || '';
+      state.teacherTab = 'courses';
+      state.courseClassFilter = scId || 'All';
+      state.courseSelectedSubjectId = scId;
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sidebar-student-subject]').forEach((btn) => {
+    btn.onclick = () => {
+      const scId = btn.dataset.sidebarStudentSubject || '';
+      state.studentTab = 'courses';
+      state.courseClassFilter = scId || 'All';
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-missing-banner]').forEach((btn) => {
+    btn.onclick = () => {
+      state.missingTeacherBannerExpanded = !state.missingTeacherBannerExpanded;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-dismiss-missing-banner]').forEach((btn) => {
+    btn.onclick = () => {
+      state.missingTeacherBannerDismissed = true;
+      render();
+    };
+  });
+
+  const jumpToCard = (targetId: string) => {
+    const el = document.getElementById(targetId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('card-jump-highlight');
+    void el.offsetWidth;
+    el.classList.add('card-jump-highlight');
+    setTimeout(() => el.classList.remove('card-jump-highlight'), 1300);
+  };
+
   document.querySelectorAll<HTMLElement>('[data-open-teacher-att-sub]').forEach((el) => {
     el.onclick = () => {
       state.adminTab = 'overview';
       state.mobileDrawerOpen = false;
       render();
-      setTimeout(() => {
-        document.getElementById('admin-teacher-attendance-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }, 60);
+      setTimeout(() => jumpToCard('admin-teacher-attendance-section'), 60);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-card-target]').forEach((el) => {
+    el.onclick = () => {
+      const targetId = el.dataset.openCardTarget || '';
+      const tab = el.dataset.openCardTab;
+      if (tab && state.currentUser.role === 'admin') {
+        state.adminTab = tab as PortalState['adminTab'];
+      }
+      state.mobileDrawerOpen = false;
+      render();
+      if (targetId) {
+        setTimeout(() => jumpToCard(targetId), 60);
+      }
     };
   });
 
@@ -12843,7 +12930,11 @@ function bindEvents() {
     btn.onclick = () => {
       const val = btn.getAttribute('data-teacher-exam-subtab') as PortalState['teacherExamSubTab'];
       if (val === 'duty' || val === 'papers' || val === 'ocr') {
+        if (state.currentUser.role === 'teacher' && state.teacherTab !== 'exams') {
+          state.teacherTab = 'exams';
+        }
         state.teacherExamSubTab = val;
+        state.mobileDrawerOpen = false;
         render();
       }
     };
@@ -12853,7 +12944,11 @@ function bindEvents() {
     btn.onclick = () => {
       const val = btn.getAttribute('data-student-exam-subtab') as PortalState['studentExamSubTab'];
       if (val === 'datesheet' || val === 'results' || val === 'test_series') {
+        if (state.currentUser.role === 'student' && state.studentTab !== 'exams') {
+          state.studentTab = 'exams';
+        }
         state.studentExamSubTab = val;
+        state.mobileDrawerOpen = false;
         render();
       }
     };

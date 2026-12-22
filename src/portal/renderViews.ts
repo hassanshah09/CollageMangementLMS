@@ -528,6 +528,9 @@ export interface PortalState {
   adminExamSubTab: 'rooms' | 'scheduler' | 'seating' | 'results' | 'test_series' | 'performance';
   teacherExamSubTab: 'duty' | 'papers' | 'ocr';
   studentExamSubTab: 'datesheet' | 'results' | 'test_series';
+  sidebarExpandedGroups?: string[];
+  missingTeacherBannerDismissed?: boolean;
+  missingTeacherBannerExpanded?: boolean;
   selectedExamCycleId: string;
   selectedExamSlotId: string;
   ocrMarksRows: ExamMarkRow[];
@@ -897,6 +900,7 @@ function getFreeSubstitutesForTeacher(
 }
 
 function renderMissingTeacherAlertBanner(state: PortalState, compact = false): string {
+  if (state.missingTeacherBannerDismissed) return '';
   const dateKey = state.selectedDate || getTodayDateKey();
   const absentRecs = (state.teacherAttendance || []).filter(
     (r) => (!r.dateKey || r.dateKey === dateKey) && (r.status === 'Absent' || r.status === 'Leave')
@@ -908,54 +912,67 @@ function renderMissingTeacherAlertBanner(state: PortalState, compact = false): s
     (r) => !activeSubs.some((s) => s.permanentTeacherId.toLowerCase() === r.teacherId.toLowerCase())
   );
   if (uncovered.length === 0) return '';
+  const expanded = Boolean(state.missingTeacherBannerExpanded);
 
   return `
-    <div class="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 space-y-2.5 text-xs">
+    <div class="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 space-y-2.5 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <p class="font-extrabold text-rose-800 dark:text-rose-200 flex items-center gap-1.5">
+        <p class="font-bold text-rose-800 dark:text-rose-200 flex items-center gap-1.5 min-w-0">
           ${icon('alert', 'w-4 h-4 shrink-0')}
-          <span>${uncovered.length} Class${uncovered.length > 1 ? 'es' : ''} Without a Teacher Today — Please Assign a Substitute</span>
+          <span class="truncate">${uncovered.length} Class${uncovered.length > 1 ? 'es' : ''} Without a Teacher Today</span>
         </p>
-        ${compact ? `<button type="button" data-open-teacher-att-sub="1" class="h-7 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer">Open Teacher Attendance &rarr;</button>` : ''}
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" data-toggle-missing-banner class="h-7 px-2.5 rounded-lg bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-700 text-rose-700 dark:text-rose-200 text-[11px] font-semibold cursor-pointer">
+            ${expanded ? 'Hide List' : 'Show List'}
+          </button>
+          ${compact ? `<button type="button" data-open-teacher-att-sub="1" class="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer">Open Attendance</button>` : ''}
+          <button type="button" data-dismiss-missing-banner aria-label="Close notice" class="w-7 h-7 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-200 flex items-center justify-center cursor-pointer">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
       </div>
-      <div class="space-y-2">
-        ${uncovered
-          .map((r) => {
-            const teacher = state.directory.find((u) => u.id.toLowerCase() === r.teacherId.toLowerCase());
-            const tName = teacher ? formatUserDisplayName(teacher.name, teacher.nickname, teacher.id) : r.teacherId;
-            const myClasses = (state.classes || [])
-              .filter((c) => (c.teacherId || '').toLowerCase() === r.teacherId.toLowerCase())
-              .map((c) => formatClassDisplay(state, c.gradeLabel, c.sectionLabel, c.code));
-            const mySubjs = (state.subjectClasses || [])
-              .filter((sc) => (sc.teacherId || '').toLowerCase() === r.teacherId.toLowerCase())
-              .map((sc) => `${formatClassDisplay(state, sc.className)} (${sc.subjectName})`);
-            const affected = Array.from(new Set([...myClasses, ...mySubjs])).slice(0, 4).join(', ') || 'Assigned Classes';
-            const freeOpts = getFreeSubstitutesForTeacher(state, r.teacherId, dateKey);
-            return `<div class="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-rose-200 dark:border-rose-900/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div class="min-w-0">
-                <p class="font-bold text-slate-900 dark:text-white truncate">${esc(tName)} <span class="text-rose-600 dark:text-rose-400">(${esc(r.status)} today)</span></p>
-                <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate">Needs teacher for: ${esc(affected)}</p>
-              </div>
-              ${
-                compact
-                  ? ''
-                  : freeOpts.length === 0
-                  ? `<span class="text-[11px] text-rose-600 dark:text-rose-400 font-semibold shrink-0">No available teachers right now</span>`
-                  : `<div class="flex items-center gap-1.5 shrink-0">
-                      <select id="cover-pick-${esc(r.teacherId)}" class="ui-input h-8 px-2 text-[11px] max-w-[200px]">
-                        ${freeOpts
-                          .map(
-                            (fc) => `<option value="${esc(fc.teacher.id)}">${esc(formatUserDisplayName(fc.teacher.name, fc.teacher.nickname, fc.teacher.id))} · ${esc(fc.fieldLabel)}</option>`
-                          )
-                          .join('')}
-                      </select>
-                      <button type="button" data-assign-cover-teacher="${esc(r.teacherId)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[11px] font-bold cursor-pointer shrink-0">Assign Teacher</button>
-                    </div>`
-              }
-            </div>`;
-          })
-          .join('')}
-      </div>
+      ${
+        expanded
+          ? `<div class="space-y-2 max-h-60 overflow-y-auto pr-1">
+              ${uncovered
+                .map((r) => {
+                  const teacher = state.directory.find((u) => u.id.toLowerCase() === r.teacherId.toLowerCase());
+                  const tName = teacher ? formatUserDisplayName(teacher.name, teacher.nickname, teacher.id) : r.teacherId;
+                  const myClasses = (state.classes || [])
+                    .filter((c) => (c.teacherId || '').toLowerCase() === r.teacherId.toLowerCase())
+                    .map((c) => formatClassDisplay(state, c.gradeLabel, c.sectionLabel, c.code));
+                  const mySubjs = (state.subjectClasses || [])
+                    .filter((sc) => (sc.teacherId || '').toLowerCase() === r.teacherId.toLowerCase())
+                    .map((sc) => `${formatClassDisplay(state, sc.className)} (${sc.subjectName})`);
+                  const affected = Array.from(new Set([...myClasses, ...mySubjs])).slice(0, 4).join(', ') || 'Assigned Classes';
+                  const freeOpts = getFreeSubstitutesForTeacher(state, r.teacherId, dateKey);
+                  return `<div class="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/70 border border-rose-200 dark:border-rose-900/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <p class="font-bold text-slate-900 dark:text-white truncate">${esc(tName)} <span class="text-rose-600 dark:text-rose-400">(${esc(r.status)} today)</span></p>
+                      <p class="text-[11px] text-slate-600 dark:text-slate-300 truncate">Needs teacher for: ${esc(affected)}</p>
+                    </div>
+                    ${
+                      compact
+                        ? ''
+                        : freeOpts.length === 0
+                        ? `<span class="text-[11px] text-rose-600 dark:text-rose-400 font-semibold shrink-0">No available teachers right now</span>`
+                        : `<div class="flex items-center gap-1.5 shrink-0">
+                            <select id="cover-pick-${esc(r.teacherId)}" class="ui-input h-8 px-2 text-[11px] max-w-[200px]">
+                              ${freeOpts
+                                .map(
+                                  (fc) => `<option value="${esc(fc.teacher.id)}">${esc(formatUserDisplayName(fc.teacher.name, fc.teacher.nickname, fc.teacher.id))} · ${esc(fc.fieldLabel)}</option>`
+                                )
+                                .join('')}
+                            </select>
+                            <button type="button" data-assign-cover-teacher="${esc(r.teacherId)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[11px] font-bold cursor-pointer shrink-0">Assign Teacher</button>
+                          </div>`
+                    }
+                  </div>`;
+                })
+                .join('')}
+            </div>`
+          : ''
+      }
     </div>
   `;
 }
@@ -2518,21 +2535,33 @@ function renderWheelGraph(
 
 function renderMonthlyCatalogGraph(points: MonthlyCatalogPoint[], heading: string, subtitle: string): string {
   const activeMonths = points.filter((m) => m.present + m.absent + m.leave > 0);
-  const displayList = activeMonths.length > 0 ? points : points.slice(0, 6);
+  const displayList = points.length >= 12 ? points.slice(0, 12) : points;
+  const totalPresent = activeMonths.reduce((s, m) => s + m.present, 0);
+  const totalAbsent = activeMonths.reduce((s, m) => s + m.absent, 0);
+  const totalLeave = activeMonths.reduce((s, m) => s + m.leave, 0);
+  const totalMarked = totalPresent + totalAbsent + totalLeave;
+  const avgRate =
+    activeMonths.length > 0
+      ? Math.round(activeMonths.reduce((s, m) => s + m.rate, 0) / activeMonths.length)
+      : 0;
+  const bestMonth = activeMonths.reduce<MonthlyCatalogPoint | null>(
+    (best, cur) => (!best || cur.rate > best.rate ? cur : best),
+    null
+  );
   return `
-    <div class="card-surface p-5 space-y-4">
+    <div class="card-surface p-5 flex flex-col justify-between gap-4 h-full">
       <div class="flex items-center justify-between gap-2">
         <div>
           <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(heading)}</h3>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">${esc(subtitle)}</p>
         </div>
-        <span class="text-[11px] font-medium text-slate-500 dark:text-slate-400">Day-Wise %</span>
+        <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-[#0a2463] dark:text-amber-300 tabular-nums">${totalMarked > 0 ? `${avgRate}% Avg` : 'Live %'}</span>
       </div>
       <div class="grid grid-cols-6 sm:grid-cols-12 gap-2 items-end h-44 pt-4 border-b border-slate-200 dark:border-slate-800 pb-2">
         ${displayList
           .map((m) => {
             const total = m.present + m.absent + m.leave;
-            const heightPct = total > 0 ? Math.max(12, Math.round(m.rate)) : 6;
+            const heightPct = total > 0 ? Math.max(12, Math.round(m.rate)) : 8;
             const barColor =
               total === 0
                 ? 'bg-slate-200 dark:bg-slate-800'
@@ -2547,11 +2576,29 @@ function renderMonthlyCatalogGraph(points: MonthlyCatalogPoint[], heading: strin
                 <div class="w-full max-w-[26px] flex-1 flex items-end justify-center bg-slate-100/70 dark:bg-slate-900 rounded-md overflow-hidden">
                   <div class="w-full ${barColor} rounded-t-md transition-all" style="height:${heightPct}%"></div>
                 </div>
-                <span class="text-[10px] font-semibold text-slate-500 dark:text-slate-400">${esc(m.label)}</span>
+                <span class="text-[10px] font-semibold text-slate-500 dark:text-slate-400 truncate max-w-full">${esc(m.label)}</span>
               </div>
             `;
           })
           .join('')}
+      </div>
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+        <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+          <p class="text-[10px] text-slate-500 uppercase font-semibold">Best</p>
+          <p class="font-bold text-emerald-700 dark:text-emerald-400 truncate mt-0.5">${bestMonth ? `${esc(bestMonth.label)} (${Math.round(bestMonth.rate)}%)` : '—'}</p>
+        </div>
+        <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+          <p class="text-[10px] text-slate-500 uppercase font-semibold">Present</p>
+          <p class="font-mono font-bold text-slate-900 dark:text-white mt-0.5 tabular-nums">${totalPresent}</p>
+        </div>
+        <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+          <p class="text-[10px] text-slate-500 uppercase font-semibold">Absent</p>
+          <p class="font-mono font-bold text-rose-600 dark:text-rose-400 mt-0.5 tabular-nums">${totalAbsent}</p>
+        </div>
+        <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+          <p class="text-[10px] text-slate-500 uppercase font-semibold">Leave</p>
+          <p class="font-mono font-bold text-amber-600 dark:text-amber-400 mt-0.5 tabular-nums">${totalLeave}</p>
+        </div>
       </div>
       <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 dark:text-slate-400">
         <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-600"></span> 85%+ Good</span>
@@ -5979,65 +6026,157 @@ export function renderAppShell(state: PortalState): string {
           ${navItems
             .map((item) => {
               const active = item.id === resolvedNavActive;
-              const subLinks: Array<{ label: string; attrs: string; isActive: boolean }> =
-                role === 'admin' && active
-                  ? item.id === 'registry'
-                    ? [
-                        { label: "Today's Roll Call", attrs: `data-nav-tab="registry" data-admin-reg-sub="classes"`, isActive: true },
-                        { label: 'Teacher Attendance', attrs: `data-open-teacher-att-sub="1"`, isActive: false },
-                        { label: 'Yearly Reports', attrs: `data-nav-tab="analytics"`, isActive: state.adminTab === 'analytics' },
-                      ]
-                    : item.id === 'fees'
-                    ? [
-                        { label: 'Fee Challans', attrs: `data-finance-subtab="challans"`, isActive: (state.financeSubTab || 'challans') === 'challans' },
-                        { label: 'Teacher Salaries', attrs: `data-finance-subtab="salaries"`, isActive: state.financeSubTab === 'salaries' },
-                        { label: 'Expenses & Budget', attrs: `data-finance-subtab="expenses"`, isActive: state.financeSubTab === 'expenses' },
-                        { label: 'Banks & Auto-Fee', attrs: `data-finance-subtab="setup"`, isActive: state.financeSubTab === 'setup' },
-                      ]
-                    : item.id === 'exams'
-                    ? [
-                        { label: 'Rooms & Papers', attrs: `data-admin-exam-subtab="rooms"`, isActive: (state.adminExamSubTab || 'rooms') === 'rooms' },
-                        { label: 'Date Sheet', attrs: `data-admin-exam-subtab="scheduler"`, isActive: state.adminExamSubTab === 'scheduler' },
-                        { label: 'Seating Plan', attrs: `data-admin-exam-subtab="seating"`, isActive: state.adminExamSubTab === 'seating' },
-                        { label: 'Results', attrs: `data-admin-exam-subtab="results"`, isActive: state.adminExamSubTab === 'results' },
-                      ]
-                    : item.id === 'incharges'
-                    ? [
-                        { label: 'Sections (A–F+)', attrs: `data-nav-tab="incharges"`, isActive: state.adminTab === 'incharges' },
-                        { label: 'Timetable & Subjects', attrs: `data-nav-tab="subjects"`, isActive: state.adminTab === 'subjects' },
-                      ]
-                    : []
-                  : [];
+              const expandedGroups = state.sidebarExpandedGroups || [];
+              const isExpanded = expandedGroups.includes(item.id);
+              const subLinks: Array<{ label: string; attrs: string; isActive: boolean }> = (() => {
+                if (role === 'admin') {
+                  if (item.id === 'registry') {
+                    return [
+                      { label: "Today's Roll Call", attrs: `data-nav-tab="registry"`, isActive: state.adminTab === 'registry' },
+                      { label: 'Teacher Attendance', attrs: `data-open-teacher-att-sub="1"`, isActive: false },
+                      { label: 'Off Days & Holidays', attrs: `data-open-card-target="working-schedule-card" data-open-card-tab="overview"`, isActive: false },
+                      { label: 'Yearly Reports', attrs: `data-nav-tab="analytics"`, isActive: state.adminTab === 'analytics' },
+                    ];
+                  }
+                  if (item.id === 'exams') {
+                    return [
+                      { label: 'Rooms & Papers', attrs: `data-admin-exam-subtab="rooms"`, isActive: state.adminTab === 'exams' && (state.adminExamSubTab || 'rooms') === 'rooms' },
+                      { label: 'Date Sheet', attrs: `data-admin-exam-subtab="scheduler"`, isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'scheduler' },
+                      { label: 'Seating Plan', attrs: `data-admin-exam-subtab="seating"`, isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'seating' },
+                      { label: 'Test Series', attrs: `data-admin-exam-subtab="test_series"`, isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'test_series' },
+                      { label: 'Results', attrs: `data-admin-exam-subtab="results"`, isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'results' },
+                    ];
+                  }
+                  if (item.id === 'courses') {
+                    const uniqueGrades = Array.from(
+                      new Set((state.subjectClasses || []).map((sc) => sc.className).filter(Boolean))
+                    );
+                    const gradeLinks = uniqueGrades.slice(0, 12).map((g) => ({
+                      label: formatClassDisplay(state, g),
+                      attrs: `data-sidebar-course-class="${esc(g)}"`,
+                      isActive: state.adminTab === 'courses' && state.courseClassFilter === g,
+                    }));
+                    return [
+                      { label: 'All Classes & Diary', attrs: `data-sidebar-course-class="All"`, isActive: state.adminTab === 'courses' && (state.courseClassFilter || 'All') === 'All' },
+                      ...gradeLinks,
+                    ];
+                  }
+                  if (item.id === 'fees') {
+                    return [
+                      { label: 'Fee Challans', attrs: `data-finance-subtab="challans"`, isActive: state.adminTab === 'fees' && (state.financeSubTab || 'challans') === 'challans' },
+                      { label: 'Teacher Salaries', attrs: `data-finance-subtab="salaries"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'salaries' },
+                      { label: 'Expenses & Budget', attrs: `data-finance-subtab="expenses"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'expenses' },
+                      { label: 'Banks & Auto-Fee', attrs: `data-finance-subtab="setup"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'setup' },
+                    ];
+                  }
+                  if (item.id === 'incharges') {
+                    return [
+                      { label: 'Class Sections (A–F+)', attrs: `data-nav-tab="incharges"`, isActive: state.adminTab === 'incharges' },
+                      { label: 'Timetable & Subjects', attrs: `data-nav-tab="subjects"`, isActive: state.adminTab === 'subjects' },
+                    ];
+                  }
+                  if (item.id === 'reports') {
+                    return [
+                      { label: 'Leaves & Audit', attrs: `data-nav-tab="reports"`, isActive: state.adminTab === 'reports' },
+                      { label: 'Notices & Tours', attrs: `data-nav-tab="announcements"`, isActive: state.adminTab === 'announcements' },
+                      { label: 'School Settings', attrs: `data-nav-tab="profile"`, isActive: state.adminTab === 'profile' },
+                    ];
+                  }
+                }
+                if (role === 'teacher') {
+                  if (item.id === 'courses') {
+                    const mySubjs = (state.subjectClasses || []).filter(
+                      (sc) => (sc.teacherId || '').toLowerCase() === (state.currentUser?.id || '').toLowerCase()
+                    );
+                    return [
+                      { label: 'All My Courses', attrs: `data-sidebar-teacher-subject=""`, isActive: state.teacherTab === 'courses' && (state.courseClassFilter || 'All') === 'All' },
+                      ...mySubjs.map((sc) => ({
+                        label: `${formatClassDisplay(state, sc.className)} · ${sc.subjectName}`,
+                        attrs: `data-sidebar-teacher-subject="${esc(sc.id)}"`,
+                        isActive: state.teacherTab === 'courses' && (state.courseClassFilter === sc.id || state.courseSelectedSubjectId === sc.id),
+                      })),
+                    ];
+                  }
+                  if (item.id === 'exams') {
+                    return [
+                      { label: 'Exam Duty', attrs: `data-teacher-exam-subtab="duty"`, isActive: state.teacherTab === 'exams' && (state.teacherExamSubTab || 'duty') === 'duty' },
+                      { label: 'Exam Papers', attrs: `data-teacher-exam-subtab="papers"`, isActive: state.teacherTab === 'exams' && state.teacherExamSubTab === 'papers' },
+                      { label: 'Marks & OCR', attrs: `data-teacher-exam-subtab="ocr"`, isActive: state.teacherTab === 'exams' && state.teacherExamSubTab === 'ocr' },
+                    ];
+                  }
+                }
+                if (role === 'student') {
+                  if (item.id === 'courses') {
+                    const mySubjs = state.subjectClasses || [];
+                    return [
+                      { label: 'All Subjects', attrs: `data-sidebar-student-subject=""`, isActive: state.studentTab === 'courses' && (state.courseClassFilter || 'All') === 'All' },
+                      ...mySubjs.map((sc) => ({
+                        label: sc.subjectName,
+                        attrs: `data-sidebar-student-subject="${esc(sc.id)}"`,
+                        isActive: state.studentTab === 'courses' && state.courseClassFilter === sc.id,
+                      })),
+                    ];
+                  }
+                  if (item.id === 'exams') {
+                    return [
+                      { label: 'Date Sheet & Seat', attrs: `data-student-exam-subtab="datesheet"`, isActive: state.studentTab === 'exams' && (state.studentExamSubTab || 'datesheet') === 'datesheet' },
+                      { label: 'Test Series', attrs: `data-student-exam-subtab="test_series"`, isActive: state.studentTab === 'exams' && state.studentExamSubTab === 'test_series' },
+                      { label: 'Results', attrs: `data-student-exam-subtab="results"`, isActive: state.studentTab === 'exams' && state.studentExamSubTab === 'results' },
+                    ];
+                  }
+                }
+                return [];
+              })();
+              const hasSubmenu = subLinks.length > 0;
               return `
                   ${item===navItems[0]?'<small>Workspace</small>':role==='admin'&&item.id==='registry'?'<small>Academics</small>':role==='admin'&&item.id==='fees'?'<small>Management</small>':item.id==='profile'?'<small>Account</small>':''}
-                  <button aria-current="${active?'page':'false'}"
-                  type="button"
-                  data-nav-tab="${item.id}"
-                  class="w-full h-10 px-3 rounded-xl flex items-center justify-between text-xs sm:text-sm transition-colors cursor-pointer ${
+                  <div class="flex items-center gap-1 rounded-xl transition-colors ${
                     active
-                      ? 'bg-white/12 text-white font-semibold ring-1 ring-amber-400/40'
-                      : 'text-slate-300 hover:bg-white/8 hover:text-white font-medium'
-                  }"
-                >
-                  <span class="flex items-center gap-3 min-w-0">
-                    <span class="${active ? 'text-amber-400' : 'text-slate-400'} shrink-0">
-                      ${icon(item.iconName, 'w-[18px] h-[18px]')}
-                    </span>
-                      <span class="leading-tight">${esc(item.label)}</span>
-                  </span>
-                  ${(() => {
-                    const badge = getNavBadge(state, item.id);
-                    return badge
-                      ? `<span class="px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-extrabold ${badge.toneClass} tabular-nums shadow-xs">${badge.count}</span>`
-                      : '';
-                  })()}
-                </button>
+                      ? 'bg-white/12 text-white ring-1 ring-amber-400/40'
+                      : 'text-slate-300 hover:bg-white/8 hover:text-white'
+                  }">
+                    <button aria-current="${active?'page':'false'}"
+                      type="button"
+                      data-nav-tab="${item.id}"
+                      class="flex-1 min-w-0 h-10 px-3 rounded-xl flex items-center justify-between text-xs sm:text-sm cursor-pointer ${
+                        active ? 'font-semibold text-white' : 'font-medium text-inherit'
+                      }"
+                    >
+                      <span class="flex items-center gap-3 min-w-0">
+                        <span class="${active ? 'text-amber-400' : 'text-slate-400'} shrink-0">
+                          ${icon(item.iconName, 'w-[18px] h-[18px]')}
+                        </span>
+                        <span class="leading-tight truncate">${esc(item.label)}</span>
+                      </span>
+                      ${(() => {
+                        const badge = getNavBadge(state, item.id);
+                        return badge
+                          ? `<span class="px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-extrabold ${badge.toneClass} tabular-nums shadow-xs shrink-0">${badge.count}</span>`
+                          : '';
+                      })()}
+                    </button>
+                    ${
+                      hasSubmenu
+                        ? `<button
+                            type="button"
+                            data-toggle-sidebar-group="${esc(item.id)}"
+                            aria-expanded="${isExpanded ? 'true' : 'false'}"
+                            aria-label="${isExpanded ? 'Collapse' : 'Expand'} ${esc(item.label)} menu"
+                            class="w-8 h-8 mr-1 rounded-lg flex items-center justify-center text-slate-300 hover:text-amber-300 hover:bg-white/10 transition-all shrink-0 cursor-pointer"
+                          >
+                            <span class="inline-flex transition-transform duration-150 ${isExpanded ? 'rotate-90 text-amber-300' : ''}">
+                              ${icon('chevron-right', 'w-4 h-4')}
+                            </span>
+                          </button>`
+                        : ''
+                    }
+                  </div>
                 ${
-                  subLinks.length > 0
+                  hasSubmenu && isExpanded
                     ? `<div class="sidebar-submenu pl-8 pr-2 py-1 space-y-0.5">
                         ${subLinks
                           .map(
-                            (sl) => `<button type="button" ${sl.attrs} class="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
+                            (sl) => `<button type="button" ${sl.attrs} class="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer truncate block ${
                               sl.isActive
                                 ? 'text-amber-300 bg-white/10 font-bold'
                                 : 'text-slate-300/85 hover:text-white hover:bg-white/6 font-medium'
@@ -12238,7 +12377,42 @@ function renderStudentContent(state: PortalState): string {
               'My Monthly Attendance Catalog',
               'See how your daily attendance looks each month'
             )
-          : ''
+          : (() => {
+              const totalMarked = present + absent + leave;
+              const pct = totalMarked > 0 ? Math.round((present / totalMarked) * 100) : 0;
+              const unpaidCount = (state.feeChallans || []).filter((f) => f.status !== 'Paid').length;
+              const usedLeaves = quota?.usedDays ?? 0;
+              const limitLeaves = quota?.limit ?? state.annualLeaveLimit ?? DEFAULT_ANNUAL_LEAVE_LIMIT;
+              return `<div class="card-surface p-5 flex flex-col justify-between gap-4 h-full">
+                <div>
+                  <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Quick Attendance &amp; School Summary</h3>
+                  <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Live snapshot of your attendance, leave balance, and pending actions</p>
+                </div>
+                <div class="grid grid-cols-2 gap-3 text-xs">
+                  <div class="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/60">
+                    <p class="text-[10px] font-semibold uppercase text-emerald-700 dark:text-emerald-300">Attendance Rate</p>
+                    <p class="font-display text-2xl font-bold text-emerald-800 dark:text-emerald-200 mt-1 tabular-nums">${pct}%</p>
+                  </div>
+                  <div class="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/60">
+                    <p class="text-[10px] font-semibold uppercase text-amber-800 dark:text-amber-300">Leaves Used</p>
+                    <p class="font-display text-2xl font-bold text-amber-900 dark:text-amber-200 mt-1 tabular-nums">${usedLeaves} / ${limitLeaves}</p>
+                  </div>
+                  <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                    <p class="text-[10px] font-semibold uppercase text-slate-500">Marked Days</p>
+                    <p class="font-display text-xl font-bold text-slate-900 dark:text-white mt-1 tabular-nums">${totalMarked}</p>
+                  </div>
+                  <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+                    <p class="text-[10px] font-semibold uppercase text-slate-500">Unpaid Fees</p>
+                    <p class="font-display text-xl font-bold ${unpaidCount > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400'} mt-1 tabular-nums">${unpaidCount}</p>
+                  </div>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                  <button type="button" data-nav-tab="courses" class="ui-btn-secondary ui-btn-sm">My Courses &rarr;</button>
+                  <button type="button" data-nav-tab="leave" class="ui-btn-secondary ui-btn-sm">Apply Leave</button>
+                  ${unpaidCount > 0 ? `<button type="button" data-nav-tab="fees" class="ui-btn-accent ui-btn-sm">View Fees</button>` : ''}
+                </div>
+              </div>`;
+            })()
       }
     </div>
 
