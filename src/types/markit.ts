@@ -228,7 +228,9 @@ export interface TeacherSubstitution {
   endDate: string;
   durationDays: number;
   reason?: string;
-  status: 'active' | 'completed' | 'cancelled';
+  status: 'pending' | 'active' | 'rejected' | 'completed' | 'cancelled';
+  requestedByRole?: 'teacher' | 'admin';
+  respondedAt?: string;
   createdAt: string;
   createdAtMs: number;
   endedAt?: string;
@@ -323,6 +325,8 @@ export interface FeeChallan {
   paymentReference?: string;
   paymentDate?: string;
   paidAmount?: number;
+  paymentProofMode?: 'computerized_receipt_deleted' | 'manual_trx';
+  receiptDeletedAt?: string;
   verifiedBy?: string;
   verifiedAt?: string;
   rejectionReason?: string;
@@ -572,6 +576,32 @@ export type AnnouncementAudience =
 
 export type AnnouncementCategory = 'general' | 'tour' | 'exam' | 'holiday' | 'urgent';
 
+export interface TourFormField {
+  id: string;
+  label: string;
+  required?: boolean;
+  type?: 'text' | 'tel' | 'number';
+}
+
+export interface TourRegistration {
+  id: string;
+  announcementId: string;
+  studentId: string;
+  studentName: string;
+  className: string;
+  sectionCode?: string;
+  answers: Record<string, string>;
+  feeAmount: number;
+  status: 'pending_fee' | 'proof_submitted' | 'paid';
+  paymentBankName?: string;
+  paymentReference?: string;
+  paymentProofMode?: 'computerized_receipt_deleted' | 'manual_trx';
+  receiptDeletedAt?: string;
+  createdAt: string;
+  createdAtMs: number;
+  paidAt?: string;
+}
+
 export interface SchoolAnnouncement {
   id: string;
   title: string;
@@ -585,6 +615,12 @@ export interface SchoolAnnouncement {
   tourDate?: string;
   tourDestination?: string;
   tourFee?: number;
+  tourFields?: TourFormField[];
+  tourUseCustomAccount?: boolean;
+  tourBankName?: string;
+  tourAccountTitle?: string;
+  tourAccountNumber?: string;
+  tourIban?: string;
   showAsPopup: boolean;
   createdBy: string;
   createdByName: string;

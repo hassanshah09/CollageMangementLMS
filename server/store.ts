@@ -87,6 +87,8 @@ import {
   type TeacherDutyItem,
   type TeacherSubstitution,
   type TimetableSlot,
+  type TourFormField,
+  type TourRegistration,
   type UserLeaveQuota,
   type UserNotification,
   type UserRole,
@@ -233,6 +235,7 @@ export interface StoreState {
   teacherSalaries?: TeacherSalaryRecord[];
   defaultTeacherSalary?: number;
   expenses?: SchoolExpenseRecord[];
+  tourRegistrations?: TourRegistration[];
 }
 
 export interface StorePersistence {
@@ -547,9 +550,9 @@ function makeInitialUsers(): StoredUserRecord[] {
 }
 
 function formatSectionShortLabel(gradeName: string, gradeCode: string, letter: SectionLetter): string {
-  if (gradeCode === 'NUR' || gradeName === 'Nursery') return `Nursery-${letter}`;
+  if (gradeCode === 'NUR' || gradeName === 'Nursery') return `Nursery ${letter}`;
   const num = gradeCode.replace(/^C/, '');
-  return `${num}${letter}`;
+  return `${num} ${letter}`;
 }
 
 function makeInitialSectionConfigs(users: StoredUserRecord[], isEmpty = false): ClassSectionConfig[] {
@@ -3542,6 +3545,7 @@ export class MarkItStore {
         defaultTeacherSalary: fees ? this.getDefaultTeacherSalary() : undefined,
         teacherAttendanceWindow: attendance ? this.getTeacherAttendanceWindow() : undefined,
         announcements: allowed('announcements') ? this.getAnnouncementsForRole('admin') : [],
+        tourRegistrations: allowed('announcements') ? this.getTourRegistrations() : [],
         passwordResetRequests: allowed('requests') ? this.state.passwordResetRequests.filter(r=>r.status==='Pending'&&
           ['student','teacher'].includes(r.userRole)).map(r=>({...r,issuedPassword:undefined})) : [],
         examResultSubmissions: allowed('results') ? this.getExamResultSubmissions() : [],
@@ -3597,6 +3601,7 @@ export class MarkItStore {
         broadcastSentAt: this.state.broadcastSentAt,
         notifications: baseNotifications,
         announcements: visibleAnnouncements,
+        tourRegistrations: this.getTourRegistrations(),
         directory: this.state.users
           .filter((u) => u.role === 'student' || u.role === 'teacher')
           .map((u) => this.toPublicUser(u, true)),
@@ -3837,6 +3842,7 @@ export class MarkItStore {
       broadcastSentAt: null,
       notifications: baseNotifications,
       announcements: visibleAnnouncements,
+      tourRegistrations: this.getTourRegistrations(user.id),
       directory: [],
       customProfileFields: this.getCustomProfileFields(),
     };
@@ -7326,6 +7332,7 @@ export class MarkItStore {
     reason?: string;
     actorId: string;
     actorName: string;
+    requestedByRole?: 'teacher' | 'admin';
   }): { substitution: TeacherSubstitution; recipientIds: string[] } | { error: string } {
     const perm = this.state.users.find(
       (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() === params.permanentTeacherId.trim().toLowerCase()
@@ -7359,10 +7366,31 @@ export class MarkItStore {
       this.state.teacherSubstitutions = [];
     }
 
-    // Complete/replace any previous overlapping active substitution for this permanent teacher
+    // Prevent booking a substitute who is Absent or on Leave on the startDate
+    const subAtt = this.state.teacherAttendanceByDate?.[startDate]?.[sub.id.toLowerCase()];
+    if (subAtt && (subAtt.status === 'Absent' || subAtt.status === 'Leave')) {
+      return { error: `${sub.name} is marked ${subAtt.status} on ${startDate}. Please pick another available teacher.` };
+    }
+
+    // Prevent double-booking a substitute who is already assigned or requested for another absent teacher on overlapping dates
+    const alreadyBookedSub = this.state.teacherSubstitutions.find(
+      (prev) =>
+        (prev.status === 'active' || prev.status === 'pending') &&
+        prev.substituteTeacherId.toLowerCase() === sub.id.toLowerCase() &&
+        prev.permanentTeacherId.toLowerCase() !== perm.id.toLowerCase() &&
+        prev.startDate <= endDate &&
+        prev.endDate >= startDate
+    );
+    if (alreadyBookedSub) {
+      return {
+        error: `${sub.name} is already ${alreadyBookedSub.status === 'pending' ? 'requested' : 'assigned'} to cover ${alreadyBookedSub.gradeLabel || alreadyBookedSub.permanentTeacherName} on ${alreadyBookedSub.startDate}. Please pick another available teacher.`,
+      };
+    }
+
+    // Complete/replace any previous overlapping active/pending substitution for this permanent teacher
     for (const prev of this.state.teacherSubstitutions) {
       if (
-        prev.status === 'active' &&
+        (prev.status === 'active' || prev.status === 'pending') &&
         prev.permanentTeacherId.toLowerCase() === perm.id.toLowerCase()
       ) {
         prev.status = 'cancelled';
@@ -7371,6 +7399,7 @@ export class MarkItStore {
       }
     }
 
+    const isTeacherRequest = params.requestedByRole === 'teacher';
     const nowTime = formatNowTime();
     const item: TeacherSubstitution = {
       id: `SUBT-${Date.now().toString(36).toUpperCase()}`,
@@ -7387,7 +7416,8 @@ export class MarkItStore {
       endDate,
       durationDays,
       reason: params.reason?.trim() || 'Teacher unavailable / on leave',
-      status: 'active',
+      status: isTeacherRequest ? 'pending' : 'active',
+      requestedByRole: isTeacherRequest ? 'teacher' : 'admin',
       createdAt: `${nowTime} · ${startDate}`,
       createdAtMs: Date.now(),
     };
@@ -7397,12 +7427,39 @@ export class MarkItStore {
     const classDesc = item.gradeLabel || 'Class';
     const subjDesc = item.subjectNames.length > 0 ? item.subjectNames.join(', ') : 'Daily Attendance & Courses';
 
+    if (isTeacherRequest) {
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-SUBT-REQ`,
+        targetUserId: sub.id,
+        type: 'system',
+        title: `Substitute Request (${durationDays}d) · ${classDesc}`,
+        message: `${perm.name} asked you to take ${classDesc} (${subjDesc}) from ${startDate} to ${endDate}. Open Daily Attendance to Accept or say I Can't Take It.`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+
+      this.addAudit({
+        category: 'roster',
+        badgeLabel: `Sub Request (${durationDays}d)`,
+        secondaryBadge: startDate,
+        title: `${perm.name} requested ${sub.name}`,
+        target: `${classDesc} · ${subjDesc}`,
+        actor: `${params.actorName} (${params.actorId})`,
+        changeSummary: `Waiting for ${sub.name} to accept or decline (${startDate} → ${endDate})`,
+        reason: item.reason || 'Teacher substitution request',
+      });
+
+      this.state.notifications = this.state.notifications.slice(0, 500);
+      this.save();
+      return { substitution: item, recipientIds: [sub.id] };
+    }
+
     this.state.notifications.unshift({
       id: `NTF-${Date.now()}-SUBT-SUB`,
       targetUserId: sub.id,
       type: 'system',
-      title: `Substitution Assigned (${durationDays}d) · ${classDesc}`,
-      message: `${perm.name} assigned ${classDesc} (${subjDesc}) to you from ${startDate} to ${endDate}. Full attendance & course upload access active.`,
+      title: `Substitute Class Assigned (${durationDays}d) · ${classDesc}`,
+      message: `${params.actorName} assigned ${classDesc} (${subjDesc}) to you for ${perm.name} from ${startDate} to ${endDate}.`,
       createdAt: `${nowTime} · Today`,
       read: false,
     });
@@ -7411,8 +7468,8 @@ export class MarkItStore {
       id: `NTF-${Date.now()}-SUBT-ADM`,
       targetUserId: 'admin',
       type: 'system',
-      title: `Class Substitution · ${perm.name} → ${sub.name}`,
-      message: `${sub.name} is substituting for ${perm.name} (${classDesc}) for ${durationDays} day(s): ${startDate} → ${endDate}.`,
+      title: `Substitute Assigned · ${perm.name} → ${sub.name}`,
+      message: `${sub.name} will take ${perm.name}'s class (${classDesc}) for ${durationDays} day(s): ${startDate} → ${endDate}.`,
       createdAt: `${nowTime} · Today`,
       read: false,
     });
@@ -7453,6 +7510,87 @@ export class MarkItStore {
       substitution: item,
       recipientIds: [sub.id, 'admin', ...classStudents.map((s) => s.id)],
     };
+  }
+
+  public respondTeacherSubstitution(
+    subId: string,
+    responderId: string,
+    responderName: string,
+    action: 'accept' | 'reject'
+  ): { substitution: TeacherSubstitution; recipientIds: string[] } | { error: string } {
+    const sub = (this.state.teacherSubstitutions || []).find((s) => s.id === subId);
+    if (!sub) return { error: 'Substitution request not found.' };
+    if (sub.substituteTeacherId.toLowerCase() !== responderId.toLowerCase()) {
+      return { error: 'Only the requested teacher can respond to this cover request.' };
+    }
+    if (sub.status !== 'pending') {
+      return { substitution: sub, recipientIds: [] };
+    }
+    const nowTime = formatNowTime();
+    const todayKey = getTodayDateKey();
+    sub.respondedAt = `${nowTime} · ${todayKey}`;
+
+    if (action === 'accept') {
+      sub.status = 'active';
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-SUBACC-P`,
+        targetUserId: sub.permanentTeacherId,
+        type: 'system',
+        title: `Cover Accepted · ${sub.gradeLabel || 'Class'}`,
+        message: `${responderName} accepted your cover request for ${sub.gradeLabel || 'Class'} (${sub.startDate} → ${sub.endDate}).`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-SUBACC-A`,
+        targetUserId: 'admin',
+        type: 'system',
+        title: `Substitute Confirmed · ${sub.permanentTeacherName} → ${responderName}`,
+        message: `${responderName} accepted cover for ${sub.gradeLabel || 'Class'} (${sub.startDate} → ${sub.endDate}).`,
+        createdAt: `${nowTime} · Today`,
+        read: false,
+      });
+      this.state.notifications = this.state.notifications.slice(0, 500);
+      this.save();
+      return { substitution: sub, recipientIds: [sub.permanentTeacherId, 'admin'] };
+    }
+
+    // Rejected -> escalate to Admin so they can assign a free teacher immediately
+    sub.status = 'rejected';
+    sub.endedAt = `${nowTime} · ${todayKey}`;
+    sub.endedReason = `Rejected by ${responderName}`;
+
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-SUBREJ-P`,
+      targetUserId: sub.permanentTeacherId,
+      type: 'system',
+      title: `Cover Request Declined · ${sub.gradeLabel || 'Class'}`,
+      message: `${responderName} declined your cover request. Admin has been notified to assign a free teacher.`,
+      createdAt: `${nowTime} · Today`,
+      read: false,
+    });
+    this.state.notifications.unshift({
+      id: `NTF-${Date.now()}-SUBREJ-A`,
+      targetUserId: 'admin',
+      type: 'system',
+      title: `Action Needed · Class Vacant (${sub.gradeLabel || 'Class'})`,
+      message: `${responderName} declined to cover for ${sub.permanentTeacherName} (${sub.gradeLabel || 'Class'}). Open Teacher Attendance to assign an available cover teacher.`,
+      createdAt: `${nowTime} · Today`,
+      read: false,
+    });
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Sub Rejected',
+      secondaryBadge: sub.startDate,
+      title: `${responderName} declined cover for ${sub.permanentTeacherName}`,
+      target: sub.gradeLabel || 'Class',
+      actor: `${responderName} (${responderId})`,
+      changeSummary: 'Escalated to Admin for free teacher assignment',
+      reason: sub.reason || 'Teacher declined cover request',
+    });
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return { substitution: sub, recipientIds: [sub.permanentTeacherId, 'admin'] };
   }
 
   public endTeacherSubstitution(
@@ -8391,6 +8529,12 @@ export class MarkItStore {
     tourDate?: string;
     tourDestination?: string;
     tourFee?: number;
+    tourFields?: TourFormField[];
+    tourUseCustomAccount?: boolean;
+    tourBankName?: string;
+    tourAccountTitle?: string;
+    tourAccountNumber?: string;
+    tourIban?: string;
     showAsPopup: boolean;
     actorId: string;
     actorName: string;
@@ -8407,6 +8551,26 @@ export class MarkItStore {
     const cleanIds = Array.isArray(params.targetUserIds)
       ? Array.from(new Set(params.targetUserIds.map((id) => String(id || '').trim()).filter(Boolean)))
       : undefined;
+    const defaultTourFields: TourFormField[] = [
+      { id: 'studentName', label: 'Student Full Name', required: true, type: 'text' },
+      { id: 'fatherName', label: 'Father / Guardian Name', required: true, type: 'text' },
+      { id: 'parentPhone', label: 'Parent Phone Number', required: true, type: 'tel' },
+      { id: 'emergencyContact', label: 'Emergency Contact', required: false, type: 'tel' },
+      { id: 'medicalNote', label: 'Medical / Allergy Note (Optional)', required: false, type: 'text' },
+    ];
+    const cleanTourFields =
+      params.category === 'tour'
+        ? Array.isArray(params.tourFields) && params.tourFields.length > 0
+          ? params.tourFields
+              .map((f, idx) => ({
+                id: String(f.id || `field_${idx + 1}`).replace(/[^a-zA-Z0-9_]/g, '_'),
+                label: String(f.label || '').trim(),
+                required: Boolean(f.required),
+                type: (f.type === 'tel' || f.type === 'number' ? f.type : 'text') as 'text' | 'tel' | 'number',
+              }))
+              .filter((f) => f.label.length > 0)
+          : defaultTourFields
+        : undefined;
     const ann: SchoolAnnouncement = {
       id: `ANN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
       title: cleanTitle || (params.category === 'tour' ? 'School Tour / Trip Notice' : 'Important School Notice'),
@@ -8423,6 +8587,12 @@ export class MarkItStore {
         typeof params.tourFee === 'number' && Number.isFinite(params.tourFee) && params.tourFee >= 0
           ? Math.round(params.tourFee)
           : undefined,
+      tourFields: cleanTourFields,
+      tourUseCustomAccount: params.category === 'tour' ? Boolean(params.tourUseCustomAccount) : undefined,
+      tourBankName: params.tourUseCustomAccount ? params.tourBankName?.trim() || undefined : undefined,
+      tourAccountTitle: params.tourUseCustomAccount ? params.tourAccountTitle?.trim() || undefined : undefined,
+      tourAccountNumber: params.tourUseCustomAccount ? params.tourAccountNumber?.trim() || undefined : undefined,
+      tourIban: params.tourUseCustomAccount ? params.tourIban?.trim() || undefined : undefined,
       showAsPopup: params.showAsPopup !== false,
       createdBy: params.actorId,
       createdByName: params.actorName || 'Principal',
@@ -9712,7 +9882,9 @@ export class MarkItStore {
     bankProvider: BankProvider,
     paymentReference: string,
     paymentDate?: string,
-    paidAmount?: number
+    paidAmount?: number,
+    customBankName?: string,
+    paymentProofMode?: 'computerized_receipt_deleted' | 'manual_trx'
   ) {
     if (!this.state.feeChallans) return { error: 'Challan not found.' };
     const ch = this.state.feeChallans.find(
@@ -9726,11 +9898,15 @@ export class MarkItStore {
     if (ch.status==='Paid') return {error:'Challan already paid.'};
     if(ch.status!=='PendingVerification') { ch.opened=Date.now(); ch.escalated=false; }
     ch.status = 'PendingVerification';
-    ch.paymentBankProvider = bank?.provider || bankProvider;
-    ch.paymentBankName = bank?.bankName || bankProvider.toUpperCase();
+    ch.paymentBankProvider = bank?.provider || bankProvider || 'other';
+    ch.paymentBankName = customBankName?.trim() || bank?.bankName || (bankProvider && bankProvider !== 'other' ? bankProvider.toUpperCase() : 'Bank Transfer');
     ch.paymentReference = ref;
     ch.paymentDate = paymentDate || getTodayDateKey();
     ch.paidAmount = paidAmount !== undefined && paidAmount > 0 ? paidAmount : ch.netAmount;
+    ch.paymentProofMode = paymentProofMode || 'manual_trx';
+    if (paymentProofMode === 'computerized_receipt_deleted') {
+      ch.receiptDeletedAt = `${formatNowTime()} · ${getTodayDateKey()}`;
+    }
     ch.rejectionReason = undefined;
 
     this.addAudit({
@@ -9739,7 +9915,7 @@ export class MarkItStore {
       title: `${ch.challanNo} · ${ch.studentName}`,
       target: `${ch.paymentBankName} · TRX #${ref}`,
       actor: `${ch.studentName} (${ch.studentId})`,
-      changeSummary: `Rs. ${ch.netAmount.toLocaleString()} submitted via ${ch.paymentBankName} · TRX: ${ref} (awaiting Principal verification)`,
+      changeSummary: `Rs. ${ch.netAmount.toLocaleString()} submitted via ${ch.paymentBankName} · TRX: ${ref}${ch.receiptDeletedAt ? ' (receipt auto-read & image deleted)' : ''} (awaiting verification)`,
       reason: 'Student submitted bank payment reference',
     });
 
@@ -9755,6 +9931,118 @@ export class MarkItStore {
     this.state.notifications = this.state.notifications.slice(0, 500);
     this.save();
     return { challan: ch };
+  }
+
+  public getTourRegistrations(studentId?: string): TourRegistration[] {
+    const list = Array.isArray(this.state.tourRegistrations) ? this.state.tourRegistrations : [];
+    if (!studentId) return list;
+    return list.filter((r) => r.studentId.toLowerCase() === studentId.toLowerCase());
+  }
+
+  public registerForTour(
+    announcementId: string,
+    studentId: string,
+    answers: Record<string, string>
+  ): { registration: TourRegistration } | { error: string } {
+    const ann = (this.state.announcements || []).find((a) => a.id === announcementId && a.category === 'tour');
+    if (!ann) return { error: 'Tour notice not found.' };
+    const stu = this.getUserById(studentId);
+    if (!stu) return { error: 'Student account not found.' };
+    if (!Array.isArray(this.state.tourRegistrations)) this.state.tourRegistrations = [];
+    const existing = this.state.tourRegistrations.find(
+      (r) => r.announcementId === announcementId && r.studentId.toLowerCase() === studentId.toLowerCase()
+    );
+    const cleanAnswers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(answers || {})) {
+      cleanAnswers[String(k).slice(0, 60)] = String(v || '').trim().slice(0, 240);
+    }
+    if (existing) {
+      existing.answers = cleanAnswers;
+      this.save();
+      return { registration: existing };
+    }
+    const reg: TourRegistration = {
+      id: `TOUR-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      announcementId,
+      studentId: stu.id,
+      studentName: stu.name,
+      className: stu.className || 'Class',
+      sectionCode: stu.sectionCode,
+      answers: cleanAnswers,
+      feeAmount: Math.max(0, Number(ann.tourFee || 0)),
+      status: Number(ann.tourFee || 0) > 0 ? 'pending_fee' : 'paid',
+      createdAt: `${formatNowTime()} · ${getTodayDateKey()}`,
+      createdAtMs: Date.now(),
+    };
+    this.state.tourRegistrations.unshift(reg);
+    this.routeNotice('announcements', {
+      id: `NTF-${Date.now()}-TOURREG`,
+      targetUserId: 'admin',
+      type: 'announcement',
+      title: `New Trip Registration · ${stu.name}`,
+      message: `${stu.name} (${stu.className || ''}) registered for "${ann.title}" (${reg.status === 'paid' ? 'No Fee' : `Fee Pending: Rs. ${reg.feeAmount.toLocaleString()}`}).`,
+      createdAt: `${formatNowTime()} · Today`,
+      read: false,
+    });
+    this.save();
+    return { registration: reg };
+  }
+
+  public submitTourPaymentProof(
+    announcementId: string,
+    studentId: string,
+    paymentBankName: string,
+    paymentReference: string,
+    proofMode?: 'computerized_receipt_deleted' | 'manual_trx'
+  ): { registration: TourRegistration } | { error: string } {
+    if (!Array.isArray(this.state.tourRegistrations)) return { error: 'Registration not found.' };
+    const reg = this.state.tourRegistrations.find(
+      (r) => r.announcementId === announcementId && r.studentId.toLowerCase() === studentId.toLowerCase()
+    );
+    if (!reg) return { error: 'Please complete the registration form first.' };
+    const ref = paymentReference.trim();
+    if (ref.length < 3) return { error: 'Please provide a valid Transaction ID.' };
+    reg.paymentBankName = paymentBankName.trim() || 'Bank Transfer';
+    reg.paymentReference = ref;
+    reg.paymentProofMode = proofMode || 'manual_trx';
+    if (proofMode === 'computerized_receipt_deleted') {
+      reg.receiptDeletedAt = `${formatNowTime()} · ${getTodayDateKey()}`;
+    }
+    reg.status = 'proof_submitted';
+    this.routeNotice('announcements', {
+      id: `NTF-${Date.now()}-TOURPRF`,
+      targetUserId: 'admin',
+      type: 'fee',
+      title: `Trip Payment Proof · ${reg.studentName}`,
+      message: `${reg.studentName} (${reg.className}) sent ${reg.paymentBankName} TRX #${ref} for trip payment.`,
+      createdAt: `${formatNowTime()} · Today`,
+      read: false,
+    });
+    this.save();
+    return { registration: reg };
+  }
+
+  public verifyTourRegistration(
+    regId: string,
+    action: 'paid' | 'pending_fee'
+  ): { registration: TourRegistration } | { error: string } {
+    const reg = (this.state.tourRegistrations || []).find((r) => r.id === regId);
+    if (!reg) return { error: 'Trip registration not found.' };
+    reg.status = action;
+    if (action === 'paid') {
+      reg.paidAt = `${formatNowTime()} · ${getTodayDateKey()}`;
+      this.state.notifications.unshift({
+        id: `NTF-${Date.now()}-TOURPAID`,
+        targetUserId: reg.studentId,
+        type: 'fee',
+        title: `Trip Fee Confirmed`,
+        message: `Your trip payment (TRX #${reg.paymentReference || 'Manual'}) has been confirmed by the school.`,
+        createdAt: `${formatNowTime()} · Today`,
+        read: false,
+      });
+    }
+    this.save();
+    return { registration: reg };
   }
 
   public verifyStudentFeePaymentProof(

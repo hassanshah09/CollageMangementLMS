@@ -4,6 +4,7 @@ import {
   type AnnouncementCategory,
   type AttendanceStatus,
   type BankProvider,
+  type TourFormField,
   type CourseMaterialType,
   type CoursePdfAccessMode,
   type CustomProfileFieldTarget,
@@ -4920,7 +4921,51 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       reason,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
+      requestedByRole: auth.userRecord.role === 'teacher' ? 'teacher' : 'admin',
     });
+    if ('error' in result) {
+      return jsonResponse({ error: result.error }, 400, cors);
+    }
+    const isPending = result.substitution.status === 'pending';
+    broadcastForSchool(
+      auth.tenant.id,
+      auth.store,
+      {
+        kind: isPending ? 'substitution:requested' : 'substitution:created',
+        message: isPending
+          ? `${result.substitution.permanentTeacherName} requested ${result.substitution.substituteTeacherName} to cover ${result.substitution.gradeLabel || 'class'}`
+          : `${result.substitution.permanentTeacherName} assigned ${result.substitution.gradeLabel || 'class'} to ${result.substitution.substituteTeacherName} (${result.substitution.durationDays}d)`,
+      },
+      {
+        title: isPending
+          ? `Cover Request · ${result.substitution.gradeLabel || 'Class'}`
+          : `Class Substitution · ${result.substitution.gradeLabel || 'Assigned'}`,
+        body: isPending
+          ? `${result.substitution.permanentTeacherName} asked you to cover ${result.substitution.gradeLabel || 'class'} (${result.substitution.startDate} → ${result.substitution.endDate}). Tap to Accept or Reject.`
+          : `${result.substitution.substituteTeacherName} will cover for ${result.substitution.permanentTeacherName} (${result.substitution.startDate} → ${result.substitution.endDate}).`,
+        targetRole: isPending ? 'teacher' : 'admin',
+        targetUserIds: result.recipientIds,
+      }
+    );
+    return jsonResponse({ substitution: result.substitution }, 200, cors);
+  }
+
+  const subRespondMatch = method === 'POST' && /^\/api\/teacher\/substitutions\/([^/]+)\/respond$/.exec(path);
+  if (subRespondMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['teacher'], cors);
+    if (roleErr) return roleErr;
+    const subId = decodeURIComponent(subRespondMatch[1]);
+    const body = await readJsonBody<{ action?: 'accept' | 'reject' }>(req);
+    const action = body.action === 'reject' ? 'reject' : 'accept';
+    const result = auth.store.respondTeacherSubstitution(
+      subId,
+      auth.userRecord.id,
+      auth.userRecord.name,
+      action
+    );
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 400, cors);
     }
@@ -4928,12 +4973,18 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       auth.tenant.id,
       auth.store,
       {
-        kind: 'substitution:created',
-        message: `${result.substitution.permanentTeacherName} assigned ${result.substitution.gradeLabel || 'class'} to ${result.substitution.substituteTeacherName} (${result.substitution.durationDays}d)`,
+        kind: action === 'accept' ? 'substitution:accepted' : 'substitution:rejected',
+        message:
+          action === 'accept'
+            ? `${auth.userRecord.name} accepted cover for ${result.substitution.gradeLabel || 'class'}`
+            : `${auth.userRecord.name} declined cover for ${result.substitution.permanentTeacherName} (${result.substitution.gradeLabel || 'class'}) — Admin notified`,
       },
       {
-        title: `Class Substitution · ${result.substitution.gradeLabel || 'Assigned'}`,
-        body: `${result.substitution.substituteTeacherName} will cover for ${result.substitution.permanentTeacherName} (${result.substitution.startDate} → ${result.substitution.endDate}).`,
+        title: action === 'accept' ? 'Cover Accepted' : 'Action Needed · Cover Declined',
+        body:
+          action === 'accept'
+            ? `${auth.userRecord.name} will cover ${result.substitution.gradeLabel || 'class'}.`
+            : `${auth.userRecord.name} declined cover for ${result.substitution.permanentTeacherName}. Please assign an available teacher.`,
         targetRole: 'admin',
         targetUserIds: result.recipientIds,
       }
@@ -5075,6 +5126,85 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse({ leaveRequest: result.leaveRequest, quota: result.quota }, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/payments/extract-receipt') {
+    const body = await readJsonBody<{
+      dataUrl?: string;
+      mimeType?: string;
+      fileName?: string;
+    }>(req);
+    const dataUrl = String(body.dataUrl || '');
+    const fileName = String(body.fileName || '');
+    const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl);
+    const mimeType = body.mimeType || match?.[1] || 'image/jpeg';
+    const base64Data = match?.[2] || '';
+
+    let transactionId = '';
+    let bankName = '';
+    let amount: number | undefined;
+    let source: 'ai' | 'fallback' = 'fallback';
+
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (apiKey && base64Data) {
+      try {
+        const { GoogleGenAI } = await import('@google/genai');
+        const ai = new GoogleGenAI({ apiKey });
+        const resp = await ai.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType, data: base64Data } },
+                {
+                  text: 'Read this bank payment receipt/screenshot/PDF. Extract ONLY JSON with keys: transactionId (string, reference/TID/receipt number), bankName (string, bank or wallet name), amount (number or null). No markdown fences, no explanation.',
+                },
+              ],
+            },
+          ],
+        });
+        const rawText = String(resp.text || '').trim().replace(/^```json\s*/i, '').replace(/```$/, '').trim();
+        const parsed = JSON.parse(rawText) as { transactionId?: string; bankName?: string; amount?: number | null };
+        if (parsed.transactionId) transactionId = String(parsed.transactionId).trim();
+        if (parsed.bankName) bankName = String(parsed.bankName).trim();
+        if (typeof parsed.amount === 'number' && Number.isFinite(parsed.amount)) amount = parsed.amount;
+        if (transactionId || bankName) source = 'ai';
+      } catch {
+        // fallback below — image is still discarded immediately
+      }
+    }
+
+    if (!transactionId && fileName) {
+      const tidMatch = fileName.match(/(?:trx|tid|ref|id)[_-]?([A-Za-z0-9]{5,24})/i) || fileName.match(/([0-9]{8,20})/);
+      if (tidMatch) transactionId = tidMatch[1].toUpperCase();
+    }
+    if (!bankName && fileName) {
+      const lower = fileName.toLowerCase();
+      if (lower.includes('meezan')) bankName = 'Meezan Bank';
+      else if (lower.includes('hbl')) bankName = 'HBL';
+      else if (lower.includes('ubl')) bankName = 'UBL';
+      else if (lower.includes('mcb')) bankName = 'MCB';
+      else if (lower.includes('alfalah')) bankName = 'Bank Alfalah';
+      else if (lower.includes('jazz')) bankName = 'JazzCash';
+      else if (lower.includes('easy')) bankName = 'Easypaisa';
+      else if (lower.includes('sada')) bankName = 'SadaPay';
+      else if (lower.includes('naya')) bankName = 'NayaPay';
+      else if (lower.includes('raast')) bankName = 'Raast';
+    }
+
+    // Raw image/PDF bytes are intentionally NOT stored anywhere — discarded after extraction
+    return jsonResponse(
+      {
+        transactionId,
+        bankName,
+        amount,
+        source,
+        imageDeleted: true,
+      },
+      200,
+      cors
+    );
+  }
+
   const submitProofMatch = /^\/api\/student\/fees\/([^/]+)\/submit-proof$/.exec(path);
   if (method === 'POST' && submitProofMatch) {
     const challanId = decodeURIComponent(submitProofMatch[1]);
@@ -5082,9 +5212,11 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       studentId?: string;
       schoolId?: string;
       bankProvider?: BankProvider;
+      customBankName?: string;
       paymentReference?: string;
       paymentDate?: string;
       paidAmount?: number;
+      paymentProofMode?: 'computerized_receipt_deleted' | 'manual_trx';
     }>(req);
 
     const hasToken = Boolean(extractBearerToken(req));
@@ -5101,10 +5233,12 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       const resProof = auth.store.submitStudentFeePaymentProof(
         challanId,
         targetStuId,
-        body.bankProvider || 'easypaisa',
+        body.bankProvider || 'other',
         body.paymentReference || '',
         body.paymentDate,
-        body.paidAmount
+        body.paidAmount,
+        body.customBankName,
+        body.paymentProofMode
       );
       if ('error' in resProof) {
         return jsonResponse({ error: resProof.error }, 400, cors);
@@ -5363,6 +5497,12 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       tourDate,
       tourDestination,
       tourFee,
+      tourFields,
+      tourUseCustomAccount,
+      tourBankName,
+      tourAccountTitle,
+      tourAccountNumber,
+      tourIban,
       showAsPopup,
     } = await readJsonBody<{
       title?: string;
@@ -5376,6 +5516,12 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       tourDate?: string;
       tourDestination?: string;
       tourFee?: number;
+      tourFields?: TourFormField[];
+      tourUseCustomAccount?: boolean;
+      tourBankName?: string;
+      tourAccountTitle?: string;
+      tourAccountNumber?: string;
+      tourIban?: string;
       showAsPopup?: boolean;
     }>(req);
     const validAudiences: AnnouncementAudience[] = [
@@ -5400,6 +5546,12 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       tourDate: typeof tourDate === 'string' ? tourDate : undefined,
       tourDestination: typeof tourDestination === 'string' ? tourDestination : undefined,
       tourFee: typeof tourFee === 'number' ? tourFee : undefined,
+      tourFields: Array.isArray(tourFields) ? tourFields : undefined,
+      tourUseCustomAccount: Boolean(tourUseCustomAccount),
+      tourBankName: typeof tourBankName === 'string' ? tourBankName : undefined,
+      tourAccountTitle: typeof tourAccountTitle === 'string' ? tourAccountTitle : undefined,
+      tourAccountNumber: typeof tourAccountNumber === 'string' ? tourAccountNumber : undefined,
+      tourIban: typeof tourIban === 'string' ? tourIban : undefined,
       showAsPopup: showAsPopup !== false,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
@@ -5435,6 +5587,71 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       }
     );
     return jsonResponse({ ok: true, announcement: created.announcement }, 200, cors);
+  }
+
+  // ==================== SCHOOL TOUR / TRIP REGISTRATIONS ====================
+  const tourRegisterMatch = method === 'POST' && /^\/api\/student\/tours\/([^/]+)\/register$/.exec(path);
+  if (tourRegisterMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['student'], cors);
+    if (roleErr) return roleErr;
+    const annId = decodeURIComponent(tourRegisterMatch[1]);
+    const body = await readJsonBody<{ answers?: Record<string, string> }>(req);
+    const result = auth.store.registerForTour(annId, auth.userRecord.id, body.answers || {});
+    if ('error' in result) return jsonResponse({ error: result.error }, 400, cors);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'tour:registered',
+      message: `${auth.userRecord.name} registered for school trip`,
+    });
+    return jsonResponse({ ok: true, registration: result.registration }, 200, cors);
+  }
+
+  const tourProofMatch = method === 'POST' && /^\/api\/student\/tours\/([^/]+)\/submit-proof$/.exec(path);
+  if (tourProofMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['student'], cors);
+    if (roleErr) return roleErr;
+    const annId = decodeURIComponent(tourProofMatch[1]);
+    const body = await readJsonBody<{
+      paymentBankName?: string;
+      paymentReference?: string;
+      paymentProofMode?: 'computerized_receipt_deleted' | 'manual_trx';
+    }>(req);
+    const result = auth.store.submitTourPaymentProof(
+      annId,
+      auth.userRecord.id,
+      body.paymentBankName || 'Bank Transfer',
+      body.paymentReference || '',
+      body.paymentProofMode
+    );
+    if ('error' in result) return jsonResponse({ error: result.error }, 400, cors);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'tour:proof',
+      message: `${auth.userRecord.name} submitted trip fee proof`,
+    });
+    return jsonResponse({ ok: true, registration: result.registration }, 200, cors);
+  }
+
+  const tourVerifyMatch = method === 'POST' && /^\/api\/admin\/tours\/([^/]+)\/verify$/.exec(path);
+  if (tourVerifyMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'vice_principal'], cors);
+    if (roleErr) return roleErr;
+    const regId = decodeURIComponent(tourVerifyMatch[1]);
+    const body = await readJsonBody<{ action?: 'paid' | 'pending_fee' }>(req);
+    const result = auth.store.verifyTourRegistration(regId, body.action === 'pending_fee' ? 'pending_fee' : 'paid');
+    if ('error' in result) return jsonResponse({ error: result.error }, 400, cors);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'tour:verified',
+      message: `Trip fee status updated for ${result.registration.studentName}`,
+    });
+    return jsonResponse({ ok: true, registration: result.registration }, 200, cors);
   }
 
   // ==================== TEACHER ATTENDANCE TIMING & REMINDERS ====================

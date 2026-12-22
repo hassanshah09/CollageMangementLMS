@@ -521,6 +521,15 @@ const state: PortalState = {
   announcementDraftTourDate: '',
   announcementDraftTourDest: '',
   announcementDraftTourFee: '',
+  announcementDraftTourUseCustomAcc: false,
+  announcementDraftTourBankName: '',
+  announcementDraftTourAccTitle: '',
+  announcementDraftTourAccNumber: '',
+  announcementDraftTourIban: '',
+  announcementDraftTourFields: [],
+  tourRegistrations: [],
+  activeTourModalAnnId: null,
+  activeTourModalStep: 1,
   adminNewUserRole: 'student',
   adminNewUserNumber: '',
   bulkProvisionRole: 'student',
@@ -2959,6 +2968,7 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.directory = w.directory || [];
   state.notifications = w.notifications || [];
   state.announcements = w.announcements || [];
+  state.tourRegistrations = w.tourRegistrations || [];
   state.studentRecentDays = w.studentRecentDays || [];
   state.studentSubjects = w.studentSubjects || [];
   state.courseMaterials = w.courseMaterials || [];
@@ -3556,7 +3566,8 @@ function isAnyOverlayOpen(): boolean {
       state.viewingUserProfileUser ||
       state.timetableModalOpen ||
       state.factoryResetModalOpen ||
-      state.forgotModalOpen
+      state.forgotModalOpen ||
+      state.activeTourModalAnnId
   );
 }
 
@@ -3569,6 +3580,7 @@ function syncOverlayScrollLock() {
 
 function closeTopOverlay(): boolean {
   if (state.openFeeMenuId) { state.openFeeMenuId = null; return true; }
+  if (state.activeTourModalAnnId) { state.activeTourModalAnnId = null; return true; }
   if (state.notifPanelOpen) { state.notifPanelOpen = false; return true; }
   if (state.mobileDrawerOpen) { state.mobileDrawerOpen = false; return true; }
   if (state.invoiceChallanId) { state.invoiceChallanId = null; return true; }
@@ -4216,6 +4228,25 @@ function bindEvents() {
     const tourDestination = String(fd.get('tourDestination') || '').trim() || undefined;
     const tourDate = String(fd.get('tourDate') || '').trim() || undefined;
     const tourFee = fd.get('tourFee') ? Number(fd.get('tourFee')) : undefined;
+    const tourFieldsText = String(fd.get('tourFieldsText') || '').trim();
+    const tourFields = tourFieldsText
+      ? tourFieldsText
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line, idx) => {
+            const required = line.endsWith('*');
+            const label = (required ? line.slice(0, -1) : line).trim();
+            const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `field_${idx + 1}`;
+            const type: 'text' | 'tel' | 'number' = /phone|mobile|contact|whatsapp/i.test(label) ? 'tel' : /age|roll|count|qty/i.test(label) ? 'number' : 'text';
+            return { id: slug, label, type, required };
+          })
+      : undefined;
+    const tourUseCustomAccount = form.querySelector<HTMLInputElement>('input[name="tourUseCustomAccount"]')?.checked ?? false;
+    const tourBankName = String(fd.get('tourBankName') || '').trim() || undefined;
+    const tourAccountTitle = String(fd.get('tourAccountTitle') || '').trim() || undefined;
+    const tourAccountNumber = String(fd.get('tourAccountNumber') || '').trim() || undefined;
+    const tourIban = String(fd.get('tourIban') || '').trim() || undefined;
     const showAsPopup = form.querySelector<HTMLInputElement>('input[name="showAsPopup"]')?.checked ?? true;
     if ((targetAudience === 'specific_students' || targetAudience === 'specific_teachers') && targetUserIds.length === 0) {
       showToast('Please select at least one recipient first');
@@ -4237,6 +4268,12 @@ function bindEvents() {
         tourDestination: category === 'tour' ? tourDestination : undefined,
         tourDate: category === 'tour' ? tourDate : undefined,
         tourFee: category === 'tour' ? tourFee : undefined,
+        tourFields: category === 'tour' ? tourFields : undefined,
+        tourUseCustomAccount: category === 'tour' ? tourUseCustomAccount : undefined,
+        tourBankName: category === 'tour' && tourUseCustomAccount ? tourBankName : undefined,
+        tourAccountTitle: category === 'tour' && tourUseCustomAccount ? tourAccountTitle : undefined,
+        tourAccountNumber: category === 'tour' && tourUseCustomAccount ? tourAccountNumber : undefined,
+        tourIban: category === 'tour' && tourUseCustomAccount ? tourIban : undefined,
         showAsPopup,
       }),
     });
@@ -4249,6 +4286,12 @@ function bindEvents() {
       state.announcementDraftTourDate = '';
       state.announcementDraftTourDest = '';
       state.announcementDraftTourFee = '';
+      state.announcementDraftTourUseCustomAcc = false;
+      state.announcementDraftTourBankName = '';
+      state.announcementDraftTourAccTitle = '';
+      state.announcementDraftTourAccNumber = '';
+      state.announcementDraftTourIban = '';
+      state.announcementDraftTourFields = [];
       await reloadWorkspace();
       showToast('Notice sent & push alerts delivered!');
     } else {
@@ -4256,6 +4299,35 @@ function bindEvents() {
       showToast(res.data?.error || 'Could not publish notice');
     }
   });
+
+  const tourCustomAccToggle = document.querySelector<HTMLInputElement>('input[data-action="tour-custom-acc-toggle"]');
+  if (tourCustomAccToggle) {
+    tourCustomAccToggle.onchange = () => {
+      const form = tourCustomAccToggle.closest('form');
+      if (form) {
+        const fd = new FormData(form);
+        state.announcementDraftTourDest = String(fd.get('tourDestination') || '');
+        state.announcementDraftTourDate = String(fd.get('tourDate') || '');
+        state.announcementDraftTourFee = String(fd.get('tourFee') || '');
+        const rawFields = String(fd.get('tourFieldsText') || '').trim();
+        state.announcementDraftTourFields = rawFields
+          ? rawFields
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line, idx) => {
+                const required = line.endsWith('*');
+                const label = (required ? line.slice(0, -1) : line).trim();
+                const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `field_${idx + 1}`;
+                const type: 'text' | 'tel' | 'number' = /phone|mobile|contact|whatsapp/i.test(label) ? 'tel' : /age|roll|count|qty/i.test(label) ? 'number' : 'text';
+                return { id: slug, label, type, required };
+              })
+          : [];
+      }
+      state.announcementDraftTourUseCustomAcc = tourCustomAccToggle.checked;
+      render();
+    };
+  }
 
   const annImageInput = document.getElementById('announcement-image-input') as HTMLInputElement | null;
   if (annImageInput) {
@@ -6783,8 +6855,23 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-finance-subtab]').forEach((el) => {
     el.onclick = () => {
+      if (state.currentUser.role === 'admin' && state.adminTab !== 'fees') {
+        state.adminTab = 'fees';
+      }
       state.financeSubTab = (el.dataset.financeSubtab as PortalState['financeSubTab']) || 'challans';
+      state.mobileDrawerOpen = false;
       render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-teacher-att-sub]').forEach((el) => {
+    el.onclick = () => {
+      state.adminTab = 'overview';
+      state.mobileDrawerOpen = false;
+      render();
+      setTimeout(() => {
+        document.getElementById('admin-teacher-attendance-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
     };
   });
 
@@ -6838,13 +6925,21 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-scroll-to]').forEach((el) => {
+    el.onclick = () => {
+      const targetId = el.dataset.scrollTo;
+      if (!targetId) return;
+      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-assign-cover-teacher]').forEach((el) => {
     el.onclick = async () => {
       const permanentTeacherId = el.dataset.assignCoverTeacher!;
       const sel = document.getElementById(`cover-pick-${permanentTeacherId}`) as HTMLSelectElement | null;
       const substituteTeacherId = sel?.value || '';
       if (!substituteTeacherId) {
-        showToast('Please select a cover teacher first');
+        showToast('Please select an available teacher first');
         return;
       }
       const res = await api('/api/teacher/substitutions', {
@@ -6854,14 +6949,14 @@ function bindEvents() {
           substituteTeacherId,
           startDate: state.selectedDate || getTodayDateKey(),
           durationDays: 1,
-          reason: 'Daily Cover Teacher',
+          reason: 'Daily Substitute Teacher',
         }),
       });
       if (res.ok) {
         await reloadWorkspace();
-        showToast('Cover teacher assigned with no schedule clash!');
+        showToast('Substitute teacher assigned!');
       } else {
-        showToast(res.data?.error || 'Could not assign cover teacher');
+        showToast(res.data?.error || 'Could not assign substitute teacher');
       }
     };
   });
@@ -8477,18 +8572,252 @@ function bindEvents() {
       const challanId = form.dataset.submitFeeProof;
       if (!challanId) return;
       const fd = new FormData(form);
-      const bankProvider = String(fd.get('bankProvider') || 'easypaisa');
+      const customBankName = String(fd.get('customBankName') || '').trim();
+      const bankProvider = customBankName ? 'other' : String(fd.get('bankProvider') || 'other');
       const paymentReference = String(fd.get('paymentReference') || '').trim();
+      const paymentProofMode = String(fd.get('paymentProofMode') || 'manual_trx');
       if (!paymentReference) return;
       const res = await api(`/api/student/fees/${encodeURIComponent(challanId)}/submit-proof`, {
         method: 'POST',
-        body: JSON.stringify({ bankProvider, paymentReference }),
+        body: JSON.stringify({ bankProvider, customBankName: customBankName || undefined, paymentReference, paymentProofMode }),
       });
       if (res.ok) {
         await reloadWorkspace();
         showToast('Payment proof sent to Principal for verification!');
       } else {
         showToast(res.data?.error || 'Could not submit payment proof');
+      }
+    };
+  });
+
+  // Tap-to-copy account numbers & IBANs
+  document.querySelectorAll<HTMLElement>('[data-copy-text]').forEach((btn) => {
+    btn.onclick = async () => {
+      const text = btn.dataset.copyText || '';
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('Copied to clipboard!');
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('Copied to clipboard!');
+      }
+    };
+  });
+
+  // Auto-read payment receipt image/PDF & immediately discard image
+  const readReceiptFileToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read file'));
+      reader.readAsDataURL(file);
+    });
+
+  document.querySelectorAll<HTMLInputElement>('[data-extract-fee-receipt]').forEach((input) => {
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const form = input.closest('form');
+      try {
+        showToast('Scanning receipt — image will be deleted right after...');
+        const dataUrl = await readReceiptFileToDataUrl(file);
+        const res = await api('/api/payments/extract-receipt', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl, mimeType: file.type, fileName: file.name }),
+        });
+        if (res.ok && form) {
+          const bankInput = form.querySelector<HTMLInputElement>('input[name="customBankName"]');
+          const refInput = form.querySelector<HTMLInputElement>('input[name="paymentReference"]');
+          const modeInput = form.querySelector<HTMLInputElement>('input[name="paymentProofMode"]');
+          if (bankInput && res.data?.bankName) bankInput.value = res.data.bankName;
+          if (refInput && res.data?.transactionId) refInput.value = res.data.transactionId;
+          if (modeInput) modeInput.value = 'computerized_receipt_deleted';
+          showToast(
+            res.data?.transactionId
+              ? 'Read from receipt — image deleted! Review & tap Submit Proof.'
+              : 'Receipt scanned & image deleted. Enter TRX ID if needed.'
+          );
+        } else {
+          showToast(res.data?.error || 'Could not read receipt — image discarded.');
+        }
+      } catch {
+        showToast('Could not scan receipt file.');
+      } finally {
+        input.value = '';
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-extract-tour-receipt]').forEach((input) => {
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const form = input.closest('form');
+      try {
+        showToast('Scanning receipt — image will be deleted right after...');
+        const dataUrl = await readReceiptFileToDataUrl(file);
+        const res = await api('/api/payments/extract-receipt', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl, mimeType: file.type, fileName: file.name }),
+        });
+        if (res.ok && form) {
+          const bankInput = form.querySelector<HTMLInputElement>('input[name="customBankName"]');
+          const refInput = form.querySelector<HTMLInputElement>('input[name="paymentReference"]');
+          const modeInput = form.querySelector<HTMLInputElement>('input[name="paymentProofMode"]');
+          if (bankInput && res.data?.bankName) bankInput.value = res.data.bankName;
+          if (refInput && res.data?.transactionId) refInput.value = res.data.transactionId;
+          if (modeInput) modeInput.value = 'computerized_receipt_deleted';
+          showToast(
+            res.data?.transactionId
+              ? 'Read from receipt — image deleted! Review & tap Submit Proof.'
+              : 'Receipt scanned & image deleted. Enter TRX ID if needed.'
+          );
+        } else {
+          showToast(res.data?.error || 'Could not read receipt — image discarded.');
+        }
+      } catch {
+        showToast('Could not scan receipt file.');
+      } finally {
+        input.value = '';
+      }
+    };
+  });
+
+  // School Tour 2-step student registration & Admin verify
+  document.querySelectorAll<HTMLElement>('[data-open-tour-modal]').forEach((btn) => {
+    btn.onclick = () => {
+      const annId = btn.dataset.openTourModal || null;
+      if (!annId) return;
+      const existing = (state.tourRegistrations || []).find(
+        (r) =>
+          r.announcementId === annId &&
+          r.studentId.toLowerCase() === (state.currentUser?.id || '').toLowerCase()
+      );
+      state.activeTourModalAnnId = annId;
+      state.activeTourModalStep = existing ? 2 : 1;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-close-tour-modal]').forEach((btn) => {
+    btn.onclick = () => {
+      state.activeTourModalAnnId = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-tour-step]').forEach((btn) => {
+    btn.onclick = () => {
+      const nextStep = Number(btn.dataset.tourStep) === 2 ? 2 : 1;
+      state.activeTourModalStep = nextStep;
+      render();
+    };
+  });
+
+  document.getElementById('student-tour-register-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const annId = form.dataset.tourAnnId;
+    if (!annId || state.busyAction === 'tour-register') return;
+    const fd = new FormData(form);
+    const answers: Record<string, string> = {};
+    for (const [k, v] of fd.entries()) {
+      if (k.startsWith('tour_field_')) {
+        answers[k.slice('tour_field_'.length)] = String(v || '').trim();
+      }
+    }
+    state.busyAction = 'tour-register';
+    render();
+    const res = await api(`/api/student/tours/${encodeURIComponent(annId)}/register`, {
+      method: 'POST',
+      body: JSON.stringify({ answers }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      state.activeTourModalAnnId = annId;
+      state.activeTourModalStep = 2;
+      render();
+      showToast('Registration saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save tour registration');
+    }
+  });
+
+  document.getElementById('student-tour-proof-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const annId = form.dataset.tourAnnId;
+    if (!annId || state.busyAction === 'tour-proof') return;
+    const fd = new FormData(form);
+    const bankName = String(fd.get('customBankName') || '').trim();
+    const paymentReference = String(fd.get('paymentReference') || '').trim();
+    const paymentProofMode = String(fd.get('paymentProofMode') || 'manual_trx');
+    if (!paymentReference) return;
+    state.busyAction = 'tour-proof';
+    render();
+    const res = await api(`/api/student/tours/${encodeURIComponent(annId)}/submit-proof`, {
+      method: 'POST',
+      body: JSON.stringify({ bankName, paymentReference, paymentProofMode }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      state.activeTourModalAnnId = annId;
+      state.activeTourModalStep = 2;
+      render();
+      showToast('Trip fee proof submitted to Principal!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not submit trip fee proof');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-verify-tour-reg]').forEach((btn) => {
+    btn.onclick = async () => {
+      const regId = btn.dataset.verifyTourReg;
+      if (!regId) return;
+      const res = await api(`/api/admin/tours/${encodeURIComponent(regId)}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'mark_paid' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Tour registration marked Paid!');
+      } else {
+        showToast(res.data?.error || 'Could not verify tour registration');
+      }
+    };
+  });
+
+  // Teacher substitute cover Accept / Decline (Notify Admin)
+  document.querySelectorAll<HTMLElement>('[data-respond-sub]').forEach((btn) => {
+    btn.onclick = async () => {
+      const subId = btn.dataset.respondSub;
+      const action = btn.dataset.subAction === 'reject' ? 'reject' : 'accept';
+      if (!subId) return;
+      const res = await api(`/api/teacher/substitutions/${encodeURIComponent(subId)}/respond`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(
+          action === 'accept'
+            ? 'Accepted! This class is now in your schedule.'
+            : 'Sent to Principal so another teacher can be assigned.'
+        );
+      } else {
+        showToast(res.data?.error || 'Could not respond to substitute request');
       }
     };
   });
@@ -11484,11 +11813,15 @@ function bindEvents() {
     if (state.busyAction === 'create-sub') return;
     const fd = new FormData(e.target as HTMLFormElement);
     const substituteTeacherId = String(fd.get('substituteTeacherId') || '').trim();
+    const targetScope = String(fd.get('targetScope') || '').trim();
     const startDate = String(fd.get('startDate') || getTodayDateKey()).trim();
     const durationDays = Number(fd.get('durationDays') || 1);
-    const reason = String(fd.get('reason') || '').trim() || undefined;
+    const note = String(fd.get('reason') || '').trim();
+    const reason = [targetScope && targetScope !== 'All My Classes Today' ? targetScope : '', note]
+      .filter(Boolean)
+      .join(' · ') || undefined;
     if (!substituteTeacherId) {
-      showToast('Please select a Substitute Teacher');
+      showToast('Please select an available teacher');
       return;
     }
     state.busyAction = 'create-sub';
@@ -11500,10 +11833,10 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok) {
       await reloadWorkspace();
-      showToast(`Class assigned to substitute for ${durationDays} day(s)`);
+      showToast('Request sent! Waiting for the teacher to accept or decline.');
     } else {
       render();
-      showToast(res.data?.error || 'Could not create substitution');
+      showToast(res.data?.error || 'Could not send substitute request');
     }
   });
 
@@ -12496,7 +12829,11 @@ function bindEvents() {
     btn.onclick = () => {
       const val = btn.getAttribute('data-admin-exam-subtab') as PortalState['adminExamSubTab'];
       if (val === 'rooms' || val === 'scheduler' || val === 'seating' || val === 'results' || val === 'test_series' || val === 'performance') {
+        if (state.currentUser.role === 'admin' && state.adminTab !== 'exams') {
+          state.adminTab = 'exams';
+        }
         state.adminExamSubTab = val;
+        state.mobileDrawerOpen = false;
         render();
       }
     };

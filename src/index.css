@@ -586,3 +586,64 @@ body.markit-scroll-locked {
   }
 }
 
+/* Larger, clearer calendar & clock icons on date/time inputs */
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="time"]::-webkit-calendar-picker-indicator,
+input[type="month"]::-webkit-calendar-picker-indicator {
+  width: 1.25rem;
+  height: 1.25rem;
+  padding: 0.15rem;
+  cursor: pointer;
+  opacity: 0.85;
+  border-radius: 0.375rem;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="time"]::-webkit-calendar-picker-indicator:hover,
+input[type="month"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+  transform: scale(1.12);
+}
+
+html.dark input[type="date"]::-webkit-calendar-picker-indicator,
+html.dark input[type="time"]::-webkit-calendar-picker-indicator,
+html.dark input[type="month"]::-webkit-calendar-picker-indicator {
+  filter: invert(1) brightness(0.95);
+}
+
+/* Subtle 3D elevation for interactive Attendance & Dashboard cards */
+.card-3d {
+  transform: perspective(1000px) translateZ(0);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease;
+}
+
+.card-3d:hover {
+  transform: perspective(1000px) translateY(-3px) rotateX(1deg);
+  box-shadow: 0 18px 34px -18px rgba(10, 36, 99, 0.24), 0 4px 12px -4px rgba(10, 36, 99, 0.08);
+}
+
+html.dark .card-3d:hover {
+  box-shadow: 0 20px 38px -18px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(251, 191, 36, 0.18);
+}
+
+/* Smooth sidebar submenu & floating popover animations */
+.sidebar-submenu {
+  animation: fadeSlideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.popover-elevated {
+  animation: fadeSlideUp 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-3d:hover {
+    transform: none !important;
+  }
+  .sidebar-submenu,
+  .popover-elevated {
+    animation: none !important;
+  }
+}
+
+
