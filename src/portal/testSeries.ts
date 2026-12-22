@@ -98,7 +98,7 @@ export function renderTestSeriesView(opts: {
                   </div>
                   ${
                     opts.canManage
-                      ? `<button type="button" data-delete-test-series="${esc(ts.id)}" class="h-8 px-3 rounded-lg border border-red-200 text-red-600 text-xs font-semibold cursor-pointer">Delete</button>`
+                      ? `<button type="button" data-delete-test-series="${esc(ts.id)}" class="ui-btn-danger ui-btn-sm">Delete</button>`
                       : ''
                   }
                 </div>

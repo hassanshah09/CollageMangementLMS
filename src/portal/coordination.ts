@@ -419,7 +419,7 @@ function renderFormBuilder(state: PortalState): string {
                       <input type="hidden" name="fieldId" value="${e(f.id)}">
                       <div class="flex items-center justify-between gap-2">
                         <span class="font-extrabold text-[#081A42] dark:text-[#FFBA05]">Editing Question #${idx + 1}</span>
-                        <button type="button" data-form-edit-cancel class="px-2.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 font-semibold cursor-pointer">Cancel</button>
+                        <button type="button" data-form-edit-cancel class="ui-btn-secondary ui-btn-sm">Cancel</button>
                       </div>
                       <div class="grid sm:grid-cols-12 gap-3">
                         <div class="sm:col-span-5">
@@ -470,11 +470,11 @@ function renderFormBuilder(state: PortalState): string {
                       <p class="text-[11px] text-slate-500 dark:text-slate-400">${e(typeLabels[f.fieldType] || f.fieldType)} · Target: <strong>${e(f.targetRole)}</strong>${f.options?.length ? ` · Options: ${e(f.options.join(', '))}` : ''}</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <button type="button" data-form-edit="${e(f.id)}" class="px-2.5 py-1 rounded-lg bg-[#081A42] text-[#FFBA05] font-bold cursor-pointer">Edit</button>
+                      <button type="button" data-form-edit="${e(f.id)}" class="ui-btn-secondary ui-btn-sm">Edit</button>
                       <button type="button" data-form-move="${e(f.id)}" data-dir="up" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer">↑</button>
                       <button type="button" data-form-move="${e(f.id)}" data-dir="down" ${idx === fields.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer">↓</button>
                       <button type="button" data-form-toggle-req="${e(f.id)}" class="px-2.5 py-1 rounded-lg font-bold cursor-pointer ${f.isRequired ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'}">${f.isRequired ? 'Required' : 'Optional'}</button>
-                      <button type="button" data-form-delete="${e(f.id)}" class="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300 font-bold cursor-pointer">Delete</button>
+                      <button type="button" data-form-delete="${e(f.id)}" class="ui-btn-danger ui-btn-sm">Delete</button>
                     </div>
                   </div>`;
                 })
@@ -962,7 +962,7 @@ export function desk(s: PortalState, date: string, resets: string) {
                                 <strong class="font-mono text-rose-700 dark:text-rose-300">Rs. ${Number(ex.amount).toLocaleString()}</strong>
                                 ${
                                   admin || (canAddExp && !ex.submittedToPrincipal)
-                                    ? `<button type="button" data-expense-delete="${e(ex.id)}" class="h-7 px-2 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-300 text-[10px] font-bold cursor-pointer">Del</button>`
+                                    ? `<button type="button" data-expense-delete="${e(ex.id)}" class="ui-btn-danger ui-btn-sm">Delete</button>`
                                     : ''
                                 }
                               </div>
@@ -1002,8 +1002,8 @@ export function desk(s: PortalState, date: string, resets: string) {
                           ${admin && a.hiddenForVp ? '<span class="ml-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-bold">Hidden by VP</span>' : ''}
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
-                          <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="self" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-600 text-[10px] font-bold text-slate-600 dark:text-slate-300 cursor-pointer">Hide</button>
-                          ${admin ? `<button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="all" class="h-7 px-2 rounded-lg border border-red-200 dark:border-red-800 text-[10px] font-bold text-red-600 dark:text-red-300 cursor-pointer">Delete All</button>` : ''}
+                          <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="self" class="ui-btn-secondary ui-btn-sm">Hide for Me</button>
+                          ${admin ? `<button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="all" class="ui-btn-danger ui-btn-sm">Delete</button>` : ''}
                         </div>
                       </div>`;
                     }
@@ -1016,8 +1016,8 @@ export function desk(s: PortalState, date: string, resets: string) {
                     .map((a) => `<div class="flex flex-wrap items-center justify-between gap-2 p-1.5 rounded bg-white/60 dark:bg-slate-900/40">
                       <span>${e(a.dateLabel)} · <strong>${e(a.actor)}</strong> · ${e(a.title)} · ${e(a.changeSummary)}</span>
                       <div class="flex items-center gap-1 shrink-0">
-                        <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="self" class="h-6 px-2 rounded border border-slate-300 dark:border-slate-600 text-[9px] font-bold cursor-pointer">Hide</button>
-                        <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="all" class="h-6 px-2 rounded border border-red-200 dark:border-red-800 text-[9px] font-bold text-red-600 cursor-pointer">Del</button>
+                        <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="self" class="ui-btn-secondary ui-btn-sm">Hide for Me</button>
+                        <button type="button" data-audit-delete="${e(a.id)}" data-audit-scope="all" class="ui-btn-danger ui-btn-sm">Delete</button>
                       </div>
                     </div>`)
                     .join('')}</div>`
@@ -1146,7 +1146,7 @@ export function bindDesk(
           <form class="space-y-3">
             <textarea name="note" rows="3" required placeholder="e.g. Please come to class Room 4 immediately..." class="${field}"></textarea>
             <div class="flex justify-end gap-2">
-              <button type="button" data-close-vpr class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+              <button type="button" data-close-vpr class="ui-btn-secondary">Cancel</button>
               <button type="submit" class="${btn}">Send Reminder</button>
             </div>
           </form>

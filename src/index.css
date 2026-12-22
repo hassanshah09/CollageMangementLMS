@@ -495,7 +495,10 @@
     @apply h-10 px-3.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 transition-all duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98];
   }
   .ui-btn-sm {
-    @apply h-9 px-3 rounded-lg text-xs;
+    @apply h-8 px-3 rounded-lg text-xs;
+  }
+  .ui-btn-icon-danger {
+    @apply h-8 w-8 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98];
   }
   .ui-input {
     @apply h-10 w-full px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-[#0a2463]/20 dark:focus:ring-amber-400/25 focus:border-[#0a2463] dark:focus:border-amber-400 transition-colors;

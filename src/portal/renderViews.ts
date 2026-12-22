@@ -1601,7 +1601,7 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
       {
         badge: 'Complete School Suite · Attendance, Fees & Courses',
         title: `Welcome to ${schoolName}`,
-        subtitle: 'Everything active in one portal: Daily Attendance, Fee Vouchers (PDF/PNG), and Courses & Syllabus Tracking.',
+        subtitle: 'Everything active in one portal: Daily Attendance, Fee Slips (PDF/PNG), and Courses & Syllabus Tracking.',
         items: [
           {
             icon: 'classes',
@@ -1610,8 +1610,8 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
           },
           {
             icon: 'receipt',
-            title: 'Fee Challans & PDF / PNG Voucher Downloads',
-            desc: 'Launch fees per class or student, apply Scholarships, manage Bank/Easypaisa/JazzCash accounts, and download PDF/PNG vouchers.',
+            title: 'Fee Slips (Challans) & PDF / PNG Downloads',
+            desc: 'Launch fees per class or student, apply Scholarships, manage Bank/Easypaisa/JazzCash accounts, and download PDF/PNG fee slips.',
           },
           {
             icon: 'subjects',
@@ -1662,7 +1662,7 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
           {
             icon: 'receipt',
             title: 'School Fees, Timetable & Instant Alerts',
-            desc: 'Students receive Fee Vouchers (PDF/PNG) from Principal while you follow the Pakistani bell timetable.',
+            desc: 'Students receive Fee Slips (PDF/PNG) from Principal while you follow the Pakistani bell timetable.',
           },
         ],
       },
@@ -1680,8 +1680,8 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
           },
           {
             icon: 'receipt',
-            title: 'Fees & Challans (Download PDF / PNG)',
-            desc: 'Check fee challans, scholarships, and Principal bank accounts — download official Fee Vouchers as PDF or PNG and submit TRX proof.',
+            title: 'Fee Slips & Challans (PDF / PNG)',
+            desc: 'Check fee slips (challans), scholarships, and Principal bank accounts — download official Fee Slips as PDF or PNG and submit TRX proof.',
           },
           {
             icon: 'classes',
@@ -1853,7 +1853,7 @@ function renderAdminLaunchPopupModal(state: PortalState): string {
             </span>
             <div>
               <p class="font-bold text-white">Live Right Now</p>
-              <p class="text-[11px] text-slate-300 mt-0.5">Attendance, Fee Challans (PDF/PNG), Staff, Students, Courses &amp; Timetable.</p>
+              <p class="text-[11px] text-slate-300 mt-0.5">Attendance, Fee Slips (PDF/PNG), Staff, Students, Courses &amp; Timetable.</p>
             </div>
           </div>
           <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-start gap-2.5">
@@ -2375,7 +2375,7 @@ function renderStudentFeeApproachingModal(state: PortalState): string {
       <p class="text-[11px] text-slate-600 dark:text-slate-300 mt-1">${esc(fineMsg)}</p>
       <div class="flex gap-2 mt-3">
         <button type="button" data-open-invoice="${esc(urgentChallan.id)}" class="flex-1 h-9 rounded-lg bg-[#0a2463] text-white text-xs font-bold cursor-pointer">View Invoice &amp; Pay</button>
-        <button type="button" data-dismiss-fee-alert="${esc(urgentChallan.id)}" class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Dismiss</button>
+        <button type="button" data-dismiss-fee-alert="${esc(urgentChallan.id)}" class="ui-btn-secondary ui-btn-sm">Hide</button>
       </div>
     </div>
   `;
@@ -2711,8 +2711,8 @@ export function renderSplashScreen(state: PortalState): string {
         },
         {
           icon: 'audit',
-          title: 'Fee Vouchers & Challans',
-          desc: 'Monthly fee receipts, challan generation, and automated dues reminders.',
+          title: 'Fee Slips (Challans)',
+          desc: 'Monthly fee slips (challans), receipts, and automated dues reminders.',
         },
         {
           icon: 'chart',
@@ -2844,8 +2844,8 @@ export const LANDING_FEATURES: Array<{
   {
     icon: '💵',
     toneClass: 'bg-emerald-100 dark:bg-emerald-600/20 text-emerald-700 dark:text-emerald-400',
-    title: 'Daily Fee & Pakistani Bank Challans',
-    desc: 'Collect daily fee payments or launch monthly/term challans per class. Support Meezan, NBP, UBL, EasyPaisa, JazzCash & Raast with instant receipt verification.',
+    title: 'Daily Fee Slips & Bank Challans',
+    desc: 'Collect daily fee payments or create monthly fee slips (challans) per class. Support Meezan, NBP, UBL, EasyPaisa, JazzCash & Raast with instant receipt verification.',
   },
   {
     icon: '🎙️',
@@ -2925,7 +2925,7 @@ export const LANDING_MODULES: Array<{
     bullets: [
       'Check Date Sheet, Room/Row Seat Roll No & published Result Card',
       'Read daily teacher Voice Diary bullets & download homework photos',
-      'Download Fee Vouchers (PDF / PNG) & submit bank receipt proof',
+      'Download Fee Slips (PDF / PNG) & submit bank receipt proof',
       'Apply single or multi-day leaves & track yearly attendance %',
     ],
   },
@@ -5809,7 +5809,7 @@ function renderNotificationDrawer(state: PortalState): string {
                             ? `<button type="button" data-mark-notif-read="${esc(n.id)}" class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-[#0a2463] dark:text-amber-300 cursor-pointer">Mark Read</button>`
                             : `<span class="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">Read</span>`
                         }
-                        <button type="button" data-delete-notif="${esc(n.id)}" title="Delete notification" class="w-8 h-8 rounded-lg border border-red-200/80 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center cursor-pointer">
+                        <button type="button" data-delete-notif="${esc(n.id)}" title="Delete" class="ui-btn-icon-danger">
                           ${icon('trash', 'w-3.5 h-3.5')}
                         </button>
                       </div>
@@ -7837,9 +7837,9 @@ function renderAdminContent(state: PortalState): string {
                 ${esc(inspecting.teacherName)} (${esc(inspecting.teacherId)}) · ${esc(inspecting.room)} · ${esc(state.selectedDate)} · <span class="tabular-nums font-medium text-slate-700 dark:text-slate-200">${inspPresent} Present · ${inspAbsent} Absent · ${inspLeave} Leave · ${inspecting.students.length} Total</span>
               </p>
             </div>
-            <button type="button" data-inspect-class="" class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1.5 self-start sm:self-center whitespace-nowrap shrink-0 cursor-pointer">
+            <button type="button" data-inspect-class="" class="ui-btn-secondary ui-btn-sm self-start sm:self-center">
               ${icon('close', 'w-3.5 h-3.5')}
-              <span>Close List</span>
+              <span>Hide List</span>
             </button>
           </div>
 
@@ -8263,7 +8263,7 @@ function renderAdminContent(state: PortalState): string {
                         </div>
                         <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(a.title)}</h4>
                       </div>
-                      <button type="button" data-delete-announcement="${esc(a.id)}" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0 cursor-pointer" title="Delete Notice">
+                      <button type="button" data-delete-announcement="${esc(a.id)}" class="ui-btn-icon-danger" title="Delete">
                         ${icon('trash', 'w-3.5 h-3.5')}
                       </button>
                     </div>
@@ -8541,7 +8541,7 @@ function renderAdminContent(state: PortalState): string {
                                         </a>`
                                       : ''
                                   }
-                                  <button type="button" data-delete-course="${esc(m.id)}" title="Delete Material" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
+                                  <button type="button" data-delete-course="${esc(m.id)}" title="Delete" class="ui-btn-icon-danger">
                                     ${icon('trash', 'w-3.5 h-3.5')}
                                   </button>
                                 </div>
@@ -9042,7 +9042,7 @@ function renderAdminContent(state: PortalState): string {
                                 </div>
                                 <div class="flex items-center gap-2 shrink-0">
                                   <strong class="font-mono text-rose-700 dark:text-rose-400 tabular-nums">Rs. ${Number(ex.amount).toLocaleString()}</strong>
-                                  <button type="button" data-finance-expense-delete="${esc(ex.id)}" class="ui-btn-danger h-7 px-2 text-[11px]">Del</button>
+                                  <button type="button" data-finance-expense-delete="${esc(ex.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                                 </div>
                               </div>`
                             )
@@ -9056,7 +9056,7 @@ function renderAdminContent(state: PortalState): string {
               <div class="lg:col-span-6 card-surface p-5 space-y-4">
                 <div>
                   <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">School Bank &amp; Wallet Accounts</h3>
-                  <p class="ui-help-line">Parents see only the accounts you add here on their Fee Vouchers.</p>
+                  <p class="ui-help-line">Parents see only the accounts you add here on their Fee Slips.</p>
                 </div>
 
                 <div class="flex flex-wrap gap-1.5">
@@ -9123,7 +9123,7 @@ function renderAdminContent(state: PortalState): string {
                                 <p class="font-mono text-[11px] text-slate-500 truncate">${esc(b.accountNumber)}</p>
                               </div>
                             </div>
-                            <button type="button" data-delete-bank="${esc(b.id)}" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 flex items-center justify-center shrink-0 cursor-pointer" title="Remove Account">
+                            <button type="button" data-delete-bank="${esc(b.id)}" class="ui-btn-icon-danger" title="Delete">
                               ${icon('trash', 'w-3.5 h-3.5')}
                             </button>
                           </div>`
@@ -9136,7 +9136,7 @@ function renderAdminContent(state: PortalState): string {
               <form id="auto-fee-config-form" class="lg:col-span-6 card-surface p-5 space-y-4 h-fit">
                 <div>
                   <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Automatic Monthly Fee Day</h3>
-                  <p class="ui-help-line">Pick the day every month (1–28) when fee challans should be created automatically for all students.</p>
+                  <p class="ui-help-line">Pick the day every month (1–28) when fee slips (challans) should be created automatically for all students.</p>
                 </div>
                 <label class="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">
                   <input type="checkbox" name="enabled" ${autoFee.enabled ? 'checked' : ''} class="w-4 h-4 rounded" />
@@ -9369,8 +9369,8 @@ function renderAdminContent(state: PortalState): string {
                       }
                     </div>
                     <div class="flex flex-col gap-1 shrink-0">
-                      <button type="button" data-edit-timetable-slot="${esc(slot.id)}" class="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-600 text-[10px] font-semibold hover:border-[#0a2463] cursor-pointer">Edit</button>
-                      <button type="button" data-delete-timetable-slot="${esc(slot.id)}" class="px-2 py-1 rounded-md border border-red-200 dark:border-red-800 text-[10px] font-semibold text-red-600 cursor-pointer">Del</button>
+                      <button type="button" data-edit-timetable-slot="${esc(slot.id)}" class="ui-btn-secondary ui-btn-sm">Edit</button>
+                      <button type="button" data-delete-timetable-slot="${esc(slot.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                     </div>
                   </div>`
                   )
@@ -9552,7 +9552,7 @@ function renderAdminContent(state: PortalState): string {
                         <span class="text-[11px] font-bold text-[#0a2463] dark:text-amber-400">${esc(sc.className)}</span>
                         <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(sc.subjectName)}</h4>
                       </div>
-                      <button type="button" data-delete-subject="${esc(sc.id)}" title="Remove Subject" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 flex items-center justify-center cursor-pointer">
+                      <button type="button" data-delete-subject="${esc(sc.id)}" title="Delete" class="ui-btn-icon-danger">
                         ${icon('trash', 'w-3.5 h-3.5')}
                       </button>
                     </div>
@@ -9598,9 +9598,9 @@ function renderAdminContent(state: PortalState): string {
         ${
           isStudentClassTab
             ? `<div class="flex items-center gap-2 flex-wrap">
-                <button type="button" data-bulk-excel="${esc(state.gradeFilter)}" class="h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                <button type="button" data-bulk-excel="${esc(state.gradeFilter)}" class="ui-btn-secondary">
                   ${icon('download', 'w-4 h-4')}
-                  <span>Export CSV</span>
+                  <span>Download CSV</span>
                 </button>
                 <button type="button" data-promote-class="${esc(state.gradeFilter)}" class="h-10 px-3.5 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                   ${icon('graduation', 'w-4 h-4 text-amber-400')}
@@ -9873,7 +9873,7 @@ function renderAdminContent(state: PortalState): string {
                         <button type="button" data-reset-account="${esc(u.id)}" class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-amber-500 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer" title="Wipe profile & require setup">
                           Reset
                         </button>
-                        <button type="button" data-delete-user="${esc(u.id)}" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center cursor-pointer" title="Delete User Permanently">
+                        <button type="button" data-delete-user="${esc(u.id)}" class="ui-btn-icon-danger" title="Delete">
                           ${icon('trash', 'w-3.5 h-3.5')}
                         </button>
                       </div>
@@ -10028,11 +10028,11 @@ function renderAdminContent(state: PortalState): string {
           <div class="flex flex-wrap items-center gap-2 shrink-0">
             <button type="button" data-action="admin-export-formatted-xlsx" class="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer">
               ${icon('download', 'w-4 h-4')}
-              <span>Download Formatted Excel (.xlsx)</span>
+              <span>Download Excel (.xlsx)</span>
             </button>
             <button type="button" data-action="admin-export-formatted-pdf" class="h-10 px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer">
               ${icon('download', 'w-4 h-4')}
-              <span>Download Formatted PDF (.pdf)</span>
+              <span>Download PDF (.pdf)</span>
             </button>
           </div>
         </div>
@@ -10564,7 +10564,7 @@ function renderTeacherContent(state: PortalState): string {
           </div>
 
           <div class="flex justify-end pt-1">
-            <button type="button" data-close-leave-sheet class="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+            <button type="button" data-close-leave-sheet class="ui-btn-secondary">Cancel</button>
           </div>
         </div>
       </div>
@@ -10776,7 +10776,7 @@ function renderTeacherContent(state: PortalState): string {
             <input id="teacher-course-photo-input" type="file" accept="image/*,.pdf,.txt,.docx,.mp3" class="block w-full text-xs cursor-pointer"/>
                   <div id="teacher-photo-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
                     <span id="teacher-photo-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
-                    <button type="button" id="teacher-photo-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
+                    <button type="button" id="teacher-photo-clear-btn" class="ui-btn-danger ui-btn-sm">Remove File</button>
                   </div>
                 </div>
 
@@ -10881,7 +10881,7 @@ function renderTeacherContent(state: PortalState): string {
                                               </button>
                                               <button type="button" data-download-course-pdf="${esc(m.id)}" class="h-8 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
                                                 ${icon('download', 'w-3.5 h-3.5')}
-                                                <span>Save</span>
+                                                <span>Download</span>
                                               </button>`
                                             : ''
                                         }
@@ -10893,7 +10893,7 @@ function renderTeacherContent(state: PortalState): string {
                                               </a>`
                                             : ''
                                         }
-                                        <button type="button" data-delete-course="${esc(m.id)}" title="Delete Material" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
+                                        <button type="button" data-delete-course="${esc(m.id)}" title="Delete" class="ui-btn-icon-danger">
                                           ${icon('trash', 'w-3.5 h-3.5')}
                                         </button>
                                       </div>
@@ -11184,7 +11184,7 @@ function renderTeacherContent(state: PortalState): string {
                         ? `<button type="button" data-mark-notif-read="${esc(n.id)}" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Mark Read</button>`
                         : `<span class="text-xs text-emerald-600 font-semibold">Read</span>`
                     }
-                    <button type="button" data-delete-notif="${esc(n.id)}" title="Delete alert" class="w-8 h-8 rounded-lg border border-red-200/80 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center justify-center cursor-pointer">
+                    <button type="button" data-delete-notif="${esc(n.id)}" title="Delete" class="ui-btn-icon-danger">
                       ${icon('trash', 'w-3.5 h-3.5')}
                     </button>
                   </div>
@@ -11764,7 +11764,7 @@ function renderStudentContent(state: PortalState): string {
                                         m.pdfAccessMode === 'open_and_download'
                                           ? `<button type="button" data-download-course-pdf="${esc(m.id)}" class="h-10 px-3.5 rounded-xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                                               ${icon('download', 'w-4 h-4')}
-                                              <span>Save</span>
+                                              <span>Download</span>
                                             </button>`
                                           : ''
                                       }`
@@ -11875,11 +11875,11 @@ function renderStudentContent(state: PortalState): string {
                           ${ch.scholarshipPercent > 0 ? `<p class="text-xs line-through text-slate-400 font-mono">Rs. ${ch.baseAmount.toLocaleString()}</p>` : ''}
                           <p class="font-display text-xl font-extrabold text-[#0a2463] dark:text-amber-300 tabular-nums">Rs. ${ch.netAmount.toLocaleString()}</p>
                         </div>
-                        <button type="button" data-download-invoice-pdf="${esc(ch.id)}" class="h-9 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download PDF Challan">
+                        <button type="button" data-download-invoice-pdf="${esc(ch.id)}" class="h-9 px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download PDF Fee Slip">
                           ${icon('download', 'w-3.5 h-3.5')}
                           <span>PDF</span>
                         </button>
-                        <button type="button" data-download-invoice-png="${esc(ch.id)}" class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download PNG Challan">
+                        <button type="button" data-download-invoice-png="${esc(ch.id)}" class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download PNG Fee Slip">
                           ${icon('download', 'w-3.5 h-3.5')}
                           <span>PNG</span>
                         </button>
@@ -12206,7 +12206,7 @@ function renderStudentContent(state: PortalState): string {
                             m.pdfAccessMode === 'open_and_download'
                               ? `<button type="button" data-download-course-pdf="${esc(m.id)}" class="h-9 px-3 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
                                   ${icon('download', 'w-3.5 h-3.5')}
-                                  <span>Save</span>
+                                  <span>Download</span>
                                 </button>`
                               : `<span class="px-2 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/40 text-[10px] font-semibold text-purple-700 dark:text-purple-300">Open Only</span>`
                           }`
@@ -12978,7 +12978,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                             <p class="text-xs text-slate-500">${esc(quizRes.className)} · ${esc(quizRes.subjectName)} · ${quizRes.questions.length} Question(s) · ${quizRes.totalMarks} Marks</p>
                           </div>
                           <div class="flex flex-wrap items-center gap-1.5">
-                            ${quizRes.questions.length?`<button class="bg-blue-900 text-white rounded-lg px-3 py-2 text-xs cursor-pointer" data-quiz-print>Student paper · Preview & export</button><button data-save-quiz class="font-bold text-xs cursor-pointer">Save to exam papers</button><span class="text-xs w-full">Teacher copy with answer key</span>`:""}
+                            ${quizRes.questions.length?`<button class="ui-btn-primary ui-btn-sm" data-quiz-print>Student paper · Preview &amp; Download</button><button data-save-quiz class="ui-btn-secondary ui-btn-sm">Save to exam papers</button><span class="text-xs w-full">Teacher copy with answer key</span>`:""}
                             <button type="button" data-hxai-quiz-export="pdf" class="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer">PDF</button>
                             <button type="button" data-hxai-quiz-export="doc" class="h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold cursor-pointer">Word (.doc)</button>
                             <button type="button" data-hxai-quiz-export="xlsx" class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Excel (.xlsx)</button>
@@ -13323,7 +13323,7 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                       <p class="text-[10px] text-slate-500 dark:text-slate-400">Ready to analyze (${state.hxaiChatAttachedFile.extractedText.length.toLocaleString()} chars extracted)</p>
                     </div>
                   </div>
-                  <button type="button" data-action="hxai-chat-clear-file" class="h-7 px-2.5 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-300 text-[11px] font-semibold shrink-0 cursor-pointer">Remove</button>
+                  <button type="button" data-action="hxai-chat-clear-file" class="ui-btn-danger ui-btn-sm">Remove File</button>
                 </div>`
               : ''
           }
@@ -13495,8 +13495,8 @@ function renderHxAIAssistantScreen(state: PortalState): string {
                   </select>
                   ${
                     filteredTeacherLogs.length > 0
-                      ? `<button type="button" data-hxai-usage-export="xlsx" class="h-9 px-3 rounded-xl bg-emerald-600 text-white text-[11px] font-bold cursor-pointer">Export Excel</button>
-                         <button type="button" data-hxai-usage-export="pdf" class="h-9 px-3 rounded-xl bg-red-600 text-white text-[11px] font-bold cursor-pointer">Export PDF</button>`
+                      ? `<button type="button" data-hxai-usage-export="xlsx" class="h-9 px-3 rounded-xl bg-emerald-600 text-white text-[11px] font-bold cursor-pointer">Download Excel</button>
+                         <button type="button" data-hxai-usage-export="pdf" class="h-9 px-3 rounded-xl bg-red-600 text-white text-[11px] font-bold cursor-pointer">Download PDF</button>`
                       : ''
                   }
                 </div>
@@ -14167,7 +14167,7 @@ function renderSuperAdminSaasControl(state: PortalState): string {
                           <td class="px-3 py-2 font-mono font-bold text-emerald-700 dark:text-emerald-400">-${v.discountPercent}%</td>
                           <td class="px-3 py-2">Yearly Only</td>
                           <td class="px-3 py-2 font-mono">${v.usedCount}${v.maxUses ? `/${v.maxUses}` : ''}</td>
-                          <td class="px-3 py-2"><button type="button" data-delete-voucher="${esc(v.id)}" class="text-red-600 hover:underline font-semibold cursor-pointer">Delete</button></td>
+                          <td class="px-3 py-2"><button type="button" data-delete-voucher="${esc(v.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button></td>
                         </tr>`
                       )
                       .join('')}
@@ -14463,9 +14463,10 @@ function renderSuperAdminCustomers(state: PortalState): string {
                                 <button
                                   type="button"
                                   data-delete-customer="${esc(c.id)}"
-                                  class="h-9 px-3 rounded-xl border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-semibold cursor-pointer"
+                                  class="ui-btn-danger ui-btn-sm"
                                 >
-                                  Delete
+                                  ${icon('trash', 'w-3.5 h-3.5')}
+                                  <span>Delete</span>
                                 </button>
                               </div>
                             </div>`
@@ -15073,7 +15074,7 @@ function renderSuperAdminEmailOtpControl(state: PortalState): string {
                       </div>
                       <div class="flex items-center gap-1.5 shrink-0">
                         <span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${el.deliveredLive ? 'bg-emerald-600 text-white' : 'bg-amber-200 text-amber-950'}">${el.deliveredLive ? 'Live Sent' : 'Outbox'}</span>
-                        <button type="button" data-delete-email-id="${esc(el.id)}" class="w-6 h-6 rounded-md border border-slate-300 dark:border-slate-700 hover:border-red-500 text-slate-500 hover:text-red-600 flex items-center justify-center cursor-pointer" title="Delete Email Log">&times;</button>
+                        <button type="button" data-delete-email-id="${esc(el.id)}" class="ui-btn-icon-danger" title="Delete">${icon('trash', 'w-3.5 h-3.5')}</button>
                       </div>
                     </div>`
                     )
@@ -15137,7 +15138,7 @@ function renderSuperAdminEmailOtpControl(state: PortalState): string {
                               : `<input type="number" min="1" max="90" value="${dr.extensionRequestedDays || 3}" data-demo-extend-days="${esc(dr.id)}" class="w-16 h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
                                 <button type="button" data-demo-action="extend" data-demo-id="${esc(dr.id)}" class="h-7 px-2.5 rounded-lg bg-[#0a2463] text-white text-[11px] font-bold cursor-pointer">+ Extend &amp; Send OTP</button>`
                           }
-                          <button type="button" data-demo-delete="${esc(dr.id)}" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-500 text-[11px] cursor-pointer ml-auto">Remove</button>
+                          <button type="button" data-demo-delete="${esc(dr.id)}" class="ui-btn-danger ui-btn-sm ml-auto">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                         </div>
                       </div>`
                       )
@@ -15671,7 +15672,7 @@ function renderSuperAdminContent(state: PortalState): string {
                             : `<input type="number" min="1" max="90" value="${dr.extensionRequestedDays || 3}" data-demo-extend-days="${esc(dr.id)}" class="w-16 h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-mono" />
                               <button type="button" data-demo-action="extend" data-demo-id="${esc(dr.id)}" class="h-7 px-2.5 rounded-lg bg-[#0a2463] text-white text-[11px] font-bold cursor-pointer">+ Extend Days</button>`
                         }
-                        <button type="button" data-demo-delete="${esc(dr.id)}" class="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-500 text-[11px] cursor-pointer ml-auto">Remove</button>
+                        <button type="button" data-demo-delete="${esc(dr.id)}" class="ui-btn-danger ui-btn-sm ml-auto">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                       </div>
                     </div>`
                     )
@@ -15817,8 +15818,8 @@ function renderSuperAdminContent(state: PortalState): string {
                     type="button"
                     data-action="open-delete-school"
                     data-school-id="${esc(school.id)}"
-                    class="h-9 px-3 rounded-xl border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    title="Delete School Completely"
+                    class="ui-btn-danger ui-btn-sm"
+                    title="Delete"
                   >
                     ${icon('trash', 'w-3.5 h-3.5')}
                     <span>Delete</span>
@@ -16163,7 +16164,7 @@ function renderLockSchoolModal(state: PortalState): string {
             </div>
           </div>
           <div class="flex gap-2 pt-1">
-            <button type="button" data-action="close-lock-school" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+            <button type="button" data-action="close-lock-school" class="ui-btn-secondary flex-1">Cancel</button>
             <button type="submit" ${state.busyAction === 'lock-school' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer">
               ${busyBtnContent(state, 'lock-school', 'Lock Whole School')}
             </button>
@@ -16367,7 +16368,7 @@ function renderTeacherAssignmentsView(
             <input id="teacher-assignment-photo-input" type="file" accept="image/*,.pdf,.txt,.docx,.mp3" class="block w-full text-xs cursor-pointer"/>
           <div id="teacher-assignment-photo-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
             <span id="teacher-assignment-photo-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
-            <button type="button" id="teacher-assignment-photo-clear" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
+            <button type="button" id="teacher-assignment-photo-clear" class="ui-btn-danger ui-btn-sm">Remove File</button>
           </div>
         </div>
 
@@ -16435,8 +16436,8 @@ function renderTeacherAssignmentsView(
                           ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
-                          ${m.teacherId===state.currentUser.id?`<button data-edit-assignment="${esc(m.id)}" class="text-xs font-bold cursor-pointer">Edit</button>`:""}
-                          <button type="button" data-delete-course="${esc(m.id)}" title="Delete Assignment" class="h-8 w-8 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 flex items-center justify-center cursor-pointer">
+                          ${m.teacherId===state.currentUser.id?`<button data-edit-assignment="${esc(m.id)}" class="ui-btn-secondary ui-btn-sm">Edit</button>`:""}
+                          <button type="button" data-delete-course="${esc(m.id)}" title="Delete" class="ui-btn-icon-danger">
                             ${icon('trash', 'w-3.5 h-3.5')}
                           </button>
                         </div>
@@ -16479,7 +16480,7 @@ function renderTeacherAssignmentsView(
                                 </button>`
                               : ''
                           }
-                          <button data-assignment-print="${esc(m.id)}" class="font-bold text-xs cursor-pointer">Preview & export</button>
+                          <button data-assignment-print="${esc(m.id)}" class="ui-btn-secondary ui-btn-sm">Preview &amp; Download</button>
                           <button type="button" data-open-assignment-review="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs">
                             ${icon('roster', 'w-3.5 h-3.5 text-amber-300')}
                             <span>Review Submissions (${subs.length})</span>
@@ -16643,7 +16644,7 @@ function renderAssignmentReviewModal(state: PortalState): string {
         </div>
 
         <div class="p-3 bg-slate-50 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex justify-end">
-          <button type="button" data-action="close-assignment-modal" class="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Close</button>
+          <button type="button" data-action="close-assignment-modal" class="ui-btn-secondary">Close</button>
         </div>
       </div>
     </div>
@@ -16720,7 +16721,7 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
             <input id="student-submission-file-input" type="file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.zip,.txt,.mp3,image/*" class="block w-full text-xs cursor-pointer"/>
             <div id="student-file-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
               <span id="student-file-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
-              <button type="button" id="student-file-clear-btn" class="text-red-600 font-bold cursor-pointer shrink-0">Remove</button>
+              <button type="button" id="student-file-clear-btn" class="ui-btn-danger ui-btn-sm">Remove File</button>
             </div>
           </div>
 
@@ -16730,7 +16731,7 @@ function renderStudentAssignmentSubmitModal(state: PortalState): string {
           </div>
 
           <div class="flex gap-2 pt-2">
-            <button type="button" data-action="close-student-submit" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+            <button type="button" data-action="close-student-submit" class="ui-btn-secondary flex-1">Cancel</button>
             <button type="submit" ${cannotSubmit || state.busyAction === 'submit-assignment' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer disabled:opacity-50">
               ${busyBtnContent(state, 'submit-assignment', 'Turn In Homework')}
             </button>
@@ -17082,7 +17083,7 @@ function renderAdminExamsView(state: PortalState): string {
                 </div>
                 <div class="flex items-center gap-1.5 shrink-0">
                   <button type="button" data-toggle-exam-room="${esc(r.id)}" class="h-7 px-2.5 rounded-lg text-[10px] font-bold cursor-pointer ${r.active ? 'bg-emerald-600 text-white' : 'border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'}">${r.active ? 'Active' : 'Disabled'}</button>
-                  <button type="button" data-delete-exam-room="${esc(r.id)}" class="h-7 px-2 rounded-lg border border-red-200 dark:border-red-800 text-red-600 dark:text-red-300 text-[10px] font-bold cursor-pointer">Del</button>
+                  <button type="button" data-delete-exam-room="${esc(r.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                 </div>
               </div>
               <div class="grid grid-cols-4 gap-1 text-[10px] text-center font-mono">
@@ -17168,7 +17169,7 @@ function renderAdminExamsView(state: PortalState): string {
                     </select>
                     <button type="button" data-toggle-exam-status="${esc(selectedCycle.id)}" class="h-9 px-3 rounded-xl text-xs font-bold cursor-pointer ${selectedCycle.status === 'published' ? 'border border-amber-300 text-amber-700 dark:text-amber-300' : 'bg-emerald-600 text-white'}">${selectedCycle.status === 'published' ? 'Set Draft' : 'Publish DateSheet'}</button>
                     <button type="button" data-admin-exam-subtab="seating" class="h-9 px-3 rounded-xl bg-[#0a2463] text-white text-xs font-bold cursor-pointer">Adjust Seating &amp; Duties &rarr;</button>
-                    <button type="button" data-delete-exam-cycle="${esc(selectedCycle.id)}" class="h-9 px-3 rounded-xl border border-red-200 text-red-600 text-xs font-bold cursor-pointer">Delete</button>
+                    <button type="button" data-delete-exam-cycle="${esc(selectedCycle.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                   </div>
                 </div>
 
@@ -17224,7 +17225,7 @@ function renderAdminExamsView(state: PortalState): string {
                               : '<span class="text-slate-400">Room TBD</span>'
                           }</td>
                           <td class="px-3 py-2 text-right">
-                            <button type="button" data-remove-exam-slot="${esc(sl.id)}" class="text-red-600 hover:underline text-[11px] font-semibold cursor-pointer">Remove</button>
+                            <button type="button" data-remove-exam-slot="${esc(sl.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                           </td>
                         </tr>`
                         )
@@ -17579,7 +17580,7 @@ function renderTeacherExamsView(state: PortalState): string {
                   <span class="px-2 py-0.5 rounded bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 text-[10px] font-bold">${p.maxMarks} Marks</span>
                 </div>
                 <p class="text-[11px] text-slate-500">${esc(p.className)} · ${esc(p.subjectName)} · ${p.durationMinutes} mins</p>
-                <p class="text-xs font-bold text-rose-500">${p.teacherId!==state.currentUser.id?'Shared by '+esc(p.teacherName):p.visibility?.length?'Shared with '+esc(p.visibility.join(', ')):'Private · Only you'}</p><div class="flex flex-wrap gap-4 text-xs font-bold"><button class="cursor-pointer" data-paper="${esc(p.id)}">Preview & export</button>${p.teacherId===state.currentUser.id?`<button class="cursor-pointer" data-edit-paper="${esc(p.id)}">Edit</button><button class="cursor-pointer text-red-600" data-remove-paper="${esc(p.id)}">Delete</button>`:""}</div>
+                <p class="text-xs font-bold text-rose-500">${p.teacherId!==state.currentUser.id?'Shared by '+esc(p.teacherName):p.visibility?.length?'Shared with '+esc(p.visibility.join(', ')):'Private · Only you'}</p><div class="flex flex-wrap items-center gap-2 text-xs font-bold"><button class="ui-btn-secondary ui-btn-sm" data-paper="${esc(p.id)}">Preview &amp; Download</button>${p.teacherId===state.currentUser.id?`<button class="ui-btn-secondary ui-btn-sm" data-edit-paper="${esc(p.id)}">Edit</button><button class="ui-btn-danger ui-btn-sm" data-remove-paper="${esc(p.id)}">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>`:""}</div>
                 <div class="text-xs text-slate-700 dark:text-slate-300 whitespace-pre-line bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl">${esc(p.sections.map((sec) => `${sec.heading}: ${sec.questionText}`).join('\n'))}</div>
               </div>`
             )
@@ -17682,7 +17683,7 @@ function renderTeacherExamsView(state: PortalState): string {
                           <td class="px-3 py-1.5"><input data-ocr-field="obtainedMarks" data-ocr-idx="${idx}" type="number" step="0.5" min="0" max="${row.maxMarks}" value="${row.obtainedMarks}" class="w-20 h-8 px-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono font-bold" /></td>
                           <td class="px-3 py-1.5 font-mono">${row.maxMarks}</td>
                           <td data-ocr-grade-cell class="px-3 py-1.5 font-bold">${esc(row.grade)}</td>
-                          <td class="px-2 py-1.5 text-center"><button type="button" data-remove-ocr-row="${idx}" title="Remove row" class="w-7 h-7 rounded-lg border border-red-200 dark:border-red-800 text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 text-xs font-bold cursor-pointer">&times;</button></td>
+                          <td class="px-2 py-1.5 text-center"><button type="button" data-remove-ocr-row="${idx}" title="Delete" class="ui-btn-icon-danger">${icon('trash', 'w-3.5 h-3.5')}</button></td>
                         </tr>`
                         )
                         .join('')}
