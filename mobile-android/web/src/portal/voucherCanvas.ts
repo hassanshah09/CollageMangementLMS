@@ -19,436 +19,577 @@ function drawRoundedRect(
   height: number,
   radius: number
 ) {
+  const r = Math.min(radius, width / 2, height / 2);
   ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.lineTo(x + width - radius, y);
-  ctx.arcTo(x + width, y, x + width, y + radius, radius);
-  ctx.lineTo(x + width, y + height - radius);
-  ctx.arcTo(x + width, y + height, x + width - radius, y + height, radius);
-  ctx.lineTo(x + radius, y + height);
-  ctx.arcTo(x, y + height, x, y + height - radius, radius);
-  ctx.lineTo(x, y + radius);
-  ctx.arcTo(x, y, x + radius, y, radius);
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.arcTo(x + width, y, x + width, y + r, r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.arcTo(x + width, y + height, x + width - r, y + height, r);
+  ctx.lineTo(x + r, y + height);
+  ctx.arcTo(x, y + height, x, y + height - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
   ctx.closePath();
 }
 
+function drawTruncatedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number
+) {
+  const clean = String(text || '');
+  if (ctx.measureText(clean).width <= maxWidth) {
+    ctx.fillText(clean, x, y);
+    return;
+  }
+  let out = clean;
+  while (out.length > 3 && ctx.measureText(`${out}…`).width > maxWidth) {
+    out = out.slice(0, -1);
+  }
+  ctx.fillText(`${out}…`, x, y);
+}
+
+export interface VoucherRenderOptions {
+  arrearsCount?: number;
+  arrearsMonths?: string[];
+  arrearsTotal?: number;
+}
+
+/**
+ * Draws one tall, spacious, B&W-print-friendly portrait bank challan column.
+ * Placed 3-across on one single A4 sheet: Bank Copy | School Copy | Student / Family Copy.
+ * Zero barcode. Clean white background with crisp high-contrast ink borders.
+ */
+function drawPortraitBankColumn(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  copyLabel: string,
+  challan: FeeChallan,
+  schoolName: string,
+  logoImg: HTMLImageElement | null,
+  activeAccounts: SchoolBankAccount[],
+  options?: VoucherRenderOptions
+) {
+  const pad = 20;
+  const innerW = w - pad * 2;
+  const isPaid = challan.status === 'Paid';
+  const isPending = challan.status === 'PendingVerification';
+  const isOverdue = challan.status === 'Overdue';
+  const dailyFine = Number(challan.dailyFineRate || 50);
+  const netAfterDue = Number(challan.netAmount || 0) + dailyFine * 5;
+
+  // Clean outer white sheet with sharp dark border (prints razor-sharp in B&W)
+  drawRoundedRect(ctx, x, y, w, h, 8);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = '#111827';
+  ctx.stroke();
+
+  // Top light-tinted header bar (no heavy ink flood — crisp in B&W photocopiers)
+  const copyBarH = 38;
+  ctx.save();
+  drawRoundedRect(ctx, x, y, w, copyBarH, 8);
+  ctx.clip();
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(x, y, w, copyBarH);
+  ctx.restore();
+
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(x, y + copyBarH);
+  ctx.lineTo(x + w, y + copyBarH);
+  ctx.stroke();
+
+  // Copy badge (outlined crisp black box)
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText(copyLabel.toUpperCase(), x + pad, y + 24);
+
+  // Status pill on right of top bar (high contrast outlined)
+  const statusText = isPaid ? 'PAID' : isPending ? 'VERIFYING' : isOverdue ? 'OVERDUE' : 'UNPAID';
+  const badgeW = 92;
+  drawRoundedRect(ctx, x + w - pad - badgeW, y + 8, badgeW, 22, 4);
+  ctx.fillStyle = isPaid ? '#e2e8f0' : '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = '#111827';
+  ctx.stroke();
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 10.5px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(statusText, x + w - pad - badgeW / 2, y + 23);
+
+  // School Emblem + Name section
+  let cy = y + copyBarH + 18;
+  const logoSize = 58;
+  drawRoundedRect(ctx, x + pad, cy, logoSize, logoSize, 8);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = '#111827';
+  ctx.stroke();
+  if (logoImg) {
+    ctx.save();
+    drawRoundedRect(ctx, x + pad + 3, cy + 3, logoSize - 6, logoSize - 6, 6);
+    ctx.clip();
+    ctx.drawImage(logoImg, x + pad + 3, cy + 3, logoSize - 6, logoSize - 6);
+    ctx.restore();
+  } else {
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 24px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText((schoolName || 'S').slice(0, 1).toUpperCase(), x + pad + logoSize / 2, cy + 38);
+  }
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 19px sans-serif';
+  drawTruncatedText(ctx, schoolName || 'School Accounts Office', x + pad + logoSize + 14, cy + 23, innerW - logoSize - 14);
+  ctx.fillStyle = '#334155';
+  ctx.font = 'bold 10.5px sans-serif';
+  ctx.fillText('OFFICIAL FEE CHALLAN  ·  BANK DEPOSIT SLIP', x + pad + logoSize + 14, cy + 41);
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 11px monospace';
+  drawTruncatedText(ctx, `Challan #${challan.challanNo}  |  Month: ${challan.monthLabel}`, x + pad + logoSize + 14, cy + 56, innerW - logoSize - 14);
+
+  // Double horizontal divider line (classic bank voucher detail)
+  cy += logoSize + 14;
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(x + pad, cy);
+  ctx.lineTo(x + w - pad, cy);
+  ctx.stroke();
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(x + pad, cy + 4);
+  ctx.lineTo(x + w - pad, cy + 4);
+  ctx.stroke();
+
+  // Student Details Box (clean airy rows)
+  cy += 16;
+  const infoH = 196;
+  drawRoundedRect(ctx, x + pad, cy, innerW, infoH, 6);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = '#475569';
+  ctx.stroke();
+
+  const infoRows: Array<[string, string, boolean?]> = [
+    ['Student Name', challan.studentName, false],
+    ['Father / Guardian', challan.guardianName || 'Parent / Guardian', false],
+    ['Student ID / Roll', challan.studentId, true],
+    ['Class / Section', `${challan.className}${challan.sectionCode ? ` - ${challan.sectionCode}` : ''}`, false],
+    ['Issue Date', challan.issueDate, true],
+    ['Due Date', challan.dueDate, true],
+  ];
+
+  const rowStep = infoH / infoRows.length;
+  infoRows.forEach(([label, val, isMono], idx) => {
+    const ry = cy + idx * rowStep;
+    if (idx > 0) {
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(x + pad + 10, ry);
+      ctx.lineTo(x + pad + innerW - 10, ry);
+      ctx.stroke();
+    }
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#475569';
+    ctx.font = 'bold 10.5px sans-serif';
+    ctx.fillText(label.toUpperCase(), x + pad + 12, ry + 21);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#0f172a';
+    ctx.font = isMono ? 'bold 13px monospace' : 'bold 13px sans-serif';
+    drawTruncatedText(ctx, val, x + pad + innerW - 12, ry + 21, innerW * 0.58);
+  });
+
+  // Fee Particulars Table
+  cy += infoH + 18;
+  const tblHeaderH = 34;
+  ctx.fillStyle = '#e2e8f0';
+  ctx.fillRect(x + pad, cy, innerW, tblHeaderH);
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 1.4;
+  ctx.strokeRect(x + pad, cy, innerW, tblHeaderH);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 11.5px sans-serif';
+  ctx.fillText('PARTICULARS / FEE HEADS', x + pad + 12, cy + 22);
+  ctx.textAlign = 'right';
+  ctx.fillText('AMOUNT (PKR)', x + pad + innerW - 12, cy + 22);
+  cy += tblHeaderH;
+
+  const hasCombinedEntries = Array.isArray(challan.entries) && challan.entries.length > 1;
+  const lines: Array<{ label: string; sub?: string; amount: number }> = [];
+
+  if (hasCombinedEntries) {
+    challan.entries!.slice(0, 5).forEach((entry, i) => {
+      lines.push({
+        label: `${i + 1}. ${entry.title}`,
+        sub: `Issued ${entry.issueDate} · Due ${entry.dueDate}`,
+        amount: Number(entry.amount || 0),
+      });
+    });
+    if (challan.entries!.length > 5) {
+      lines.push({
+        label: `+ ${challan.entries!.length - 5} more combined item(s)`,
+        amount: challan.entries!.slice(5).reduce((s, e) => s + Number(e.amount || 0), 0),
+      });
+    }
+  } else {
+    lines.push({ label: 'Monthly Tuition Fee', amount: Number(challan.tuitionFee || 0) });
+    if (Number(challan.examFee || 0) > 0) {
+      lines.push({ label: 'Examination & Test Fee', amount: Number(challan.examFee || 0) });
+    }
+    if (Number(challan.otherFee || 0) > 0) {
+      lines.push({ label: 'Other Charges / Lab / Transport', amount: Number(challan.otherFee || 0) });
+    }
+  }
+
+  if (Number(challan.lateFine || 0) > 0) {
+    lines.push({
+      label: `Late Payment Fine${challan.daysLate ? ` (${challan.daysLate}d overdue)` : ''}`,
+      amount: Number(challan.lateFine || 0),
+    });
+  }
+  if (Number(challan.scholarshipPercent || 0) > 0) {
+    lines.push({
+      label: `Scholarship Concession (${challan.scholarshipPercent}%)`,
+      amount: -Number(challan.scholarshipAmount || 0),
+    });
+  }
+
+  // Always show a neat spacious table with minimum 5 rows so the portrait slip feels balanced
+  const minRows = Math.max(lines.length, 5);
+  for (let i = 0; i < minRows; i++) {
+    const it = lines[i];
+    const rH = it?.sub ? 42 : 34;
+    ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#f8fafc';
+    ctx.fillRect(x + pad, cy, innerW, rH);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + pad, cy, innerW, rH);
+
+    if (it) {
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 12.5px sans-serif';
+      drawTruncatedText(ctx, it.label, x + pad + 12, cy + (it.sub ? 18 : 22), innerW - 140);
+      if (it.sub) {
+        ctx.fillStyle = '#475569';
+        ctx.font = '10px monospace';
+        drawTruncatedText(ctx, it.sub, x + pad + 12, cy + 33, innerW - 140);
+      }
+
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 13px monospace';
+      const prefix = it.amount < 0 ? '- ' : '';
+      ctx.fillText(`${prefix}${Math.abs(it.amount).toLocaleString()}`, x + pad + innerW - 12, cy + (it.sub ? 21 : 22));
+    }
+    cy += rH;
+  }
+
+  // Payable Before Due Date (bold high-contrast box)
+  cy += 14;
+  drawRoundedRect(ctx, x + pad, cy, innerW, 56, 6);
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fill();
+  ctx.lineWidth = 2.2;
+  ctx.strokeStyle = '#111827';
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 10.5px sans-serif';
+  ctx.fillText('PAYABLE WITHIN DUE DATE', x + pad + 14, cy + 21);
+  ctx.fillStyle = '#475569';
+  ctx.font = '10px monospace';
+  ctx.fillText(`Due: ${challan.dueDate}`, x + pad + 14, cy + 40);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 23px monospace';
+  ctx.fillText(`Rs. ${Number(challan.netAmount || 0).toLocaleString()}`, x + pad + innerW - 14, cy + 36);
+  cy += 64;
+
+  // Payable After Due Date (crisp dashed border for B&W clarity)
+  drawRoundedRect(ctx, x + pad, cy, innerW, 42, 6);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 1.4;
+  ctx.setLineDash([4, 3]);
+  ctx.strokeStyle = '#334155';
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#334155';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.fillText(`AFTER DUE DATE (+Rs. ${dailyFine}/day)`, x + pad + 14, cy + 26);
+
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#0f172a';
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText(`Rs. ${netAfterDue.toLocaleString()}+`, x + pad + innerW - 14, cy + 27);
+  cy += 52;
+
+  // Pending Arrears box (if multiple unpaid months)
+  if (options?.arrearsCount && options.arrearsCount > 1) {
+    drawRoundedRect(ctx, x + pad, cy, innerW, 42, 6);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fill();
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = '#111827';
+    ctx.stroke();
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 10px sans-serif';
+    ctx.fillText(`ARREARS: ${options.arrearsCount} UNPAID MONTHS`, x + pad + 12, cy + 17);
+    ctx.font = '10px monospace';
+    drawTruncatedText(
+      ctx,
+      `${(options.arrearsMonths || []).slice(0, 4).join(', ')} · Total Rs. ${(options.arrearsTotal || 0).toLocaleString()}`,
+      x + pad + 12,
+      cy + 33,
+      innerW - 24
+    );
+    cy += 52;
+  }
+
+  // Authorized Bank Accounts Box (anchored comfortably above stamp area)
+  const stampBoxH = 122;
+  const sigAreaH = 82;
+  const footerH = 26;
+  const stampBoxY = y + h - footerH - sigAreaH - stampBoxH;
+  const bankBoxY = Math.max(cy + 6, stampBoxY - 148);
+  const bankBoxH = Math.max(96, stampBoxY - bankBoxY - 14);
+
+  drawRoundedRect(ctx, x + pad, bankBoxY, innerW, bankBoxH, 6);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = '#475569';
+  ctx.stroke();
+
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(x + pad + 1, bankBoxY + 1, innerW - 2, 26);
+  ctx.strokeStyle = '#475569';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x + pad, bankBoxY + 27);
+  ctx.lineTo(x + pad + innerW, bankBoxY + 27);
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.fillText('AUTHORIZED BANK / DEPOSIT ACCOUNTS', x + pad + 12, bankBoxY + 18);
+
+  if (activeAccounts.length === 0) {
+    ctx.fillStyle = '#334155';
+    ctx.font = 'italic 11.5px sans-serif';
+    ctx.fillText('Deposit directly at the School Accounts Office.', x + pad + 12, bankBoxY + 54);
+    ctx.fillText('Keep the stamped slip as payment receipt.', x + pad + 12, bankBoxY + 74);
+  } else {
+    let ay = bankBoxY + 46;
+    for (const b of activeAccounts.slice(0, 3)) {
+      if (ay > bankBoxY + bankBoxH - 12) break;
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 11.5px sans-serif';
+      drawTruncatedText(ctx, `${b.bankName} · ${b.accountTitle}`, x + pad + 12, ay, innerW - 24);
+      ctx.fillStyle = '#1e293b';
+      ctx.font = 'bold 11px monospace';
+      drawTruncatedText(ctx, `A/C: ${b.accountNumber}`, x + pad + 12, ay + 15, innerW - 24);
+      ay += 33;
+    }
+  }
+
+  // Official Bank Stamp & Date Box
+  ctx.save();
+  drawRoundedRect(ctx, x + pad, stampBoxY, innerW, stampBoxH, 6);
+  ctx.fillStyle = isPaid ? '#f1f5f9' : '#ffffff';
+  ctx.fill();
+  ctx.setLineDash([6, 4]);
+  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = '#334155';
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.fillText('BANK / SCHOOL OFFICE STAMP & DATE', x + pad + 12, stampBoxY + 20);
+
+  if (challan.paymentReference) {
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 10.5px monospace';
+    drawTruncatedText(ctx, `TRX: ${challan.paymentReference}`, x + pad + 12, stampBoxY + 48, innerW - 120);
+  }
+  ctx.fillStyle = '#334155';
+  ctx.font = '10.5px monospace';
+  ctx.fillText('Date: ____ / ____ / ______', x + pad + 12, stampBoxY + stampBoxH - 18);
+
+  // Clean monochrome circular status seal
+  const sealX = x + pad + innerW - 58;
+  const sealY = stampBoxY + stampBoxH / 2 + 6;
+  const sealR = 36;
+  ctx.save();
+  ctx.translate(sealX, sealY);
+  ctx.rotate(-0.15);
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.arc(0, 0, sealR, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(0, 0, sealR - 5, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#111827';
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 11px sans-serif';
+  ctx.fillText(statusText, 0, 2);
+  ctx.font = '8px monospace';
+  ctx.fillText(challan.issueDate.slice(0, 7), 0, 15);
+  ctx.restore();
+
+  // Bottom Signatures
+  const sigY = y + h - footerH - 30;
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#475569';
+  ctx.font = '9.5px sans-serif';
+  ctx.fillText(`Grace Period: ${challan.graceDays || 5} days  ·  Late fine Rs. ${dailyFine}/day`, x + pad, y + h - footerH - 64);
+
+  const halfSig = innerW * 0.44;
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(x + pad, sigY);
+  ctx.lineTo(x + pad + halfSig, sigY);
+  ctx.moveTo(x + w - pad - halfSig, sigY);
+  ctx.lineTo(x + w - pad, sigY);
+  ctx.stroke();
+
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 10px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('Depositor / Parent', x + pad + halfSig / 2, sigY + 15);
+  ctx.fillText('Bank / Accounts Officer', x + w - pad - halfSig / 2, sigY + 15);
+
+  // Subtle light-gray footer bar (clean ink-saving B&W print)
+  ctx.fillStyle = '#f1f5f9';
+  ctx.fillRect(x + 1, y + h - footerH, w - 2, footerH - 1);
+  ctx.strokeStyle = '#111827';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(x, y + h - footerH);
+  ctx.lineTo(x + w, y + h - footerH);
+  ctx.stroke();
+  ctx.fillStyle = '#111827';
+  ctx.font = 'bold 9.5px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${copyLabel.toUpperCase()}  ·  COMPUTER GENERATED VOUCHER`, x + w / 2, y + h - 9);
+}
+
+/**
+ * Renders 3 tall, spacious portrait fee voucher slips side-by-side on ONE single A4 sheet
+ * with vertical side cut lines (`✂`) and clean Black & White print styling (zero barcode).
+ */
 export async function renderVoucherCanvas(
   challan: FeeChallan,
   schoolName: string,
   schoolLogoUrl: string,
-  bankAccounts: SchoolBankAccount[]
+  bankAccounts: SchoolBankAccount[],
+  options?: VoucherRenderOptions
 ): Promise<HTMLCanvasElement | null> {
-  const width = 1200;
-  const height = 1680;
+  // Single A4 sheet proportioned cleanly so 3 tall portrait slips fill the entire page
+  const width = 1754;
+  const height = 1240;
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  // Background
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, width, height);
 
-  // Outer Border & Header Banner
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#091d4a';
-  ctx.strokeRect(20, 20, width - 40, height - 40);
-
-  // Header Gradient
-  const grad = ctx.createLinearGradient(20, 20, width - 20, 180);
-  grad.addColorStop(0, '#091d4a');
-  grad.addColorStop(0.5, '#0a2463');
-  grad.addColorStop(1, '#13368a');
-  ctx.fillStyle = grad;
-  ctx.fillRect(20, 20, width - 40, 180);
-
-  // Gold accent stripe
-  ctx.fillStyle = '#f59e0b';
-  ctx.fillRect(20, 196, width - 40, 8);
-
-  // School Logo
   const logoImg = await loadImage(schoolLogoUrl);
-  const logoBoxX = 50;
-  const logoBoxY = 40;
-  const logoBoxSize = 130;
+  const activeAccounts = bankAccounts.filter((b) => b.isActive);
 
-  drawRoundedRect(ctx, logoBoxX, logoBoxY, logoBoxSize, logoBoxSize, 16);
-  ctx.fillStyle = '#ffffff';
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = '#f59e0b';
-  ctx.stroke();
+  const outerPadX = 22;
+  const outerPadY = 22;
+  const cutGap = 28;
+  const slipW = Math.floor((width - outerPadX * 2 - cutGap * 2) / 3);
+  const slipH = height - outerPadY * 2;
+  const copies = ['Bank Copy', 'School Copy', 'Student / Family Copy'];
 
-  if (logoImg) {
-    ctx.save();
-    drawRoundedRect(ctx, logoBoxX + 4, logoBoxY + 4, logoBoxSize - 8, logoBoxSize - 8, 12);
-    ctx.clip();
-    ctx.drawImage(logoImg, logoBoxX + 4, logoBoxY + 4, logoBoxSize - 8, logoBoxSize - 8);
-    ctx.restore();
-  } else {
-    // Elegant fallback emblem
-    ctx.fillStyle = '#091d4a';
-    ctx.beginPath();
-    ctx.arc(logoBoxX + logoBoxSize / 2, logoBoxY + logoBoxSize / 2, 45, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#f59e0b';
-    ctx.font = 'bold 36px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('🎓', logoBoxX + logoBoxSize / 2, logoBoxY + logoBoxSize / 2);
-  }
-
-  // School Header Text
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#fde68a';
-  ctx.font = 'bold 16px sans-serif';
-  ctx.fillText('OFFICIAL STUDENT FEE CHALLAN & FAMILY INVOICE', 205, 68);
-
-  ctx.fillStyle = '#ffffff';
-  ctx.font = '800 36px sans-serif';
-  ctx.fillText(schoolName || 'MarkIt Model School', 205, 112);
-
-  ctx.fillStyle = '#cbd5e1';
-  ctx.font = '18px sans-serif';
-  ctx.fillText(`${challan.title} · Month: ${challan.monthLabel}`, 205, 146);
-
-  // Challan No & Status Box (top right)
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#fef08a';
-  ctx.font = 'bold 24px monospace';
-  ctx.fillText(challan.challanNo, width - 50, 75);
-
-  const status = challan.status;
-  const isPaid = status === 'Paid';
-  const statusColor = isPaid ? '#10b981' : status === 'PendingVerification' ? '#38bdf8' : '#ef4444';
-  const statusBg = isPaid ? '#064e3b' : status === 'PendingVerification' ? '#0c4a6e' : '#7f1d1d';
-
-  drawRoundedRect(ctx, width - 240, 100, 190, 44, 10);
-  ctx.fillStyle = statusBg;
-  ctx.fill();
-  ctx.strokeStyle = statusColor;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 18px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(status.toUpperCase(), width - 145, 128);
-
-  // Student Details Box
-  let yPos = 230;
-  drawRoundedRect(ctx, 50, yPos, width - 100, 190, 16);
-  ctx.fillStyle = '#f8fafc';
-  ctx.fill();
-  ctx.strokeStyle = '#e2e8f0';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  const col1X = 80;
-  const col2X = 400;
-  const col3X = 720;
-  const col4X = 960;
-
-  // Row 1
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#64748b';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText('STUDENT NAME', col1X, yPos + 36);
-  ctx.fillText('STUDENT ID', col2X, yPos + 36);
-  ctx.fillText('CLASS & SECTION', col3X, yPos + 36);
-
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 20px sans-serif';
-  ctx.fillText(challan.studentName, col1X, yPos + 64);
-
-  ctx.fillStyle = '#0a2463';
-  ctx.font = 'bold 20px monospace';
-  ctx.fillText(challan.studentId, col2X, yPos + 64);
-
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 20px sans-serif';
-  ctx.fillText(`${challan.className} · ${challan.sectionCode}`, col3X, yPos + 64);
-
-  // Row 2
-  ctx.fillStyle = '#64748b';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText('GUARDIAN / PARENT', col1X, yPos + 112);
-  ctx.fillText('ISSUE DATE', col2X, yPos + 112);
-  ctx.fillText('DUE DATE', col3X, yPos + 112);
-  ctx.fillText('GRACE PERIOD', col4X, yPos + 112);
-
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 18px sans-serif';
-  ctx.fillText(challan.guardianName || 'Parent / Guardian', col1X, yPos + 138);
-
-  ctx.fillStyle = '#334155';
-  ctx.font = 'bold 18px monospace';
-  ctx.fillText(challan.issueDate, col2X, yPos + 138);
-
-  ctx.fillStyle = '#b91c1c';
-  ctx.font = 'bold 18px monospace';
-  ctx.fillText(challan.dueDate, col3X, yPos + 138);
-
-  ctx.fillStyle = '#0369a1';
-  ctx.font = 'bold 16px sans-serif';
-  ctx.fillText(`${challan.graceDays || 5} Days`, col4X, yPos + 138);
-
-  // Note bar inside student box
-  ctx.fillStyle = '#e2e8f0';
-  ctx.fillRect(col1X, yPos + 158, width - 160, 1);
-  ctx.fillStyle = '#475569';
-  ctx.font = '13px sans-serif';
-  ctx.fillText(
-    `Policy: Late fine Rs. ${challan.dailyFineRate || 50}/day applies past due date · Portal access locks after 5-day grace period`,
-    col1X,
-    yPos + 178
-  );
-
-  // Fee Table
-  yPos = 450;
-  const tableX = 50;
-  const tableW = width - 100;
-
-  // Table Header
-  drawRoundedRect(ctx, tableX, yPos, tableW, 46, 10);
-  ctx.fillStyle = '#091d4a';
-  ctx.fill();
-
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 16px sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText('FEE DESCRIPTION / BILLING PARTICULARS', tableX + 30, yPos + 29);
-  ctx.textAlign = 'right';
-  ctx.fillText('AMOUNT (PKR)', tableX + tableW - 30, yPos + 29);
-
-  yPos += 46;
-
-  const feeItems: Array<{ label: string; amount: number; color?: string; strike?: boolean }> = [
-    { label: 'Monthly Tuition Fee', amount: challan.tuitionFee },
-  ];
-  if (challan.examFee > 0) {
-    feeItems.push({ label: 'Examination & Assessment Fee', amount: challan.examFee });
-  }
-  if (challan.otherFee > 0) {
-    feeItems.push({ label: 'Other Facilities & Lab Charges', amount: challan.otherFee });
-  }
-  if ((challan.lateFine || 0) > 0) {
-    const note = challan.daysLate ? ` (${challan.daysLate} days @ Rs. ${challan.dailyFineRate || 50}/day)` : '';
-    feeItems.push({ label: `Late Fee Fine${note}`, amount: challan.lateFine, color: '#b91c1c' });
-  }
-
-  for (let i = 0; i < feeItems.length; i++) {
-    const item = feeItems[i];
-    ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#f8fafc';
-    ctx.fillRect(tableX, yPos, tableW, 44);
-    ctx.strokeStyle = '#e2e8f0';
-    ctx.strokeRect(tableX, yPos, tableW, 44);
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = item.color || '#1e293b';
-    ctx.font = '16px sans-serif';
-    ctx.fillText(item.label, tableX + 30, yPos + 28);
-
-    ctx.textAlign = 'right';
-    ctx.font = 'bold 17px monospace';
-    ctx.fillText(`Rs. ${item.amount.toLocaleString()}`, tableX + tableW - 30, yPos + 28);
-
-    yPos += 44;
-  }
-
-  // Gross Total Row
-  ctx.fillStyle = '#f1f5f9';
-  ctx.fillRect(tableX, yPos, tableW, 44);
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.strokeRect(tableX, yPos, tableW, 44);
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#334155';
-  ctx.font = 'bold 16px sans-serif';
-  ctx.fillText('Gross Total Charges', tableX + 30, yPos + 28);
-
-  ctx.textAlign = 'right';
-  ctx.font = 'bold 18px monospace';
-  ctx.fillText(`Rs. ${challan.baseAmount.toLocaleString()}`, tableX + tableW - 30, yPos + 28);
-
-  yPos += 44;
-
-  // Scholarship Row (if applicable)
-  if (challan.scholarshipPercent > 0) {
-    ctx.fillStyle = '#ecfdf5';
-    ctx.fillRect(tableX, yPos, tableW, 46);
-    ctx.strokeStyle = '#6ee7b7';
-    ctx.strokeRect(tableX, yPos, tableW, 46);
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#065f46';
-    ctx.font = 'bold 16px sans-serif';
-    const reasonText = challan.scholarshipReason ? ` · ${challan.scholarshipReason}` : '';
-    ctx.fillText(`Scholarship / Concession (${challan.scholarshipPercent}%${reasonText})`, tableX + 30, yPos + 29);
-
-    ctx.textAlign = 'right';
-    ctx.font = 'bold 18px monospace';
-    ctx.fillText(`- Rs. ${challan.scholarshipAmount.toLocaleString()}`, tableX + tableW - 30, yPos + 29);
-
-    yPos += 46;
-  }
-
-  // NET PAYABLE HIGHLIGHT BOX
-  drawRoundedRect(ctx, tableX, yPos, tableW, 64, 12);
-  ctx.fillStyle = '#fef3c7';
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = '#f59e0b';
-  ctx.stroke();
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#091d4a';
-  ctx.font = 'bold 20px sans-serif';
-  ctx.fillText('NET PAYABLE AMOUNT (PKR)', tableX + 30, yPos + 40);
-
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#091d4a';
-  ctx.font = 'bold 30px monospace';
-  ctx.fillText(`Rs. ${challan.netAmount.toLocaleString()}`, tableX + tableW - 30, yPos + 42);
-
-  yPos += 84;
-
-  // Payment Reference info (if submitted or paid)
-  if (challan.paymentReference) {
-    drawRoundedRect(ctx, tableX, yPos, tableW, 58, 12);
-    ctx.fillStyle = '#eff6ff';
-    ctx.fill();
-    ctx.strokeStyle = '#93c5fd';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#1e40af';
-    ctx.font = 'bold 15px sans-serif';
-    ctx.fillText(
-      `Submitted Payment TRX: ${challan.paymentBankName || 'Bank'} · Reference #${challan.paymentReference}`,
-      tableX + 25,
-      yPos + 35
+  for (let i = 0; i < 3; i++) {
+    const sx = outerPadX + i * (slipW + cutGap);
+    drawPortraitBankColumn(
+      ctx,
+      sx,
+      outerPadY,
+      slipW,
+      slipH,
+      copies[i],
+      challan,
+      schoolName,
+      logoImg,
+      activeAccounts,
+      options
     );
 
-    ctx.textAlign = 'right';
-    ctx.font = '14px monospace';
-    ctx.fillText(
-      challan.paidAt ? `Paid Date: ${challan.paidAt}` : 'Status: Pending Verification',
-      tableX + tableW - 25,
-      yPos + 35
-    );
-
-    yPos += 74;
-  }
-
-  // Authorized Bank Accounts Section
-  drawRoundedRect(ctx, tableX, yPos, tableW, 230, 16);
-  ctx.fillStyle = '#f8fafc';
-  ctx.fill();
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#091d4a';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText('AUTHORIZED SCHOOL PAYMENT ACCOUNTS (Easypaisa / JazzCash / Banks)', tableX + 25, yPos + 32);
-
-  const activeAccounts = bankAccounts.filter((b) => b.isActive).slice(0, 3);
-  if (activeAccounts.length === 0) {
-    ctx.fillStyle = '#64748b';
-    ctx.font = 'italic 15px sans-serif';
-    ctx.fillText('Please deposit fee directly at the School Accounts Cash Office.', tableX + 25, yPos + 70);
-  } else {
-    const cardW = (tableW - 60) / Math.min(activeAccounts.length, 3);
-    for (let i = 0; i < activeAccounts.length; i++) {
-      const b = activeAccounts[i];
-      const cardX = tableX + 20 + i * (cardW + 10);
-      const cardY = yPos + 48;
-
-      drawRoundedRect(ctx, cardX, cardY, cardW, 160, 10);
-      ctx.fillStyle = '#ffffff';
-      ctx.fill();
-      ctx.strokeStyle = '#e2e8f0';
+    // Vertical cut line on the sides between adjacent portrait slips
+    if (i < 2) {
+      const cutX = sx + slipW + cutGap / 2;
+      ctx.save();
+      ctx.strokeStyle = '#334155';
       ctx.lineWidth = 1.5;
+      ctx.setLineDash([10, 7]);
+      ctx.beginPath();
+      ctx.moveTo(cutX, outerPadY);
+      ctx.lineTo(cutX, height - outerPadY);
       ctx.stroke();
+      ctx.setLineDash([]);
 
-      ctx.fillStyle = '#091d4a';
-      ctx.font = 'bold 17px sans-serif';
-      ctx.fillText(b.bankName, cardX + 16, cardY + 32);
+      // Small scissors markers at top, middle & bottom of side cut line
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(cutX - 9, outerPadY - 11, 18, 20);
+      ctx.fillRect(cutX - 9, height / 2 - 11, 18, 22);
+      ctx.fillRect(cutX - 9, height - outerPadY - 9, 18, 20);
 
-      ctx.fillStyle = '#475569';
-      ctx.font = '13px sans-serif';
-      ctx.fillText(`Title: ${b.accountTitle}`, cardX + 16, cardY + 62);
-
-      ctx.fillStyle = '#0a2463';
-      ctx.font = 'bold 17px monospace';
-      ctx.fillText(`A/C: ${b.accountNumber}`, cardX + 16, cardY + 95);
-
-      if (b.iban) {
-        ctx.fillStyle = '#64748b';
-        ctx.font = '12px monospace';
-        ctx.fillText(`IBAN: ${b.iban.slice(0, 24)}`, cardX + 16, cardY + 125);
-      }
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('✂', cutX, outerPadY + 4);
+      ctx.fillText('✂', cutX, height / 2 + 5);
+      ctx.fillText('✂', cutX, height - outerPadY + 5);
+      ctx.restore();
     }
   }
-
-  yPos += 250;
-
-  // Signatures & Official Stamp
-  const sigY = yPos + 50;
-
-  // Left: Instructions
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#64748b';
-  ctx.font = '13px sans-serif';
-  ctx.fillText('• Please submit digital TRX receipt or bank deposit slip online.', tableX, sigY - 10);
-  ctx.fillText('• Ensure payment is made prior to the 5-day grace lock cutoff.', tableX, sigY + 12);
-  ctx.fillText('• Computer generated receipt. Valid upon official system confirmation.', tableX, sigY + 34);
-
-  // Right: Signatures
-  ctx.strokeStyle = '#334155';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(width - 320, sigY + 20);
-  ctx.lineTo(width - 50, sigY + 20);
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#091d4a';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText('Authorized Accounts Officer / Principal', width - 185, sigY + 42);
-
-  // Stamp circle simulation
-  const stampX = width - 420;
-  const stampY = sigY + 10;
-  ctx.save();
-  ctx.strokeStyle = '#b91c1c';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(stampX, stampY, 40, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.fillStyle = '#b91c1c';
-  ctx.font = 'bold 10px sans-serif';
-  ctx.fillText('OFFICIAL STAMP', stampX, stampY - 12);
-  ctx.font = 'bold 12px sans-serif';
-  ctx.fillText(isPaid ? 'PAID & VERIFIED' : 'ACCOUNTS DEPT', stampX, stampY + 4);
-  ctx.font = '10px monospace';
-  ctx.fillText(challan.issueDate, stampX, stampY + 18);
-  ctx.restore();
-
-  // Bottom bar
-  ctx.fillStyle = '#091d4a';
-  ctx.fillRect(20, height - 35, width - 40, 15);
 
   return canvas;
 }
 
 export function canvasToPdfBlob(canvas: HTMLCanvasElement): Blob {
-  const jpegUrl = canvas.toDataURL('image/jpeg', 0.95);
+  const jpegUrl = canvas.toDataURL('image/jpeg', 0.96);
   const base64Data = jpegUrl.replace(/^data:image\/jpeg;base64,/, '');
   const binaryString = atob(base64Data);
   const jpegBytes = new Uint8Array(binaryString.length);
@@ -456,9 +597,10 @@ export function canvasToPdfBlob(canvas: HTMLCanvasElement): Blob {
     jpegBytes[i] = binaryString.charCodeAt(i);
   }
 
-  // A4 dimensions: 595.28 x 841.89 points
-  const pageWidth = 595.28;
-  const pageHeight = 841.89;
+  // Fits all 3 tall portrait slips onto ONE single A4 sheet
+  const isLandscape = canvas.width > canvas.height;
+  const pageWidth = isLandscape ? 841.89 : 595.28;
+  const pageHeight = isLandscape ? 595.28 : 841.89;
 
   const contentStream = `q\n${pageWidth.toFixed(2)} 0 0 ${pageHeight.toFixed(2)} 0 0 cm\n/Im1 Do\nQ\n`;
   const contentBytes = new TextEncoder().encode(contentStream);
@@ -478,46 +620,31 @@ export function canvasToPdfBlob(canvas: HTMLCanvasElement): Blob {
     currentOffset += b.length;
   }
 
-  // Header
   addString('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
-
-  // Obj 1: Catalog
   offsets.push(currentOffset);
   addString('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
-
-  // Obj 2: Pages
   offsets.push(currentOffset);
   addString('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
-
-  // Obj 3: Page
   offsets.push(currentOffset);
   addString(
     `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidth.toFixed(2)} ${pageHeight.toFixed(2)}] /Resources << /XObject << /Im1 4 0 R >> /ProcSet [/PDF /ImageC] >> /Contents 5 0 R >>\nendobj\n`
   );
-
-  // Obj 4: Image XObject
   offsets.push(currentOffset);
   addString(
     `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${canvas.width} /Height ${canvas.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpegBytes.length} >>\nstream\n`
   );
   addBytes(jpegBytes);
   addString('\nendstream\nendobj\n');
-
-  // Obj 5: Contents
   offsets.push(currentOffset);
   addString(`5 0 obj\n<< /Length ${contentBytes.length} >>\nstream\n`);
   addBytes(contentBytes);
   addString('endstream\nendobj\n');
 
-  // Xref
   const xrefOffset = currentOffset;
   addString(`xref\n0 6\n0000000000 65535 f \n`);
   for (let i = 1; i <= 5; i++) {
-    const offStr = String(offsets[i]).padStart(10, '0');
-    addString(`${offStr} 00000 n \n`);
+    addString(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
   }
-
-  // Trailer
   addString(`trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
 
   return new Blob(parts as unknown as BlobPart[], { type: 'application/pdf' });
@@ -527,15 +654,16 @@ export async function downloadVoucherAsPng(
   challan: FeeChallan,
   schoolName: string,
   schoolLogoUrl: string,
-  bankAccounts: SchoolBankAccount[]
+  bankAccounts: SchoolBankAccount[],
+  options?: VoucherRenderOptions
 ) {
-  const canvas = await renderVoucherCanvas(challan, schoolName, schoolLogoUrl, bankAccounts);
+  const canvas = await renderVoucherCanvas(challan, schoolName, schoolLogoUrl, bankAccounts, options);
   if (!canvas) return;
   const dataUrl = canvas.toDataURL('image/png');
   const safeNo = challan.challanNo.replace(/[^A-Za-z0-9_-]/g, '_');
   const link = document.createElement('a');
   link.href = dataUrl;
-  link.download = `Fee_Voucher_${safeNo}.png`;
+  link.download = `Fee_Voucher_3Copy_${safeNo}.png`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -545,16 +673,17 @@ export async function downloadVoucherAsPdf(
   challan: FeeChallan,
   schoolName: string,
   schoolLogoUrl: string,
-  bankAccounts: SchoolBankAccount[]
+  bankAccounts: SchoolBankAccount[],
+  options?: VoucherRenderOptions
 ) {
-  const canvas = await renderVoucherCanvas(challan, schoolName, schoolLogoUrl, bankAccounts);
+  const canvas = await renderVoucherCanvas(challan, schoolName, schoolLogoUrl, bankAccounts, options);
   if (!canvas) return;
   const pdfBlob = canvasToPdfBlob(canvas);
   const blobUrl = URL.createObjectURL(pdfBlob);
   const safeNo = challan.challanNo.replace(/[^A-Za-z0-9_-]/g, '_');
   const link = document.createElement('a');
   link.href = blobUrl;
-  link.download = `Fee_Voucher_${safeNo}.pdf`;
+  link.download = `Fee_Voucher_3Copy_${safeNo}.pdf`;
   document.body.appendChild(link);
   link.click();
   setTimeout(() => {

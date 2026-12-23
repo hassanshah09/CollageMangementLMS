@@ -1,6 +1,6 @@
 import {compressPhotoSilently} from './portal/photos';
 import {bindAssessments,manualQuiz,openQuiz,readReference} from './portal/assessment';
-import {lessonPoints,translateLesson} from './portal/lesson';
+import {extractDiaryFromLessonContent,lessonPoints,translateLesson} from './portal/lesson';
 import {
   startAndroidVoice,
   cancelAndroidVoice,
@@ -29,6 +29,7 @@ import {
 } from './portal/checkingToolkit';
 import {bindTestSeriesForm} from './portal/testSeries';
 import {dueNow} from './types/coordination';
+import {playAudioGuide, stopAudioGuide, getAudioGuideState, subscribeAudioGuide} from './utils/audioGuide';
 import './portal/coordination.css';
 import './index.css';
 import './portal/campus.css';
@@ -553,6 +554,7 @@ const state: PortalState = {
   voiceLogTranscript: '',
   voiceLogBulletsText: '',
   teacherCourseSubTab: 'syllabus',
+  studentCourseSubTab: 'all',
   assignmentModalMaterial: null,
   studentSubmittingMaterial: null,
   customProfileFields: [],
@@ -635,7 +637,7 @@ const state: PortalState = {
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
 let quizRequest='',quizFollowups=0;
 let courseDocumentText='',studentDocumentText='';
-let micLang='ur-PK';
+let micLang = state.voiceLogLang;
 let formattedDiary='';
 let courseDraftMimeType = '';
 let courseDraftPhotoMeta: PhotoOriginalMeta | null = null;
@@ -3655,9 +3657,10 @@ function getVoucherArrearsOptions(challan: FeeChallan) {
       (c.monthLabel || '') < (challan.monthLabel || '9999-99')
   );
   if (unpaid.length === 0) return undefined;
+  const uniqueMonths = Array.from(new Set(unpaid.map((c) => c.monthLabel).filter(Boolean))).sort();
   return {
-    arrearsCount: unpaid.length,
-    arrearsMonths: unpaid.map((c) => c.monthLabel).filter(Boolean).sort(),
+    arrearsCount: uniqueMonths.length || 1,
+    arrearsMonths: uniqueMonths,
     arrearsTotal: unpaid.reduce((sum, c) => sum + Number(c.netAmount || 0), 0),
   };
 }
@@ -3714,7 +3717,8 @@ function render() {
     focusAction === 'inspect-student-search' ||
     focusAction === 'customer-search' ||
     focusAction === 'login-user-id' ||
-    focusAction === 'login-password';
+    focusAction === 'login-password' ||
+    focusName === 'notifSearchId';
   const preserveFocus = isSearchFocus || (isSameView && Boolean(activeEl && root.contains(activeEl) && (focusId || focusName || focusAction)));
   const selStart =
     preserveFocus && activeEl && 'selectionStart' in activeEl
@@ -4613,59 +4617,163 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('update-profile-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target as HTMLFormElement);
-    const loginIdField = fd.get('loginId');
-    const loginId = loginIdField !== null ? String(loginIdField).trim() : '';
-    const name = String(fd.get('name') || '').trim();
-    const nickname = String(fd.get('nickname') || '').trim();
-    const bio = String(fd.get('bio') || '').trim();
-    const subjectDetailsField = fd.get('subjectDetails');
-    const subjectDetails =
-      subjectDetailsField !== null ? String(subjectDetailsField).trim() : undefined;
-    const newPassword = String(fd.get('newPassword') || '').trim();
-    state.busyAction = 'update-profile';
-    render();
-    const payloadBody: Record<string, unknown> = {
-      ...(loginId ? { loginId } : {}),
-      name,
-      nickname,
-      bio,
-      ...(subjectDetails !== undefined ? { subjectDetails } : {}),
-      ...(newPassword ? { newPassword } : {}),
-    };
-    const out = await callOrQueueMutation('Profile update', '/api/auth/update-profile', payloadBody, () => {
+  const profileFormEl = document.getElementById('update-profile-form') as HTMLFormElement | null;
+  if (profileFormEl) {
+    let profileSaveTimer: number | null = null;
+    let profileSaveSeq = 0;
+
+    const applyLocalProfileFields = (
+      nextName: string,
+      nextNickname: string,
+      nextBio: string,
+      nextSubjectDetails: string | undefined,
+      nextLoginId?: string
+    ) => {
+      const cleanName = nextName.trim();
+      const prevName = String(state.currentUser.name || '').trim();
+      let resolvedNick = nextNickname.trim();
+      if (cleanName && prevName && cleanName.toLowerCase() !== prevName.toLowerCase() && resolvedNick.toLowerCase() === prevName.toLowerCase()) {
+        resolvedNick = '';
+      }
+      const nextInitials = cleanName
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w[0]?.toUpperCase() || '')
+        .join('') || state.currentUser.initials;
+
       state.currentUser = {
         ...state.currentUser,
-        ...(loginId && state.currentUser.role === 'admin' ? { id: loginId } : {}),
-        name: name || state.currentUser.name,
-        nickname: nickname || undefined,
-        bio: bio || undefined,
-        ...(subjectDetails !== undefined ? { subjectDetails: subjectDetails || undefined } : {}),
+        ...(nextLoginId && state.currentUser.role === 'admin' ? { id: nextLoginId } : {}),
+        name: cleanName || state.currentUser.name,
+        initials: nextInitials,
+        nickname: resolvedNick || undefined,
+        bio: nextBio.trim() || undefined,
+        ...(nextSubjectDetails !== undefined ? { subjectDetails: nextSubjectDetails.trim() || undefined } : {}),
       };
-    });
-    state.busyAction = null;
-    if (!out.queued && out.ok) {
-      if (out.data?.user) {
-        state.currentUser = out.data.user as UserProfile;
-        localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
-      }
-      await reloadWorkspace();
-      showToast(
-        newPassword
-          ? 'Profile, ID & new password saved!'
-          : loginId && state.currentUser.role === 'admin'
-          ? `Profile & Principal ID (${state.currentUser.id}) updated!`
-          : 'Profile updated!'
+      state.directory = (state.directory || []).map((u) =>
+        u.id.toLowerCase() === state.currentUser.id.toLowerCase()
+          ? {
+              ...u,
+              name: state.currentUser.name,
+              nickname: state.currentUser.nickname,
+              bio: state.currentUser.bio,
+              subjectDetails: state.currentUser.subjectDetails,
+            }
+          : u
       );
-    } else if (!out.ok) {
+      document.querySelectorAll<HTMLElement>('[data-live-profile-name]').forEach((el) => {
+        el.textContent = state.currentUser.name || state.currentUser.nickname || state.currentUser.id;
+      });
+      document.querySelectorAll<HTMLElement>('[data-live-profile-initials]').forEach((el) => {
+        el.textContent = state.currentUser.initials || '';
+      });
+    };
+
+    const runProfileAutoSave = async () => {
+      const statusEl = profileFormEl.querySelector<HTMLElement>('[data-profile-autosave-status]');
+      const fd = new FormData(profileFormEl);
+      const name = String(fd.get('name') || '').trim();
+      if (name.length < 2) {
+        if (statusEl) statusEl.textContent = 'Enter full name (min 2 letters)';
+        return;
+      }
+      const nickname = String(fd.get('nickname') || '').trim();
+      const bio = String(fd.get('bio') || '').trim();
+      const subjectField = fd.get('subjectDetails');
+      const subjectDetails = subjectField !== null ? String(subjectField).trim() : undefined;
+
+      applyLocalProfileFields(name, nickname, bio, subjectDetails);
+      const seq = ++profileSaveSeq;
+      if (statusEl) statusEl.textContent = 'Saving...';
+
+      const res = await api('/api/auth/update-profile', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          nickname,
+          bio,
+          ...(subjectDetails !== undefined ? { subjectDetails } : {}),
+        }),
+      });
+      if (seq !== profileSaveSeq) return;
+      if (res.ok && res.data?.user) {
+        state.currentUser = res.data.user as UserProfile;
+        localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
+        document.querySelectorAll<HTMLElement>('[data-live-profile-name]').forEach((el) => {
+          el.textContent = state.currentUser.name || state.currentUser.nickname || state.currentUser.id;
+        });
+        document.querySelectorAll<HTMLElement>('[data-live-profile-initials]').forEach((el) => {
+          el.textContent = state.currentUser.initials || '';
+        });
+        if (statusEl) statusEl.textContent = 'Saved automatically ✓';
+      } else if (statusEl) {
+        statusEl.textContent = state.isOnline ? 'Will retry automatically' : 'Saved locally (offline)';
+      }
+    };
+
+    profileFormEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name="name"],input[name="nickname"],input[name="subjectDetails"],textarea[name="bio"]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const statusEl = profileFormEl.querySelector<HTMLElement>('[data-profile-autosave-status]');
+        if (statusEl) statusEl.textContent = 'Saving...';
+        if (profileSaveTimer) window.clearTimeout(profileSaveTimer);
+        profileSaveTimer = window.setTimeout(() => {
+          void runProfileAutoSave();
+        }, 550);
+      });
+    });
+
+    profileFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (profileSaveTimer) {
+        window.clearTimeout(profileSaveTimer);
+        profileSaveTimer = null;
+      }
+      const fd = new FormData(profileFormEl);
+      const loginIdField = fd.get('loginId');
+      const loginId = loginIdField !== null ? String(loginIdField).trim() : '';
+      const name = String(fd.get('name') || '').trim();
+      const nickname = String(fd.get('nickname') || '').trim();
+      const bio = String(fd.get('bio') || '').trim();
+      const subjectDetailsField = fd.get('subjectDetails');
+      const subjectDetails =
+        subjectDetailsField !== null ? String(subjectDetailsField).trim() : undefined;
+      const newPassword = String(fd.get('newPassword') || '').trim();
+      state.busyAction = 'update-profile';
       render();
-      showToast(out.data?.error || 'Could not update profile');
-    } else {
-      render();
-    }
-  });
+      const payloadBody: Record<string, unknown> = {
+        ...(loginId ? { loginId } : {}),
+        name,
+        nickname,
+        bio,
+        ...(subjectDetails !== undefined ? { subjectDetails } : {}),
+        ...(newPassword ? { newPassword } : {}),
+      };
+      const out = await callOrQueueMutation('Profile update', '/api/auth/update-profile', payloadBody, () => {
+        applyLocalProfileFields(name || state.currentUser.name, nickname, bio, subjectDetails, loginId);
+      });
+      state.busyAction = null;
+      if (!out.queued && out.ok) {
+        if (out.data?.user) {
+          state.currentUser = out.data.user as UserProfile;
+          localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
+        }
+        await reloadWorkspace();
+        showToast(
+          newPassword
+            ? 'Profile, ID & new password saved!'
+            : loginId && state.currentUser.role === 'admin'
+            ? `Profile & Principal ID (${state.currentUser.id}) updated!`
+            : 'Profile updated & synced to Admin!'
+        );
+      } else if (!out.ok) {
+        render();
+        showToast(out.data?.error || 'Could not update profile');
+      } else {
+        render();
+      }
+    });
+  }
 
   document.querySelectorAll<HTMLElement>('[data-nav-tab]').forEach((el) => {
     el.onclick = () => {
@@ -5453,6 +5561,53 @@ function bindEvents() {
       state.superAdminTab = 'create';
       render();
       window.scrollTo(0, 0);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-play-guide]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      let key = btn.getAttribute('data-play-guide') || '';
+      if (!key || key === 'current') {
+        if (!state.isAuthenticated) {
+          key = 'login';
+        } else {
+          const role = state.currentUser.role;
+          if (role === 'teacher') {
+            key = String(state.teacherTab) === 'lessons' ? 'diary_courses' : 'teacher_home';
+          } else if (role === 'student') {
+            key = 'student_home';
+          } else if (role === 'admin' || isCoordinationStaffRole(role)) {
+            const tab = String(state.adminTab);
+            if (tab === 'attendance') key = 'attendance';
+            else if (tab === 'fees') key = 'fees';
+            else if (tab === 'exams') key = 'exams';
+            else if (tab === 'timetable' || tab === 'subjects') key = 'timetable';
+            else key = 'admin_overview';
+          } else {
+            key = 'admin_overview';
+          }
+        }
+      }
+      playAudioGuide(key);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-audio-lang-toggle]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const current = getAudioGuideState();
+      const nextLang = current.activeLang === 'ur' ? 'en' : 'ur';
+      if (current.activeKey) {
+        playAudioGuide(current.activeKey, nextLang);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="stop-audio-guide"]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      stopAudioGuide();
     };
   });
 
@@ -6675,14 +6830,23 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-user]').forEach((el) => {
     el.onclick = async () => {
       const userId = el.dataset.deleteUser;
-      if (!userId) return;
+      if (!userId || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const row = el.closest('tr, .card-surface, .card-surface-3d');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/users/${encodeURIComponent(userId)}`, {
         method: 'DELETE',
       });
       if (res.ok) {
+        state.directory = state.directory.filter((u) => u.id !== userId);
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast(`User ${userId} deleted permanently`);
       } else {
+        delete el.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete user');
       }
     };
@@ -6897,6 +7061,7 @@ function bindEvents() {
     btn.onclick = () => {
       const scId = btn.dataset.sidebarTeacherSubject || '';
       state.teacherTab = 'courses';
+      state.teacherCourseSubTab = 'syllabus';
       state.courseClassFilter = scId || 'All';
       state.courseSelectedSubjectId = scId;
       state.mobileDrawerOpen = false;
@@ -6908,6 +7073,7 @@ function bindEvents() {
     btn.onclick = () => {
       const scId = btn.dataset.sidebarStudentSubject || '';
       state.studentTab = 'courses';
+      state.studentCourseSubTab = 'all';
       state.courseClassFilter = scId || 'All';
       state.mobileDrawerOpen = false;
       render();
@@ -7296,10 +7462,22 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-subject]').forEach((el) => {
     el.onclick = async () => {
       const id = el.dataset.deleteSubject!;
+      if (!id || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const row = el.closest('tr, .card-surface, .card-surface-3d');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/subjects/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.subjectClasses = state.subjectClasses.filter((s) => s.id !== id);
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Subject removed');
+      } else {
+        delete el.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
+        showToast(res.data?.error || 'Could not remove subject');
       }
     };
   });
@@ -7307,6 +7485,8 @@ function bindEvents() {
   const deleteNotificationWithSlide = async (id: string) => {
     if (!id) return;
     const row = document.querySelector<HTMLElement>(`[data-notif-row="${CSS.escape(id)}"]`);
+    if (row?.dataset.deleting === '1') return;
+    if (row) row.dataset.deleting = '1';
     const card = document.querySelector<HTMLElement>(`[data-notif-swipe-card="${CSS.escape(id)}"]`);
     if (card) {
       card.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease';
@@ -7317,6 +7497,7 @@ function bindEvents() {
       row.classList.add('is-deleting');
     }
     window.setTimeout(() => {
+      const savedScrollY = window.scrollY;
       state.notifications = state.notifications.filter((n) => n.id !== id);
       if (state.isAuthenticated && !state.isDemoMode) {
         try {
@@ -7330,7 +7511,8 @@ function bindEvents() {
         }
       }
       render();
-    }, 220);
+      window.scrollTo(0, savedScrollY);
+    }, 240);
     await api(`/api/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
   };
 
@@ -7553,6 +7735,7 @@ function bindEvents() {
   if (notifSearchInput) {
     notifSearchInput.oninput = () => {
       state.notifSearchId = notifSearchInput.value;
+      render();
     };
   }
 
@@ -8213,12 +8396,21 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-timetable-slot]').forEach((el) => {
     el.onclick = async () => {
       const slotId = el.dataset.deleteTimetableSlot;
-      if (!slotId) return;
+      if (!slotId || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const row = el.closest('tr, .card-surface, .card-surface-3d, [data-slot-item]');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/timetable/${encodeURIComponent(slotId)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.timetableSlots = state.timetableSlots.filter((s) => s.id !== slotId);
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Timetable slot removed');
       } else {
+        delete el.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete timetable slot');
       }
     };
@@ -8306,12 +8498,21 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-bank]').forEach((el) => {
     el.onclick = async () => {
       const bankId = el.dataset.deleteBank;
-      if (!bankId) return;
+      if (!bankId || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const card = el.closest('tr, .card-surface, .card-surface-3d');
+      if (card) card.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/banks/${encodeURIComponent(bankId)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.bankAccounts = state.bankAccounts.filter((b) => b.id !== bankId);
+        await new Promise((r) => setTimeout(r, card ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Bank account removed');
       } else {
+        delete el.dataset.deleting;
+        if (card) card.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not remove bank account');
       }
     };
@@ -8348,7 +8549,15 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok) {
       await reloadWorkspace();
-      showToast(`Created ${res.data.createdCount} Fee Slip(s)!`);
+      const created = Number(res.data?.createdCount || 0);
+      const merged = Number(res.data?.mergedCount || 0);
+      if (merged > 0 && created > 0) {
+        showToast(`Created ${created} new slip(s) & combined ${merged} into existing month!`);
+      } else if (merged > 0) {
+        showToast(`Combined into ${merged} existing monthly slip(s)!`);
+      } else {
+        showToast(`Created ${created} Fee Slip(s)!`);
+      }
     } else {
       render();
       showToast(res.data?.error || 'Could not launch fees');
@@ -8420,6 +8629,7 @@ function bindEvents() {
       method: 'PATCH',
       body: JSON.stringify({
         title: String(fd.get('title') || '').trim(),
+        monthLabel: String(fd.get('monthLabel') || '').trim(),
         issueDate: String(fd.get('issueDate') || ''),
         dueDate: String(fd.get('dueDate') || ''),
         tuitionFee: Number(fd.get('tuitionFee') || 0),
@@ -8439,6 +8649,92 @@ function bindEvents() {
       render();
       showToast(res.data?.error || 'Could not update fee challan');
     }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-fee-entry]').forEach((el) => {
+    el.onclick = async () => {
+      const challanId = el.dataset.removeFeeEntry;
+      const entryId = el.dataset.entryId;
+      if (!challanId || !entryId || el.dataset.busy === '1') return;
+      if (el.dataset.armed !== '1') {
+        el.dataset.armed = '1';
+        el.textContent = 'Confirm?';
+        el.classList.add('bg-rose-600', 'text-white', 'border-rose-600');
+        setTimeout(() => {
+          if (el.isConnected && el.dataset.busy !== '1') {
+            delete el.dataset.armed;
+            el.textContent = 'Remove';
+            el.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+          }
+        }, 4000);
+        return;
+      }
+      el.dataset.busy = '1';
+      el.setAttribute('disabled', 'true');
+      el.textContent = 'Removing...';
+      const savedY = window.scrollY;
+      const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ removeEntryId: entryId }),
+      });
+      if (res.ok) {
+        if (res.data?.deleted) {
+          state.editFeeModalChallanId = null;
+          showToast('Last fee entry removed — slip deleted.');
+        } else {
+          showToast('Fee entry removed & total recalculated!');
+        }
+        await reloadWorkspace();
+        window.scrollTo({ top: savedY });
+      } else {
+        delete el.dataset.busy;
+        delete el.dataset.armed;
+        el.removeAttribute('disabled');
+        el.textContent = 'Remove';
+        el.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+        showToast(res.data?.error || 'Could not remove fee entry');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-fee-challan]').forEach((el) => {
+    el.onclick = async () => {
+      const challanId = el.dataset.deleteFeeChallan;
+      if (!challanId || el.dataset.busy === '1') return;
+      if (el.dataset.armed !== '1') {
+        el.dataset.armed = '1';
+        el.textContent = 'Confirm Delete?';
+        el.classList.add('bg-rose-600', 'text-white', 'border-rose-600');
+        setTimeout(() => {
+          if (el.isConnected && el.dataset.busy !== '1') {
+            delete el.dataset.armed;
+            el.textContent = 'Delete Slip';
+            el.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+          }
+        }, 4000);
+        return;
+      }
+      el.dataset.busy = '1';
+      el.setAttribute('disabled', 'true');
+      el.textContent = 'Deleting...';
+      const savedY = window.scrollY;
+      const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        state.editFeeModalChallanId = null;
+        await reloadWorkspace();
+        window.scrollTo({ top: savedY });
+        showToast('Fee slip deleted.');
+      } else {
+        delete el.dataset.busy;
+        delete el.dataset.armed;
+        el.removeAttribute('disabled');
+        el.textContent = 'Delete Slip';
+        el.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+        showToast(res.data?.error || 'Could not delete fee slip');
+      }
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-fee-mark-status]').forEach((el) => {
@@ -8642,12 +8938,21 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-announcement]').forEach((el) => {
     el.onclick = async () => {
       const id = el.dataset.deleteAnnouncement;
-      if (!id) return;
+      if (!id || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const card = el.closest('tr, .card-surface, .card-surface-3d');
+      if (card) card.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.announcements = state.announcements.filter((a) => a.id !== id);
+        await new Promise((r) => setTimeout(r, card ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Announcement deleted');
       } else {
+        delete el.dataset.deleting;
+        if (card) card.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete announcement');
       }
     };
@@ -10233,15 +10538,23 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-voucher]').forEach((btn) => {
     btn.onclick = async () => {
       const id = btn.getAttribute('data-delete-voucher') || '';
-      if (!id) return;
+      if (!id || btn.dataset.deleting === '1') return;
+      btn.dataset.deleting = '1';
+      const row = btn.closest('tr, .card-surface, .card-surface-3d');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/superadmin/vouchers/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
+        render();
+        window.scrollTo(0, savedY);
         showToast('Yearly voucher deleted.');
       } else {
+        delete btn.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete voucher.');
       }
-      render();
     };
   });
 
@@ -10348,9 +10661,11 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="voice-lang-select"]').forEach((btn) => {
     btn.onclick = () => {
       const lang = btn.dataset.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
-      if(state.voiceLogRecording||state.busyAction==='voice-bullets'||state.voiceLogLang===lang)return;
-      state.voiceLogLang = lang;formattedDiary='';
-      if(state.voiceLogTranscript.trim())void formatVoiceToBullets(state.voiceLogTranscript);
+      micLang = lang;
+      if (state.voiceLogRecording || state.busyAction === 'voice-bullets' || state.voiceLogLang === lang) return;
+      state.voiceLogLang = lang;
+      formattedDiary = '';
+      if (state.voiceLogTranscript.trim()) void formatVoiceToBullets(state.voiceLogTranscript);
       else render();
     };
   });
@@ -10364,9 +10679,6 @@ function bindEvents() {
       if (edited) formattedDiary = state.voiceLogTranscript.trim() ? state.voiceLogLang + state.voiceLogTranscript.trim() : '';
     };
   }
-
-  const mic=document.querySelector<HTMLSelectElement>('[data-mic-language]');
-  if(mic){mic.value=micLang;mic.onchange=()=>{micLang=mic.value}}
   const formatVoiceToBullets = async (rawTranscript: string) => {
     const clean = rawTranscript.trim();
     if (!clean) {
@@ -10627,8 +10939,19 @@ function bindEvents() {
       return;
     }
 
-    const materialType: CourseMaterialType =
-      voiceBullets.length > 0 ? 'voice_log' : state.courseDraftPdfDataUrl ? 'photo' : 'notes';
+    const isDiaryTab = state.teacherCourseSubTab === 'diary';
+    const diaryExtract = extractDiaryFromLessonContent(
+      voiceBullets.join('\n') || rawVoiceTranscript,
+      voiceBullets,
+      isDiaryTab
+    );
+    const materialType: CourseMaterialType = isDiaryTab
+      ? 'diary'
+      : voiceBullets.length > 0
+      ? 'voice_log'
+      : state.courseDraftPdfDataUrl
+      ? 'photo'
+      : 'notes';
 
     state.busyAction = 'upload-course';
     render();
@@ -10639,7 +10962,10 @@ function bindEvents() {
         chapterOrTopic:chapterOrTopic||document.querySelector<HTMLInputElement>('#teacher-upload-course-form input[name="chapterOrTopic"]')?.value.trim()||undefined,
         textContent:[voiceBullets.join('\n'),state.courseDraftPdfDataUrl&&courseDocumentText].filter(Boolean).join('\n')||undefined,
         voiceBullets: voiceBullets.length > 0 ? voiceBullets : undefined,
-        isVoiceLog: voiceBullets.length > 0,
+        isVoiceLog: !isDiaryTab && voiceBullets.length > 0,
+        hasDiary: diaryExtract.hasDiary || isDiaryTab,
+        diaryText: diaryExtract.diaryText || undefined,
+        diaryBullets: diaryExtract.diaryBullets.length > 0 ? diaryExtract.diaryBullets : undefined,
         uploadDateKey,
         materialType,
         pdfDataUrl: state.courseDraftPdfDataUrl || undefined,
@@ -10662,7 +10988,11 @@ function bindEvents() {
       courseDraftMimeType = '';
       courseDraftPhotoMeta = null;
       await reloadWorkspace();
-      showToast('Date-wise lesson entry & bullets shared with students!');
+      showToast(
+        isDiaryTab || diaryExtract.hasDiary
+          ? "Today's Diary & homework shared with enrolled students!"
+          : 'Lesson points shared & enrolled students notified!'
+      );
     } else {
       render();
       showToast(res.data?.error || 'Could not upload course entry');
@@ -10799,20 +11129,34 @@ function bindEvents() {
   });
 
   document.querySelectorAll<HTMLElement>('[data-delete-course]').forEach((el) => {
-    el.onclick = async () => {
+    el.onclick = async (ev) => {
+      ev.stopPropagation();
       const id = el.dataset.deleteCourse;
-      if (!id) return;
-      if(!confirm('Delete this entry and any submitted work permanently?'))return;
+      if (!id || el.dataset.deleting === '1') return;
+      if (!confirm('Delete this entry permanently?')) return;
+      el.dataset.deleting = '1';
+      el.setAttribute('disabled', 'true');
+      const cardEl = document.querySelector<HTMLElement>(`[data-course-card="${CSS.escape(id)}"]`);
+      if (cardEl) {
+        cardEl.classList.add('card-deleting');
+      }
+      const savedY = window.scrollY;
       const res = await api(`/api/courses/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
         if (state.courseViewingMaterial?.item.id === id) {
           URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
           state.courseViewingMaterial = null;
         }
-        await reloadWorkspace();
-        showToast('Course entry removed');
+        state.courseMaterials = state.courseMaterials.filter((m) => m.id !== id);
+        await new Promise((r) => window.setTimeout(r, cardEl ? 180 : 0));
+        render();
+        window.scrollTo(0, savedY);
+        showToast('Entry removed');
       } else {
-        showToast(res.data?.error || 'Could not remove course entry');
+        delete el.dataset.deleting;
+        el.removeAttribute('disabled');
+        if (cardEl) cardEl.classList.remove('card-deleting');
+        showToast(res.data?.error || 'Could not remove entry');
       }
     };
   });
@@ -10820,11 +11164,39 @@ function bindEvents() {
   // Teacher course subtab toggle
   document.querySelectorAll<HTMLElement>('[data-teacher-subtab]').forEach((el) => {
     el.onclick = () => {
-      if(el.dataset.teacherSubtab!==state.teacherCourseSubTab){
-        state.courseDraftPdfDataUrl='';state.courseDraftPdfName='';state.courseDraftPdfSize=0;
-        courseDraftMimeType='';courseDraftPhotoMeta=null;courseDocumentText='';
+      const nextSub =
+        el.dataset.teacherSubtab === 'assignments'
+          ? 'assignments'
+          : el.dataset.teacherSubtab === 'diary'
+          ? 'diary'
+          : 'syllabus';
+      if (nextSub !== state.teacherCourseSubTab) {
+        state.courseDraftPdfDataUrl = '';
+        state.courseDraftPdfName = '';
+        state.courseDraftPdfSize = 0;
+        courseDraftMimeType = '';
+        courseDraftPhotoMeta = null;
+        courseDocumentText = '';
       }
-      state.teacherCourseSubTab = el.dataset.teacherSubtab === 'assignments' ? 'assignments' : 'syllabus';
+      state.teacherTab = 'courses';
+      state.teacherCourseSubTab = nextSub;
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  // Student course subtab toggle
+  document.querySelectorAll<HTMLElement>('[data-student-course-subtab]').forEach((el) => {
+    el.onclick = () => {
+      const nextSub =
+        el.dataset.studentCourseSubtab === 'diary'
+          ? 'diary'
+          : el.dataset.studentCourseSubtab === 'assignments'
+          ? 'assignments'
+          : 'all';
+      state.studentTab = 'courses';
+      state.studentCourseSubTab = nextSub;
+      state.mobileDrawerOpen = false;
       render();
     };
   });
@@ -13066,12 +13438,21 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-exam-room]').forEach((btn) => {
     btn.onclick = async () => {
       const id = btn.getAttribute('data-delete-exam-room') || '';
-      if (!id) return;
+      if (!id || btn.dataset.deleting === '1') return;
+      btn.dataset.deleting = '1';
+      const card = btn.closest('tr, .card-surface, .card-surface-3d');
+      if (card) card.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/exams/rooms/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.examRooms = state.examRooms.filter((r) => r.id !== id);
+        await new Promise((r) => setTimeout(r, card ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Exam room removed.');
       } else {
+        delete btn.dataset.deleting;
+        if (card) card.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete room.');
       }
     };
@@ -13133,6 +13514,7 @@ function bindEvents() {
       showToast('Enter Class and Subject for manual slot.');
       return;
     }
+    const fallbackRoom = (state.examRooms || []).find((r) => r.active !== false) || (state.examRooms || [])[0];
     const newSlot = {
       id: `slot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       dateKey,
@@ -13142,7 +13524,25 @@ function bindEvents() {
       className,
       subjectName,
       maxMarks,
-      allocations: [],
+      allocations: fallbackRoom
+        ? [
+            {
+              roomId: fallbackRoom.id,
+              roomNumber: fallbackRoom.roomNumber || fallbackRoom.name || 'Main Hall',
+              roomName: fallbackRoom.name || fallbackRoom.roomNumber || 'Main Hall',
+              rows: [],
+              totalSeated: 0,
+            },
+          ]
+        : [
+            {
+              roomId: 'main-hall',
+              roomNumber: 'Main Hall',
+              roomName: 'Main Hall',
+              rows: [],
+              totalSeated: 0,
+            },
+          ],
     };
     const updatedCycle = { ...cycle, slots: [...cycle.slots, newSlot] };
     const res = await api('/api/exams/cycles', {
@@ -13161,16 +13561,25 @@ function bindEvents() {
     btn.onclick = async () => {
       const slotId = btn.getAttribute('data-remove-exam-slot') || '';
       const cycle = state.examCycles.find((c) => c.id === state.selectedExamCycleId) || state.examCycles[0];
-      if (!cycle || !slotId) return;
+      if (!cycle || !slotId || btn.dataset.deleting === '1') return;
+      btn.dataset.deleting = '1';
+      const row = btn.closest('tr, .card-surface, .card-surface-3d');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const updatedCycle = { ...cycle, slots: cycle.slots.filter((s) => s.id !== slotId) };
       const res = await api('/api/exams/cycles', {
         method: 'POST',
         body: JSON.stringify({ cycle: updatedCycle }),
       });
       if (res.ok) {
+        state.examCycles = state.examCycles.map((c) => (c.id === updatedCycle.id ? updatedCycle : c));
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Paper slot removed.');
       } else {
+        delete btn.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not remove paper slot.');
       }
     };
@@ -13198,13 +13607,22 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-exam-cycle]').forEach((btn) => {
     btn.onclick = async () => {
       const cycleId = btn.getAttribute('data-delete-exam-cycle') || '';
-      if (!cycleId) return;
+      if (!cycleId || btn.dataset.deleting === '1') return;
+      btn.dataset.deleting = '1';
+      const card = btn.closest('.card-surface, .card-surface-3d, tr');
+      if (card) card.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/exams/cycles/${encodeURIComponent(cycleId)}`, { method: 'DELETE' });
       if (res.ok) {
         if (state.selectedExamCycleId === cycleId) state.selectedExamCycleId = '';
+        state.examCycles = state.examCycles.filter((c) => c.id !== cycleId);
+        await new Promise((r) => setTimeout(r, card ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Exam cycle deleted.');
       } else {
+        delete btn.dataset.deleting;
+        if (card) card.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete exam cycle.');
       }
     };
@@ -14159,6 +14577,10 @@ async function bootstrap() {
       state.sessionRestoring = true;
     }
   }
+
+  subscribeAudioGuide(() => {
+    render();
+  });
 
   render();
 

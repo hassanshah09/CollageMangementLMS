@@ -1,17 +1,45 @@
-import 'core-js/stable/global-this';
-import 'core-js/stable/object/has-own';
-import 'core-js/stable/object/from-entries';
-import 'core-js/stable/array/flat';
-import 'core-js/stable/array/flat-map';
-import 'core-js/stable/string/replace-all';
-import 'core-js/stable/promise/all-settled';
-import {send as sendAndroid} from './android';
+import {compressPhotoSilently} from './portal/photos';
+import {bindAssessments,manualQuiz,openQuiz,readReference} from './portal/assessment';
+import {extractDiaryFromLessonContent,lessonPoints,translateLesson} from './portal/lesson';
+import {
+  startAndroidVoice,
+  cancelAndroidVoice,
+  isNativeAppWrapper,
+  isAndroidApp,
+  requestAndroidRewardedAd,
+  syncAndroidAdMobConfig,
+} from './portal/android';
+import {splitLesson as splitSpokenTextToBulletsLocal,computeExamGrade} from './types/lesson';
+import './portal/portal.css';
+import {bindTeachers,selectLessons} from './portal/teachers';
+import './portal/webUpdates';
+import {prepare,prepareLosslessSubmission,unpack,pack,computeSha256Hex} from './portal/uploads';
+import {bindDesk} from './portal/coordination';
+import {parseVoiceMarksSpeech} from './portal/voiceMarks';
+import {
+  getCameraPermissionState,
+  getMicrophonePermissionState,
+  requestCameraPermission,
+  requestMicrophonePermission,
+} from './utils/permissions';
+import {
+  bindPaperChecker,
+  checkingState,
+  generateResultReportPdf,
+} from './portal/checkingToolkit';
+import {bindTestSeriesForm} from './portal/testSeries';
+import {dueNow} from './types/coordination';
+import {playAudioGuide, stopAudioGuide, getAudioGuideState, subscribeAudioGuide} from './utils/audioGuide';
+import './portal/coordination.css';
 import './index.css';
+import './portal/campus.css';
 import {
   AnnouncementAudience,
+  AnnouncementCategory,
   ASSETS,
   AttendanceStatus,
   calculateSaasSubscriptionQuote,
+  CloudDbProvider,
   CourseMaterialType,
   CoursePdfAccessMode,
   CustomerPaymentMethod,
@@ -20,19 +48,30 @@ import {
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
+  DEMO_ADSTERRA_UNITS,
   ExamMarkRow,
   FEATURE_ONBOARDING_VERSION,
+  FeeChallan,
   formatSchoolUserId,
+  formatUserDisplayName,
   getTodayDateKey,
   HxAIChatMessage,
   HxAIPendingAction,
+  isCoordinationStaffRole,
+  isDateOffDay,
+  isSchoolModuleEnabled,
   LOCKED_MODULES,
+  mapSelectedModulesToKeys,
   PAKISTANI_BANKS_CATALOG,
   PhotoOriginalMeta,
   PLATFORM_LAUNCH_DATE,
+  SCHOOL_MODULE_CATALOG,
+  SchoolCloudDbConfig,
   SchoolFirebaseConfig,
+  SchoolModuleKey,
   SchoolPlanType,
   StudentFeeLockNotice,
+  SubmissionFileMeta,
   UserProfile,
 } from './types/markit';
 import { triggerXlsxDownload } from './utils/xlsxExport';
@@ -48,6 +87,7 @@ import {
   getNotificationPermissionState,
   registerNotificationServiceWorker,
   requestPushPermission,
+  resolveSchoolLogoIconUrl,
   subscribeToWebPush,
   syncDeviceUserToServiceWorker,
   triggerDeviceNotification,
@@ -57,29 +97,41 @@ import {
   esc,
   formatCourseBytes,
   getLaunchCountdownParts,
+  isMobileOrAndroidClient,
   OfflineQueuedAction,
   PortalState,
   renderAppShell,
   renderDemoSandboxPage,
   renderLoginScreen,
   renderSchoolMarkazLanding,
+  renderSessionRestoringScreen,
   renderSplashScreen,
   renderSubscriptionCheckoutPage,
   StudentTab,
   SUBSCRIPTION_MODULE_CHOICES,
   SuperAdminTab,
   TeacherTab,
+  resolveNotificationTargetTab,
 } from './portal/renderViews';
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 import { downloadVoucherAsPdf, downloadVoucherAsPng } from './portal/voucherCanvas';
-import {buildSuggestedSchoolFirestoreRules,parseFirebaseSnippetInput} from './services/configHelpers';
-// Optional Firestore support must never prevent the Worker portal from opening.
-const cloud=()=>import('./services/firestoreSync');
-function autoSyncActiveWorkspaceToFirestore(...args: Parameters<typeof import('./services/firestoreSync').autoSyncActiveWorkspaceToFirestore>){
-  void cloud().then(m=>m.autoSyncActiveWorkspaceToFirestore(...args)).catch(()=>console.warn('Optional school mirror unavailable'));
-}
-async function releaseCustomSchoolFirebase(id:string){
-  try { await (await import('./firebase')).releaseCustomSchoolFirebase(id); } catch {}
-}
+import { releaseCustomSchoolFirebase, testFirestoreConnection } from './firebase';
+import {
+  autoSyncActiveWorkspaceToFirestore,
+  buildSuggestedSchoolFirestoreRules,
+  parseFirebaseSnippetInput,
+  syncWorkspaceSnapshotToFirestore,
+  syncWorkspaceToCustomSchoolFirestore,
+  testCustomSchoolFirestoreConnection,
+} from './services/firestoreSync';
 import {
   DemoRoleChoice,
   getDemoCourseMaterialBlob,
@@ -103,10 +155,42 @@ const EMPTY_PROFILE: UserProfile = {
 const STORAGE_TOKEN_KEY = 'markit_auth_token';
 const STORAGE_DEVICE_ID_KEY = 'markit_device_id';
 const STORAGE_ACTIVE_USER_KEY = 'markit_active_user_id';
+const STORAGE_REMEMBERED_LOGIN_KEY = 'markit_remembered_login';
 const STORAGE_OFFLINE_QUEUE_KEY = 'markit_offline_queue';
 const STORAGE_CACHED_WS_PREFIX = 'markit_cached_ws_';
 const STORAGE_API_BASE_KEY = 'markit_api_base_url';
 const STORAGE_LAST_CUSTOMER_REQ_KEY = 'markit_last_customer_request';
+
+function readRememberedLogin(): PortalState['rememberedLogin'] {
+  try {
+    const raw = localStorage.getItem(STORAGE_REMEMBERED_LOGIN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as NonNullable<PortalState['rememberedLogin']>;
+    if (!parsed || !parsed.userId) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function saveRememberedLogin(info: NonNullable<PortalState['rememberedLogin']>) {
+  try {
+    localStorage.setItem(STORAGE_REMEMBERED_LOGIN_KEY, JSON.stringify(info));
+    state.rememberedLogin = info;
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearRememberedLogin() {
+  try {
+    localStorage.removeItem(STORAGE_REMEMBERED_LOGIN_KEY);
+    localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+  } catch {
+    // ignore
+  }
+  state.rememberedLogin = null;
+}
 
 function loadLastCustomerRequest(): CustomerSubscriptionRequest | null {
   try {
@@ -136,7 +220,29 @@ function normalizeBaseUrl(raw: unknown): string {
   return /^https?:\/\/[^/\s]+/i.test(cleaned) ? cleaned : '';
 }
 
-function getConfiguredApiBaseUrl(): string { return ''; }
+function getConfiguredApiBaseUrl(): string {
+  const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_API_BASE_KEY) : '';
+  const fromSaved = normalizeBaseUrl(saved);
+  if (fromSaved) return fromSaved;
+  const fromEnv = normalizeBaseUrl((import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL);
+  if (fromEnv) return fromEnv;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname.toLowerCase();
+    const proto = window.location.protocol.toLowerCase();
+    const isStaticOrNative =
+      proto === 'capacitor:' ||
+      proto === 'file:' ||
+      host.endsWith('.netlify.app') ||
+      host.endsWith('.pages.dev') ||
+      host.endsWith('.vercel.app') ||
+      host.endsWith('.web.app') ||
+      host.endsWith('.firebaseapp.com');
+    if (isStaticOrNative) {
+      return 'https://collagemangementlms.65912.workers.dev';
+    }
+  }
+  return '';
+}
 
 function buildApiUrl(path: string): string {
   const base = getConfiguredApiBaseUrl();
@@ -163,19 +269,15 @@ function getOrCreateDeviceId(): string {
   const randHex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   const generated =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? `android-${crypto.randomUUID()}`
-      : `android-${Date.now().toString(36)}-${randHex}`;
+      ? `web-${crypto.randomUUID()}`
+      : `web-${Date.now().toString(36)}-${randHex}`;
   localStorage.setItem(STORAGE_DEVICE_ID_KEY, generated);
   return generated;
 }
 
-function queueKey(){
-  const u=state.currentUser;
-  return STORAGE_OFFLINE_QUEUE_KEY+JSON.stringify([u.schoolId||u.campusCode,u.role,u.id]);
-}
 function loadOfflineQueue(): OfflineQueuedAction[] {
   try {
-    const raw = localStorage.getItem(queueKey());
+    const raw = localStorage.getItem(STORAGE_OFFLINE_QUEUE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -186,16 +288,18 @@ function loadOfflineQueue(): OfflineQueuedAction[] {
 
 function saveOfflineQueue(queue: OfflineQueuedAction[]) {
   try {
-    localStorage.setItem(queueKey(), JSON.stringify(queue));
+    localStorage.setItem(STORAGE_OFFLINE_QUEUE_KEY, JSON.stringify(queue));
   } catch {
     // ignore storage quota errors
   }
 }
 
 const deviceId = getOrCreateDeviceId();
+const initialRememberedLogin = typeof localStorage !== 'undefined' ? readRememberedLogin() : null;
 
 const state: PortalState = {
-  showSplash: !localStorage.getItem('markit_onboarding_done') && !localStorage.getItem('markit_auth_token'),
+  showSplash: false,
+  sessionRestoring: Boolean(typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_TOKEN_KEY)),
   onboardingSlide: 0,
   theme: (localStorage.getItem('markit_theme_mode') as 'light' | 'dark') || 'light',
   routePath: window.location.pathname.toLowerCase(),
@@ -205,15 +309,18 @@ const state: PortalState = {
   forceLoginMode: false,
   isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
   isSyncingOffline: false,
-  offlineQueue: [],
+  offlineQueue: loadOfflineQueue(),
   deviceId,
   busyAction: null,
   currentUser: EMPTY_PROFILE,
+  enabledModules: null,
   selectedDate: getTodayDateKey(),
   selectedYear: new Date().getFullYear(),
   annualLeaveLimit: DEFAULT_ANNUAL_LEAVE_LIMIT,
   teacherAnnualLeaveLimit: DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
   teacherLeaveQuota: null,
+  workingSchedule: null,
+  studentLeaveQuotaMap: {},
   teacherAttendance: [],
   teacherSubstitutions: [],
   freePoolTeacherIds: [],
@@ -226,15 +333,43 @@ const state: PortalState = {
   timetableSlots: [],
   bankAccounts: [],
   feeChallans: [],
-  schoolLogo: undefined,
+  schoolLogo: (typeof localStorage !== 'undefined' ? localStorage.getItem('markit_custom_school_logo') : undefined) || undefined,
   platformLaunchDate: PLATFORM_LAUNCH_DATE,
   postLoginOnboardingOpen: false,
   postLoginSlide: 0,
   adminLaunchPopupOpen: false,
   schoolMarkazDemoModalOpen: false,
   demoAccessEmail: '',
+  demoAccessWhatsapp: '',
+  demoOtpChannel: 'email',
   demoAccessSchoolName: '',
+  demoAccessRequesterName: '',
+  demoAccessPassword: '',
   demoAccessUnlocked: false,
+  demoGateTab: 'request',
+  demoLoginOtpRequired: false,
+  demoLoginExpired: false,
+  demoStatusBanner: null,
+  adsterraConfig: null,
+  demoAdToken: null,
+  demoAdVerified: false,
+  demoAdBlockerDetected: false,
+  demoAdModalOpen: false,
+  demoAdCountdown: 15,
+  demoAdRequiredSec: 15,
+  demoAdSessionId: null,
+  demoAdLinkOpened: true,
+  demoAdStatusText: null,
+  demoAdPurpose: 'request',
+  demoAdStartedAtMs: 0,
+  demoSubmittedRecord: readSubmittedDemoRecord(),
+  demoSubmittedPopupOpen: false,
+  demoAllowAnotherRequest: false,
+  demoAdBlockGuardActive: false,
+  demoAdBlockGuardChecking: false,
+  demoAdBlockReason: null,
+  demoAdUnavailable: false,
+  hxaiDirectPhotoUrl: '',
   subPlanType: 'monthly',
   subSchoolName: '',
   subPrincipalName: '',
@@ -253,12 +388,15 @@ const state: PortalState = {
   subCustomBankName: '',
   subScannedReceipt: null,
   subIncludeHxAI: false,
+  subVoucherCode: '',
+  subAppliedVoucher: null,
+  subVoucherError: null,
   subExistingRequest: loadLastCustomerRequest(),
   subSubmittedRequest: null,
   saasSimStudents: '5000',
   publicPricing: {
-    monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder5kPrice,
-    yearlyPrice: DEFAULT_SAAS_PRICING_FORMULA.yearlyUnder5kPrice,
+    monthlyPrice: DEFAULT_SAAS_PRICING_FORMULA.monthlyUnder2kPrice ?? 6000,
+    yearlyPrice: DEFAULT_SAAS_PRICING_FORMULA.yearlyUnder2kPrice ?? 25000,
     rechargePhone: '+92 300 0000000',
     contactEmail: DEFAULT_SAAS_LANDING_CONFIG.contactEmail,
     saasConfig: { ...DEFAULT_SAAS_LANDING_CONFIG },
@@ -279,6 +417,15 @@ const state: PortalState = {
   selectedClassForLock: null,
   rejectTrxModalChallanId: null,
   feeLaunchScope: 'class',
+  financeSubTab: 'challans',
+  feeLaunchClassFilter: 'All',
+  teacherAttendanceWindow: null,
+  autoFeeConfig: null,
+  teacherSalaries: [],
+  defaultTeacherSalary: 35000,
+  salaryMonthFilter: getTodayDateKey().slice(0, 7),
+  headBranches: [],
+  headMaxCampuses: 5,
   timetableGradeFilter: 'Nursery',
   editingTimetableSlot: null,
   timetableModalOpen: false,
@@ -299,6 +446,7 @@ const state: PortalState = {
   teacherTab: 'today',
   studentTab: 'today',
   superAdminTab: 'schools',
+  superAdminCloudProviderFilter: 'all',
   superAdminOverview: null,
   editingSchool: null,
   createSchoolPlanType: 'yearly',
@@ -315,6 +463,8 @@ const state: PortalState = {
   analyticsClassFilter: 'All',
   analyticsStudentId: '',
   analyticsStudentSearch: '',
+  analyticsTeacherId: '',
+  analyticsTeacherSearch: '',
   activeClassId: null,
   teacherReviewStage: false,
   auditFilter: 'all',
@@ -334,14 +484,23 @@ const state: PortalState = {
   lockedModuleModal: null,
   mobileDrawerOpen: false,
   notifPanelOpen: false,
+  notifFilterTab: 'all',
+  notifSearchId: '',
   forgotModalOpen: false,
   forgotStatusText: null,
   apiBaseUrl: getConfiguredApiBaseUrl(),
+  appUpdateAvailable: false,
+  appUpdating: false,
+  appUpdateMeta: undefined,
   backendUnreachable: false,
   toast: null,
-  loginUserId: '',
+  loginUserId:
+    typeof localStorage !== 'undefined' && !localStorage.getItem(STORAGE_TOKEN_KEY)
+      ? initialRememberedLogin?.userId || ''
+      : '',
   loginPassword: '',
   showLoginPassword: false,
+  rememberedLogin: initialRememberedLogin,
   setupAdminId: 'admin',
   setupAdminName: 'Tariq Mahmood',
   setupAdminPassword: '',
@@ -356,6 +515,22 @@ const state: PortalState = {
   announcementDraftImageUrl: '',
   announcementDraftAudience: 'all',
   announcementDraftPopup: true,
+  announcementDraftCategory: 'general',
+  announcementDraftClassName: 'PG',
+  announcementDraftSectionCode: '',
+  announcementDraftTargetUserIds: [],
+  announcementDraftTourDate: '',
+  announcementDraftTourDest: '',
+  announcementDraftTourFee: '',
+  announcementDraftTourUseCustomAcc: false,
+  announcementDraftTourBankName: '',
+  announcementDraftTourAccTitle: '',
+  announcementDraftTourAccNumber: '',
+  announcementDraftTourIban: '',
+  announcementDraftTourFields: [],
+  tourRegistrations: [],
+  activeTourModalAnnId: null,
+  activeTourModalStep: 1,
   adminNewUserRole: 'student',
   adminNewUserNumber: '',
   bulkProvisionRole: 'student',
@@ -379,11 +554,15 @@ const state: PortalState = {
   voiceLogTranscript: '',
   voiceLogBulletsText: '',
   teacherCourseSubTab: 'syllabus',
+  studentCourseSubTab: 'all',
   assignmentModalMaterial: null,
   studentSubmittingMaterial: null,
   customProfileFields: [],
   viewingUserProfileUser: null,
   schoolFirebaseConfig: null,
+  schoolStorage: null,
+  activeModuleLaunch: null,
+  dismissedModuleLaunchId: null,
   hxaiAccess: null,
   hxaiConfig: null,
   hxaiMessages: [],
@@ -397,6 +576,8 @@ const state: PortalState = {
   hxaiQuizInstruction: '',
   hxaiUsageTeacherFilter: 'all',
   hxaiTeacherUsageLogs: [],
+  hxaiChatAttachedFile: null,
+  hxaiPendingFileQuiz: null,
   examRooms: [],
   examCycles: [],
   examPapers: [],
@@ -407,23 +588,63 @@ const state: PortalState = {
   adminExamSubTab: 'rooms',
   teacherExamSubTab: 'duty',
   studentExamSubTab: 'datesheet',
+  sidebarExpandedGroups: [],
+  missingTeacherBannerDismissed: false,
+  missingTeacherBannerExpanded: false,
   selectedExamCycleId: '',
   selectedExamSlotId: '',
   ocrMarksRows: [],
-  ocrSourceImageUrl: '',
-  ocrClassName: 'Class 1',
-  ocrSubjectName: 'Mathematics',
+  ocrResultNote: '',
+  ocrClassName: '',ocrSubjectName:'',ocrTranscript:'',
   ocrExamId: 'Mid-Term Exam',
   ocrMaxMarks: 100,
   previewReceiptImageUrl: null,
+  installApkModalOpen: false,
+  apkReleaseInfo: {
+    loading: false,
+    checked: false,
+    available: true,
+    versionName: '1.1.0',
+    versionCode: 3,
+    sizeBytes: 2578281,
+    sha256: 'e3a36759e11b34b386a65e2ee5a56ad724fe0b65f6684c069a9827310b824483',
+    downloadUrl: '/downloads/MarkIt.apk',
+    releasePageUrl: '',
+  },
+  installDownloadState: {
+    activeTarget: null,
+    progress: 0,
+    statusText: '',
+    animateOpenOnce: true,
+    desktopAvailable: true,
+    desktopFilename: 'MarkIt-Setup-x64.exe',
+    desktopSizeBytes: 517638,
+    desktopSha256: 'c8d138462c62ea7024dcf87a0cebb77e55e9893b6782721036aa167d43e4bcf6',
+    wizardStep: 1,
+    wizardPlatform: 'windows',
+    installPath: 'C:\\Users\\Student\\AppData\\Local\\Programs\\MarkIt Campus',
+    createDesktopShortcut: true,
+    createStartMenu: true,
+    launchAfterInstall: true,
+    bytesLoaded: 0,
+    bytesTotal: 517638,
+    downloadDone: false,
+    downloadError: undefined,
+    backendCheckStatus: 'idle',
+  },
 };
 
 let authToken: string | null = localStorage.getItem(STORAGE_TOKEN_KEY);
+let quizRequest='',quizFollowups=0;
+let courseDocumentText='',studentDocumentText='';
+let micLang = state.voiceLogLang;
+let formattedDiary='';
 let courseDraftMimeType = '';
 let courseDraftPhotoMeta: PhotoOriginalMeta | null = null;
 let studentDraftFileDataUrl = '';
 let studentDraftFileName = '';
 let studentDraftPhotoMeta: PhotoOriginalMeta | null = null;
+let studentDraftFileMeta: SubmissionFileMeta | null = null;
 let voiceRecognition: {
   lang: string;
   continuous: boolean;
@@ -436,22 +657,1896 @@ let voiceRecognition: {
 } | null = null;
 let ws: WebSocket | null = null;
 let devicePollTimer: number | null = null;
+let demoAdTimerId: number | null = null;
+let demoAdBlockMonitorId: number | null = null;
+let demoAdGuardVisibilityBound = false;
 let lastRenderedAuth = false;
+let lastRenderedViewKey = '';
+let toastHideTimer: number | null = null;
+let pendingSyncRenderWhileEditing = false;
+let syncBlurListenerBound = false;
+let minHeightReleaseRaf: number | null = null;
+
+function syncNativeAndroidAdMobState() {
+  if (!isAndroidApp() || !state.adsterraConfig?.admobEnabled) return;
+  const cfg = state.adsterraConfig;
+  const allowNativeBanner = Boolean(
+    cfg.enabled &&
+      cfg.admobBannerUnitId &&
+      !state.isAuthenticated &&
+      !state.installApkModalOpen
+  );
+  syncAndroidAdMobConfig(
+    cfg.admobAppId || '',
+    cfg.admobBannerUnitId || '',
+    allowNativeBanner,
+    cfg.blockAdultAds !== false,
+    cfg.admobAppOpenUnitId || ''
+  );
+}
+
+async function fetchPublicAdsterraConfig() {
+  const res = await api('/api/public/adsterra-config');
+  if (res.ok && res.data?.config) {
+    state.adsterraConfig = res.data.config;
+    if (!state.adsterraConfig?.activeGate) {
+      state.demoAdBlockerDetected = false;
+    }
+    syncNativeAndroidAdMobState();
+    if (state.schoolMarkazDemoModalOpen || state.routePath === '/demo') {
+      render();
+    } else if (!state.isAuthenticated) {
+      if (state.adsterraConfig?.enabled === false || state.adsterraConfig?.saasMixAdsEnabled === false) {
+        const tag = document.activeElement?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          render();
+        }
+      } else {
+        mountSaasLandingMixedAds();
+      }
+    }
+  }
+}
+
+function readSubmittedDemoRecord(): PortalState['demoSubmittedRecord'] {
+  try {
+    const raw = localStorage.getItem('markit_demo_req_submitted_v1');
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as {
+      email?: string;
+      schoolName?: string;
+      submittedAtMs?: number;
+      expiresAtMs?: number;
+      alreadyApproved?: boolean;
+    };
+    if (!parsed || typeof parsed.email !== 'string' || !parsed.email.trim()) return null;
+    const submittedAtMs = Number(parsed.submittedAtMs || Date.now());
+    const expiresAtMs = Number(parsed.expiresAtMs || submittedAtMs + 24 * 60 * 60 * 1000);
+    return {
+      email: parsed.email.trim(),
+      schoolName: typeof parsed.schoolName === 'string' ? parsed.schoolName.trim() : undefined,
+      submittedAtMs,
+      expiresAtMs,
+      alreadyApproved: Boolean(parsed.alreadyApproved),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveSubmittedDemoRecord(rec: NonNullable<PortalState['demoSubmittedRecord']>) {
+  try {
+    localStorage.setItem('markit_demo_req_submitted_v1', JSON.stringify(rec));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function clearSubmittedDemoRecord() {
+  try {
+    localStorage.removeItem('markit_demo_req_submitted_v1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function syncDemoGateFormDraft() {
+  const form = document.getElementById('demo-email-gate-form') as HTMLFormElement | null;
+  if (!form) return;
+  const fd = new FormData(form);
+  state.demoAccessEmail = String(fd.get('email') || state.demoAccessEmail || '').trim();
+  state.demoOtpChannel = 'email';
+  const school = fd.get('schoolName');
+  if (school !== null) state.demoAccessSchoolName = String(school || '').trim();
+  const reqName = fd.get('requesterName');
+  if (reqName !== null) state.demoAccessRequesterName = String(reqName || '').trim();
+  const pwd = fd.get('password');
+  if (pwd !== null) state.demoAccessPassword = String(pwd || '').trim();
+}
+
+function stopDemoAdCountdown() {
+  if (demoAdTimerId !== null) {
+    window.clearInterval(demoAdTimerId);
+    demoAdTimerId = null;
+  }
+}
+
+function syncDemoAdCountdownUI() {
+  if (!state.demoAdModalOpen || state.demoAdBlockerDetected || state.demoAdUnavailable) return;
+  const requiredSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
+  const startedAt = state.demoAdStartedAtMs || Date.now();
+  const elapsedSec = Math.max(0, (Date.now() - startedAt) / 1000);
+  const remaining = Math.max(0, Math.ceil(requiredSec - elapsedSec));
+  const progressPct = Math.min(100, Math.max(0, Math.round((elapsedSec / requiredSec) * 100)));
+  const isLoginPurpose = state.demoAdPurpose === 'login';
+  const isAnotherPurpose = state.demoAdPurpose === 'another';
+  const isAiPurpose = state.demoAdPurpose === 'ai';
+  state.demoAdCountdown = remaining;
+
+  const topTimer = document.getElementById('demo-ad-top-timer');
+  if (topTimer) topTimer.textContent = `${remaining}s`;
+
+  const readyHint = isLoginPurpose
+    ? 'Tap ✕ to enter demo'
+    : isAnotherPurpose
+      ? 'Tap ✕ to open new form'
+      : isAiPurpose
+        ? 'Tap ✕ to continue to HxAI'
+        : 'Tap ✕ to submit request';
+
+  const timerLabel = document.getElementById('demo-ad-timer-label');
+  if (timerLabel) {
+    timerLabel.textContent = remaining > 0 ? `Please wait ${remaining}s to close` : `✓ ${readyHint}`;
+    timerLabel.className = remaining > 0 ? 'text-slate-300' : 'text-emerald-400 font-bold';
+  }
+
+  const pctEl = document.getElementById('demo-ad-pct');
+  if (pctEl) pctEl.textContent = `${remaining > 0 ? progressPct : 100}%`;
+
+  const barEl = document.getElementById('demo-ad-progress-bar') as HTMLElement | null;
+  if (barEl) barEl.style.width = `${remaining > 0 ? progressPct : 100}%`;
+
+  const skipPill = document.getElementById('demo-ad-skip-pill');
+  const cancelXBtn = document.getElementById('demo-ad-cancel-x') as HTMLButtonElement | null;
+  const btn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
+  const btnLabel = document.getElementById('demo-ad-btn-label');
+  if (remaining <= 0) {
+    state.demoAdStatusText = null;
+    if (skipPill) {
+      skipPill.classList.remove('inline-flex');
+      skipPill.classList.add('hidden');
+    }
+    if (cancelXBtn) {
+      cancelXBtn.classList.remove('inline-flex');
+      cancelXBtn.classList.add('hidden');
+    }
+    if (btn && state.busyAction !== 'demo-ad-complete') {
+      btn.disabled = false;
+      btn.removeAttribute('disabled');
+      btn.classList.remove('hidden');
+      btn.classList.add('inline-flex');
+      btn.title = readyHint;
+    }
+    if (btnLabel && state.busyAction !== 'demo-ad-complete') {
+      btnLabel.textContent = 'Continue ✓';
+    }
+    stopDemoAdCountdown();
+  } else {
+    if (skipPill) {
+      skipPill.classList.remove('hidden');
+      skipPill.classList.add('inline-flex');
+    }
+    if (cancelXBtn) {
+      cancelXBtn.classList.remove('hidden');
+      cancelXBtn.classList.add('inline-flex');
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.remove('inline-flex');
+      btn.classList.add('hidden');
+    }
+  }
+}
+
+function startDemoAdCountdown() {
+  stopDemoAdCountdown();
+  if (!state.demoAdStartedAtMs) state.demoAdStartedAtMs = Date.now();
+  syncDemoAdCountdownUI();
+  demoAdTimerId = window.setInterval(() => {
+    if (!state.demoAdModalOpen || state.demoAdBlockerDetected || state.demoAdUnavailable) {
+      stopDemoAdCountdown();
+      return;
+    }
+    syncDemoAdCountdownUI();
+  }, 250);
+}
+
+interface AdBlockCheckResult {
+  status: 'ok' | 'blocked' | 'unavailable' | 'offline';
+  blocked: boolean;
+  unavailable: boolean;
+  reason: 'extension' | 'dns' | 'both' | null;
+}
+
+async function detectAdBlocker(scriptUrl?: string): Promise<AdBlockCheckResult> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { status: 'offline', blocked: false, unavailable: true, reason: null };
+  }
+
+  // Signal 1: Reliable cosmetic ad-bait element check (after browser layout flush)
+  let extensionBlocked = false;
+  try {
+    const bait = document.createElement('div');
+    bait.className = 'adsbox ad-banner textads banner-ads';
+    bait.setAttribute('aria-hidden', 'true');
+    bait.style.position = 'fixed';
+    bait.style.left = '-9999px';
+    bait.style.top = '0px';
+    bait.style.width = '16px';
+    bait.style.height = '16px';
+    bait.style.display = 'block';
+    bait.style.visibility = 'visible';
+    bait.style.pointerEvents = 'none';
+    bait.innerHTML = '&nbsp;';
+    document.body.appendChild(bait);
+    await new Promise((r) => window.requestAnimationFrame(() => window.setTimeout(r, 80)));
+    const cs = window.getComputedStyle(bait);
+    const rect = bait.getBoundingClientRect();
+    if (
+      !document.body.contains(bait) ||
+      cs.display === 'none' ||
+      cs.visibility === 'hidden' ||
+      rect.height === 0 ||
+      rect.width === 0
+    ) {
+      extensionBlocked = true;
+    }
+    bait.remove();
+  } catch {
+    extensionBlocked = false;
+  }
+
+  // Verify live backend reachability before blaming DNS or ad blockers
+  let backendReachable = false;
+  try {
+    const healthCtrl = new AbortController();
+    const healthTid = window.setTimeout(() => healthCtrl.abort(), 4000);
+    const hr = await fetch('/api/health', { cache: 'no-store', signal: healthCtrl.signal });
+    window.clearTimeout(healthTid);
+    backendReachable = hr.ok;
+  } catch {
+    backendReachable = false;
+  }
+
+  if (!backendReachable && !extensionBlocked) {
+    return { status: 'offline', blocked: false, unavailable: true, reason: null };
+  }
+
+  // Signal 2: Probe real Adsterra domains and measure speed to distinguish
+  // instant DNS/blocker refusal (< 2.5s) from slow network / ad server timeout.
+  let okCount = 0;
+  let fastFailCount = 0;
+  let slowFailCount = 0;
+  const probeSet = new Set<string>([...DEMO_ADSTERRA_UNITS.probeUrls]);
+  if (scriptUrl) {
+    try {
+      const parsed = new URL(scriptUrl);
+      if (parsed.protocol === 'https:') probeSet.add(parsed.toString());
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  const probes = Array.from(probeSet);
+  await Promise.all(
+    probes.map(async (target) => {
+      const t0 = performance.now();
+      try {
+        const ctrl = new AbortController();
+        const tid = window.setTimeout(() => ctrl.abort(), 6000);
+        await fetch(target, {
+          method: 'GET',
+          mode: 'no-cors',
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+        window.clearTimeout(tid);
+        okCount += 1;
+      } catch {
+        const dt = performance.now() - t0;
+        if (dt < 2500) {
+          fastFailCount += 1;
+        } else {
+          slowFailCount += 1;
+        }
+      }
+    })
+  );
+
+  // Confirmed browser ad blocker (cosmetic filter actually hid our bait element)
+  if (extensionBlocked) {
+    return {
+      status: 'blocked',
+      blocked: true,
+      unavailable: false,
+      reason: fastFailCount >= 2 ? 'both' : 'extension',
+    };
+  }
+
+  // Confirmed DNS-level ad block: backend is online, NO extension,
+  // yet EVERY ad endpoint was actively refused almost instantly (< 2.5s).
+  if (okCount === 0 && fastFailCount === probes.length && probes.length >= 2) {
+    return {
+      status: 'blocked',
+      blocked: true,
+      unavailable: false,
+      reason: 'dns',
+    };
+  }
+
+  // No ad blocker confirmed, but ad servers didn't respond right now.
+  // Do NOT falsely show "Ad Blocker / DNS Detected" — show calm Retry message instead!
+  if (okCount === 0 && (slowFailCount > 0 || fastFailCount > 0)) {
+    return {
+      status: 'unavailable',
+      blocked: false,
+      unavailable: true,
+      reason: null,
+    };
+  }
+
+  return { status: 'ok', blocked: false, unavailable: false, reason: null };
+}
+
+function stopDemoAdBlockMonitor() {
+  if (demoAdBlockMonitorId !== null) {
+    window.clearInterval(demoAdBlockMonitorId);
+    demoAdBlockMonitorId = null;
+  }
+}
+
+async function runDemoAdBlockGuard(showFeedback = false) {
+  if (!state.isDemoMode) return;
+  if (!state.adsterraConfig) {
+    await fetchPublicAdsterraConfig();
+  }
+  const cfg = state.adsterraConfig;
+  if (cfg && (!cfg.enabled || !cfg.requireAdForDemo)) {
+    state.demoAdBlockGuardActive = false;
+    state.demoAdUnavailable = false;
+    state.demoAdBlockReason = null;
+    return;
+  }
+  state.demoAdBlockGuardChecking = true;
+  if (showFeedback) render();
+
+  const check = await detectAdBlocker(cfg?.scriptUrl);
+  state.demoAdBlockGuardChecking = false;
+  if (!state.isDemoMode) return;
+
+  const wasLocked = Boolean(state.demoAdBlockGuardActive);
+  const wasUnavailable = Boolean(state.demoAdUnavailable);
+  state.demoAdBlockGuardActive = check.blocked;
+  state.demoAdUnavailable = check.unavailable;
+  state.demoAdBlockReason = check.reason;
+
+  if (check.blocked) {
+    if (!wasLocked || showFeedback) {
+      showToast(
+        check.reason === 'dns'
+          ? 'Private DNS / Ad-Block DNS detected! Disable it to use Demo.'
+          : 'Ad Blocker detected! Disable it to use Demo.'
+      );
+    }
+    render();
+  } else if (check.unavailable) {
+    if (showFeedback) {
+      showToast('Sponsor ad system not responding right now. Please tap Retry Ad.');
+    }
+    if (!wasUnavailable || wasLocked || showFeedback) {
+      render();
+    }
+  } else {
+    if (wasLocked || wasUnavailable) {
+      showToast('Sponsor ads verified! Demo account active.');
+      render();
+    } else if (showFeedback) {
+      showToast('Ads active — no blocker detected!');
+      render();
+    } else {
+      mountDemoInlineBanner();
+    }
+  }
+}
+
+function startDemoAdBlockMonitor() {
+  stopDemoAdBlockMonitor();
+  if (!demoAdGuardVisibilityBound) {
+    demoAdGuardVisibilityBound = true;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        if (state.demoAdModalOpen && !state.demoAdBlockerDetected && !state.demoAdUnavailable) {
+          syncDemoAdCountdownUI();
+        }
+        if (state.isDemoMode) {
+          void runDemoAdBlockGuard(false);
+        }
+      }
+    });
+  }
+  void runDemoAdBlockGuard(false);
+  demoAdBlockMonitorId = window.setInterval(() => {
+    if (!state.isDemoMode) {
+      stopDemoAdBlockMonitor();
+      return;
+    }
+    void runDemoAdBlockGuard(false);
+  }, 25000);
+}
+
+function getSafeDirectAdUrl(): string | null {
+  const raw = (state.adsterraConfig?.directLinkUrl || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildAdFrameUrl(params: Record<string, string | number>): string {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    qs.set(k, String(v));
+  }
+  qs.set('_j', String(Math.floor(Math.random() * 900000 + 100000)));
+  return buildApiUrl(`/api/public/ad-frame?${qs.toString()}`);
+}
+
+function buildAdsterraFallbackSrcDoc(
+  key: string,
+  width: number,
+  height: number,
+  scriptUrl: string
+): string {
+  const originBase = typeof window !== 'undefined' ? window.location.origin : '';
+  const safeAtOptions = JSON.stringify({
+    key,
+    format: 'iframe',
+    height,
+    width,
+    params: {},
+  }).replace(/</g, '\\u003c');
+  return `<!doctype html><html><head>${originBase ? `<base href="${escapeHtml(originBase)}/" target="_blank">` : '<base target="_blank">'}<meta name="markit-ad-frame" content="1"><meta name="referrer" content="strict-origin-when-cross-origin"></head><body style="margin:0;padding:0;display:flex;align-items:center;justify-content:center;background:transparent;overflow:hidden;"><script>var atOptions=${safeAtOptions};</script><script data-cfasync="false" src="${escapeHtml(scriptUrl)}"></script></body></html>`;
+}
+
+function mountDirectNativeAdIntoSlot(
+  slot: HTMLElement,
+  containerId: string,
+  scriptUrl: string,
+  darkTone: boolean
+) {
+  slot.innerHTML = '';
+  // Ensure only one container with this zone ID exists in the document at a time
+  const existingContainer = document.getElementById(containerId);
+  if (existingContainer && existingContainer.parentElement !== slot) {
+    existingContainer.remove();
+  }
+  document
+    .querySelectorAll<HTMLScriptElement>(`script[data-markit-native-src="${scriptUrl}"]`)
+    .forEach((s) => s.remove());
+
+  const holder = document.createElement('div');
+  holder.className = 'w-full min-h-[96px] flex flex-col items-center justify-center';
+  const targetDiv = document.createElement('div');
+  targetDiv.id = containerId;
+  targetDiv.className = 'w-full';
+  holder.appendChild(targetDiv);
+  slot.appendChild(holder);
+
+  const script = document.createElement('script');
+  script.async = true;
+  script.setAttribute('data-cfasync', 'false');
+  script.dataset.markitNativeSrc = scriptUrl;
+  script.referrerPolicy = 'strict-origin-when-cross-origin';
+  script.src = scriptUrl;
+  holder.appendChild(script);
+
+  const slotId = slot.id;
+  if (slotId) {
+    window.setTimeout(() => {
+      const currentSlot = document.getElementById(slotId);
+      if (!currentSlot || !currentSlot.contains(targetDiv)) return;
+      const hasNativeContent =
+        targetDiv.children.length > 0 ||
+        targetDiv.innerText.trim().length > 8 ||
+        targetDiv.scrollHeight >= 28;
+      if (!hasNativeContent) {
+        renderPartnerDirectFallbackIntoSlot(currentSlot, false, darkTone);
+      }
+    }, 6500);
+  }
+}
+
+function renderPartnerDirectFallbackIntoSlot(
+  slot: HTMLElement,
+  compact = true,
+  darkTone = false
+) {
+  const directUrl = getSafeDirectAdUrl();
+  const slotWidth = slot.clientWidth || slot.getBoundingClientRect().width || 0;
+  const isNarrowRail = slotWidth > 0 && slotWidth < 240;
+  slot.innerHTML = '';
+
+  const wrap = document.createElement('div');
+  if (isNarrowRail) {
+    wrap.className = darkTone
+      ? 'w-full h-full min-h-[120px] px-3 py-4 flex flex-col items-center justify-center gap-3 text-center rounded-xl bg-gradient-to-b from-[#0f2557] via-[#132d6b] to-slate-900 border border-amber-400/35 text-white'
+      : 'w-full h-full min-h-[100px] px-3 py-3 flex flex-col items-center justify-center gap-2 text-center rounded-xl bg-gradient-to-b from-slate-50 via-blue-50/70 to-amber-50/60 dark:from-slate-900 dark:via-[#0f2147] dark:to-slate-900 text-slate-900 dark:text-white';
+  } else {
+    wrap.className = darkTone
+      ? 'w-full h-full min-h-[64px] px-3.5 py-3 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-[#0f2557] via-[#132d6b] to-slate-900 border border-amber-400/35 text-white'
+      : 'w-full h-full min-h-[54px] px-3.5 py-2 flex items-center justify-between gap-2.5 text-left rounded-xl bg-gradient-to-r from-slate-50 via-blue-50/70 to-amber-50/60 dark:from-slate-900 dark:via-[#0f2147] dark:to-slate-900 text-slate-900 dark:text-white';
+  }
+
+  const left = document.createElement('div');
+  left.className = isNarrowRail
+    ? 'min-w-0 flex flex-col items-center gap-2'
+    : 'min-w-0 flex items-center gap-2.5 flex-1';
+
+  const badge = document.createElement('span');
+  badge.className =
+    'px-1.5 py-0.5 rounded bg-amber-400 text-[#071947] text-[9px] font-black uppercase tracking-wider shrink-0';
+  badge.textContent = 'Sponsor';
+
+  const copyWrap = document.createElement('div');
+  copyWrap.className = 'min-w-0';
+
+  const titleEl = document.createElement('p');
+  titleEl.className = darkTone
+    ? isNarrowRail
+      ? 'text-[11px] font-bold text-white leading-snug'
+      : 'text-xs font-bold text-white truncate'
+    : isNarrowRail
+      ? 'text-[11px] font-bold text-[#0a2463] dark:text-amber-300 leading-snug'
+      : 'text-xs font-bold text-[#0a2463] dark:text-amber-300 truncate';
+  titleEl.textContent = darkTone
+    ? isNarrowRail
+      ? 'Ad did not load'
+      : 'Ad did not load — tap Retry or open sponsor offer'
+    : compact
+      ? 'Verified Education Partner'
+      : 'Sponsored Partner — Education Tools';
+
+  const subEl = document.createElement('p');
+  subEl.className = darkTone
+    ? isNarrowRail
+      ? 'text-[10px] text-slate-300 leading-snug'
+      : 'text-[10px] text-slate-300 truncate'
+    : 'text-[10px] text-slate-500 dark:text-slate-400 truncate';
+  subEl.textContent = darkTone
+    ? 'Tap Retry ↻ to reload ad'
+    : 'Family-safe sponsor';
+
+  copyWrap.appendChild(titleEl);
+  if (!compact || darkTone) copyWrap.appendChild(subEl);
+  left.appendChild(badge);
+  left.appendChild(copyWrap);
+  wrap.appendChild(left);
+
+  const actions = document.createElement('div');
+  actions.className = isNarrowRail
+    ? 'flex flex-col items-stretch gap-2 w-full'
+    : 'flex items-center gap-1.5 shrink-0';
+
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.setAttribute('data-action', 'retry-demo-ad-units');
+  retryBtn.className = darkTone
+    ? 'h-8 px-3 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer touch-manipulation'
+    : 'h-8 px-2.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[10px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer touch-manipulation';
+  retryBtn.textContent = '↻ Retry';
+  actions.appendChild(retryBtn);
+
+  if (directUrl) {
+    const a = document.createElement('a');
+    a.href = directUrl;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer sponsored';
+    a.className =
+      'h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-[11px] font-extrabold inline-flex items-center justify-center gap-1 whitespace-nowrap no-underline';
+    a.textContent = 'Open Offer ↗';
+    actions.appendChild(a);
+  }
+
+  wrap.appendChild(actions);
+  slot.appendChild(wrap);
+}
+
+function isSelfAppLoadedInIframe(iframe: HTMLIFrameElement): boolean {
+  try {
+    const doc = iframe.contentDocument;
+    if (!doc) return false;
+    if (doc.getElementById('app')) return true;
+    if (/\bMarkIt\b/i.test(doc.title || '')) return true;
+    if (!doc.querySelector('meta[name="markit-ad-frame"]')) {
+      const txt = (doc.body?.innerText || '').trim();
+      if (!txt || txt.startsWith('{') || txt.includes('MarkIt')) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function scheduleEmptyAdSlotFallback(
+  slotId: string,
+  iframe: HTMLIFrameElement,
+  compact = true,
+  darkTone = false
+) {
+  window.setTimeout(() => {
+    const slot = document.getElementById(slotId);
+    if (!slot || !slot.contains(iframe)) return;
+    try {
+      const doc = iframe.contentDocument;
+      if (isSelfAppLoadedInIframe(iframe)) {
+        renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
+        return;
+      }
+      const body = doc?.body;
+      const hasVisual = Boolean(
+        body &&
+          (body.querySelector('img, iframe, ins, video, canvas, svg, a[href], object, embed') ||
+            (body.innerText.trim().length > 8 && body.scrollHeight >= 24) ||
+            Array.from(body.children).some((el) => el.tagName !== 'SCRIPT' && (el as HTMLElement).offsetHeight >= 24))
+      );
+      if (!hasVisual) {
+        renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
+      }
+    } catch {
+      renderPartnerDirectFallbackIntoSlot(slot, compact, darkTone);
+    }
+  }, 6500);
+}
+
+function mountProtectedAdsterraIframe(
+  slot: HTMLElement,
+  slotId: string,
+  unit: { key: string; scriptUrl: string; width: number; height: number },
+  title: string,
+  compact: boolean,
+  darkTone: boolean
+) {
+  slot.dataset.loaded = '1';
+  slot.innerHTML = '';
+
+  const iframe = document.createElement('iframe');
+  iframe.width = String(unit.width);
+  iframe.height = String(unit.height);
+  iframe.frameBorder = '0';
+  iframe.scrolling = 'no';
+  iframe.title = title;
+  iframe.style.border = '0';
+  iframe.style.width = '100%';
+  iframe.style.maxWidth = `${unit.width}px`;
+  iframe.style.display = 'block';
+  iframe.style.margin = '0 auto';
+  iframe.setAttribute(
+    'sandbox',
+    'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
+  );
+  iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+  iframe.addEventListener('load', () => {
+    if (!iframe.dataset.srcdocFallback && isSelfAppLoadedInIframe(iframe)) {
+      iframe.dataset.srcdocFallback = '1';
+      iframe.removeAttribute('src');
+      iframe.srcdoc = buildAdsterraFallbackSrcDoc(
+        unit.key,
+        unit.width,
+        unit.height,
+        unit.scriptUrl
+      );
+    }
+  });
+  iframe.src = buildAdFrameUrl({
+    mode: 'banner',
+    key: unit.key,
+    w: unit.width,
+    h: unit.height,
+    src: unit.scriptUrl,
+    safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
+  });
+  slot.appendChild(iframe);
+  scheduleEmptyAdSlotFallback(slotId, iframe, compact, darkTone);
+}
+
+function mountDemoInlineBanner() {
+  if (!state.isDemoMode || state.demoAdBlockGuardActive || state.demoAdModalOpen) return;
+  if (state.adsterraConfig && !state.adsterraConfig.enabled) return;
+  const slot = document.getElementById('markit-demo-inline-ad');
+  if (!slot || slot.dataset.loaded === '1') return;
+
+  const isMobile = window.innerWidth < 768;
+  const unit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+  mountProtectedAdsterraIframe(
+    slot,
+    'markit-demo-inline-ad',
+    unit,
+    'Sponsored Demo Banner',
+    true,
+    false
+  );
+}
+
+function mountDemoWorkspaceAds() {
+  if (!state.isDemoMode || state.demoAdBlockGuardActive || state.demoAdModalOpen) return;
+  const cfg = state.adsterraConfig;
+  if (cfg && cfg.enabled === false) return;
+
+  const isMobile = window.innerWidth < 768;
+  const horizUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+
+  const hasWebAdMob = Boolean(
+    cfg?.admobEnabled &&
+      ((cfg.admobWebPublisherId && cfg.admobWebBannerSlot) ||
+        (cfg.admobWebBannerSlot && cfg.admobWebBannerSlot.startsWith('/')))
+  );
+  const mixMode = cfg?.adNetworkMixMode || 'smart_pk_yield';
+  const configSig = `demo|${mixMode}|${hasWebAdMob ? '1' : '0'}|${cfg?.admobWebPublisherId || ''}|${cfg?.admobWebBannerSlot || ''}|${cfg?.directLinkUrl || ''}`;
+
+  const targets: Array<{ id: string; title: string; preferAdMob: boolean }> = [
+    { id: 'markit-demo-hxai-tools-ad', title: 'Sponsored HxTools Ad', preferAdMob: hasWebAdMob && mixMode !== 'adsterra_first' },
+    { id: 'markit-demo-hxai-chat-ad', title: 'Sponsored HxAI Ad', preferAdMob: hasWebAdMob && mixMode !== 'adsterra_first' },
+    { id: 'markit-demo-workspace-bottom-ad', title: 'Sponsored Demo Ad', preferAdMob: hasWebAdMob && mixMode !== 'admob_first' },
+  ];
+
+  for (const t of targets) {
+    const el = document.getElementById(t.id);
+    if (!el) continue;
+    if (el.dataset.loaded === '1' && el.dataset.configSig === configSig) continue;
+    delete el.dataset.loaded;
+    el.dataset.configSig = configSig;
+    const mountFallback = () =>
+      mountProtectedAdsterraIframe(el, t.id, horizUnit, t.title, true, false);
+    if (
+      !t.preferAdMob ||
+      !mountGoogleWebAdInSlot(
+        t.id,
+        cfg?.admobWebPublisherId || '',
+        cfg?.admobWebBannerSlot || '',
+        horizUnit.width,
+        horizUnit.height,
+        mountFallback
+      )
+    ) {
+      mountFallback();
+    }
+  }
+}
+
+function mountAdsterraBannerInSlot() {
+  const slot = document.getElementById('markit-adsterra-slot');
+  const rawScript = state.adsterraConfig?.scriptUrl;
+  if (!slot || !rawScript || slot.dataset.loaded === '1') return;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawScript);
+  } catch {
+    return;
+  }
+  if (parsed.protocol !== 'https:') return;
+
+  const key = (state.adsterraConfig?.scriptKey || '').trim();
+  const safeKey = key && /^[a-zA-Z0-9_-]{4,120}$/.test(key) ? key : DEMO_ADSTERRA_UNITS.banners.rect300x250.key;
+  mountProtectedAdsterraIframe(
+    slot,
+    'markit-adsterra-slot',
+    { key: safeKey, scriptUrl: parsed.toString(), width: 300, height: 250 },
+    'Sponsor Ad',
+    false,
+    true
+  );
+}
+
+function mountAdsterraNativeInSlot() {
+  const slot = document.getElementById('markit-adsterra-native-slot');
+  if (!slot || slot.dataset.loaded === '1') return;
+  const { containerId, scriptUrl } = DEMO_ADSTERRA_UNITS.nativeBanner;
+  if (!containerId || !scriptUrl) return;
+  slot.dataset.loaded = '1';
+  mountDirectNativeAdIntoSlot(slot, containerId, scriptUrl, true);
+}
+
+function mountAdsterraIframeUnit(
+  slotId: string,
+  unit: { key: string; scriptUrl: string; width: number; height: number },
+  title = 'Sponsor Ad',
+  darkTone = false
+) {
+  const slot = document.getElementById(slotId);
+  if (!slot || slot.dataset.loaded === '1') return;
+  if (!unit.scriptUrl || !unit.scriptUrl.startsWith('https://')) return;
+  mountProtectedAdsterraIframe(slot, slotId, unit, title, unit.height <= 90, darkTone);
+}
+
+function ensureAdSenseScriptLoaded(pubId: string): boolean {
+  if (!/^ca-pub-\d{10,20}$/.test(pubId)) return false;
+  const existing = document.querySelector<HTMLScriptElement>(
+    `script[data-markit-adsense="${pubId}"]`
+  );
+  if (existing) return true;
+  const script = document.createElement('script');
+  script.async = true;
+  script.crossOrigin = 'anonymous';
+  script.dataset.markitAdsense = pubId;
+  script.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(pubId)}`;
+  document.head.appendChild(script);
+  return true;
+}
+
+function ensureGptScriptLoaded(): boolean {
+  const existing = document.querySelector<HTMLScriptElement>('script[data-markit-gpt="1"]');
+  const win = window as unknown as {
+    googletag?: { cmd?: Array<() => void> };
+  };
+  win.googletag = win.googletag || { cmd: [] };
+  win.googletag.cmd = win.googletag.cmd || [];
+  if (existing) return true;
+  const script = document.createElement('script');
+  script.async = true;
+  script.dataset.markitGpt = '1';
+  script.src = 'https://securepubads.g.doubleclick.net/tag/js/gpt.js';
+  document.head.appendChild(script);
+  return true;
+}
+
+function mountGoogleWebAdInSlot(
+  slotId: string,
+  pubId: string,
+  slotOrPath: string,
+  width: number,
+  height: number,
+  onUnfilled?: () => void
+): boolean {
+  const host = document.getElementById(slotId);
+  if (!host || host.dataset.loaded === '1') return false;
+  const cleanPub = pubId.trim();
+  const cleanSlot = slotOrPath.trim();
+  if (!cleanSlot) return false;
+  const enforceFamilySafe = !state.adsterraConfig || state.adsterraConfig.blockAdultAds !== false;
+
+  const scheduleFallbackCheck = (insEl?: HTMLElement) => {
+    if (!onUnfilled) return;
+    window.setTimeout(() => {
+      const currentHost = document.getElementById(slotId);
+      if (!currentHost) return;
+      const status = insEl?.getAttribute('data-ad-status') || '';
+      const hasContent = currentHost.querySelector('iframe') && currentHost.offsetHeight >= 24;
+      if (status === 'unfilled' || !hasContent) {
+        delete currentHost.dataset.loaded;
+        onUnfilled();
+      }
+    }, 2400);
+  };
+
+  // GPT / Google Ad Manager Ad Unit Path (e.g. /1234567/rewarded)
+  if (/^\/[a-zA-Z0-9_.,/-]{3,160}$/.test(cleanSlot)) {
+    host.dataset.loaded = '1';
+    host.innerHTML = '';
+    const divId = `gpt-${slotId}-${Date.now()}`;
+    const container = document.createElement('div');
+    container.id = divId;
+    container.style.minWidth = `${Math.min(width, 300)}px`;
+    container.style.minHeight = `${height}px`;
+    container.style.display = 'flex';
+    container.style.alignItems = 'center';
+    container.style.justifyContent = 'center';
+    host.appendChild(container);
+    ensureGptScriptLoaded();
+    const win = window as unknown as {
+      googletag?: {
+        cmd: Array<() => void>;
+        defineSlot?: (path: string, size: [number, number], id: string) => { addService: (svc: unknown) => void } | null;
+        pubads?: () => {
+          enableSingleRequest: () => void;
+          setTargeting?: (key: string, val: string) => void;
+          setTagForChildDirectedTreatment?: (val: number) => void;
+        };
+        enableServices?: () => void;
+        display?: (id: string) => void;
+      };
+    };
+    win.googletag?.cmd.push(() => {
+      try {
+        const gt = win.googletag;
+        if (!gt?.defineSlot || !gt.pubads || !gt.enableServices || !gt.display) return;
+        const defined = gt.defineSlot(cleanSlot, [width, height], divId);
+        const pubads = gt.pubads();
+        if (defined) defined.addService(pubads);
+        if (enforceFamilySafe) {
+          pubads.setTargeting?.('max_ad_content_rating', 'G');
+          pubads.setTargeting?.('safe_family', '1');
+        }
+        pubads.enableSingleRequest();
+        gt.enableServices();
+        gt.display(divId);
+      } catch {
+        // ignore GPT init errors
+      }
+    });
+    scheduleFallbackCheck(container);
+    return true;
+  }
+
+  // Standard Google AdSense Web Banner / Auto Unit
+  if (!/^ca-pub-\d{10,20}$/.test(cleanPub) || !/^\d{6,16}$/.test(cleanSlot)) {
+    return false;
+  }
+  host.dataset.loaded = '1';
+  host.innerHTML = '';
+  ensureAdSenseScriptLoaded(cleanPub);
+
+  const ins = document.createElement('ins');
+  ins.className = 'adsbygoogle';
+  ins.style.display = 'inline-block';
+  ins.style.width = `${width}px`;
+  ins.style.maxWidth = '100%';
+  ins.style.height = `${height}px`;
+  ins.setAttribute('data-ad-client', cleanPub);
+  ins.setAttribute('data-ad-slot', cleanSlot);
+  ins.setAttribute('data-ad-format', 'horizontal');
+  ins.setAttribute('data-full-width-responsive', 'true');
+  if (enforceFamilySafe) {
+    ins.setAttribute('data-max-ad-content-rating', 'G');
+  }
+  host.appendChild(ins);
+  try {
+    const win = window as unknown as { adsbygoogle?: unknown[] };
+    win.adsbygoogle = win.adsbygoogle || [];
+    win.adsbygoogle.push({});
+  } catch {
+    // ignore push errors
+  }
+  scheduleFallbackCheck(ins);
+  return true;
+}
+
+function mountSaasLandingMixedAds() {
+  if (state.isAuthenticated) return;
+  const cfg = state.adsterraConfig;
+  if (cfg && (cfg.enabled === false || cfg.saasMixAdsEnabled === false)) return;
+
+  const sMobileHero = document.getElementById('markit-saas-mix-slot-mobile-hero');
+  const sLogin = document.getElementById('markit-login-mix-slot');
+  const sDemoReqBottom = document.getElementById('markit-demo-request-bottom-ad');
+  const s1 = document.getElementById('markit-saas-mix-slot-1');
+  const s2a = document.getElementById('markit-saas-mix-slot-2a');
+  const s2b = document.getElementById('markit-saas-mix-slot-2b');
+  const s3 = document.getElementById('markit-saas-mix-slot-3');
+  if (!sMobileHero && !sLogin && !sDemoReqBottom && !s1 && !s2a && !s2b && !s3) return;
+
+  const isMobile = window.innerWidth < 768;
+  const horizUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+  const compactUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.banner468x60;
+  const mobileUnit = DEMO_ADSTERRA_UNITS.banners.mobile320x50;
+
+  const hasWebAdMob = Boolean(
+    cfg?.admobEnabled &&
+      ((cfg.admobWebPublisherId && cfg.admobWebBannerSlot) ||
+        (cfg.admobWebBannerSlot && cfg.admobWebBannerSlot.startsWith('/')))
+  );
+  const mixMode = cfg?.adNetworkMixMode || 'smart_pk_yield';
+  const configSig = `${mixMode}|${hasWebAdMob ? '1' : '0'}|${cfg?.admobWebPublisherId || ''}|${cfg?.admobWebBannerSlot || ''}|${cfg?.directLinkUrl || ''}`;
+
+  const mountSmartHorizSlot = (
+    el: HTMLElement | null,
+    slotId: string,
+    unit: { key: string; scriptUrl: string; width: number; height: number },
+    title: string,
+    preferAdMob: boolean
+  ) => {
+    if (!el) return;
+    if (el.dataset.loaded === '1' && el.dataset.configSig === configSig) return;
+    delete el.dataset.loaded;
+    el.dataset.configSig = configSig;
+    const mountFallback = () => mountAdsterraIframeUnit(slotId, unit, title, false);
+    if (
+      !preferAdMob ||
+      !mountGoogleWebAdInSlot(
+        slotId,
+        cfg?.admobWebPublisherId || '',
+        cfg?.admobWebBannerSlot || '',
+        unit.width,
+        unit.height,
+        mountFallback
+      )
+    ) {
+      mountFallback();
+    }
+  };
+
+  // Mobile Hero slot (visible right away on phones without long scrolling)
+  mountSmartHorizSlot(
+    sMobileHero,
+    'markit-saas-mix-slot-mobile-hero',
+    mobileUnit,
+    'Sponsored Mobile Partner',
+    hasWebAdMob && (mixMode === 'admob_first' || mixMode === 'mix')
+  );
+
+  // Login / Android APK Entry slot (below login card, never covers inputs)
+  mountSmartHorizSlot(
+    sLogin,
+    'markit-login-mix-slot',
+    mobileUnit,
+    'Sponsored Partner',
+    hasWebAdMob && mixMode !== 'adsterra_first'
+  );
+
+  // Compact bottom slot inside Demo Request card (replaces old info box)
+  mountSmartHorizSlot(
+    sDemoReqBottom,
+    'markit-demo-request-bottom-ad',
+    compactUnit,
+    'Sponsored Partner',
+    hasWebAdMob && mixMode !== 'adsterra_first'
+  );
+
+  // Slot 1 (Hero -> Features divider): Waterfall between Google Web Ad and Adsterra Leaderboard
+  mountSmartHorizSlot(
+    s1,
+    'markit-saas-mix-slot-1',
+    horizUnit,
+    'Sponsored Partner',
+    hasWebAdMob && (mixMode === 'admob_first' || mixMode === 'mix')
+  );
+
+  // Slot 2a (Modules -> Subscribe left card): High-CPM Adsterra Native Banner mounted directly in DOM (skip while modal uses same zone)
+  if (!state.demoAdModalOpen && s2a && (s2a.dataset.loaded !== '1' || s2a.dataset.configSig !== configSig)) {
+    const { containerId, scriptUrl } = DEMO_ADSTERRA_UNITS.nativeBanner;
+    if (containerId && scriptUrl) {
+      s2a.dataset.loaded = '1';
+      s2a.dataset.configSig = configSig;
+      mountDirectNativeAdIntoSlot(s2a, containerId, scriptUrl, false);
+    }
+  }
+
+  // Slot 2b (Desktop right complement): AdMob Web when configured with instant Adsterra 468x60 fallback
+  if (s2b && !isMobile) {
+    mountSmartHorizSlot(
+      s2b,
+      'markit-saas-mix-slot-2b',
+      compactUnit,
+      'Sponsored Feature',
+      hasWebAdMob && mixMode !== 'adsterra_first'
+    );
+  }
+
+  // Slot 3 (Reviews -> Contact divider): Waterfall alternate network vs Slot 1
+  mountSmartHorizSlot(
+    s3,
+    'markit-saas-mix-slot-3',
+    horizUnit,
+    'Sponsored Banner',
+    hasWebAdMob && (mixMode === 'smart_pk_yield' || mixMode === 'admob_first' || mixMode === 'adsterra_first')
+  );
+}
+
+function mountAdsterraExtraSlots() {
+  const cfg = state.adsterraConfig;
+  const isMobile = window.innerWidth < 768;
+  if (cfg?.admobEnabled && (cfg.admobWebRewardedSlot || cfg.admobWebBannerSlot)) {
+    const slotKey = cfg.admobWebRewardedSlot || cfg.admobWebBannerSlot || '';
+    mountGoogleWebAdInSlot(
+      'markit-admob-web-rewarded-slot',
+      cfg.admobWebPublisherId || '',
+      slotKey,
+      isMobile ? 320 : 728,
+      90
+    );
+  }
+  const topUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+  mountAdsterraIframeUnit('markit-adsterra-top-slot', topUnit, 'Sponsor Top Banner', true);
+
+  if (window.innerWidth >= 1024) {
+    mountAdsterraIframeUnit(
+      'markit-adsterra-rail-left',
+      DEMO_ADSTERRA_UNITS.banners.skyscraper160x600,
+      'Sponsor Skyscraper Left',
+      true
+    );
+  }
+  if (window.innerWidth >= 1280) {
+    mountAdsterraIframeUnit(
+      'markit-adsterra-rail-right',
+      DEMO_ADSTERRA_UNITS.banners.skyscraper160x300,
+      'Sponsor Skyscraper Right',
+      true
+    );
+  }
+  const bottomUnit = isMobile
+    ? DEMO_ADSTERRA_UNITS.banners.mobile320x50
+    : DEMO_ADSTERRA_UNITS.banners.leaderboard728x90;
+  mountAdsterraIframeUnit('markit-adsterra-bottom-slot', bottomUnit, 'Sponsor Bottom Banner', true);
+}
+
+function syncDemoSocialBar() {
+  const hostId = 'markit-demo-socialbar-host';
+  const existing = document.getElementById(hostId);
+  const adsAllowed = !state.adsterraConfig || state.adsterraConfig.enabled !== false;
+  const inDemoModal =
+    state.demoAdModalOpen && !state.demoAdBlockerDetected && !state.demoAdUnavailable;
+  const inDemoWorkspace =
+    state.isDemoMode && !state.demoAdModalOpen && !state.demoAdBlockGuardActive;
+  const shouldShow = adsAllowed && (inDemoWorkspace || inDemoModal);
+
+  if (!shouldShow) {
+    if (existing) existing.remove();
+    return;
+  }
+
+  let host = existing;
+  if (!host) {
+    host = document.createElement('div');
+    host.id = hostId;
+    host.setAttribute('aria-label', 'Sponsored');
+    const iframe = document.createElement('iframe');
+    iframe.title = 'Sponsored Social Bar';
+    iframe.style.width = '100%';
+    iframe.style.height = '100%';
+    iframe.style.border = '0';
+    iframe.style.background = 'transparent';
+    iframe.scrolling = 'no';
+    iframe.setAttribute(
+      'sandbox',
+      'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation'
+    );
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.addEventListener('load', () => {
+      if (!iframe.dataset.srcdocFallback && isSelfAppLoadedInIframe(iframe)) {
+        iframe.dataset.srcdocFallback = '1';
+        iframe.removeAttribute('src');
+        const originBase = typeof window !== 'undefined' ? window.location.origin : '';
+        iframe.srcdoc = `<!doctype html><html><head>${originBase ? `<base href="${escapeHtml(originBase)}/" target="_blank">` : '<base target="_blank">'}<meta name="markit-ad-frame" content="1"></head><body style="margin:0;padding:0;background:transparent;overflow:hidden;"><script data-cfasync="false" src="${escapeHtml(DEMO_ADSTERRA_UNITS.socialBarScriptUrl)}"></script></body></html>`;
+      }
+    });
+    iframe.src = buildAdFrameUrl({
+      mode: 'socialbar',
+      src: DEMO_ADSTERRA_UNITS.socialBarScriptUrl,
+      safe: state.adsterraConfig?.blockAdultAds === false ? '0' : '1',
+    });
+    host.appendChild(iframe);
+    document.body.appendChild(host);
+  }
+
+  if (inDemoModal) {
+    // Strictly below the z-[220] top bar & X close button so it can never block taps on mobile or desktop
+    host.style.cssText =
+      'position:fixed;bottom:48px;left:10px;width:min(300px,calc(100vw - 20px));height:76px;z-index:205;border-radius:12px;overflow:hidden;background:transparent;pointer-events:auto;';
+  } else {
+    host.style.cssText =
+      'position:fixed;bottom:12px;left:12px;width:min(300px,calc(100vw - 24px));height:88px;z-index:45;border-radius:12px;overflow:hidden;background:transparent;';
+  }
+}
+
+let demoAdDelegatedBound = false;
+let lastDemoAdActionTs = 0;
+
+let pendingDemoAiAction: (() => void | Promise<void>) | null = null;
+
+function handleCloseDemoAdModal() {
+  stopDemoAdCountdown();
+  state.demoAdModalOpen = false;
+  state.demoAdSessionId = null;
+  state.demoAdStatusText = null;
+  state.demoAdStartedAtMs = 0;
+  state.busyAction = null;
+  pendingDemoAiAction = null;
+  syncDemoSocialBar();
+  render();
+}
+
+async function handleCompleteDemoAdWatch(nativeRewarded = false) {
+  if (state.busyAction === 'demo-ad-complete') return;
+  if (!state.demoAdSessionId) {
+    handleCloseDemoAdModal();
+    return;
+  }
+
+  if (state.demoAdPurpose === 'ai') {
+    const reqSec = Math.max(5, state.demoAdRequiredSec || 5);
+    const elapsedSec = Math.max(0, (Date.now() - (state.demoAdStartedAtMs || 0)) / 1000);
+    if (!nativeRewarded && elapsedSec + 0.35 < reqSec) {
+      const rem = Math.max(1, Math.ceil(reqSec - elapsedSec));
+      showToast(`Please wait ${rem}s more.`);
+      return;
+    }
+    const nextAction = pendingDemoAiAction;
+    pendingDemoAiAction = null;
+    stopDemoAdCountdown();
+    state.demoAdModalOpen = false;
+    state.demoAdSessionId = null;
+    state.demoAdStatusText = null;
+    state.demoAdStartedAtMs = 0;
+    state.busyAction = null;
+    syncDemoSocialBar();
+    render();
+    if (nextAction) {
+      await nextAction();
+    }
+    return;
+  }
+
+  state.busyAction = 'demo-ad-complete';
+  const activeBtn = document.getElementById('demo-ad-verify-btn') as HTMLButtonElement | null;
+  const activeLbl = document.getElementById('demo-ad-btn-label');
+  const isLoginPurpose = state.demoAdPurpose === 'login';
+  const isAnotherPurpose = state.demoAdPurpose === 'another';
+  if (activeBtn) activeBtn.disabled = true;
+  if (activeLbl) activeLbl.textContent = 'Verifying…';
+
+  try {
+    const res = await api('/api/public/demo-ad-complete', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionId: state.demoAdSessionId,
+        nativeRewarded: Boolean(nativeRewarded),
+      }),
+    });
+    state.busyAction = null;
+
+    if (res.ok && res.data?.adToken) {
+      const freshToken = String(res.data.adToken);
+      stopDemoAdCountdown();
+      state.demoAdModalOpen = false;
+      state.demoAdSessionId = null;
+      state.demoAdStatusText = null;
+      state.demoAdStartedAtMs = 0;
+      syncDemoSocialBar();
+
+      if (isLoginPurpose) {
+        const unlockRes = await api('/api/public/demo-login-unlock', {
+          method: 'POST',
+          body: JSON.stringify({ adToken: freshToken }),
+        });
+        if (unlockRes.ok && unlockRes.data?.unlocked) {
+          state.demoAccessUnlocked = true;
+          state.demoLoginOtpRequired = false;
+          state.demoLoginExpired = false;
+          state.demoStatusBanner = null;
+          showToast('✓ Sponsor ad verified! Choose a demo role to enter.');
+        } else {
+          showToast(unlockRes.data?.error || 'Could not unlock demo workspace. Please retry the ad.');
+        }
+        render();
+        return;
+      }
+
+      if (isAnotherPurpose) {
+        clearSubmittedDemoRecord();
+        state.demoSubmittedRecord = null;
+        state.demoAllowAnotherRequest = true;
+        state.demoAdVerified = false;
+        state.demoAdToken = null;
+        state.demoAccessEmail = '';
+        state.demoAccessSchoolName = '';
+        state.demoAccessPassword = '';
+        state.demoStatusBanner = null;
+        state.demoGateTab = 'request';
+        showToast('✓ Sponsor ad complete! You can now fill out another demo request.');
+        render();
+        return;
+      }
+
+      // Automatically submit the demo request to Super Admin right after ad verification!
+      state.demoAdVerified = true;
+      state.demoAdToken = freshToken;
+      await submitDemoAccessRequest(freshToken);
+      return;
+    }
+
+    if (typeof res.data?.remainingSec === 'number' && res.data.remainingSec > 0) {
+      const reqSec = Math.max(5, state.demoAdRequiredSec || state.adsterraConfig?.watchDurationSec || 15);
+      state.demoAdStartedAtMs = Date.now() - Math.max(0, reqSec - res.data.remainingSec) * 1000;
+      if (activeLbl) activeLbl.textContent = 'Continue ✓';
+      startDemoAdCountdown();
+      const errMsg = res.data?.error || `Please wait ${res.data.remainingSec}s more.`;
+      state.demoAdStatusText = errMsg;
+      const statusLine = document.getElementById('demo-ad-status-line');
+      if (statusLine) {
+        statusLine.textContent = errMsg;
+        statusLine.classList.remove('hidden');
+      }
+      showToast(errMsg);
+      return;
+    }
+
+    const errMsg = res.data?.error || 'Ad closed cleanly.';
+    showToast(errMsg);
+    handleCloseDemoAdModal();
+  } catch {
+    state.busyAction = null;
+    showToast('Ad closed.');
+    handleCloseDemoAdModal();
+  }
+}
+
+async function retryAllDemoAdUnits() {
+  const slotIds = [
+    'markit-admob-web-rewarded-slot',
+    'markit-adsterra-top-slot',
+    'markit-adsterra-slot',
+    'markit-adsterra-native-slot',
+    'markit-adsterra-bottom-slot',
+    'markit-adsterra-rail-left',
+    'markit-adsterra-rail-right',
+    'markit-saas-mix-slot-mobile-hero',
+    'markit-login-mix-slot',
+    'markit-demo-request-bottom-ad',
+    'markit-saas-mix-slot-1',
+    'markit-saas-mix-slot-2a',
+    'markit-saas-mix-slot-2b',
+    'markit-saas-mix-slot-3',
+    'markit-demo-inline-ad',
+    'markit-demo-hxai-tools-ad',
+    'markit-demo-hxai-chat-ad',
+    'markit-demo-workspace-bottom-ad',
+  ];
+  for (const id of slotIds) {
+    const el = document.getElementById(id);
+    if (el) {
+      delete el.dataset.loaded;
+      delete el.dataset.configSig;
+      if (id.startsWith('markit-adsterra-') || id === 'markit-admob-web-rewarded-slot') {
+        el.innerHTML = '<span class="text-[11px] text-amber-200">Retrying sponsor ad...</span>';
+      }
+    }
+  }
+  showToast('↻ Retrying sponsor ads...');
+  try {
+    await fetchPublicAdsterraConfig();
+  } catch {
+    // ignore fetch error on retry
+  }
+  if (state.demoAdModalOpen && !state.demoAdBlockerDetected && !state.demoAdUnavailable) {
+    if (state.adsterraConfig?.scriptUrl) {
+      mountAdsterraBannerInSlot();
+    }
+    mountAdsterraNativeInSlot();
+    mountAdsterraExtraSlots();
+  } else {
+    mountDemoInlineBanner();
+    mountDemoWorkspaceAds();
+    mountSaasLandingMixedAds();
+  }
+}
+
+function ensureDemoAdDelegatedListeners() {
+  if (demoAdDelegatedBound) return;
+  demoAdDelegatedBound = true;
+
+  const dispatchClick = (e: Event) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || !target.closest) return;
+    const closeBtn = target.closest('[data-action="close-demo-ad-modal"]') as HTMLElement | null;
+    const completeBtn = target.closest('[data-action="complete-demo-ad-watch"]') as HTMLButtonElement | null;
+    const retryBtn = target.closest('[data-action="retry-demo-ad-units"]') as HTMLElement | null;
+    if (!closeBtn && !completeBtn && !retryBtn) return;
+
+    const now = Date.now();
+    if (now - lastDemoAdActionTs < 280) return;
+    lastDemoAdActionTs = now;
+
+    if (closeBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      handleCloseDemoAdModal();
+      return;
+    }
+
+    if (retryBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      void retryAllDemoAdUnits();
+      return;
+    }
+
+    if (completeBtn && !completeBtn.disabled) {
+      e.preventDefault();
+      e.stopPropagation();
+      void handleCompleteDemoAdWatch();
+    }
+  };
+
+  document.addEventListener('click', dispatchClick, true);
+  document.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && state.demoAdModalOpen) {
+      handleCloseDemoAdModal();
+    }
+  });
+  window.addEventListener('markit-android-back', () => {
+    if (state.demoAdModalOpen) {
+      handleCloseDemoAdModal();
+    } else if (state.schoolMarkazDemoModalOpen) {
+      state.schoolMarkazDemoModalOpen = false;
+      render();
+    }
+  });
+}
+
+async function submitDemoAccessRequest(adToken?: string): Promise<boolean> {
+  const email = (state.demoAccessEmail || '').trim();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    showToast('Please enter a valid Gmail / email address.');
+    return false;
+  }
+  state.demoStatusBanner = null;
+  state.busyAction = 'demo-access';
+  render();
+  const res = await api('/api/public/demo-access', {
+    method: 'POST',
+    body: JSON.stringify({
+      email,
+      otpChannel: 'email',
+      schoolName: state.demoAccessSchoolName || undefined,
+      requesterName: state.demoAccessRequesterName || undefined,
+      password: state.demoAccessPassword || undefined,
+      adToken: adToken || state.demoAdToken || undefined,
+    }),
+  });
+  state.busyAction = null;
+  if (res.ok) {
+    stopDemoAdCountdown();
+    state.demoAdModalOpen = false;
+    state.demoAdVerified = false;
+    state.demoAdToken = null;
+    state.demoAdSessionId = null;
+    state.demoAdStatusText = null;
+    state.demoAdStartedAtMs = 0;
+    state.demoAccessPassword = '';
+
+    if (res.data?.unlocked) {
+      state.demoAccessUnlocked = true;
+      showToast('Interactive demo unlocked! Select a portal role to begin.');
+    } else {
+      const nowMs = Date.now();
+      const record: NonNullable<PortalState['demoSubmittedRecord']> = {
+        email,
+        schoolName: state.demoAccessSchoolName || undefined,
+        submittedAtMs: nowMs,
+        expiresAtMs: nowMs + 24 * 60 * 60 * 1000,
+        alreadyApproved: Boolean(res.data?.alreadyApproved),
+      };
+      saveSubmittedDemoRecord(record);
+      state.demoSubmittedRecord = record;
+      state.demoAllowAnotherRequest = false;
+      state.demoSubmittedPopupOpen = true;
+      state.demoGateTab = 'request';
+      state.demoStatusBanner = null;
+      showToast(
+        record.alreadyApproved
+          ? 'Your demo email is already approved — open Approved Login.'
+          : '✓ Demo request sent to Super Admin! Please wait up to 24 hours.'
+      );
+    }
+    render();
+    return true;
+  }
+  if (res.data?.adRequired) {
+    state.demoAdVerified = false;
+    state.demoAdToken = null;
+  }
+  const errMsg = res.data?.error || 'Could not submit demo request. Please try again.';
+  state.demoStatusBanner = errMsg;
+  showToast(errMsg);
+  render();
+  return false;
+}
+
+async function openInstallApkModalNow() {
+  if (isMobileOrAndroidClient()) return;
+  const isWinDefault = !/Android/i.test(navigator.userAgent || '');
+  state.installApkModalOpen = true;
+  state.installDownloadState = {
+    ...state.installDownloadState,
+    activeTarget: null,
+    progress: 0,
+    statusText: '',
+    animateOpenOnce: true,
+    desktopNotice: undefined,
+    wizardStep: 1,
+    wizardPlatform: isWinDefault ? 'windows' : 'android',
+    bytesLoaded: 0,
+    bytesTotal: isWinDefault ? state.installDownloadState.desktopSizeBytes || 467080 : state.apkReleaseInfo.sizeBytes || 2578281,
+    downloadDone: false,
+    downloadError: undefined,
+    backendCheckStatus: state.isOnline ? 'ok' : 'offline',
+  };
+  render();
+  requestAnimationFrame(() => {
+    state.installDownloadState.animateOpenOnce = false;
+  });
+  const tryVer = async (url: string) => {
+    const r = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' } });
+    if (r.ok && (r.headers.get('content-type') || '').toLowerCase().includes('application/json')) {
+      return (await r.json()) as {
+        sizeBytes?: number;
+        sha256?: string;
+        downloadUrl?: string;
+        desktopUrl?: string;
+        desktopFilename?: string;
+        desktopAvailable?: boolean;
+        desktopSizeBytes?: number;
+        desktopSha256?: string;
+      };
+    }
+    return null;
+  };
+  try {
+    const meta = (await tryVer('/downloads/version.json')) || (await tryVer(buildApiUrl('/downloads/version.json')));
+    if (meta) {
+      state.apkReleaseInfo = {
+        ...state.apkReleaseInfo,
+        loading: false,
+        checked: true,
+        available: true,
+        sizeBytes: meta.sizeBytes || state.apkReleaseInfo.sizeBytes,
+        sha256: meta.sha256 || state.apkReleaseInfo.sha256,
+        downloadUrl: meta.downloadUrl || '/downloads/MarkIt.apk',
+      };
+      state.installDownloadState = {
+        ...state.installDownloadState,
+        animateOpenOnce: false,
+        desktopAvailable: Boolean(meta.desktopAvailable ?? true),
+        desktopFilename: meta.desktopFilename || 'MarkIt-Setup-x64.exe',
+        desktopSizeBytes: meta.desktopSizeBytes || state.installDownloadState.desktopSizeBytes,
+        desktopSha256: meta.desktopSha256 || state.installDownloadState.desktopSha256,
+        backendCheckStatus: 'ok',
+      };
+      if (state.installApkModalOpen && !state.installDownloadState.activeTarget) {
+        render();
+      }
+    }
+  } catch {
+    // keep local defaults
+  }
+}
+
+async function beginDemoAdWatchFlow(purpose: 'request' | 'login' | 'another' = 'request') {
+  const email = (state.demoAccessEmail || '').trim();
+  if (purpose === 'request' && (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))) {
+    showToast('Please enter a valid Gmail / email address first.');
+    return;
+  }
+  if (!state.adsterraConfig) {
+    await fetchPublicAdsterraConfig();
+  }
+  const cfg = state.adsterraConfig;
+  if (!cfg?.activeGate) {
+    if (purpose === 'request') {
+      await submitDemoAccessRequest();
+    } else if (purpose === 'another') {
+      clearSubmittedDemoRecord();
+      state.demoSubmittedRecord = null;
+      state.demoAllowAnotherRequest = true;
+      state.demoAccessEmail = '';
+      state.demoAccessSchoolName = '';
+      state.demoAccessPassword = '';
+      state.demoStatusBanner = null;
+      state.demoGateTab = 'request';
+      render();
+    } else {
+      state.demoAccessUnlocked = true;
+      render();
+    }
+    return;
+  }
+  state.demoAdPurpose = purpose;
+  state.busyAction = 'demo-ad-start';
+  render();
+
+  const check = await detectAdBlocker(cfg.scriptUrl);
+  if (check.blocked) {
+    state.busyAction = null;
+    state.demoAdBlockerDetected = true;
+    state.demoAdUnavailable = false;
+    state.demoAdBlockReason = check.reason;
+    state.demoAdModalOpen = true;
+    state.demoAdStatusText = null;
+    showToast(
+      check.reason === 'dns'
+        ? 'Private DNS / Ad-Block DNS detected! Disable it to continue.'
+        : 'Ad blocker detected! Please disable it to continue.'
+    );
+    render();
+    return;
+  }
+  if (check.unavailable) {
+    state.busyAction = null;
+    state.demoAdBlockerDetected = false;
+    state.demoAdUnavailable = true;
+    state.demoAdBlockReason = null;
+    state.demoAdModalOpen = true;
+    state.demoAdStatusText = null;
+    showToast('Sponsor ad system not responding right now. Please tap Retry Ad.');
+    render();
+    return;
+  }
+  state.demoAdUnavailable = false;
+
+  const startRes = await api('/api/public/demo-ad-start', { method: 'POST' });
+  state.busyAction = null;
+  if (!startRes.ok) {
+    showToast(startRes.data?.error || 'Could not start sponsor ad verification.');
+    render();
+    return;
+  }
+  if (!startRes.data?.required) {
+    await fetchPublicAdsterraConfig();
+    if (purpose === 'request') {
+      await submitDemoAccessRequest();
+    } else if (purpose === 'another') {
+      clearSubmittedDemoRecord();
+      state.demoSubmittedRecord = null;
+      state.demoAllowAnotherRequest = true;
+      state.demoAccessEmail = '';
+      state.demoAccessSchoolName = '';
+      state.demoAccessPassword = '';
+      state.demoStatusBanner = null;
+      state.demoGateTab = 'request';
+      render();
+    } else {
+      state.demoAccessUnlocked = true;
+      render();
+    }
+    return;
+  }
+
+  const defaultSec = cfg.videoAdUrl ? cfg.videoWatchDurationSec || cfg.watchDurationSec || 15 : cfg.watchDurationSec || 15;
+  const reqSec = Math.max(5, Number(startRes.data.requiredSec || defaultSec));
+  state.demoAdBlockerDetected = false;
+  state.demoAdVerified = false;
+  state.demoAdToken = null;
+  state.demoAdSessionId = String(startRes.data.sessionId || '');
+  state.demoAdRequiredSec = reqSec;
+  state.demoAdCountdown = reqSec;
+  state.demoAdStartedAtMs = Date.now();
+  state.demoAdLinkOpened = true;
+  state.demoAdStatusText = null;
+
+  const mixMode = cfg.adNetworkMixMode || 'smart_pk_yield';
+  const shouldTryNativeAdMob =
+    isAndroidApp() &&
+    Boolean(cfg.admobEnabled && (cfg.admobRewardedUnitId || cfg.admobAppOpenUnitId)) &&
+    mixMode !== 'adsterra_first';
+
+  if (shouldTryNativeAdMob) {
+    let handedOff = false;
+    // Pass Rewarded + App Open + Banner backup IDs in waterfall priority
+    const combinedUnitWaterfall = [cfg.admobRewardedUnitId, cfg.admobAppOpenUnitId, cfg.admobBannerUnitId]
+      .filter(Boolean)
+      .join(', ');
+    const dispatched = requestAndroidRewardedAd(
+      cfg.admobAppId || '',
+      combinedUnitWaterfall,
+      state.demoAdSessionId,
+      (admobRes) => {
+        if (handedOff) return;
+        handedOff = true;
+        if (admobRes.supported && admobRes.rewarded) {
+          void handleCompleteDemoAdWatch(true);
+          return;
+        }
+        if (admobRes.supported && !admobRes.rewarded) {
+          showToast(admobRes.error || 'AdMob Rewarded ad closed early. Switching to sponsor countdown...');
+          state.demoAdModalOpen = true;
+          render();
+          startDemoAdCountdown();
+          return;
+        }
+        // Native APK lacks AdMob Play Services SDK or ad unfilled: fall back cleanly to interactive Web/Adsterra Reward Modal
+        state.demoAdModalOpen = true;
+        render();
+        startDemoAdCountdown();
+      },
+      cfg.blockAdultAds !== false
+    );
+    if (dispatched) {
+      return;
+    }
+  }
+
+  state.demoAdModalOpen = true;
+  render();
+  startDemoAdCountdown();
+}
+
+function maybeGateDemoAiAction(runAfterAd: () => void | Promise<void>): boolean {
+  if (!state.isDemoMode) return false;
+  const cfg = state.adsterraConfig;
+  if (cfg && cfg.enabled === false) return false;
+
+  const sessionId = `ai-local-${Date.now()}`;
+  const reqSec = 5;
+  pendingDemoAiAction = runAfterAd;
+  state.demoAdPurpose = 'ai';
+  state.demoAdBlockerDetected = false;
+  state.demoAdUnavailable = false;
+  state.demoAdVerified = false;
+  state.demoAdToken = null;
+  state.demoAdSessionId = sessionId;
+  state.demoAdRequiredSec = reqSec;
+  state.demoAdCountdown = reqSec;
+  state.demoAdStartedAtMs = Date.now();
+  state.demoAdLinkOpened = true;
+  state.demoAdStatusText = null;
+
+  const mixMode = cfg?.adNetworkMixMode || 'smart_pk_yield';
+  const shouldTryNativeAdMob =
+    isAndroidApp() &&
+    Boolean(cfg?.admobEnabled && (cfg.admobRewardedUnitId || cfg.admobAppOpenUnitId || cfg.admobBannerUnitId)) &&
+    mixMode !== 'adsterra_first';
+
+  if (shouldTryNativeAdMob) {
+    let handedOff = false;
+    const combinedUnitWaterfall = [
+      cfg?.admobRewardedUnitId,
+      cfg?.admobAppOpenUnitId,
+      cfg?.admobBannerUnitId,
+    ]
+      .filter(Boolean)
+      .join(', ');
+    const dispatched = requestAndroidRewardedAd(
+      cfg?.admobAppId || '',
+      combinedUnitWaterfall,
+      sessionId,
+      (admobRes) => {
+        if (handedOff) return;
+        handedOff = true;
+        if (admobRes.supported && admobRes.rewarded) {
+          void handleCompleteDemoAdWatch(true);
+          return;
+        }
+        state.demoAdModalOpen = true;
+        render();
+        startDemoAdCountdown();
+      },
+      cfg?.blockAdultAds !== false
+    );
+    if (dispatched) return true;
+  }
+
+  state.demoAdModalOpen = true;
+  render();
+  startDemoAdCountdown();
+  return true;
+}
 const alertedNotifIds = new Set<string>();
+type PenTool = 'red-pen' | 'red-marker' | 'green-pen' | 'eraser';
+interface AnnotateStroke {
+  tool: PenTool;
+  points: Array<{ x: number; y: number }>;
+}
+const annotationStates = new Map<string, { tool: PenTool; strokes: AnnotateStroke[] }>();
+
+function redrawAnnotationCanvas(subId: string, canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const st = annotationStates.get(subId);
+  if (!st) return;
+  for (const stroke of st.strokes) {
+    if (stroke.points.length === 0) continue;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (stroke.tool === 'eraser') {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.strokeStyle = 'rgba(0,0,0,1)';
+      ctx.lineWidth = Math.max(16, canvas.width * 0.025);
+    } else if (stroke.tool === 'red-marker') {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = 'rgba(239, 68, 68, 0.42)';
+      ctx.lineWidth = Math.max(14, canvas.width * 0.022);
+    } else if (stroke.tool === 'green-pen') {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = '#16a34a';
+      ctx.lineWidth = Math.max(3, canvas.width * 0.004);
+    } else {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = Math.max(3, canvas.width * 0.004);
+    }
+    ctx.beginPath();
+    ctx.moveTo(stroke.points[0].x, stroke.points[0].y);
+    if (stroke.points.length === 1) {
+      ctx.lineTo(stroke.points[0].x + 0.01, stroke.points[0].y + 0.01);
+    } else {
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(stroke.points[i].x, stroke.points[i].y);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function normIdHomoglyph(val: string): string {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/0/g, 'o')
+    .replace(/[\s\-_]/g, '');
+}
 
 function applyThemeClass() {
   document.documentElement.classList.toggle('dark', state.theme === 'dark');
 }
 
+function renderToastOverlay(msg: string | null) {
+  let host = document.getElementById('markit-toast-root');
+  if (!msg) {
+    if (host) host.remove();
+    return;
+  }
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'markit-toast-root';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = `<div role="status" class="fixed bottom-24 md:bottom-8 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-[250] px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 pointer-events-none"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(msg)}</span></div>`;
+}
+
 function showToast(msg: string) {
   state.toast = msg;
-  render();
-  window.setTimeout(() => {
+  renderToastOverlay(msg);
+  if (toastHideTimer !== null) {
+    window.clearTimeout(toastHideTimer);
+  }
+  toastHideTimer = window.setTimeout(() => {
+    toastHideTimer = null;
     if (state.toast === msg) {
       state.toast = null;
-      render();
+      renderToastOverlay(null);
     }
   }, 3600);
+}
+
+function isEditingFormField(): boolean {
+  const el = document.activeElement as HTMLElement | null;
+  if (!el || el.closest('#app') === null) return false;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'file', 'hidden'].includes(type);
+  }
+  return Boolean(el.isContentEditable);
+}
+
+function ensureSyncBlurFlushListener() {
+  if (syncBlurListenerBound) return;
+  syncBlurListenerBound = true;
+  document.addEventListener('focusout', () => {
+    if (!pendingSyncRenderWhileEditing) return;
+    window.setTimeout(() => {
+      if (pendingSyncRenderWhileEditing && !isEditingFormField()) {
+        pendingSyncRenderWhileEditing = false;
+        render();
+      }
+    }, 180);
+  });
 }
 
 function handleForcedSchoolLock(params: {
@@ -479,6 +2574,7 @@ function handleForcedSchoolLock(params: {
     ? 'You are out of your paid plan or your school portal was locked by Super Admin.'
     : `Portal access for ${schoolName} is currently locked. Neither students nor teachers can access the portal right now. Contact your School Principal.`;
   state.isAuthenticated = false;
+  state.sessionRestoring = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.mobileDrawerOpen = false;
@@ -515,6 +2611,7 @@ function handleForcedFeeLock(feeNotice: StudentFeeLockNotice) {
   localStorage.removeItem(STORAGE_TOKEN_KEY);
   localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
   state.isAuthenticated = false;
+  state.sessionRestoring = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.mobileDrawerOpen = false;
@@ -544,6 +2641,7 @@ function handleAccountResetForced(reason?: string) {
   localStorage.removeItem(STORAGE_TOKEN_KEY);
   localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
   state.isAuthenticated = false;
+  state.sessionRestoring = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.mobileDrawerOpen = false;
@@ -552,7 +2650,7 @@ function handleAccountResetForced(reason?: string) {
   state.adminLaunchPopupOpen = false;
   state.feeLockNotice = null;
   state.schoolLockNotice = null;
-  state.loginError = reason || 'Your account was reset by School Admin.';
+  state.loginError = reason || 'Your account was reset by School Principal.';
   void clearDeviceUserInServiceWorker();
   render();
 }
@@ -600,18 +2698,16 @@ function syncLaunchCountdownTicker() {
   }
 }
 
-function maybeOpenAdminLaunchPopup(role: string, launchDate?: string) {
-  if (role !== 'admin') return;
-  const parts = getLaunchCountdownParts(launchDate || state.platformLaunchDate || PLATFORM_LAUNCH_DATE);
-  if (parts.isBeforeLaunch) {
-    state.adminLaunchPopupOpen = true;
-  }
+function maybeOpenAdminLaunchPopup(_role:string,_launchDate?:string){
+  // Keep the countdown available via its banner. Only the first login opens a tour.
+  state.adminLaunchPopupOpen=false;
 }
 
 function maybeOpenPostLoginOnboarding(userId: string) {
   if (state.isDemoMode || !userId) return;
   const key = `markit_onboard_${FEATURE_ONBOARDING_VERSION}_${userId.toLowerCase()}`;
   if (localStorage.getItem(key) !== '1') {
+    localStorage.setItem(key,'1');
     state.postLoginOnboardingOpen = true;
     state.postLoginSlide = 0;
   }
@@ -627,37 +2723,7 @@ function markPostLoginOnboardingDone() {
 }
 
 async function resizeImageToDataUrl(file: File, maxDim = 260): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image format'));
-      img.onload = () => {
-        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
-        const w = Math.max(1, Math.round((img.width || maxDim) * scale));
-        const h = Math.max(1, Math.round((img.height || maxDim) * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result || ''));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        const pngUrl = canvas.toDataURL('image/png');
-        if (pngUrl.length <= 110_000) {
-          resolve(pngUrl);
-        } else {
-          const q = pngUrl.length > 250_000 ? 0.72 : 0.82;
-          resolve(canvas.toDataURL('image/jpeg', q));
-        }
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
+  return (await compressPhotoSilently(file,100*1024*1024,110000,maxDim)).dataUrl;
 }
 
 function getClientLocalTime(): string {
@@ -665,72 +2731,6 @@ function getClientLocalTime(): string {
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,
-  });
-}
-
-async function compressPhotoSilently(
-  file: File,
-  maxRawBytes = 2 * 1024 * 1024,
-  targetChars = 140_000
-): Promise<{ dataUrl: string; photoOriginalMeta: PhotoOriginalMeta }> {
-  const lower = (file.name || '').toLowerCase();
-  if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
-    throw new Error('PDF uploads are disabled. Please attach a photo (JPG, PNG, or WebP).');
-  }
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Please choose a valid photo (JPG, PNG, or WebP).');
-  }
-  if (file.size > maxRawBytes) {
-    throw new Error('Photo exceeds maximum allowed 2 MB size.');
-  }
-
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read selected photo.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid photo format.'));
-      img.onload = () => {
-        const origW = img.naturalWidth || img.width || 1200;
-        const origH = img.naturalHeight || img.height || 900;
-        const photoOriginalMeta: PhotoOriginalMeta = {
-          fileName: file.name || `photo-${Date.now()}.jpg`,
-          mimeType: file.type === 'image/png' ? 'image/png' : 'image/jpeg',
-          width: origW,
-          height: origH,
-          sizeBytes: file.size,
-        };
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve({ dataUrl: String(reader.result || ''), photoOriginalMeta });
-          return;
-        }
-        let maxSide = 1280;
-        let out = '';
-        for (let pass = 0; pass < 3; pass += 1) {
-          const scale = Math.min(1, maxSide / Math.max(origW, origH));
-          const w = Math.max(1, Math.round(origW * scale));
-          const h = Math.max(1, Math.round(origH * scale));
-          canvas.width = w;
-          canvas.height = h;
-          ctx.clearRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          const qualities = [0.84, 0.72, 0.6, 0.5];
-          for (const q of qualities) {
-            out = canvas.toDataURL('image/jpeg', q);
-            if (out.length <= targetChars) {
-              resolve({ dataUrl: out, photoOriginalMeta });
-              return;
-            }
-          }
-          maxSide = Math.round(maxSide * 0.72);
-        }
-        resolve({ dataUrl: out || String(reader.result || ''), photoOriginalMeta });
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
   });
 }
 
@@ -792,30 +2792,37 @@ async function downloadRestoredPhoto(
   }
 }
 
-function splitSpokenTextToBulletsLocal(raw: string): string[] {
-  const normalized = String(raw || '')
-    .replace(/\r?\n+/g, '\n')
-    .replace(
-      /(?:^|\s)(?:point\s*(?:number|no\.?)?\s*\d+|نکتہ\s*نمبر\s*\d+|پوائنٹ\s*نمبر\s*\d+)\s*[:.\-]?\s*/gi,
-      '\n'
-    )
-    .replace(/[;•]+/g, '\n');
-  const lines = normalized
-    .split('\n')
-    .map((line) => line.replace(/^[-*•\d.)\s]+/, '').trim())
-    .filter((line) => line.length >= 2);
-  return Array.from(new Set(lines)).slice(0, 18);
-}
 
 function cacheWorkspaceLocally(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   if (state.isDemoMode) return;
   try {
+    if (isCoordinationStaffRole(payload.user.role)) {
+      localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
+      return;
+    }
     localStorage.setItem(
       `${STORAGE_CACHED_WS_PREFIX}${payload.user.id.toLowerCase()}`,
-      JSON.stringify(payload)
+      JSON.stringify({ ...payload, workspace: { ...payload.workspace, desk: undefined } })
     );
     if (payload.user.role !== 'superadmin') {
       localStorage.setItem(STORAGE_ACTIVE_USER_KEY, payload.user.id);
+      const rawLogo =
+        (payload.workspace?.schoolLogo as string | undefined) ??
+        payload.user.schoolLogo ??
+        state.schoolLogo;
+      const logoIcon = resolveSchoolLogoIconUrl(
+        payload.user.schoolId,
+        rawLogo,
+        getConfiguredApiBaseUrl()
+      );
+      saveRememberedLogin({
+        userId: payload.user.id,
+        name: payload.user.name,
+        role: payload.user.role,
+        schoolId: payload.user.schoolId,
+        schoolName: payload.user.schoolName || payload.user.campusName,
+        schoolLogo: logoIcon,
+      });
     }
   } catch {
     // ignore storage quota errors
@@ -884,8 +2891,8 @@ async function api(path: string, opts: RequestInit = {}) {
     }
     return { ok: resp.ok, status: resp.status, data, networkError: false };
   } catch {
-    state.isOnline = false;
-    return { ok: false, status: 0, data: { error: 'No internet connection' }, networkError: true };
+    state.isOnline = navigator.onLine;
+    return { ok: false, status: 0, data: { error: navigator.onLine?'Server did not confirm the request. Please retry.':'No internet connection' }, networkError: true };
   }
 }
 
@@ -905,11 +2912,12 @@ async function reloadSuperAdminOverview() {
 function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, unknown> }) {
   const w = payload.workspace as Record<string, any>;
   state.isAuthenticated = true;
-  state.currentUser = payload.user; state.offlineQueue=state.isDemoMode?[]:loadOfflineQueue();
+  state.currentUser = payload.user;
   if (w.superAdminOverview) state.superAdminOverview = w.superAdminOverview;
   if (payload.user.role === 'superadmin' && !state.superAdminOverview && state.isOnline) {
     void reloadSuperAdminOverview();
   }
+  state.desk=w.desk;
   if (w.selectedDate) state.selectedDate = w.selectedDate;
   if (w.availableDates) state.availableDates = w.availableDates;
   if (w.dailyTrend) state.dailyTrend = w.dailyTrend;
@@ -918,6 +2926,8 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
     state.teacherAnnualLeaveLimit = w.teacherAnnualLeaveLimit;
   }
   state.teacherLeaveQuota = w.teacherLeaveQuota || null;
+  if (w.workingSchedule !== undefined) state.workingSchedule = w.workingSchedule || null;
+  state.studentLeaveQuotaMap = w.studentLeaveQuotaMap || {};
   state.teacherAttendance = w.teacherAttendance || [];
   state.teacherSubstitutions = w.teacherSubstitutions || [];
   state.freePoolTeacherIds = w.freePoolTeacherIds || [];
@@ -928,7 +2938,25 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.timetableSlots = w.timetableSlots || [];
   state.bankAccounts = w.bankAccounts || [];
   state.feeChallans = w.feeChallans || [];
-  state.schoolLogo = w.schoolLogo ?? payload.user.schoolLogo ?? undefined;
+  if (w.teacherAttendanceWindow !== undefined) {
+    state.teacherAttendanceWindow = w.teacherAttendanceWindow || null;
+  }
+  if (w.autoFeeConfig !== undefined) {
+    state.autoFeeConfig = w.autoFeeConfig || null;
+  }
+  if (w.teacherSalaries !== undefined) {
+    state.teacherSalaries = w.teacherSalaries || [];
+  }
+  if (typeof w.defaultTeacherSalary === 'number') {
+    state.defaultTeacherSalary = w.defaultTeacherSalary;
+  }
+  const resolvedLogo = w.schoolLogo ?? payload.user.schoolLogo ?? undefined;
+  state.schoolLogo = resolvedLogo;
+  if (resolvedLogo) {
+    try { localStorage.setItem('markit_custom_school_logo', resolvedLogo); } catch {}
+  } else {
+    try { localStorage.removeItem('markit_custom_school_logo'); } catch {}
+  }
   if (w.platformLaunchDate) state.platformLaunchDate = w.platformLaunchDate;
   if (w.yearAnalytics) {
     state.yearAnalytics = w.yearAnalytics;
@@ -945,6 +2973,7 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.directory = w.directory || [];
   state.notifications = w.notifications || [];
   state.announcements = w.announcements || [];
+  state.tourRegistrations = w.tourRegistrations || [];
   state.studentRecentDays = w.studentRecentDays || [];
   state.studentSubjects = w.studentSubjects || [];
   state.courseMaterials = w.courseMaterials || [];
@@ -954,6 +2983,7 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.examCycles = w.examCycles || [];
   state.examPapers = w.examPapers || [];
   state.examResultSubmissions = w.examResultSubmissions || [];
+  state.testSeriesSchedules = (w as any).testSeriesSchedules || [];
   state.teacherDuties = w.teacherDuties || [];
   state.studentExamSeats = w.studentExamSeats || [];
   state.studentExamResults = w.studentExamResults || null;
@@ -966,15 +2996,69 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   if (w.schoolFirebaseConfig !== undefined) {
     state.schoolFirebaseConfig = w.schoolFirebaseConfig || null;
   }
+  if (w.schoolStorage !== undefined) {
+    state.schoolStorage = w.schoolStorage || null;
+  }
+  if (w.activeModuleLaunch !== undefined) {
+    state.activeModuleLaunch = w.activeModuleLaunch || null;
+  }
   if (w.hxaiTeacherUsageLogs !== undefined) {
     state.hxaiTeacherUsageLogs = Array.isArray(w.hxaiTeacherUsageLogs) ? w.hxaiTeacherUsageLogs : [];
   }
   if (w.hxaiAccess !== undefined) state.hxaiAccess = w.hxaiAccess || null;
   if (w.hxaiConfig !== undefined) state.hxaiConfig = w.hxaiConfig || null;
+  state.enabledModules =
+    (w as { enabledModules?: SchoolModuleKey[] | null }).enabledModules !== undefined
+      ? (w as { enabledModules?: SchoolModuleKey[] | null }).enabledModules ?? null
+      : payload.user?.enabledModules ?? null;
   if (!state.hxaiAccess?.enabled) {
-    if (state.adminTab === 'hxai') state.adminTab = 'overview';
     if (state.teacherTab === 'hxai') state.teacherTab = 'today';
     if (state.studentTab === 'hxai') state.studentTab = 'today';
+  }
+  const hasMod = (m: SchoolModuleKey) => isSchoolModuleEnabled(state.enabledModules, m);
+  if (payload.user.role === 'admin' || isCoordinationStaffRole(payload.user.role)) {
+    const adminBlocked =
+      (state.adminTab === 'coordination' && !hasMod('coordination')) ||
+      (state.adminTab === 'directory' && !hasMod('coordination')) ||
+      ((state.adminTab === 'registry' || state.adminTab === 'analytics') && !hasMod('attendance')) ||
+      (state.adminTab === 'exams' && !hasMod('exams')) ||
+      (state.adminTab === 'courses' && !hasMod('courses')) ||
+      (state.adminTab === 'fees' && !hasMod('fees')) ||
+      (state.adminTab === 'incharges' && !hasMod('incharges')) ||
+      (state.adminTab === 'reports' && !hasMod('leaves')) ||
+      (state.adminTab === 'modules' && payload.user.role !== 'admin');
+    if (adminBlocked) state.adminTab = 'overview';
+  } else if (payload.user.role === 'teacher') {
+    const teacherAllowed = (t: TeacherTab): boolean => {
+      if (t === 'today') return hasMod('attendance');
+      if (t === 'courses') return hasMod('courses');
+      if (t === 'exams') return hasMod('exams');
+      if (t === 'leaves') return hasMod('leaves');
+      if (t === 'subjects') return hasMod('incharges');
+      if (t === 'hxai') return Boolean(state.hxaiAccess?.enabled);
+      if (t === 'modules') return false;
+      return true;
+    };
+    if (!teacherAllowed(state.teacherTab)) {
+      const order: TeacherTab[] = ['today', 'courses', 'exams', 'leaves', 'subjects', 'alerts', 'profile'];
+      state.teacherTab = order.find(teacherAllowed) || 'profile';
+    }
+  } else if (payload.user.role === 'student') {
+    const studentAllowed = (t: StudentTab): boolean => {
+      if (t === 'today') return hasMod('attendance');
+      if (t === 'courses') return hasMod('courses');
+      if (t === 'exams') return hasMod('exams');
+      if (t === 'fees') return hasMod('fees');
+      if (t === 'classes') return hasMod('incharges');
+      if (t === 'leave') return hasMod('leaves');
+      if (t === 'hxai') return Boolean(state.hxaiAccess?.enabled);
+      if (t === 'modules') return false;
+      return true;
+    };
+    if (!studentAllowed(state.studentTab)) {
+      const order: StudentTab[] = ['today', 'courses', 'exams', 'fees', 'classes', 'leave', 'profile'];
+      state.studentTab = order.find(studentAllowed) || 'profile';
+    }
   }
   if (state.yearAnalytics?.students?.length && !state.analyticsStudentId) {
     state.analyticsStudentId = state.yearAnalytics.students[0].studentId;
@@ -996,6 +3080,9 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
         notifications: state.notifications,
       });
     }
+  }
+  if (payload.user.isMultiCampusHead && state.isOnline && (state.adminTab === 'campuses' || !(state.headBranches || []).length)) {
+    void loadHeadBranches();
   }
 }
 
@@ -1123,14 +3210,14 @@ async function flushOfflineQueue() {
   if (state.isDemoMode || state.isSyncingOffline || state.offlineQueue.length === 0) return;
   if (!navigator.onLine || !authToken) return;
 
-  const owner = queueKey(); state.isSyncingOffline = true;
+  state.isSyncingOffline = true;
   render();
 
   const remaining: OfflineQueuedAction[] = [];
   let syncedCount = 0;
 
   for (let i = 0; i < state.offlineQueue.length; i++) {
-    if(owner!==queueKey()||!authToken){state.isSyncingOffline=false;return;} const item = state.offlineQueue[i];
+    const item = state.offlineQueue[i];
     const res = await api(item.endpoint, {
       method: item.method || 'POST',
       body: JSON.stringify(item.body),
@@ -1139,12 +3226,12 @@ async function flushOfflineQueue() {
       remaining.push(...state.offlineQueue.slice(i));
       break;
     }
-    if (!res.ok) { remaining.push(...state.offlineQueue.slice(i)); break; } if (res.ok) {
+    if (res.ok || res.status < 500) {
       syncedCount++;
     }
   }
 
-  if(owner!==queueKey()||!authToken){state.isSyncingOffline=false;return;} state.offlineQueue = remaining;
+  state.offlineQueue = remaining;
   saveOfflineQueue(remaining);
   state.isSyncingOffline = false;
 
@@ -1171,6 +3258,22 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
     alertedNotifIds.clear();
     localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
     await clearDeviceUserInServiceWorker();
+    const desktopBridge = (window as unknown as {
+      markitDesktop?: {
+        registerDeviceNotifications?: (payload: {
+          deviceId: string;
+          userId: string;
+          apiBaseUrl: string;
+          schoolLogoUrl?: string;
+        }) => Promise<void>;
+      };
+    }).markitDesktop;
+    void desktopBridge?.registerDeviceNotifications?.({
+      deviceId: state.deviceId,
+      userId: '',
+      apiBaseUrl: getConfiguredApiBaseUrl(),
+      schoolLogoUrl: '',
+    });
     if (authToken && state.isOnline) {
       await api('/api/device/register', {
         method: 'POST',
@@ -1184,16 +3287,28 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
     alertedNotifIds.clear();
   }
   localStorage.setItem(STORAGE_ACTIVE_USER_KEY, userId);
-  await syncDeviceUserToServiceWorker(state.deviceId, userId, getConfiguredApiBaseUrl());
+  const apiBase = getConfiguredApiBaseUrl();
+  const schoolLogoUrl = resolveSchoolLogoIconUrl(
+    state.currentUser.schoolId || state.rememberedLogin?.schoolId,
+    state.schoolLogo || state.currentUser.schoolLogo || state.rememberedLogin?.schoolLogo,
+    apiBase
+  );
+  await syncDeviceUserToServiceWorker(state.deviceId, userId, apiBase, schoolLogoUrl);
   const desktopBridge = (window as unknown as {
     markitDesktop?: {
-      registerDeviceNotifications?: (payload: { deviceId: string; userId: string; apiBaseUrl: string }) => Promise<void>;
+      registerDeviceNotifications?: (payload: {
+        deviceId: string;
+        userId: string;
+        apiBaseUrl: string;
+        schoolLogoUrl?: string;
+      }) => Promise<void>;
     };
   }).markitDesktop;
   void desktopBridge?.registerDeviceNotifications?.({
     deviceId: state.deviceId,
     userId,
-    apiBaseUrl: getConfiguredApiBaseUrl(),
+    apiBaseUrl: apiBase,
+    schoolLogoUrl,
   });
   if (authToken && state.isOnline) {
     await api('/api/device/register', {
@@ -1201,7 +3316,7 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
       body: JSON.stringify({ deviceId: state.deviceId }),
     });
     if (getNotificationPermissionState() === 'granted') {
-      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+      void subscribeToWebPush(apiBase, authToken, state.deviceId);
     }
   }
 }
@@ -1209,53 +3324,12 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
 const STORAGE_NOTIF_PROMPTED_KEY = 'markit_notif_prompted';
 let notifPromptAttached = false;
 
-async function promptNotificationPermissionNow() {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission === 'granted') {
-    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
-    if (authToken && state.isOnline) {
-      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-    }
-    return;
-  }
-  if (Notification.permission === 'denied') {
-    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
-    return;
-  }
-  const perm = await requestPushPermission();
-  if (perm !== 'default') {
-    localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
-    if (perm === 'granted' && authToken && state.isOnline) {
-      void subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-    }
-  }
-}
-
-function setupFirstOpenNotificationPermissionPrompt() {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission !== 'default' || localStorage.getItem(STORAGE_NOTIF_PROMPTED_KEY)) {
-    return;
-  }
-  // Try immediately when website opens; if browser requires a tap/click gesture, ask on first interaction
-  void promptNotificationPermissionNow().then(() => {
-    if (Notification.permission === 'default' && !notifPromptAttached) {
-      notifPromptAttached = true;
-      const onFirstGesture = () => {
-        localStorage.setItem(STORAGE_NOTIF_PROMPTED_KEY, '1');
-        void promptNotificationPermissionNow();
-      };
-      window.addEventListener('pointerdown', onFirstGesture, { once: true });
-      window.addEventListener('keydown', onFirstGesture, { once: true });
-    }
-  });
-}
-
 async function pollDeviceNotifications() {
   if (state.isDemoMode || !state.isOnline) return;
   if (state.isAuthenticated && state.currentUser.role === 'superadmin') return;
   const activeId = state.isAuthenticated
     ? state.currentUser.id
-    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || '';
+    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId || '';
   if (!activeId) return;
 
   const res = await api(
@@ -1263,7 +3337,10 @@ async function pollDeviceNotifications() {
   );
   if (!res.ok) return;
   if (res.data?.authorized === false) {
-    if (!res.data.activeUserId) {
+    if (
+      res.data.activeUserId &&
+      String(res.data.activeUserId).toLowerCase() !== activeId.toLowerCase()
+    ) {
       localStorage.removeItem(STORAGE_ACTIVE_USER_KEY);
       void clearDeviceUserInServiceWorker();
     }
@@ -1271,14 +3348,27 @@ async function pollDeviceNotifications() {
   }
   const currentTarget = state.isAuthenticated
     ? state.currentUser.id
-    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || '';
+    : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId || '';
   if (!currentTarget || currentTarget.toLowerCase() !== activeId.toLowerCase()) return;
+
+  const serverLogo = typeof res.data?.schoolLogoUrl === 'string' && res.data.schoolLogoUrl
+    ? (res.data.schoolLogoUrl.startsWith('/') ? buildApiUrl(res.data.schoolLogoUrl) : res.data.schoolLogoUrl)
+    : resolveSchoolLogoIconUrl(
+        state.currentUser.schoolId || state.rememberedLogin?.schoolId,
+        state.schoolLogo || state.rememberedLogin?.schoolLogo,
+        getConfiguredApiBaseUrl()
+      );
 
   const list = Array.isArray(res.data.notifications) ? res.data.notifications : [];
   for (const n of list) {
     if (!n.read && n.id && !alertedNotifIds.has(n.id)) {
       alertedNotifIds.add(n.id);
-      void triggerDeviceNotification(n.title || 'MarkIt Alert', n.message || '', `markit-${activeId}-${n.id}`);
+      void triggerDeviceNotification(
+        n.title || 'MarkIt Alert',
+        n.message || '',
+        `markit-${activeId}-${n.id}`,
+        serverLogo
+      );
     }
   }
 }
@@ -1318,7 +3408,7 @@ function connectWs() {
         return;
       }
       if (msg.type === 'account:reset') {
-        handleAccountResetForced(msg.error || 'Your account was reset by School Admin.');
+        handleAccountResetForced(msg.error || 'Your account was reset by School Principal.');
         return;
       }
       if (msg.type === 'school:locked') {
@@ -1356,11 +3446,26 @@ function connectWs() {
           const shouldAlert =
             (!hasRoleTarget && !hasUserTargets) || roleMatch || userMatch;
           if (shouldAlert) {
-            void triggerDeviceNotification(msg.pushAlert.title, msg.pushAlert.body, msg.pushAlert.tag);
+            const wsLogoIcon = resolveSchoolLogoIconUrl(
+              state.currentUser.schoolId,
+              state.schoolLogo || state.currentUser.schoolLogo,
+              getConfiguredApiBaseUrl()
+            );
+            void triggerDeviceNotification(
+              msg.pushAlert.title,
+              msg.pushAlert.body,
+              msg.pushAlert.tag,
+              wsLogoIcon
+            );
             showToast(`${msg.pushAlert.title}: ${msg.pushAlert.body}`);
           }
         }
-        render();
+        if (isEditingFormField()) {
+          pendingSyncRenderWhileEditing = true;
+          ensureSyncBlurFlushListener();
+        } else {
+          render();
+        }
       }
     } catch {
       // ignore invalid frames
@@ -1375,19 +3480,29 @@ async function reloadWorkspace() {
   );
   if (res.ok && res.data?.workspace) {
     applyWorkspace(res.data);
+    state.sessionRestoring = false;
     render();
   } else if (!state.isDemoMode && res.status === 401) {
     authToken = null;
     localStorage.removeItem(STORAGE_TOKEN_KEY);
     state.isAuthenticated = false;
+    state.sessionRestoring = false;
     state.currentUser = EMPTY_PROFILE;
+    state.rememberedLogin = readRememberedLogin();
+    if (state.rememberedLogin?.userId && !state.loginUserId) {
+      state.loginUserId = state.rememberedLogin.userId;
+    }
     render();
   } else if (!state.isDemoMode && res.networkError) {
     const cached = loadCachedWorkspaceForRememberedUser();
     if (cached) {
       applyWorkspace(cached);
-      render();
     }
+    state.sessionRestoring = false;
+    render();
+  } else {
+    state.sessionRestoring = false;
+    render();
   }
 }
 
@@ -1420,83 +3535,309 @@ function downloadExcelCsv(filename: string, rows: string[]) {
   URL.revokeObjectURL(url);
 }
 
+let lastBackPressAt = 0;
+let historySentinelActive = false;
+
+function ensureHistorySentinel() {
+  if (typeof window === 'undefined' || !state.isAuthenticated) return;
+  try {
+    if (!window.history.state || !window.history.state.markitSentinel) {
+      window.history.pushState({ markitSentinel: true }, '', window.location.href);
+    }
+    historySentinelActive = true;
+  } catch {
+    // ignore restricted history environments
+  }
+}
+
+function isAnyOverlayOpen(): boolean {
+  return Boolean(
+    state.notifPanelOpen ||
+      state.mobileDrawerOpen ||
+      state.invoiceChallanId ||
+      state.scholarshipModalChallanId ||
+      state.editFeeModalChallanId ||
+      state.classLockModalOpen ||
+      state.rejectTrxModalChallanId ||
+      state.leaveModalStudentId ||
+      state.lockedModuleModal ||
+      state.passwordModalUser ||
+      state.lockingSchool ||
+      state.editingSchool ||
+      state.schoolToDelete ||
+      state.courseViewingMaterial ||
+      state.assignmentModalMaterial ||
+      state.studentSubmittingMaterial ||
+      state.viewingUserProfileUser ||
+      state.timetableModalOpen ||
+      state.factoryResetModalOpen ||
+      state.forgotModalOpen ||
+      state.activeTourModalAnnId
+  );
+}
+
+function syncOverlayScrollLock() {
+  if (typeof document === 'undefined') return;
+  const locked = isAnyOverlayOpen();
+  document.documentElement.classList.toggle('markit-scroll-locked', locked);
+  document.body.classList.toggle('markit-scroll-locked', locked);
+}
+
+function closeTopOverlay(): boolean {
+  if (state.openFeeMenuId) { state.openFeeMenuId = null; return true; }
+  if (state.activeTourModalAnnId) { state.activeTourModalAnnId = null; return true; }
+  if (state.notifPanelOpen) { state.notifPanelOpen = false; return true; }
+  if (state.mobileDrawerOpen) { state.mobileDrawerOpen = false; return true; }
+  if (state.invoiceChallanId) { state.invoiceChallanId = null; return true; }
+  if (state.scholarshipModalChallanId) { state.scholarshipModalChallanId = null; return true; }
+  if (state.editFeeModalChallanId) { state.editFeeModalChallanId = null; return true; }
+  if (state.rejectTrxModalChallanId) { state.rejectTrxModalChallanId = null; return true; }
+  if (state.classLockModalOpen) { state.classLockModalOpen = false; return true; }
+  if (state.leaveModalStudentId) { state.leaveModalStudentId = null; return true; }
+  if (state.lockedModuleModal) { state.lockedModuleModal = null; return true; }
+  if (state.passwordModalUser) { state.passwordModalUser = null; return true; }
+  if (state.lockingSchool) { state.lockingSchool = null; return true; }
+  if (state.editingSchool) { state.editingSchool = null; return true; }
+  if (state.schoolToDelete) { state.schoolToDelete = null; return true; }
+  if (state.timetableModalOpen) { state.timetableModalOpen = false; state.editingTimetableSlot = null; return true; }
+  if (state.factoryResetModalOpen) { state.factoryResetModalOpen = false; return true; }
+  if (state.forgotModalOpen) { state.forgotModalOpen = false; return true; }
+  if (state.viewingUserProfileUser) { state.viewingUserProfileUser = null; return true; }
+  if (state.assignmentModalMaterial) { state.assignmentModalMaterial = null; return true; }
+  if (state.studentSubmittingMaterial) { state.studentSubmittingMaterial = null; return true; }
+  if (state.courseViewingMaterial) {
+    if (state.courseViewingMaterial.blobUrl) URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
+    state.courseViewingMaterial = null;
+    return true;
+  }
+  return false;
+}
+
+function isOnHomeScreen(): boolean {
+  if (state.activeClassId || state.inspectingClassId) return false;
+  if (state.currentUser.role === 'superadmin') return state.superAdminTab === 'schools';
+  if (state.currentUser.role === 'admin' || isCoordinationStaffRole(state.currentUser.role)) {
+    return state.adminTab === 'overview';
+  }
+  if (state.currentUser.role === 'teacher') return state.teacherTab === 'today';
+  return state.studentTab === 'today';
+}
+
+function navigateToHomeScreen() {
+  state.activeClassId = null;
+  state.inspectingClassId = null;
+  state.financeSubTab = 'challans';
+  if (state.currentUser.role === 'superadmin') {
+    state.superAdminTab = 'schools';
+  } else if (state.currentUser.role === 'admin' || isCoordinationStaffRole(state.currentUser.role)) {
+    state.adminTab = 'overview';
+  } else if (state.currentUser.role === 'teacher') {
+    state.teacherTab = 'today';
+  } else {
+    state.studentTab = 'today';
+  }
+}
+
+async function loadHeadBranches() {
+  if (!state.isAuthenticated || !state.currentUser.isMultiCampusHead) return;
+  const res = await api('/api/head/campuses');
+  if (res.ok && res.data) {
+    state.headBranches = Array.isArray(res.data.branches) ? res.data.branches : [];
+    if (typeof res.data.maxCampuses === 'number') state.headMaxCampuses = res.data.maxCampuses;
+    render();
+  }
+}
+
+function getVoucherArrearsOptions(challan: FeeChallan) {
+  const unpaid = (state.feeChallans || []).filter(
+    (c) =>
+      c.studentId.toLowerCase() === challan.studentId.toLowerCase() &&
+      c.id !== challan.id &&
+      c.status !== 'Paid' &&
+      (c.monthLabel || '') < (challan.monthLabel || '9999-99')
+  );
+  if (unpaid.length === 0) return undefined;
+  const uniqueMonths = Array.from(new Set(unpaid.map((c) => c.monthLabel).filter(Boolean))).sort();
+  return {
+    arrearsCount: uniqueMonths.length || 1,
+    arrearsMonths: uniqueMonths,
+    arrearsTotal: unpaid.reduce((sum, c) => sum + Number(c.netAmount || 0), 0),
+  };
+}
+
 function render() {
   const root = document.getElementById('app');
   if (!root) return;
   applyThemeClass();
+  syncOverlayScrollLock();
+  if (state.isAuthenticated && !historySentinelActive) {
+    ensureHistorySentinel();
+  } else if (!state.isAuthenticated) {
+    historySentinelActive = false;
+  }
 
   const authChanged = lastRenderedAuth !== state.isAuthenticated;
   lastRenderedAuth = state.isAuthenticated;
-  const savedScrollX = authChanged ? 0 : window.scrollX;
-  const savedScrollY = authChanged ? 0 : window.scrollY;
+  const viewKey = `${state.isAuthenticated ? '1' : '0'}|${state.routePath || ''}|${state.currentUser.role}|${state.adminTab}|${state.teacherTab}|${state.studentTab}|${state.superAdminTab}`;
+  const isSameView = !authChanged && lastRenderedViewKey === viewKey;
+  lastRenderedViewKey = viewKey;
+
+  const savedScrollX = isSameView ? window.scrollX : (authChanged ? 0 : window.scrollX);
+  const savedScrollY = isSameView ? window.scrollY : (authChanged ? 0 : window.scrollY);
   const savedBoxScrolls = new Map<string, number>();
+  const savedScrollContainers: Array<{ idx: number; top: number; left: number }> = [];
   if (!authChanged) {
     document.querySelectorAll<HTMLElement>('[data-scroll-box]').forEach((box) => {
       const key = box.dataset.scrollBox;
       if (key) savedBoxScrolls.set(key, box.scrollTop);
     });
+    if (isSameView) {
+      root
+        .querySelectorAll<HTMLElement>('.overflow-y-auto, .overflow-x-auto')
+        .forEach((el, idx) => {
+          if (el.scrollTop > 0 || el.scrollLeft > 0) {
+            savedScrollContainers.push({ idx, top: el.scrollTop, left: el.scrollLeft });
+          }
+        });
+    }
   }
 
-  const activeEl = document.activeElement as HTMLInputElement | null;
-  const focusAction = activeEl?.dataset?.action;
-  const preserveFocus =
+  const activeEl = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
+  const focusAction = activeEl?.dataset?.action || '';
+  const focusId = activeEl?.id || '';
+  const focusName = activeEl?.getAttribute('name') || '';
+  const focusFormId = activeEl?.closest('form')?.id || '';
+  const isSearchFocus =
     focusAction === 'dir-search' ||
     focusAction === 'fee-search' ||
     focusAction === 'scholarship-percent-input' ||
     focusAction === 'analytics-student-search' ||
+    focusAction === 'analytics-teacher-search' ||
     focusAction === 'registry-class-search' ||
     focusAction === 'inspect-student-search' ||
     focusAction === 'customer-search' ||
     focusAction === 'login-user-id' ||
-    focusAction === 'login-password';
-  const selStart = preserveFocus && activeEl ? activeEl.selectionStart : null;
+    focusAction === 'login-password' ||
+    focusName === 'notifSearchId';
+  const preserveFocus = isSearchFocus || (isSameView && Boolean(activeEl && root.contains(activeEl) && (focusId || focusName || focusAction)));
+  const selStart =
+    preserveFocus && activeEl && 'selectionStart' in activeEl
+      ? activeEl.selectionStart
+      : null;
 
   const lowerPath = (state.routePath || window.location.pathname || '/').toLowerCase();
+  const isApp = isNativeAppWrapper();
   const content = state.showSplash
     ? renderSplashScreen(state)
+    : state.sessionRestoring && !state.isAuthenticated
+    ? renderSessionRestoringScreen(state)
     : state.isAuthenticated
     ? renderAppShell(state)
     : lowerPath === '/demo'
     ? renderDemoSandboxPage(state)
     : lowerPath === '/subscribe'
     ? renderSubscriptionCheckoutPage(state)
-    : lowerPath === '/login'
+    : lowerPath === '/home' || lowerPath === '/saas'
+    ? renderSchoolMarkazLanding(state)
+    : (isApp || lowerPath === '/login' || state.forceLoginMode)
     ? renderLoginScreen(state)
     : renderSchoolMarkazLanding(state);
+  const draft=!authChanged&&state.currentUser.role==='teacher'
+    ? root.querySelector<HTMLFormElement>('#teacher-create-assignment-form,#teacher-exam-paper-form,#teacher-upload-course-form'):null;
 
-  root.innerHTML =
-    content +
-    (state.toast
-      ? `<div class="fixed bottom-20 md:bottom-6 left-4 right-4 sm:left-auto sm:right-6 max-w-sm ml-auto z-50 px-4 py-3 rounded-xl bg-[#091d4a] text-white border border-amber-400/35 text-xs font-semibold shadow-lg flex items-center gap-2 animate-enter"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"></span><span class="min-w-0 break-words">${esc(state.toast)}</span></div>`
-      : '');
+  // Prevent document height collapse & fade/slide glitch during same-view re-renders (especially on mobile WebView)
+  if (minHeightReleaseRaf !== null) {
+    window.cancelAnimationFrame(minHeightReleaseRaf);
+    minHeightReleaseRaf = null;
+  }
+  if (isSameView && (savedScrollY > 0 || root.offsetHeight > 0)) {
+    root.style.minHeight = `${Math.max(root.offsetHeight, window.innerHeight)}px`;
+    root.classList.add('skip-enter-anim');
+  } else {
+    root.style.minHeight = '';
+    root.classList.remove('skip-enter-anim');
+  }
+
+  root.innerHTML = content;
+  if (state.toast) {
+    renderToastOverlay(state.toast);
+  }
+  if(draft&&!draft.dataset.discard){
+    const fresh=document.getElementById(draft.id) as HTMLFormElement|null;
+    if(fresh){
+      for(const input of draft.querySelectorAll<HTMLInputElement>('input[name],textarea[name],select[name]')){
+        if(input.type==='file'||input.name==='voiceTranscript')continue;
+        const field=fresh.elements.namedItem(input.name) as HTMLInputElement;
+        if(!field)continue;
+        if(field.type==='checkbox')field.checked=input.checked;
+        else field.value=input.value;
+      }
+      if(draft.dataset.editId){
+        fresh.dataset.editId=draft.dataset.editId;
+        const opt=fresh.querySelector<HTMLElement>('[data-replace]');
+        if(opt)opt.hidden=false;
+        const action=fresh.querySelector('button[type="submit"]');
+        if(action)action.textContent='Save changes';
+      }
+    }
+  }
 
   bindEvents();
 
-  if (authChanged) {
-    window.scrollTo(0, 0);
-  } else {
-    window.scrollTo(savedScrollX, savedScrollY);
+  const restoreScrollNow = () => {
+    if (authChanged) {
+      window.scrollTo({ left: 0, top: 0, behavior: 'instant' as ScrollBehavior });
+      return;
+    }
+    window.scrollTo({ left: savedScrollX, top: savedScrollY, behavior: 'instant' as ScrollBehavior });
     savedBoxScrolls.forEach((top, key) => {
       const nextBox = document.querySelector<HTMLElement>(`[data-scroll-box="${key}"]`);
       if (nextBox) nextBox.scrollTop = top;
     });
+    if (savedScrollContainers.length > 0) {
+      const freshContainers = root.querySelectorAll<HTMLElement>('.overflow-y-auto, .overflow-x-auto');
+      for (const item of savedScrollContainers) {
+        const el = freshContainers[item.idx];
+        if (el) {
+          if (item.top > 0) el.scrollTop = item.top;
+          if (item.left > 0) el.scrollLeft = item.left;
+        }
+      }
+    }
+  };
+
+  restoreScrollNow();
+  if (isSameView) {
+    minHeightReleaseRaf = window.requestAnimationFrame(() => {
+      minHeightReleaseRaf = null;
+      restoreScrollNow();
+      root.style.minHeight = '';
+    });
   }
 
-  if (preserveFocus && focusAction) {
-    const nextInput = document.querySelector<HTMLInputElement>(`[data-action="${focusAction}"]`);
-    if (nextInput) {
-      nextInput.focus();
-      if (selStart !== null && nextInput.type !== 'password') {
+  if (preserveFocus) {
+    let nextInput: HTMLInputElement | HTMLTextAreaElement | null = null;
+    if (focusAction) {
+      nextInput = root.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-action="${focusAction}"]`);
+    }
+    if (!nextInput && focusId) {
+      nextInput = document.getElementById(focusId) as HTMLInputElement | HTMLTextAreaElement | null;
+    }
+    if (!nextInput && focusName) {
+      const scope = (focusFormId && document.getElementById(focusFormId)) || root;
+      nextInput = scope.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[name="${focusName}"]`);
+    }
+    if (nextInput && typeof nextInput.focus === 'function') {
+      try {
+        nextInput.focus({ preventScroll: true });
+      } catch {
+        nextInput.focus();
+      }
+      if (selStart !== null && 'setSelectionRange' in nextInput) {
         try {
           nextInput.setSelectionRange(selStart, selStart);
         } catch {
           // ignore input types that reject selection range
-        }
-      } else if (selStart !== null) {
-        try {
-          nextInput.setSelectionRange(selStart, selStart);
-        } catch {
-          // ignore
         }
       }
     }
@@ -1504,7 +3845,6 @@ function render() {
 }
 
 async function handleSignOut() {
-  state.routePath='/login';window.history.replaceState({}, '', '/login');
   const wasDemo = state.isDemoMode;
   const tokenToRevoke = wasDemo ? null : authToken;
   if (wasDemo) {
@@ -1513,16 +3853,32 @@ async function handleSignOut() {
   ws?.close();
   ws = null;
   authToken = null;
+  cancelAndroidVoice();
+  state.voiceLogRecording=false;
+  const oldMic=voiceRecognition;
+  voiceRecognition=null;
+  try{oldMic?.stop()}catch{}
+  state.voiceLogTranscript=formattedDiary=courseDocumentText=studentDocumentText='';
+  state.ocrMarksRows=[];state.ocrTranscript='';state.ocrClassName='';state.ocrSubjectName='';
+  state.ocrResultNote='';
   courseDraftMimeType = '';
   if (!wasDemo) {
     localStorage.removeItem(STORAGE_TOKEN_KEY);
   }
+  stopDemoAdBlockMonitor();
+  stopDemoAdCountdown();
   state.isAuthenticated = false;
+  state.sessionRestoring = false;
   state.isDemoMode = false;
+  state.demoAdBlockGuardActive = false;
+  state.demoAdBlockGuardChecking = false;
+  state.demoAdBlockReason = null;
+  state.demoAdUnavailable = false;
   state.currentUser = EMPTY_PROFILE;
   state.notifications = [];
   state.announcements = [];
   state.classes = [];
+  state.desk=undefined;
   state.directory = [];
   state.subjectClasses = [];
   state.timetableSlots = [];
@@ -1534,14 +3890,24 @@ async function handleSignOut() {
   state.watchlist = [];
   state.teacherAllocations = [];
   state.teacherAttendance = [];
+  state.workingSchedule = null;
+  state.studentLeaveQuotaMap = {};
   state.teacherSubstitutions = [];
   state.freePoolTeacherIds = [];
   state.adminOtpChallenge = null;
   state.announcementDraftImageUrl = '';
+  state.announcementDraftCategory = 'general';
+  state.announcementDraftTargetUserIds = [];
+  state.announcementDraftTourDate = '';
+  state.announcementDraftTourDest = '';
+  state.announcementDraftTourFee = '';
+  state.headBranches = [];
   state.mobileDrawerOpen = false;
   state.notifPanelOpen = false;
   state.activeClassId = null;
   state.teacherReviewStage = false;
+  state.rememberedLogin = wasDemo ? null : readRememberedLogin();
+  state.loginUserId = !wasDemo && state.rememberedLogin?.userId ? state.rememberedLogin.userId : '';
   state.loginPassword = '';
   state.loginError = null;
   state.schoolLockNotice = null;
@@ -1580,18 +3946,24 @@ async function handleSignOut() {
   state.customProfileFields = [];
   state.viewingUserProfileUser = null;
   state.schoolFirebaseConfig = null;
+  state.enabledModules = null;
   state.hxaiAccess = null;
   state.hxaiConfig = null;
   state.hxaiMessages = [];
   state.hxaiSelectedMaterialId = '';
   state.hxaiSelectedStudentId = '';
   state.hxaiCustomText = '';
+  state.hxaiDirectPhotoUrl = '';
   state.hxaiTeacherResult = null;
   state.hxaiQuizResult = null;
   state.hxaiQuizSubjectId = '';
+  quizRequest='';quizFollowups=0;
   state.hxaiQuizInstruction = '';
   state.hxaiUsageTeacherFilter = 'all';
   state.hxaiTeacherUsageLogs = [];
+  state.hxaiChatAttachedFile = null;
+  state.hxaiPendingFileQuiz = null;
+  annotationStates.clear();
   if (!wasDemo) {
     // Keep active device user binding & Web Push subscription after Sign Out
     // so notifications continue arriving until a different user logs in.
@@ -1609,7 +3981,59 @@ async function handleSignOut() {
   render();
 }
 
+function updateFeeEdges(){
+  const rows=state.isAuthenticated && state.currentUser.role==='student'?state.feeChallans:state.feeLockNotice?.challans;
+  document.body.classList.toggle('fee-due',dueNow(rows||[],getTodayDateKey()));
+  const smart=document.querySelector<HTMLInputElement>('#smart-pack');
+  if(smart)smart.onchange=async()=>{
+    const file=smart.files?.[0];if(!file)return;
+    try{
+      const out=file.type.startsWith('image/')?await (await fetch((await prepare(file,compressPhotoSilently)).dataUrl)).blob():/\.mp3$/i.test(file.name)?await (await import('./portal/audio')).compactAudio(file):await pack(file);
+      if(out.size>=file.size){showToast('Already compressed. Original file is smaller.');return}
+      const a=document.createElement('a');a.href=URL.createObjectURL(out);a.download=out.type==='audio/mpeg'?file.name.replace(/\.mp3$/i,'-compact.mp3'):file.name+(out.type==='application/gzip'?'.gz':'.jpg');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      showToast('Compressed to '+Math.ceil(out.size/1024)+' KB');
+    }catch(err){showToast(String(err))}
+  };
+}
+setInterval(updateFeeEdges,30000);
+document.addEventListener('visibilitychange',updateFeeEdges);
+
 function bindEvents() {
+  document.querySelector<HTMLFormElement>('#storage-allocation')?.addEventListener('submit',async e=>{
+    e.preventDefault();
+    const mb=Number(new FormData(e.currentTarget as HTMLFormElement).get('mb'));
+    const res=await api('/api/superadmin/storage',{method:'POST',body:JSON.stringify({id:'total',mb})});
+    if(res.ok)await reloadSuperAdminOverview();
+    showToast(res.ok?'Storage allocation saved.':res.data?.error||'Could not update storage.');
+  });
+  updateFeeEdges();
+  bindAssessments();
+  bindTeachers(state,api,reloadWorkspace,showToast,async id=>{
+    const response=await fetch(buildApiUrl('/api/courses/'+encodeURIComponent(id)+'/file'),{headers:{Authorization:'Bearer '+authToken}});
+    if(!response.ok)throw Error('Unable to read attachment');
+    return response.blob();
+  },()=>{state.courseDraftPdfDataUrl='';state.courseDraftPdfName='';courseDraftPhotoMeta=null;courseDocumentText='';courseDraftMimeType='';state.courseDraftPdfSize=0});
+  bindDesk(api,reloadWorkspace,showToast);
+  bindVoiceMarksPanel();
+  bindPaperChecker({
+    api,
+    rerender: render,
+    toast: showToast,
+    compressPhoto: compressPhotoSilently,
+    reload: reloadWorkspace,
+  });
+  bindTestSeriesForm({
+    api,
+    reload: reloadWorkspace,
+    toast: showToast,
+  });
+  const perfFilter = document.getElementById('perf-class-filter') as HTMLSelectElement | null;
+  if (perfFilter) {
+    perfFilter.onchange = () => {
+      state.perfClassFilter = perfFilter.value;
+      render();
+    };
+  }
   document.getElementById('login-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'login') return;
@@ -1803,8 +4227,38 @@ function bindEvents() {
     const fd = new FormData(form);
     const title = String(fd.get('title') || '').trim();
     const message = String(fd.get('message') || '').trim();
+    const category = String(fd.get('category') || state.announcementDraftCategory || 'general') as AnnouncementCategory;
     const targetAudience = String(fd.get('targetAudience') || state.announcementDraftAudience || 'all') as AnnouncementAudience;
+    const targetClassName = fd.get('targetClassName') ? String(fd.get('targetClassName')) : undefined;
+    const targetSectionCode = fd.get('targetSectionCode') ? String(fd.get('targetSectionCode')) : undefined;
+    const targetUserIds = fd.getAll('targetUserIds').map(String).filter(Boolean);
+    const tourDestination = String(fd.get('tourDestination') || '').trim() || undefined;
+    const tourDate = String(fd.get('tourDate') || '').trim() || undefined;
+    const tourFee = fd.get('tourFee') ? Number(fd.get('tourFee')) : undefined;
+    const tourFieldsText = String(fd.get('tourFieldsText') || '').trim();
+    const tourFields = tourFieldsText
+      ? tourFieldsText
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line, idx) => {
+            const required = line.endsWith('*');
+            const label = (required ? line.slice(0, -1) : line).trim();
+            const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `field_${idx + 1}`;
+            const type: 'text' | 'tel' | 'number' = /phone|mobile|contact|whatsapp/i.test(label) ? 'tel' : /age|roll|count|qty/i.test(label) ? 'number' : 'text';
+            return { id: slug, label, type, required };
+          })
+      : undefined;
+    const tourUseCustomAccount = form.querySelector<HTMLInputElement>('input[name="tourUseCustomAccount"]')?.checked ?? false;
+    const tourBankName = String(fd.get('tourBankName') || '').trim() || undefined;
+    const tourAccountTitle = String(fd.get('tourAccountTitle') || '').trim() || undefined;
+    const tourAccountNumber = String(fd.get('tourAccountNumber') || '').trim() || undefined;
+    const tourIban = String(fd.get('tourIban') || '').trim() || undefined;
     const showAsPopup = form.querySelector<HTMLInputElement>('input[name="showAsPopup"]')?.checked ?? true;
+    if ((targetAudience === 'specific_students' || targetAudience === 'specific_teachers') && targetUserIds.length === 0) {
+      showToast('Please select at least one recipient first');
+      return;
+    }
     state.busyAction = 'create-announcement';
     render();
     const res = await api('/api/admin/announcements', {
@@ -1812,21 +4266,75 @@ function bindEvents() {
       body: JSON.stringify({
         title,
         message,
+        category,
         imageUrl: state.announcementDraftImageUrl || undefined,
         targetAudience,
+        targetClassName: targetAudience === 'class' ? targetClassName : undefined,
+        targetSectionCode: targetAudience === 'class' ? targetSectionCode : undefined,
+        targetUserIds: targetUserIds.length > 0 ? targetUserIds : undefined,
+        tourDestination: category === 'tour' ? tourDestination : undefined,
+        tourDate: category === 'tour' ? tourDate : undefined,
+        tourFee: category === 'tour' ? tourFee : undefined,
+        tourFields: category === 'tour' ? tourFields : undefined,
+        tourUseCustomAccount: category === 'tour' ? tourUseCustomAccount : undefined,
+        tourBankName: category === 'tour' && tourUseCustomAccount ? tourBankName : undefined,
+        tourAccountTitle: category === 'tour' && tourUseCustomAccount ? tourAccountTitle : undefined,
+        tourAccountNumber: category === 'tour' && tourUseCustomAccount ? tourAccountNumber : undefined,
+        tourIban: category === 'tour' && tourUseCustomAccount ? tourIban : undefined,
         showAsPopup,
       }),
     });
     state.busyAction = null;
     if (res.ok) {
       state.announcementDraftImageUrl = '';
+      state.announcementDraftCategory = 'general';
+      state.announcementDraftAudience = 'all';
+      state.announcementDraftTargetUserIds = [];
+      state.announcementDraftTourDate = '';
+      state.announcementDraftTourDest = '';
+      state.announcementDraftTourFee = '';
+      state.announcementDraftTourUseCustomAcc = false;
+      state.announcementDraftTourBankName = '';
+      state.announcementDraftTourAccTitle = '';
+      state.announcementDraftTourAccNumber = '';
+      state.announcementDraftTourIban = '';
+      state.announcementDraftTourFields = [];
       await reloadWorkspace();
-      showToast('Announcement launched & device push alerts sent!');
+      showToast('Notice sent & push alerts delivered!');
     } else {
       render();
-      showToast(res.data?.error || 'Could not publish announcement');
+      showToast(res.data?.error || 'Could not publish notice');
     }
   });
+
+  const tourCustomAccToggle = document.querySelector<HTMLInputElement>('input[data-action="tour-custom-acc-toggle"]');
+  if (tourCustomAccToggle) {
+    tourCustomAccToggle.onchange = () => {
+      const form = tourCustomAccToggle.closest('form');
+      if (form) {
+        const fd = new FormData(form);
+        state.announcementDraftTourDest = String(fd.get('tourDestination') || '');
+        state.announcementDraftTourDate = String(fd.get('tourDate') || '');
+        state.announcementDraftTourFee = String(fd.get('tourFee') || '');
+        const rawFields = String(fd.get('tourFieldsText') || '').trim();
+        state.announcementDraftTourFields = rawFields
+          ? rawFields
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line, idx) => {
+                const required = line.endsWith('*');
+                const label = (required ? line.slice(0, -1) : line).trim();
+                const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `field_${idx + 1}`;
+                const type: 'text' | 'tel' | 'number' = /phone|mobile|contact|whatsapp/i.test(label) ? 'tel' : /age|roll|count|qty/i.test(label) ? 'number' : 'text';
+                return { id: slug, label, type, required };
+              })
+          : [];
+      }
+      state.announcementDraftTourUseCustomAcc = tourCustomAccToggle.checked;
+      render();
+    };
+  }
 
   const annImageInput = document.getElementById('announcement-image-input') as HTMLInputElement | null;
   if (annImageInput) {
@@ -1858,7 +4366,7 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok) {
-      state.forgotStatusText = `Request sent to Admin (from Login Screen) for ${userId}. Status: Pending Approval.`;
+      state.forgotStatusText = `Request sent to Principal (from Login Screen) for ${userId}. Status: Pending Approval.`;
       render();
     } else {
       state.forgotStatusText = res.data?.error || 'Could not send reset request';
@@ -1912,8 +4420,9 @@ function bindEvents() {
     const count = Number(fd.get('count') || 0);
     const password = String(fd.get('password') || '').trim();
 
-    if (!Number.isFinite(count) || count < 1 || count > 500) {
-      showToast('Enter how many IDs to generate (1 to 500)');
+    const isAllClasses = role === 'student' && className === 'ALL';
+    if (!Number.isFinite(count) || count < 1 || count > (isAllClasses ? 99 : 500)) {
+      showToast(isAllClasses ? 'For All Classes mode, enter 1 to 99 students per class' : 'Enter how many IDs to generate (1 to 500)');
       return;
     }
     if (password.length < 4) {
@@ -1929,12 +4438,14 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok && res.data) {
-      state.gradeFilter = role === 'teacher' ? 'Teachers' : className;
+      state.gradeFilter = role === 'teacher' ? 'Teachers' : className === 'ALL' ? 'PG' : className;
       await reloadWorkspace();
       const firstId = res.data.users?.[0]?.id || '';
       const lastId = res.data.users?.[res.data.users.length - 1]?.id || '';
       showToast(
-        `Auto-created ${res.data.createdCount} ${role} IDs (${firstId}–${lastId}) with password "${res.data.issuedPassword}"`
+        className === 'ALL'
+          ? `Created ${res.data.createdCount} student IDs across all 15 classes (100-block IDs) · Password "${res.data.issuedPassword}"`
+          : `Auto-created ${res.data.createdCount} ${role} IDs (${firstId}–${lastId}) with password "${res.data.issuedPassword}"`
       );
     } else {
       render();
@@ -2097,7 +4608,7 @@ function bindEvents() {
     state.busyAction = null;
     if (!out.queued && out.ok) {
       await reloadWorkspace();
-      showToast('Leave request sent to Class Teacher & Admin');
+      showToast('Leave request sent to Class Teacher & Principal');
     } else if (!out.ok) {
       render();
       showToast(out.data?.error || 'Could not submit leave');
@@ -2106,66 +4617,170 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('update-profile-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target as HTMLFormElement);
-    const loginIdField = fd.get('loginId');
-    const loginId = loginIdField !== null ? String(loginIdField).trim() : '';
-    const name = String(fd.get('name') || '').trim();
-    const nickname = String(fd.get('nickname') || '').trim();
-    const bio = String(fd.get('bio') || '').trim();
-    const subjectDetailsField = fd.get('subjectDetails');
-    const subjectDetails =
-      subjectDetailsField !== null ? String(subjectDetailsField).trim() : undefined;
-    const newPassword = String(fd.get('newPassword') || '').trim();
-    state.busyAction = 'update-profile';
-    render();
-    const payloadBody: Record<string, unknown> = {
-      ...(loginId ? { loginId } : {}),
-      name,
-      nickname,
-      bio,
-      ...(subjectDetails !== undefined ? { subjectDetails } : {}),
-      ...(newPassword ? { newPassword } : {}),
-    };
-    const out = await callOrQueueMutation('Profile update', '/api/auth/update-profile', payloadBody, () => {
+  const profileFormEl = document.getElementById('update-profile-form') as HTMLFormElement | null;
+  if (profileFormEl) {
+    let profileSaveTimer: number | null = null;
+    let profileSaveSeq = 0;
+
+    const applyLocalProfileFields = (
+      nextName: string,
+      nextNickname: string,
+      nextBio: string,
+      nextSubjectDetails: string | undefined,
+      nextLoginId?: string
+    ) => {
+      const cleanName = nextName.trim();
+      const prevName = String(state.currentUser.name || '').trim();
+      let resolvedNick = nextNickname.trim();
+      if (cleanName && prevName && cleanName.toLowerCase() !== prevName.toLowerCase() && resolvedNick.toLowerCase() === prevName.toLowerCase()) {
+        resolvedNick = '';
+      }
+      const nextInitials = cleanName
+        .split(/\s+/)
+        .filter(Boolean)
+        .slice(0, 2)
+        .map((w) => w[0]?.toUpperCase() || '')
+        .join('') || state.currentUser.initials;
+
       state.currentUser = {
         ...state.currentUser,
-        ...(loginId && state.currentUser.role === 'admin' ? { id: loginId } : {}),
-        name: name || state.currentUser.name,
-        nickname: nickname || undefined,
-        bio: bio || undefined,
-        ...(subjectDetails !== undefined ? { subjectDetails: subjectDetails || undefined } : {}),
+        ...(nextLoginId && state.currentUser.role === 'admin' ? { id: nextLoginId } : {}),
+        name: cleanName || state.currentUser.name,
+        initials: nextInitials,
+        nickname: resolvedNick || undefined,
+        bio: nextBio.trim() || undefined,
+        ...(nextSubjectDetails !== undefined ? { subjectDetails: nextSubjectDetails.trim() || undefined } : {}),
       };
-    });
-    state.busyAction = null;
-    if (!out.queued && out.ok) {
-      if (out.data?.user) {
-        state.currentUser = out.data.user as UserProfile;
-        localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
-      }
-      await reloadWorkspace();
-      showToast(
-        newPassword
-          ? 'Profile, ID & new password saved!'
-          : loginId && state.currentUser.role === 'admin'
-          ? `Profile & Admin ID (${state.currentUser.id}) updated!`
-          : 'Profile updated!'
+      state.directory = (state.directory || []).map((u) =>
+        u.id.toLowerCase() === state.currentUser.id.toLowerCase()
+          ? {
+              ...u,
+              name: state.currentUser.name,
+              nickname: state.currentUser.nickname,
+              bio: state.currentUser.bio,
+              subjectDetails: state.currentUser.subjectDetails,
+            }
+          : u
       );
-    } else if (!out.ok) {
+      document.querySelectorAll<HTMLElement>('[data-live-profile-name]').forEach((el) => {
+        el.textContent = state.currentUser.name || state.currentUser.nickname || state.currentUser.id;
+      });
+      document.querySelectorAll<HTMLElement>('[data-live-profile-initials]').forEach((el) => {
+        el.textContent = state.currentUser.initials || '';
+      });
+    };
+
+    const runProfileAutoSave = async () => {
+      const statusEl = profileFormEl.querySelector<HTMLElement>('[data-profile-autosave-status]');
+      const fd = new FormData(profileFormEl);
+      const name = String(fd.get('name') || '').trim();
+      if (name.length < 2) {
+        if (statusEl) statusEl.textContent = 'Enter full name (min 2 letters)';
+        return;
+      }
+      const nickname = String(fd.get('nickname') || '').trim();
+      const bio = String(fd.get('bio') || '').trim();
+      const subjectField = fd.get('subjectDetails');
+      const subjectDetails = subjectField !== null ? String(subjectField).trim() : undefined;
+
+      applyLocalProfileFields(name, nickname, bio, subjectDetails);
+      const seq = ++profileSaveSeq;
+      if (statusEl) statusEl.textContent = 'Saving...';
+
+      const res = await api('/api/auth/update-profile', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          nickname,
+          bio,
+          ...(subjectDetails !== undefined ? { subjectDetails } : {}),
+        }),
+      });
+      if (seq !== profileSaveSeq) return;
+      if (res.ok && res.data?.user) {
+        state.currentUser = res.data.user as UserProfile;
+        localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
+        document.querySelectorAll<HTMLElement>('[data-live-profile-name]').forEach((el) => {
+          el.textContent = state.currentUser.name || state.currentUser.nickname || state.currentUser.id;
+        });
+        document.querySelectorAll<HTMLElement>('[data-live-profile-initials]').forEach((el) => {
+          el.textContent = state.currentUser.initials || '';
+        });
+        if (statusEl) statusEl.textContent = 'Saved automatically ✓';
+      } else if (statusEl) {
+        statusEl.textContent = state.isOnline ? 'Will retry automatically' : 'Saved locally (offline)';
+      }
+    };
+
+    profileFormEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name="name"],input[name="nickname"],input[name="subjectDetails"],textarea[name="bio"]').forEach((inp) => {
+      inp.addEventListener('input', () => {
+        const statusEl = profileFormEl.querySelector<HTMLElement>('[data-profile-autosave-status]');
+        if (statusEl) statusEl.textContent = 'Saving...';
+        if (profileSaveTimer) window.clearTimeout(profileSaveTimer);
+        profileSaveTimer = window.setTimeout(() => {
+          void runProfileAutoSave();
+        }, 550);
+      });
+    });
+
+    profileFormEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (profileSaveTimer) {
+        window.clearTimeout(profileSaveTimer);
+        profileSaveTimer = null;
+      }
+      const fd = new FormData(profileFormEl);
+      const loginIdField = fd.get('loginId');
+      const loginId = loginIdField !== null ? String(loginIdField).trim() : '';
+      const name = String(fd.get('name') || '').trim();
+      const nickname = String(fd.get('nickname') || '').trim();
+      const bio = String(fd.get('bio') || '').trim();
+      const subjectDetailsField = fd.get('subjectDetails');
+      const subjectDetails =
+        subjectDetailsField !== null ? String(subjectDetailsField).trim() : undefined;
+      const newPassword = String(fd.get('newPassword') || '').trim();
+      state.busyAction = 'update-profile';
       render();
-      showToast(out.data?.error || 'Could not update profile');
-    } else {
-      render();
-    }
-  });
+      const payloadBody: Record<string, unknown> = {
+        ...(loginId ? { loginId } : {}),
+        name,
+        nickname,
+        bio,
+        ...(subjectDetails !== undefined ? { subjectDetails } : {}),
+        ...(newPassword ? { newPassword } : {}),
+      };
+      const out = await callOrQueueMutation('Profile update', '/api/auth/update-profile', payloadBody, () => {
+        applyLocalProfileFields(name || state.currentUser.name, nickname, bio, subjectDetails, loginId);
+      });
+      state.busyAction = null;
+      if (!out.queued && out.ok) {
+        if (out.data?.user) {
+          state.currentUser = out.data.user as UserProfile;
+          localStorage.setItem(STORAGE_ACTIVE_USER_KEY, state.currentUser.id);
+        }
+        await reloadWorkspace();
+        showToast(
+          newPassword
+            ? 'Profile, ID & new password saved!'
+            : loginId && state.currentUser.role === 'admin'
+            ? `Profile & Principal ID (${state.currentUser.id}) updated!`
+            : 'Profile updated & synced to Admin!'
+        );
+      } else if (!out.ok) {
+        render();
+        showToast(out.data?.error || 'Could not update profile');
+      } else {
+        render();
+      }
+    });
+  }
 
   document.querySelectorAll<HTMLElement>('[data-nav-tab]').forEach((el) => {
     el.onclick = () => {
       const tab = el.dataset.navTab!;
       if (state.currentUser.role === 'superadmin') {
         state.superAdminTab = tab as SuperAdminTab;
-      } else if (state.currentUser.role === 'admin') {
+      } else if (state.currentUser.role === 'admin' || isCoordinationStaffRole(state.currentUser.role)) {
         state.adminTab = tab as AdminTab;
       } else if (state.currentUser.role === 'teacher') {
         state.teacherTab = tab as TeacherTab;
@@ -2181,6 +4796,9 @@ function bindEvents() {
       render();
       if (state.currentUser.role === 'admin' && state.adminTab === 'analytics' && !state.yearAnalytics) {
         void fetchYearAnalytics();
+      }
+      if (state.currentUser.isMultiCampusHead && state.adminTab === 'campuses') {
+        void loadHeadBranches();
       }
       if (
         state.currentUser.role === 'superadmin' &&
@@ -2198,29 +4816,247 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-demo-gate-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      const tab = btn.getAttribute('data-demo-gate-tab') === 'login' ? 'login' : 'request';
+      state.demoGateTab = tab;
+      state.demoStatusBanner = null;
+      render();
+    };
+  });
+
   document.getElementById('demo-email-gate-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'demo-access') return;
     const fd = new FormData(e.target as HTMLFormElement);
     const email = String(fd.get('email') || '').trim();
     const schoolName = String(fd.get('schoolName') || '').trim();
+    const requesterName = String(fd.get('requesterName') || '').trim();
+    const password = String(fd.get('password') || '').trim();
     if (!email) return;
     state.demoAccessEmail = email;
+    state.demoOtpChannel = 'email';
     state.demoAccessSchoolName = schoolName;
-    state.busyAction = 'demo-access';
+    state.demoAccessRequesterName = requesterName;
+    state.demoAccessPassword = password;
+    if (state.adsterraConfig?.activeGate && (!state.demoAdVerified || !state.demoAdToken)) {
+      void beginDemoAdWatchFlow('request');
+      return;
+    }
+    await submitDemoAccessRequest();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="start-demo-ad-watch"]').forEach((btn) => {
+    btn.onclick = () => {
+      syncDemoGateFormDraft();
+      void beginDemoAdWatchFlow('request');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="demo-ad-retry-blocker"]').forEach((btn) => {
+    btn.onclick = () => {
+      syncDemoGateFormDraft();
+      if (state.demoAdPurpose === 'ai') {
+        if (pendingDemoAiAction) {
+          maybeGateDemoAiAction(pendingDemoAiAction);
+        }
+        return;
+      }
+      void beginDemoAdWatchFlow(state.demoAdPurpose || 'request');
+    };
+  });
+
+  ensureDemoAdDelegatedListeners();
+
+  document.querySelectorAll<HTMLElement>('[data-action="close-demo-ad-modal"]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - lastDemoAdActionTs < 280) return;
+      lastDemoAdActionTs = now;
+      handleCloseDemoAdModal();
+    };
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-action="complete-demo-ad-watch"]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (btn.disabled) return;
+      const now = Date.now();
+      if (now - lastDemoAdActionTs < 280) return;
+      lastDemoAdActionTs = now;
+      void handleCompleteDemoAdWatch();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="request-another-demo"]').forEach((btn) => {
+    btn.onclick = () => {
+      void beginDemoAdWatchFlow('another');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-adblock-tab]').forEach((tabBtn) => {
+    tabBtn.onclick = () => {
+      const target = tabBtn.getAttribute('data-adblock-tab');
+      const root = tabBtn.closest('[data-adblock-guide-root]');
+      if (!target || !root) return;
+      root.querySelectorAll<HTMLElement>('[data-adblock-tab]').forEach((b) => {
+        const isActive = b.getAttribute('data-adblock-tab') === target;
+        b.className = isActive
+          ? 'h-8 px-3 rounded-lg bg-white text-slate-950 font-extrabold text-[11px] cursor-pointer transition-colors'
+          : 'h-8 px-3 rounded-lg bg-white/10 hover:bg-white/20 text-slate-200 font-semibold text-[11px] cursor-pointer transition-colors';
+      });
+      root.querySelectorAll<HTMLElement>('[data-adblock-panel]').forEach((panel) => {
+        panel.classList.toggle('hidden', panel.getAttribute('data-adblock-panel') !== target);
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="close-demo-submitted-popup"]').forEach((btn) => {
+    btn.onclick = () => {
+      state.demoSubmittedPopupOpen = false;
+      if (btn.getAttribute('data-switch-tab') === 'login') {
+        state.demoGateTab = 'login';
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="toggle-demo-ad-mute"]').forEach((btn) => {
+    btn.onclick = () => {
+      const vid = document.getElementById('markit-sponsor-video') as HTMLVideoElement | null;
+      if (!vid) return;
+      vid.muted = !vid.muted;
+      if (!vid.muted) {
+        void vid.play().catch(() => {});
+      }
+      btn.textContent = vid.muted ? '🔇 Unmute' : '🔊 Mute';
+    };
+  });
+
+  if (state.demoAdModalOpen && !state.demoAdBlockerDetected && !state.demoAdUnavailable) {
+    if (state.adsterraConfig?.scriptUrl) {
+      mountAdsterraBannerInSlot();
+    }
+    mountAdsterraNativeInSlot();
+    mountAdsterraExtraSlots();
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-action="recheck-demo-adblock"]').forEach((btn) => {
+    btn.onclick = () => {
+      void runDemoAdBlockGuard(true);
+    };
+  });
+
+  if (state.isDemoMode && !state.demoAdBlockGuardActive) {
+    mountDemoInlineBanner();
+    mountDemoWorkspaceAds();
+  }
+
+  mountSaasLandingMixedAds();
+
+  syncDemoSocialBar();
+
+  syncNativeAndroidAdMobState();
+
+  document.getElementById('demo-approved-login-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'demo-login') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const email = String(fd.get('email') || '').trim();
+    const password = String(fd.get('password') || '').trim();
+    const otp = String(fd.get('otp') || '').trim();
+    if (!email || !password) {
+      showToast('Enter your approved demo email and password.');
+      return;
+    }
+    state.demoAccessEmail = email;
+    state.demoStatusBanner = null;
+    state.busyAction = 'demo-login';
     render();
-    const res = await api('/api/public/demo-access', {
+    const res = await api('/api/public/demo-login', {
       method: 'POST',
-      body: JSON.stringify({ email, schoolName }),
+      body: JSON.stringify({ email, password, otp: otp || undefined }),
     });
     state.busyAction = null;
-    if (res.ok) {
+    if (res.ok && res.data?.requiresAd) {
+      state.demoLoginOtpRequired = false;
+      state.demoLoginExpired = false;
+      state.demoStatusBanner = null;
+      showToast('✓ OTP verified! Watch the quick sponsor ad to enter the demo.');
+      void beginDemoAdWatchFlow('login');
+      return;
+    }
+    if (res.ok && res.data?.unlocked) {
       state.demoAccessUnlocked = true;
-      showToast('Unlimited interactive demo unlocked! Select a portal role to begin.');
+      state.demoLoginOtpRequired = false;
+      state.demoLoginExpired = false;
+      state.demoStatusBanner = null;
+      showToast('Demo OTP verified & workspace unlocked! Choose a role.');
     } else {
-      showToast(res.data?.error || 'Please enter a valid email address.');
+      state.demoLoginOtpRequired = Boolean(res.data?.requiresOtp);
+      state.demoLoginExpired = Boolean(res.data?.expired);
+      const errMsg = String(res.data?.message || res.data?.error || 'Could not verify demo login.');
+      state.demoStatusBanner = errMsg;
+      showToast(errMsg);
     }
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="demo-resend-otp"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const formEmail =
+        document.querySelector<HTMLInputElement>('#demo-approved-login-form input[name="email"]')?.value?.trim() ||
+        state.demoAccessEmail;
+      if (!formEmail) {
+        showToast('Enter your approved demo email first.');
+        return;
+      }
+      state.demoOtpChannel = 'email';
+      const res = await api('/api/public/demo-resend-otp', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: formEmail,
+          otpChannel: 'email',
+        }),
+      });
+      if (res.ok) {
+        state.demoStatusBanner = res.data?.deliveredLive
+          ? 'Fresh 6-digit OTP sent to your Email via Brevo!'
+          : `Fresh 6-digit OTP generated (${res.data?.deliveryNote || 'Super Admin Outbox'}).`;
+        showToast(state.demoStatusBanner);
+      } else {
+        showToast(res.data?.error || 'Could not resend demo OTP.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="request-demo-extension"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const formEmail =
+        document.querySelector<HTMLInputElement>('#demo-approved-login-form input[name="email"]')?.value?.trim() ||
+        state.demoAccessEmail;
+      const daysEl = document.getElementById('demo-extend-days-req') as HTMLInputElement | null;
+      const requestedDays = Math.max(1, Math.min(30, Number(daysEl?.value || 3)));
+      if (!formEmail) {
+        showToast('Enter your demo email to request an extension.');
+        return;
+      }
+      const res = await api('/api/public/demo-extension', {
+        method: 'POST',
+        body: JSON.stringify({ email: formEmail, requestedDays }),
+      });
+      if (res.ok) {
+        state.demoStatusBanner = `Extension request (+${requestedDays} day(s)) sent to Super Admin!`;
+        showToast(state.demoStatusBanner);
+      } else {
+        showToast(res.data?.error || 'Could not send extension request.');
+      }
+      render();
+    };
   });
 
   const existingReceiptFileInput = document.querySelector<HTMLInputElement>('[data-existing-receipt-file]');
@@ -2229,7 +5065,7 @@ function bindEvents() {
       const file = existingReceiptFileInput.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        const out = await compressPhotoSilently(file, 100 * 1024 * 1024, 180_000);
         state.subReceiptImageUrl = out.dataUrl;
         showToast('Receipt picture ready — click Send Receipt to upload!');
       } catch (err) {
@@ -2291,6 +5127,7 @@ function bindEvents() {
     if (typeof val('notes') === 'string') state.subNotes = val('notes')!;
     if (typeof val('paymentReference') === 'string') state.subPaymentReference = val('paymentReference')!;
     if (typeof val('customBankName') === 'string') state.subCustomBankName = val('customBankName')!;
+    if (typeof val('voucherCode') === 'string') state.subVoucherCode = val('voucherCode')!.trim().toUpperCase();
     const payConfirmEl = form.querySelector<HTMLInputElement>('input[data-action="sub-pay-confirmed"]');
     if (payConfirmEl) state.subPaymentConfirmed = payConfirmEl.checked;
   };
@@ -2304,6 +5141,10 @@ function bindEvents() {
       ...(state.publicPricing?.pricingFormula || {}),
       ...(sa?.pricingFormula || {}),
     };
+    const discountPct =
+      state.subPlanType === 'yearly' && state.subAppliedVoucher
+        ? state.subAppliedVoucher.discountPercent
+        : 0;
     return {
       studentsNum,
       teachersNum,
@@ -2312,7 +5153,9 @@ function bindEvents() {
         studentsNum,
         formula,
         Boolean(state.subIncludeHxAI),
-        teachersNum
+        teachersNum,
+        discountPct,
+        mapSelectedModulesToKeys(state.subSelectedModules)
       ),
     };
   };
@@ -2324,7 +5167,7 @@ function bindEvents() {
       if (!file) return;
       try {
         syncSubscribeFormToState();
-        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
+        const out = await compressPhotoSilently(file, 100 * 1024 * 1024, 180_000);
         const { quote } = getCurrentSubQuote();
         const existingTid = (state.subPaymentReference || '').trim();
         const scannedTid = existingTid || `TID-${Math.floor(10000000 + Math.random() * 90000000)}`;
@@ -2464,6 +5307,10 @@ function bindEvents() {
           planType: state.subPlanType || 'monthly',
           selectedModules: state.subSelectedModules,
           includeHxAI: state.subIncludeHxAI,
+          voucherCode:
+            state.subPlanType === 'yearly' && state.subAppliedVoucher
+              ? state.subAppliedVoucher.code
+              : undefined,
           notes,
           paymentMethod: effectiveMethod,
           bankUsed: bankUsed || undefined,
@@ -2485,6 +5332,9 @@ function bindEvents() {
         saveLastCustomerRequest(res.data.request);
         state.subReceiptImageUrl = '';
         state.subScannedReceipt = null;
+        state.subAppliedVoucher = null;
+        state.subVoucherCode = '';
+        state.subVoucherError = null;
         showToast('Request & receipt delivered to Official Onboarding Desk!');
       } else {
         showToast(res.data?.error || 'Could not submit subscription request.');
@@ -2499,8 +5349,69 @@ function bindEvents() {
       const nextPlan = btn.getAttribute('data-sub-plan') as 'monthly' | 'yearly';
       if (nextPlan === 'monthly' || nextPlan === 'yearly') {
         state.subPlanType = nextPlan;
+        if (nextPlan === 'monthly') {
+          state.subAppliedVoucher = null;
+          state.subVoucherError = null;
+        }
         render();
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('input[data-action="sub-voucher-input"]').forEach((inp) => {
+    inp.oninput = () => {
+      state.subVoucherCode = inp.value.toUpperCase();
+      state.subVoucherError = null;
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="apply-sub-voucher"]').forEach((btn) => {
+    btn.onclick = async () => {
+      syncSubscribeFormToState();
+      const code = (state.subVoucherCode || '').trim().toUpperCase();
+      if (!code) {
+        state.subVoucherError = 'Enter a voucher code first.';
+        render();
+        return;
+      }
+      if (state.subPlanType !== 'yearly') {
+        state.subAppliedVoucher = null;
+        state.subVoucherError = 'Discount vouchers are valid ONLY for Yearly plans.';
+        render();
+        return;
+      }
+      state.busyAction = 'apply-sub-voucher';
+      state.subVoucherError = null;
+      render();
+      const res = await api('/api/public/validate-voucher', {
+        method: 'POST',
+        body: JSON.stringify({ code, planType: state.subPlanType }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.voucher) {
+        state.subAppliedVoucher = res.data.voucher;
+        state.subVoucherError = null;
+        showToast(`Voucher ${res.data.voucher.code} applied (-${res.data.voucher.discountPercent}%)!`);
+      } else {
+        state.subAppliedVoucher = null;
+        const errMsg = String(res.data?.error || 'Invalid or expired yearly voucher code.');
+        state.subVoucherError = errMsg;
+        showToast(errMsg);
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-dismiss-module-launch]').forEach((btn) => {
+    btn.onclick = () => {
+      const id = btn.getAttribute('data-dismiss-module-launch') || state.activeModuleLaunch?.id || '';
+      if (id) {
+        try {
+          localStorage.setItem(`markit_module_launch_seen_${id}`, '1');
+        } catch {}
+        state.dismissedModuleLaunchId = id;
+      }
+      render();
     };
   });
 
@@ -2552,12 +5463,55 @@ function bindEvents() {
       render();
       const res = await api('/api/superadmin/customer-requests/status', {
         method: 'POST',
-        body: JSON.stringify({ requestId, paymentVerified: nextVerified }),
+        body: JSON.stringify({
+          requestId,
+          paymentVerified: nextVerified,
+          paymentStatus: nextVerified ? 'received_processing' : 'awaiting_verification',
+          notifyCustomer: nextVerified,
+        }),
       });
       state.busyAction = null;
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
-        showToast(nextVerified ? 'Customer payment marked Verified (Green)!' : 'Customer marked Pending Verification.');
+        const emailLive = Boolean(res.data?.emailSent?.deliveredLive);
+        showToast(
+          nextVerified
+            ? emailLive
+              ? 'Payment confirmed & "Received / Processing" email sent to customer!'
+              : 'Payment confirmed & notification logged in Outbox!'
+            : 'Customer marked Awaiting Bank Check.'
+        );
+      } else {
+        showToast(res.data?.error || 'Could not update payment status.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-customer-reject]').forEach((btn) => {
+    btn.onclick = async () => {
+      const requestId = btn.getAttribute('data-customer-reject') || '';
+      if (!requestId) return;
+      state.busyAction = `reject-customer-${requestId}`;
+      render();
+      const res = await api('/api/superadmin/customer-requests/status', {
+        method: 'POST',
+        body: JSON.stringify({
+          requestId,
+          paymentVerified: false,
+          paymentStatus: 'rejected',
+          notifyCustomer: true,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        const emailLive = Boolean(res.data?.emailSent?.deliveredLive);
+        showToast(
+          emailLive
+            ? 'Marked Not Found in Bank & customer notified by email.'
+            : 'Marked Not Found in Bank & notice logged in Outbox.'
+        );
       } else {
         showToast(res.data?.error || 'Could not update payment status.');
       }
@@ -2601,11 +5555,59 @@ function bindEvents() {
         planType: req.planType,
         studentCount: req.studentCount,
         teacherCount: req.teacherCount,
+        selectedModules: req.selectedModules,
       };
       state.createSchoolPlanType = req.planType;
       state.superAdminTab = 'create';
       render();
       window.scrollTo(0, 0);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-play-guide]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      let key = btn.getAttribute('data-play-guide') || '';
+      if (!key || key === 'current') {
+        if (!state.isAuthenticated) {
+          key = 'login';
+        } else {
+          const role = state.currentUser.role;
+          if (role === 'teacher') {
+            key = String(state.teacherTab) === 'lessons' ? 'diary_courses' : 'teacher_home';
+          } else if (role === 'student') {
+            key = 'student_home';
+          } else if (role === 'admin' || isCoordinationStaffRole(role)) {
+            const tab = String(state.adminTab);
+            if (tab === 'attendance') key = 'attendance';
+            else if (tab === 'fees') key = 'fees';
+            else if (tab === 'exams') key = 'exams';
+            else if (tab === 'timetable' || tab === 'subjects') key = 'timetable';
+            else key = 'admin_overview';
+          } else {
+            key = 'admin_overview';
+          }
+        }
+      }
+      playAudioGuide(key);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-audio-lang-toggle]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const current = getAudioGuideState();
+      const nextLang = current.activeLang === 'ur' ? 'en' : 'ur';
+      if (current.activeKey) {
+        playAudioGuide(current.activeKey, nextLang);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="stop-audio-guide"]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      stopAudioGuide();
     };
   });
 
@@ -2853,56 +5855,22 @@ function bindEvents() {
         URL.revokeObjectURL(url);
         showToast('Complete school backup (.json) downloaded');
       };
-    } else if (act === 'enable-push-notifications') {
-      el.onclick = async () => {
-        const perm = await requestPushPermission();
-        if (perm === 'granted' && authToken && state.isOnline) {
-          await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-          await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
-          const testRes = await api('/api/push/test', { method: 'POST' });
-          if (!testRes.ok || !(testRes.data?.sent > 0)) {
-            void triggerDeviceNotification(
-              'MarkIt Push Active',
-              `Background push alerts enabled for ${state.currentUser.name} (${state.currentUser.id}).`,
-              `markit-push-active-${state.currentUser.id}`
-            );
-          }
-          showToast('Background Push Alerts enabled! Alerts stay active even after Sign Out until another user signs in.');
-        } else if (perm === 'denied') {
-          showToast('Notifications blocked in browser settings. Please allow notifications for this site.');
-        } else {
-          showToast('Notification permission status: ' + perm);
-        }
+    } else if (act === 'announcement-category-change') {
+      el.onchange = () => {
+        state.announcementDraftCategory = (el as HTMLSelectElement).value as AnnouncementCategory;
+        render();
       };
-    } else if (act === 'test-push-notifications') {
-      el.onclick = async () => {
-        const perm = await requestPushPermission();
-        if (perm !== 'granted') {
-          showToast(
-            perm === 'denied'
-              ? 'Notifications are blocked in browser settings.'
-              : 'Please allow notification permission first.'
-          );
-          return;
-        }
-        if (authToken && state.isOnline) {
-          await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
-          const res = await api('/api/push/test', { method: 'POST' });
-          if (res.ok && res.data?.sent > 0) {
-            showToast(`Test push delivered to ${res.data.sent} subscribed device(s).`);
-            return;
-          }
-        }
-        await triggerDeviceNotification(
-          'MarkIt Test Alert',
-          `Live notification check for ${state.currentUser.name} (${state.currentUser.id}).`,
-          `markit-test-${Date.now()}`
-        );
-        showToast('Local test alert triggered!');
+    } else if (act === 'announcement-class-change') {
+      el.onchange = () => {
+        state.announcementDraftClassName = (el as HTMLSelectElement).value;
+        state.announcementDraftSectionCode = '';
+        render();
       };
     } else if (act === 'announcement-audience-change') {
       el.onchange = () => {
         state.announcementDraftAudience = (el as HTMLSelectElement).value as AnnouncementAudience;
+        state.announcementDraftTargetUserIds = [];
+        render();
       };
     } else if (act === 'clear-announcement-image') {
       el.onclick = () => {
@@ -3008,7 +5976,7 @@ function bindEvents() {
             reason: 'Requested from My Profile screen',
           }),
         });
-        showToast(res.ok ? 'Reset request sent to Admin (from Inside App)!' : res.data?.error || 'Could not send request');
+        showToast(res.ok ? 'Reset request sent to Principal (from Inside App)!' : res.data?.error || 'Could not send request');
       };
     } else if (act === 'change-date') {
       el.onchange = async () => {
@@ -3055,6 +6023,65 @@ function bindEvents() {
         });
         downloadExcelCsv(`MarkIt_Attendance_${state.selectedDate}.csv`, rows);
         showToast('Attendance Excel sheet downloaded');
+      };
+    } else if (act === 'admin-export-formatted-xlsx') {
+      el.onclick = () => {
+        const rows: Array<Array<string | number>> = [];
+        state.classes.forEach((c) => {
+          c.students.forEach((s) => {
+            const feeMatch = state.feeChallans.find(
+              (f) => f.studentId === s.id
+            );
+            rows.push([
+              state.selectedDate,
+              c.gradeLabel,
+              c.teacherName,
+              s.id,
+              s.name,
+              s.status,
+              feeMatch ? `${feeMatch.status.toUpperCase()} (Rs. ${feeMatch.netAmount})` : 'No Challan',
+            ]);
+          });
+        });
+        triggerXlsxDownload({
+          fileName: `${(state.currentUser.campusCode || 'MarkIt')}_Campus_Report_${state.selectedDate}.xlsx`,
+          sheetName: 'Campus Records',
+          title: `${state.currentUser.campusName || state.currentUser.schoolName || 'MarkIt Campus'} — Formatted Record`,
+          subtitle: `Date: ${state.selectedDate} · Classes: ${state.classes.length} · Directory: ${state.directory.length} Users · Storage: ${state.schoolStorage?.usedMb ?? 0}/${state.schoolStorage?.limitMb ?? 50} MB`,
+          headers: ['Date', 'Class / Section', 'Class Teacher', 'Student ID', 'Student Name', 'Attendance', 'Fee Status'],
+          rows: rows.length > 0 ? rows : [[state.selectedDate, '—', '—', '—', 'No student attendance rows yet', '—', '—']],
+        });
+        showToast('Formatted Campus Excel (.xlsx) downloaded!');
+      };
+    } else if (act === 'admin-export-formatted-pdf') {
+      el.onclick = () => {
+        const rows: Array<Array<string | number>> = [];
+        state.classes.forEach((c) => {
+          c.students.forEach((s) => {
+            const feeMatch = state.feeChallans.find((f) => f.studentId === s.id);
+            rows.push([
+              c.gradeLabel,
+              s.id,
+              s.name,
+              s.status,
+              c.teacherName,
+              feeMatch ? `${feeMatch.status.toUpperCase()} (Rs. ${feeMatch.netAmount})` : '—',
+            ]);
+          });
+        });
+        const docObj = buildDocumentFromTableOrText({
+          title: `${state.currentUser.campusName || state.currentUser.schoolName || 'MarkIt Campus'} — Official Campus Report`,
+          subtitle: `Date: ${state.selectedDate} · Classes: ${state.classes.length} · Teachers: ${state.directory.filter((d) => d.role === 'teacher').length} · Students: ${state.directory.filter((d) => d.role === 'student').length}`,
+          fileName: `${(state.currentUser.campusCode || 'MarkIt')}_Campus_Report_${state.selectedDate}`,
+          generatedBy: `${state.currentUser.name} (${state.currentUser.id})`,
+          table: {
+            title: `Campus Attendance & Fee Summary (${state.selectedDate})`,
+            columns: ['Class', 'Student ID', 'Student Name', 'Attendance', 'Class Teacher', 'Fee Challan'],
+            rows: rows.length > 0 ? rows : [['—', '—', 'No student records for selected date', '—', '—', '—']],
+          },
+        });
+        triggerPdfExport(docObj);
+        showToast('Formatted Campus PDF (.pdf) downloaded!');
       };
     } else if (act === 'download-db-backup') {
       el.onclick = async () => {
@@ -3119,7 +6146,7 @@ function bindEvents() {
         }
         state.busyAction = 'test-custom-fb';
         render();
-        const res = await (await cloud()).testCustomSchoolFirestoreConnection(schoolId, cfg);
+        const res = await testCustomSchoolFirestoreConnection(schoolId, cfg);
         state.busyAction = null;
         render();
         if (res.ok) {
@@ -3147,7 +6174,7 @@ function bindEvents() {
           const customCfg = state.schoolFirebaseConfig;
           if (customCfg?.enabled && customCfg.projectId && customCfg.apiKey && customCfg.appId) {
             const schoolId = state.currentUser.schoolId || 'default-school';
-            const out = await (await cloud()).syncWorkspaceToCustomSchoolFirestore({
+            const out = await syncWorkspaceToCustomSchoolFirestore({
               schoolId,
               schoolName: state.currentUser.schoolName || state.currentUser.campusName,
               schoolCode: state.currentUser.campusCode,
@@ -3171,7 +6198,7 @@ function bindEvents() {
               `Synced ${out.syncedClasses} classes to School Firebase (${out.projectId} · ${out.email})`
             );
           } else {
-            const out = await (await cloud()).syncWorkspaceSnapshotToFirestore({
+            const out = await syncWorkspaceSnapshotToFirestore({
               dateKey: state.selectedDate,
               classes: state.classes,
               leaveRequests: state.leaveRequests,
@@ -3255,6 +6282,7 @@ function bindEvents() {
             state.schoolLogo = res.data.schoolLogo;
             state.currentUser = { ...state.currentUser, schoolLogo: res.data.schoolLogo };
             await reloadWorkspace();
+            void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
             showToast('Custom school logo saved!');
           } else {
             showToast(res.data?.error || 'Could not save school logo');
@@ -3279,7 +6307,13 @@ function bindEvents() {
         if (res.ok) {
           state.schoolLogo = undefined;
           state.currentUser = { ...state.currentUser, schoolLogo: undefined };
+          try {
+            localStorage.removeItem('markit_custom_school_logo');
+          } catch {
+            // ignore
+          }
           await reloadWorkspace();
+          void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
           showToast('School logo reset to default');
         } else {
           render();
@@ -3291,6 +6325,10 @@ function bindEvents() {
         state.sectionGradeFilter = (el as HTMLSelectElement).value || 'Nursery';
         render();
       };
+    } else if (act === 'open-hxai-popup' || act === 'open-voice-command') {
+      el.onclick = () => {
+        openHxAIQuickChatPopup();
+      };
     } else if (act === 'goto-login') {
       el.onclick = () => {
         state.routePath = '/login';
@@ -3299,13 +6337,16 @@ function bindEvents() {
       };
     } else if (act === 'goto-home') {
       el.onclick = () => {
-        state.routePath = '/';
-        window.history.pushState({}, '', '/');
+        const nextHome = isNativeAppWrapper() ? '/home' : '/';
+        state.forceLoginMode = false;
+        state.routePath = nextHome;
+        window.history.pushState({}, '', nextHome);
         render();
       };
     } else if (act === 'open-school-markaz-demo') {
       el.onclick = () => {
         state.schoolMarkazDemoModalOpen = true;
+        void fetchPublicAdsterraConfig();
         render();
       };
     } else if (act === 'close-school-markaz-demo') {
@@ -3339,12 +6380,18 @@ function bindEvents() {
           ...(state.publicPricing?.pricingFormula || {}),
           ...(sa?.pricingFormula || {}),
         };
+        const discountPct =
+          state.subPlanType === 'yearly' && state.subAppliedVoucher
+            ? state.subAppliedVoucher.discountPercent
+            : 0;
         const quote = calculateSaasSubscriptionQuote(
           state.subPlanType || 'monthly',
           studentsNum,
           formula,
           Boolean(state.subIncludeHxAI),
-          teachersNum
+          teachersNum,
+          discountPct,
+          mapSelectedModulesToKeys(state.subSelectedModules)
         );
         const priceEl = document.querySelector('[data-sub-live-price]');
         const studEl = document.querySelector('[data-sub-live-students]');
@@ -3530,7 +6577,30 @@ function bindEvents() {
     } else if (act === 'close-admin-launch-popup') {
       el.onclick = () => {
         state.adminLaunchPopupOpen = false;
+        if (state.currentUser?.id && !state.isDemoMode) {
+          try {
+            localStorage.setItem(`markit_launch_popup_seen_${state.currentUser.id.toLowerCase()}`, '1');
+          } catch {}
+        }
         syncLaunchCountdownTicker();
+        render();
+      };
+    } else if (act === 'open-install-apk-modal') {
+      el.onclick = () => {
+        if (isMobileOrAndroidClient()) return;
+        void openInstallApkModalNow();
+      };
+    } else if (act === 'close-install-apk-modal') {
+      el.onclick = () => {
+        state.installApkModalOpen = false;
+        state.installDownloadState = {
+          ...state.installDownloadState,
+          activeTarget: null,
+          progress: 0,
+          statusText: '',
+          animateOpenOnce: true,
+          downloadError: undefined,
+        };
         render();
       };
     } else if (act === 'course-date-filter') {
@@ -3704,6 +6774,7 @@ function bindEvents() {
       const payload = startDemoRole(role);
       applyWorkspace(payload);
       render();
+      startDemoAdBlockMonitor();
       showToast(`Entered Zero-DB Demo Mode as ${payload.user.name} (${role.toUpperCase()}).`);
     };
   });
@@ -3759,14 +6830,23 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-user]').forEach((el) => {
     el.onclick = async () => {
       const userId = el.dataset.deleteUser;
-      if (!userId) return;
+      if (!userId || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const row = el.closest('tr, .card-surface, .card-surface-3d');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/users/${encodeURIComponent(userId)}`, {
         method: 'DELETE',
       });
       if (res.ok) {
+        state.directory = state.directory.filter((u) => u.id !== userId);
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast(`User ${userId} deleted permanently`);
       } else {
+        delete el.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete user');
       }
     };
@@ -3823,7 +6903,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-analytics-mode]').forEach((el) => {
     el.onclick = () => {
-      state.analyticsViewMode = el.dataset.analyticsMode as 'class' | 'student';
+      state.analyticsViewMode = el.dataset.analyticsMode as 'class' | 'student' | 'teacher';
       render();
     };
   });
@@ -3843,9 +6923,44 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-assign-incharge]').forEach((el) => {
+  document.querySelectorAll<HTMLElement>('[data-pick-analytics-teacher]').forEach((el) => {
+    el.onclick = () => {
+      state.analyticsTeacherId = el.dataset.pickAnalyticsTeacher!;
+      state.analyticsViewMode = 'teacher';
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-teacher-analytics]').forEach((el) => {
     el.onclick = async () => {
-      const gradeCode = el.dataset.assignIncharge!;
+      state.adminTab = 'analytics';
+      state.analyticsViewMode = 'teacher';
+      if (!state.yearAnalytics) {
+        await fetchYearAnalytics();
+      }
+      render();
+    };
+  });
+
+  const teacherSearchInput = document.querySelector<HTMLInputElement>('input[data-action="analytics-teacher-search"]');
+  if (teacherSearchInput) {
+    teacherSearchInput.oninput = (e) => {
+      state.analyticsTeacherSearch = (e.target as HTMLInputElement).value;
+      render();
+    };
+  }
+
+  const selectTeacherEl = document.querySelector<HTMLSelectElement>('select[data-action="select-analytics-teacher"]');
+  if (selectTeacherEl) {
+    selectTeacherEl.onchange = (e) => {
+      state.analyticsTeacherId = (e.target as HTMLSelectElement).value;
+      render();
+    };
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-assign-incharge], [data-save-incharge]').forEach((el) => {
+    el.onclick = async () => {
+      const gradeCode = el.dataset.assignIncharge || el.dataset.saveIncharge!;
       const sel = document.getElementById(`incharge-select-${gradeCode}`) as HTMLSelectElement | null;
       const teacherId = sel?.value || '';
       if (!teacherId) return;
@@ -3905,6 +7020,404 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-finance-subtab]').forEach((el) => {
+    el.onclick = () => {
+      if (state.currentUser.role === 'admin' && state.adminTab !== 'fees') {
+        state.adminTab = 'fees';
+      }
+      state.financeSubTab = (el.dataset.financeSubtab as PortalState['financeSubTab']) || 'challans';
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-sidebar-group]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const groupId = btn.dataset.toggleSidebarGroup;
+      if (!groupId) return;
+      const current = new Set(state.sidebarExpandedGroups || []);
+      if (current.has(groupId)) {
+        current.delete(groupId);
+      } else {
+        current.add(groupId);
+      }
+      state.sidebarExpandedGroups = Array.from(current);
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sidebar-course-class]').forEach((btn) => {
+    btn.onclick = () => {
+      const cls = btn.dataset.sidebarCourseClass || 'All';
+      state.adminTab = 'courses';
+      state.courseClassFilter = cls;
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sidebar-teacher-subject]').forEach((btn) => {
+    btn.onclick = () => {
+      const scId = btn.dataset.sidebarTeacherSubject || '';
+      state.teacherTab = 'courses';
+      state.teacherCourseSubTab = 'syllabus';
+      state.courseClassFilter = scId || 'All';
+      state.courseSelectedSubjectId = scId;
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sidebar-student-subject]').forEach((btn) => {
+    btn.onclick = () => {
+      const scId = btn.dataset.sidebarStudentSubject || '';
+      state.studentTab = 'courses';
+      state.studentCourseSubTab = 'all';
+      state.courseClassFilter = scId || 'All';
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-missing-banner]').forEach((btn) => {
+    btn.onclick = () => {
+      state.missingTeacherBannerExpanded = !state.missingTeacherBannerExpanded;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-dismiss-missing-banner]').forEach((btn) => {
+    btn.onclick = () => {
+      state.missingTeacherBannerDismissed = true;
+      render();
+    };
+  });
+
+  const jumpToCard = (targetId: string) => {
+    const el = document.getElementById(targetId);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('card-jump-highlight');
+    void el.offsetWidth;
+    el.classList.add('card-jump-highlight');
+    setTimeout(() => el.classList.remove('card-jump-highlight'), 1300);
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-open-teacher-att-sub]').forEach((el) => {
+    el.onclick = () => {
+      state.adminTab = 'overview';
+      state.mobileDrawerOpen = false;
+      render();
+      setTimeout(() => jumpToCard('admin-teacher-attendance-section'), 60);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-card-target]').forEach((el) => {
+    el.onclick = () => {
+      const targetId = el.dataset.openCardTarget || '';
+      const tab = el.dataset.openCardTab;
+      if (tab && state.currentUser.role === 'admin') {
+        state.adminTab = tab as PortalState['adminTab'];
+      }
+      state.mobileDrawerOpen = false;
+      render();
+      if (targetId) {
+        setTimeout(() => jumpToCard(targetId), 60);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-action="fee-launch-class-filter"]').forEach((sel) => {
+    sel.onchange = () => {
+      state.feeLaunchClassFilter = sel.value || 'All';
+      render();
+    };
+  });
+
+  document.getElementById('teacher-att-window-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const startTime = String(fd.get('startTime') || '08:00');
+    const endTime = String(fd.get('endTime') || '09:00');
+    const reminderEnabled = form.querySelector<HTMLInputElement>('input[name="reminderEnabled"]')?.checked ?? true;
+    state.busyAction = 'save-att-window';
+    render();
+    const res = await api('/api/admin/teacher-attendance-window', {
+      method: 'POST',
+      body: JSON.stringify({ startTime, endTime, reminderEnabled }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Attendance window saved (${startTime} – ${endTime})`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save attendance window');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="remind-unmarked-teachers"]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.busyAction === 'remind-teachers') return;
+      state.busyAction = 'remind-teachers';
+      render();
+      const res = await api('/api/admin/teacher-attendance-remind', {
+        method: 'POST',
+        body: JSON.stringify({ dateKey: state.selectedDate || getTodayDateKey() }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Reminder sent to ${res.data?.remindedCount ?? 0} unmarked teacher(s)`);
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not send reminders');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-scroll-to]').forEach((el) => {
+    el.onclick = () => {
+      const targetId = el.dataset.scrollTo;
+      if (!targetId) return;
+      document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-assign-cover-teacher]').forEach((el) => {
+    el.onclick = async () => {
+      const permanentTeacherId = el.dataset.assignCoverTeacher!;
+      const sel = document.getElementById(`cover-pick-${permanentTeacherId}`) as HTMLSelectElement | null;
+      const substituteTeacherId = sel?.value || '';
+      if (!substituteTeacherId) {
+        showToast('Please select an available teacher first');
+        return;
+      }
+      const res = await api('/api/teacher/substitutions', {
+        method: 'POST',
+        body: JSON.stringify({
+          permanentTeacherId,
+          substituteTeacherId,
+          startDate: state.selectedDate || getTodayDateKey(),
+          durationDays: 1,
+          reason: 'Daily Substitute Teacher',
+        }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Substitute teacher assigned!');
+      } else {
+        showToast(res.data?.error || 'Could not assign substitute teacher');
+      }
+    };
+  });
+
+  document.getElementById('auto-fee-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const enabled = form.querySelector<HTMLInputElement>('input[name="enabled"]')?.checked ?? false;
+    const autoLockOnOverdue = form.querySelector<HTMLInputElement>('input[name="autoLockOnOverdue"]')?.checked ?? true;
+    state.busyAction = 'save-auto-fee';
+    render();
+    const res = await api('/api/admin/auto-fee-config', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled,
+        dayOfMonth: Number(fd.get('dayOfMonth') || 1),
+        defaultTuitionFee: Number(fd.get('defaultTuitionFee') || 0),
+        dueDateDaysAfter: Number(fd.get('dueDateDaysAfter') || 10),
+        graceDays: Number(fd.get('graceDays') || 5),
+        dailyFineRate: Number(fd.get('dailyFineRate') || 100),
+        autoLockOnOverdue,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Automatic monthly fee settings saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save auto-fee settings');
+    }
+  });
+
+  document.getElementById('default-salary-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target as HTMLFormElement);
+    const defaultSalary = Number(fd.get('defaultSalary') || 0);
+    state.busyAction = 'save-default-salary';
+    render();
+    const res = await api('/api/admin/salaries/set', {
+      method: 'POST',
+      body: JSON.stringify({ defaultSalary }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Default monthly salary set to Rs. ${defaultSalary.toLocaleString()}`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save default salary');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-save-teacher-salary]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.saveTeacherSalary!;
+      const input = document.getElementById(`sal-input-${teacherId}`) as HTMLInputElement | null;
+      const amount = Number(input?.value || 0);
+      const res = await api('/api/admin/salaries/set', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, amount }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Salary updated for ${teacherId}`);
+      } else {
+        showToast(res.data?.error || 'Could not save salary');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pay-salary]').forEach((el) => {
+    el.onclick = async () => {
+      const teacherId = el.dataset.paySalary!;
+      const monthKey = el.dataset.salaryMonth || state.salaryMonthFilter || getTodayDateKey().slice(0, 7);
+      const input = document.getElementById(`sal-input-${teacherId}`) as HTMLInputElement | null;
+      const amount = input ? Number(input.value || 0) : undefined;
+      const res = await api('/api/admin/salaries/pay', {
+        method: 'POST',
+        body: JSON.stringify({ teacherId, monthKey, ...(amount ? { amount } : {}) }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Salary marked paid for ${teacherId}`);
+      } else {
+        showToast(res.data?.error || 'Could not record salary payment');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-pay-all-salaries]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.busyAction === 'pay-all-salaries') return;
+      const monthKey = el.dataset.payAllSalaries || state.salaryMonthFilter || getTodayDateKey().slice(0, 7);
+      state.busyAction = 'pay-all-salaries';
+      render();
+      const res = await api('/api/admin/salaries/pay-all', {
+        method: 'POST',
+        body: JSON.stringify({ monthKey }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Paid ${res.data?.paidCount ?? 0} pending teacher salary/salaries!`);
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not process pending salaries');
+      }
+    };
+  });
+
+  document.getElementById('finance-expense-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'finance-expense-add') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'finance-expense-add';
+    render();
+    const res = await api('/api/coordination', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'expense-add',
+        category: String(fd.get('category') || 'Other'),
+        title: String(fd.get('title') || '').trim(),
+        amount: Number(fd.get('amount') || 0),
+        dateKey: String(fd.get('dateKey') || getTodayDateKey()),
+        paymentMode: String(fd.get('paymentMode') || 'Cash'),
+        notes: String(fd.get('notes') || '').trim() || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Expense recorded!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not add expense');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-finance-expense-delete]').forEach((el) => {
+    el.onclick = async () => {
+      const expenseId = el.dataset.financeExpenseDelete!;
+      const res = await api('/api/coordination', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'expense-delete', expenseId }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Expense removed');
+      } else {
+        showToast(res.data?.error || 'Could not delete expense');
+      }
+    };
+  });
+
+  document.getElementById('create-section-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-section') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const gradeCode = String(fd.get('gradeCode') || state.sectionGradeFilter || '').trim();
+    const sectionLetter = String(fd.get('sectionLetter') || '').trim().toUpperCase();
+    const maxCapacity = Number(fd.get('maxCapacity') || 50);
+    if (!sectionLetter) return;
+    state.busyAction = 'create-section';
+    render();
+    const res = await api('/api/admin/sections/create', {
+      method: 'POST',
+      body: JSON.stringify({ gradeCode, sectionLetter, maxCapacity }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast(`Section ${sectionLetter} created for ${gradeCode}!`);
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not create section');
+    }
+  });
+
+  document.getElementById('head-create-branch-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-branch') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    state.busyAction = 'create-branch';
+    render();
+    const res = await api('/api/head/campuses', {
+      method: 'POST',
+      body: JSON.stringify({
+        branchName: String(fd.get('branchName') || '').trim(),
+        branchCode: String(fd.get('branchCode') || '').trim() || undefined,
+        principalName: String(fd.get('principalName') || '').trim(),
+        adminId: String(fd.get('adminId') || '').trim(),
+        adminPassword: String(fd.get('adminPassword') || '').trim(),
+        maxStudents: Number(fd.get('maxStudents') || 0),
+        maxTeachers: Number(fd.get('maxTeachers') || 0),
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await loadHeadBranches();
+      showToast('Branch campus & Principal login created!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not create branch campus');
+    }
+  });
+
   document.querySelectorAll<HTMLElement>('[data-action="auto-assign-faculty"]').forEach((el) => {
     el.onclick = async () => {
       if (state.busyAction === 'auto-assign-faculty') return;
@@ -3918,7 +7431,7 @@ function bindEvents() {
       if (res.ok) {
         await reloadWorkspace();
         showToast(
-          `Auto-assigned ${res.data.assignedInchargesCount || 0} class(es) & ${res.data.assignedPeriodSlotsCount || 0} shifting periods (max ${res.data.maxLecturesPerTeacher}/${res.data.totalTeachingPeriods} per teacher)`
+          `Timetable filled for ${res.data.assignedInchargesCount || 0} class(es) and ${res.data.assignedPeriodSlotsCount || 0} periods (max ${res.data.maxLecturesPerTeacher}/${res.data.totalTeachingPeriods} per teacher)`
         );
       } else {
         render();
@@ -3949,22 +7462,282 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-subject]').forEach((el) => {
     el.onclick = async () => {
       const id = el.dataset.deleteSubject!;
+      if (!id || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const row = el.closest('tr, .card-surface, .card-surface-3d');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/subjects/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.subjectClasses = state.subjectClasses.filter((s) => s.id !== id);
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Subject removed');
+      } else {
+        delete el.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
+        showToast(res.data?.error || 'Could not remove subject');
       }
     };
   });
 
+  const deleteNotificationWithSlide = async (id: string) => {
+    if (!id) return;
+    const row = document.querySelector<HTMLElement>(`[data-notif-row="${CSS.escape(id)}"]`);
+    if (row?.dataset.deleting === '1') return;
+    if (row) row.dataset.deleting = '1';
+    const card = document.querySelector<HTMLElement>(`[data-notif-swipe-card="${CSS.escape(id)}"]`);
+    if (card) {
+      card.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease';
+      card.style.transform = 'translateX(-112%)';
+      card.style.opacity = '0';
+    }
+    if (row) {
+      row.classList.add('is-deleting');
+    }
+    window.setTimeout(() => {
+      const savedScrollY = window.scrollY;
+      state.notifications = state.notifications.filter((n) => n.id !== id);
+      if (state.isAuthenticated && !state.isDemoMode) {
+        try {
+          const cached = loadCachedWorkspaceForRememberedUser();
+          if (cached?.workspace) {
+            cached.workspace.notifications = state.notifications;
+            cacheWorkspaceLocally(cached);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      render();
+      window.scrollTo(0, savedScrollY);
+    }, 240);
+    await api(`/api/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  };
+
   document.querySelectorAll<HTMLElement>('[data-mark-notif-read]').forEach((el) => {
-    el.onclick = async () => {
+    el.onclick = async (e) => {
+      e.stopPropagation();
       const id = el.dataset.markNotifRead!;
       await api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
       state.notifications = state.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
       render();
     };
   });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-notif]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const id = el.dataset.deleteNotif!;
+      void deleteNotificationWithSlide(id);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-notif-swipe-card]').forEach((card) => {
+    const id = card.dataset.notifSwipeCard || '';
+    if (!id) return;
+    let startX = 0;
+    let startY = 0;
+    let deltaX = 0;
+    let dragging = false;
+    let horizontalLocked = false;
+
+    const onStart = (x: number, y: number) => {
+      startX = x;
+      startY = y;
+      deltaX = 0;
+      dragging = true;
+      horizontalLocked = false;
+      card.classList.add('is-dragging');
+    };
+
+    const onMove = (x: number, y: number, preventDefault?: () => void) => {
+      if (!dragging) return;
+      const dx = x - startX;
+      const dy = y - startY;
+      if (!horizontalLocked) {
+        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+          dragging = false;
+          card.classList.remove('is-dragging');
+          return;
+        }
+        if (dx < -8 && Math.abs(dx) > Math.abs(dy)) {
+          horizontalLocked = true;
+          card.closest('.notif-swipe-row')?.classList.add('is-swiping');
+        }
+      }
+      if (horizontalLocked) {
+        preventDefault?.();
+        deltaX = Math.min(0, dx);
+        card.style.transform = `translateX(${deltaX}px)`;
+        card.style.opacity = String(Math.max(0.35, 1 + deltaX / 240));
+      }
+    };
+
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      card.classList.remove('is-dragging');
+      const row = card.closest('.notif-swipe-row');
+      if (deltaX <= -72) {
+        card.dataset.swiped = '1';
+        row?.classList.add('is-deleting');
+        void deleteNotificationWithSlide(id);
+      } else {
+        if (Math.abs(deltaX) > 10) {
+          card.dataset.swiped = '1';
+          window.setTimeout(() => {
+            delete card.dataset.swiped;
+          }, 260);
+        }
+        card.style.transform = '';
+        card.style.opacity = '';
+        row?.classList.remove('is-swiping');
+      }
+    };
+
+    card.addEventListener(
+      'touchstart',
+      (e) => {
+        if ((e.target as HTMLElement)?.closest('button')) return;
+        const t = e.touches[0];
+        if (t) onStart(t.clientX, t.clientY);
+      },
+      { passive: true }
+    );
+    card.addEventListener(
+      'touchmove',
+      (e) => {
+        const t = e.touches[0];
+        if (t) onMove(t.clientX, t.clientY, () => e.preventDefault());
+      },
+      { passive: false }
+    );
+    card.addEventListener('touchend', onEnd);
+    card.addEventListener('touchcancel', onEnd);
+
+    card.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || (e.target as HTMLElement)?.closest('button')) return;
+      onStart(e.clientX, e.clientY);
+      const handleWinMove = (me: MouseEvent) => onMove(me.clientX, me.clientY);
+      const handleWinUp = () => {
+        window.removeEventListener('mousemove', handleWinMove);
+        window.removeEventListener('mouseup', handleWinUp);
+        onEnd();
+      };
+      window.addEventListener('mousemove', handleWinMove);
+      window.addEventListener('mouseup', handleWinUp);
+    });
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-open-notif-tab]').forEach((card) => {
+    card.onclick = async (e) => {
+      if (
+        card.dataset.swiped === '1' ||
+        (e.target as HTMLElement)?.closest('[data-mark-notif-read],[data-delete-notif]')
+      ) {
+        return;
+      }
+      const id = card.dataset.openNotifId || '';
+      const tab = card.dataset.openNotifTab || '';
+      if (id) {
+        void api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
+        state.notifications = state.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
+      }
+      state.notifPanelOpen = false;
+      if (tab) {
+        if (state.currentUser.role === 'admin') {
+          state.adminTab = tab as AdminTab;
+          if (tab === 'exams') state.adminExamSubTab = 'results';
+        } else if (state.currentUser.role === 'teacher') {
+          state.teacherTab = tab as TeacherTab;
+        } else if (state.currentUser.role === 'student') {
+          state.studentTab = tab as StudentTab;
+        }
+      }
+      render();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="clear-remembered-login"]').forEach((el) => {
+    el.onclick = () => {
+      clearRememberedLogin();
+      void clearDeviceUserInServiceWorker();
+      const desktopBridge = (window as unknown as {
+        markitDesktop?: {
+          registerDeviceNotifications?: (payload: {
+            deviceId: string;
+            userId: string;
+            apiBaseUrl: string;
+            schoolLogoUrl?: string;
+          }) => Promise<void>;
+        };
+      }).markitDesktop;
+      void desktopBridge?.registerDeviceNotifications?.({
+        deviceId: state.deviceId,
+        userId: '',
+        apiBaseUrl: getConfiguredApiBaseUrl(),
+        schoolLogoUrl: '',
+      });
+      state.loginUserId = '';
+      render();
+      showToast('Switched account — enter a new ID to sign in.');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="enable-device-push"]').forEach((el) => {
+    el.onclick = async () => {
+      const res = await subscribeToWebPush(getConfiguredApiBaseUrl(), authToken, state.deviceId);
+      if (state.isAuthenticated) {
+        await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+      }
+      render();
+      showToast(
+        res.ok
+          ? 'Device notifications & vibration enabled!'
+          : res.error || 'Could not enable browser push.'
+      );
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="test-device-push"]').forEach((el) => {
+    el.onclick = async () => {
+      const logoIcon = resolveSchoolLogoIconUrl(
+        state.currentUser.schoolId,
+        state.schoolLogo || state.currentUser.schoolLogo,
+        getConfiguredApiBaseUrl()
+      );
+      await triggerDeviceNotification(
+        `${state.currentUser.schoolName || state.currentUser.campusName || 'School'} · Test Alert`,
+        'Alerts, school logo icon & vibration are active on this device.',
+        `markit-test-${Date.now()}`,
+        logoIcon
+      );
+      if (authToken && state.isOnline && !state.isDemoMode) {
+        void api('/api/push/test', {
+          method: 'POST',
+          body: JSON.stringify({ deviceId: state.deviceId }),
+        });
+      }
+      showToast('Test notification sent with vibration & school logo!');
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-notif-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      state.notifFilterTab = (btn.getAttribute('data-notif-tab') as any) || 'all';
+      render();
+    };
+  });
+  const notifSearchInput = document.querySelector<HTMLInputElement>('[data-notif-search-id]');
+  if (notifSearchInput) {
+    notifSearchInput.oninput = () => {
+      state.notifSearchId = notifSearchInput.value;
+      render();
+    };
+  }
 
   document.querySelectorAll<HTMLElement>('[data-approve-reset]').forEach((el) => {
     el.onclick = async () => {
@@ -4181,36 +7954,28 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-approve-leave]').forEach((el) => {
-    el.onclick = async () => {
-      const res = await api(`/api/leaves/${el.dataset.approveLeave}/status`, {
-        method: 'POST',
-        body: JSON.stringify({ status: 'Approved' }),
-      });
-      if (res.ok) {
+  document.querySelectorAll<HTMLButtonElement>('[data-approve-leave],[data-reject-leave]').forEach(el=>{
+    el.onclick=async ev=>{
+      ev.preventDefault();
+      const id=el.dataset.approveLeave||el.dataset.rejectLeave;
+      if(!id||el.disabled)return;
+      const status=el.dataset.approveLeave?'Approved':'Rejected';
+      const row=state.leaveRequests.find(l=>l.id===id);
+      const buttons=Array.from(document.querySelectorAll<HTMLButtonElement>('[data-approve-leave],[data-reject-leave]')).filter(b=>(b.dataset.approveLeave||b.dataset.rejectLeave)===id);
+      buttons.forEach(b=>b.disabled=true);
+      const send=()=>api('/api/leaves/'+encodeURIComponent(id)+'/status',{method:'POST',body:JSON.stringify({status})});
+      let res=await send();
+      if(res.networkError&&navigator.onLine){await new Promise(resolve=>setTimeout(resolve,700));res=await send()}
+      if(res.ok&&res.data?.leaveRequest){
+        if(row)Object.assign(row,res.data.leaveRequest);
+        render();showToast(status==='Approved'?'Approved · Attendance marked L':'Leave declined');
         await reloadWorkspace();
-        showToast('Leave accepted & attendance marked as Leave (L)');
-      } else {
-        showToast(res.data?.error || 'Could not accept leave');
+      }else{
+        buttons.forEach(b=>b.disabled=false);showToast(res.data?.error||'Leave was not confirmed.');
+        if(res.status===409)await reloadWorkspace();
       }
     };
   });
-
-  document.querySelectorAll<HTMLElement>('[data-reject-leave]').forEach((el) => {
-    el.onclick = async () => {
-      const res = await api(`/api/leaves/${el.dataset.rejectLeave}/status`, {
-        method: 'POST',
-        body: JSON.stringify({ status: 'Rejected' }),
-      });
-      if (res.ok) {
-        await reloadWorkspace();
-        showToast('Leave rejected');
-      } else {
-        showToast(res.data?.error || 'Could not reject leave');
-      }
-    };
-  });
-
   document.querySelectorAll<HTMLElement>('[data-ack-audit]').forEach((el) => {
     el.onclick = async () => {
       await api(`/api/admin/audits/${el.dataset.ackAudit}/ack`, { method: 'POST' });
@@ -4230,6 +7995,22 @@ function bindEvents() {
     el.onclick = async () => {
       if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
         showToast('Previous day attendance is locked.');
+        return;
+      }
+      if (state.currentUser.role !== 'admin') {
+        const off = isDateOffDay(state.selectedDate, state.workingSchedule);
+        if (off.isOff) {
+          showToast(`Off Day (${off.reason || 'Holiday'}) — Attendance is paused.`);
+          return;
+        }
+      }
+      if (
+        state.currentUser.role === 'teacher' &&
+        !state.teacherAttendance.some(
+          (r) => r.teacherId.toLowerCase() === state.currentUser.id.toLowerCase()
+        )
+      ) {
+        showToast('Please mark your own attendance first.');
         return;
       }
       const classId = el.dataset.batchClass!;
@@ -4266,6 +8047,22 @@ function bindEvents() {
         showToast('Previous day attendance is locked.');
         return;
       }
+      if (state.currentUser.role !== 'admin') {
+        const off = isDateOffDay(state.selectedDate, state.workingSchedule);
+        if (off.isOff) {
+          showToast(`Off Day (${off.reason || 'Holiday'}) — Attendance is paused.`);
+          return;
+        }
+      }
+      if (
+        state.currentUser.role === 'teacher' &&
+        !state.teacherAttendance.some(
+          (r) => r.teacherId.toLowerCase() === state.currentUser.id.toLowerCase()
+        )
+      ) {
+        showToast('Please mark your own attendance first.');
+        return;
+      }
       const studentId = el.dataset.markStudent!;
       const classId = state.activeClassId!;
       const activeCls = state.classes.find((c) => c.id === classId);
@@ -4276,8 +8073,10 @@ function bindEvents() {
       }
       const status = el.dataset.markStatus as AttendanceStatus;
       if (status === 'L') {
+        const savedScrollY = window.scrollY;
         state.leaveModalStudentId = studentId;
         render();
+        window.scrollTo({ top: savedScrollY });
         return;
       }
       const clientLocalTime = getClientLocalTime();
@@ -4308,6 +8107,38 @@ function bindEvents() {
     };
   });
 
+  const submitStudentLeaveReason = async (studentId: string, leaveReason: string) => {
+    const savedScrollY = window.scrollY;
+    const classId = state.activeClassId!;
+    const clientLocalTime = getClientLocalTime();
+    state.leaveModalStudentId = null;
+    const out = await callOrQueueMutation(
+      `Leave mark ${studentId}`,
+      '/api/teacher/attendance/student',
+      { classId, studentId, status: 'L', leaveReason, dateKey: state.selectedDate, clientLocalTime },
+      () => {
+        state.classes = state.classes.map((c) =>
+          c.id === classId
+            ? {
+                ...c,
+                submittedTime: clientLocalTime,
+                students: c.students.map((s) =>
+                  s.id === studentId ? { ...s, status: 'L', leaveReason } : s
+                ),
+              }
+            : c
+        );
+      }
+    );
+    if (!out.queued) {
+      if (!out.ok && out.data?.error) showToast(out.data.error);
+      await reloadWorkspace();
+    } else {
+      render();
+    }
+    window.scrollTo({ top: savedScrollY });
+  };
+
   document.querySelectorAll<HTMLElement>('[data-mark-leave-reason]').forEach((el) => {
     el.onclick = async () => {
       if (state.currentUser.role !== 'admin' && state.selectedDate < getTodayDateKey()) {
@@ -4316,13 +8147,44 @@ function bindEvents() {
       }
       const leaveReason = el.dataset.markLeaveReason!;
       const studentId = el.dataset.studentId!;
+      if (leaveReason.toLowerCase() === 'other') {
+        const wrap = document.getElementById('leave-custom-reason-wrap');
+        const input = document.getElementById('leave-custom-reason-input') as HTMLInputElement | null;
+        if (wrap) {
+          wrap.classList.remove('hidden');
+          input?.focus();
+          return;
+        }
+      }
+      await submitStudentLeaveReason(studentId, leaveReason);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-apply-custom-leave]').forEach((el) => {
+    el.onclick = async () => {
+      const studentId = el.dataset.applyCustomLeave!;
+      const input = document.getElementById('leave-custom-reason-input') as HTMLInputElement | null;
+      const customReason = input?.value?.trim();
+      if (!customReason) {
+        showToast('Please enter a custom leave reason.');
+        input?.focus();
+        return;
+      }
+      await submitStudentLeaveReason(studentId, customReason);
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-mark-absent-instead]').forEach((el) => {
+    el.onclick = async () => {
+      const savedScrollY = window.scrollY;
+      const studentId = el.dataset.markAbsentInstead!;
       const classId = state.activeClassId!;
       const clientLocalTime = getClientLocalTime();
       state.leaveModalStudentId = null;
       const out = await callOrQueueMutation(
-        `Leave mark ${studentId}`,
+        `Mark ${studentId}`,
         '/api/teacher/attendance/student',
-        { classId, studentId, status: 'L', leaveReason, dateKey: state.selectedDate, clientLocalTime },
+        { classId, studentId, status: 'A', dateKey: state.selectedDate, clientLocalTime },
         () => {
           state.classes = state.classes.map((c) =>
             c.id === classId
@@ -4330,7 +8192,7 @@ function bindEvents() {
                   ...c,
                   submittedTime: clientLocalTime,
                   students: c.students.map((s) =>
-                    s.id === studentId ? { ...s, status: 'L', leaveReason } : s
+                    s.id === studentId ? { ...s, status: 'A', leaveReason: undefined } : s
                   ),
                 }
               : c
@@ -4343,13 +8205,30 @@ function bindEvents() {
       } else {
         render();
       }
+      window.scrollTo({ top: savedScrollY });
     };
   });
 
-  document.querySelector('[data-close-leave-sheet]')?.addEventListener('click', () => {
-    state.leaveModalStudentId = null;
-    render();
+  document.querySelectorAll<HTMLElement>('[data-close-leave-sheet]').forEach((el) => {
+    el.onclick = () => {
+      const savedScrollY = window.scrollY;
+      state.leaveModalStudentId = null;
+      render();
+      window.scrollTo({ top: savedScrollY });
+    };
   });
+
+  const leaveFloatingBackdrop = document.getElementById('student-leave-floating-modal');
+  if (leaveFloatingBackdrop) {
+    leaveFloatingBackdrop.onclick = (ev) => {
+      if (ev.target === leaveFloatingBackdrop) {
+        const savedScrollY = window.scrollY;
+        state.leaveModalStudentId = null;
+        render();
+        window.scrollTo({ top: savedScrollY });
+      }
+    };
+  }
 
   document.querySelectorAll<HTMLElement>('[data-submit-class]').forEach((el) => {
     el.onclick = async () => {
@@ -4378,7 +8257,7 @@ function bindEvents() {
         state.activeClassId = null;
         state.teacherReviewStage = false;
         await reloadWorkspace();
-        showToast(`Attendance saved at ${clientLocalTime} & Admin notified!`);
+        showToast(`Attendance saved at ${clientLocalTime} & Principal notified!`);
       } else {
         if (!out.queued && !out.ok && out.data?.error) showToast(out.data.error);
         render();
@@ -4517,12 +8396,21 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-timetable-slot]').forEach((el) => {
     el.onclick = async () => {
       const slotId = el.dataset.deleteTimetableSlot;
-      if (!slotId) return;
+      if (!slotId || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const row = el.closest('tr, .card-surface, .card-surface-3d, [data-slot-item]');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/timetable/${encodeURIComponent(slotId)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.timetableSlots = state.timetableSlots.filter((s) => s.id !== slotId);
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Timetable slot removed');
       } else {
+        delete el.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete timetable slot');
       }
     };
@@ -4572,8 +8460,8 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-bank-preset]').forEach((el) => {
     el.onclick = () => {
-      const prov = el.dataset.bankPreset || 'easypaisa';
-      const label = el.dataset.bankLabel || 'Easypaisa';
+      const prov = el.dataset.bankPreset || 'bank';
+      const label = el.dataset.bankLabel || '';
       const form = document.getElementById('bank-account-form') as HTMLFormElement | null;
       const sel = form?.querySelector<HTMLSelectElement>('select[name="provider"]');
       const nameInput = form?.querySelector<HTMLInputElement>('input[name="bankName"]');
@@ -4610,12 +8498,21 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-bank]').forEach((el) => {
     el.onclick = async () => {
       const bankId = el.dataset.deleteBank;
-      if (!bankId) return;
+      if (!bankId || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const card = el.closest('tr, .card-surface, .card-surface-3d');
+      if (card) card.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/banks/${encodeURIComponent(bankId)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.bankAccounts = state.bankAccounts.filter((b) => b.id !== bankId);
+        await new Promise((r) => setTimeout(r, card ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Bank account removed');
       } else {
+        delete el.dataset.deleting;
+        if (card) card.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not remove bank account');
       }
     };
@@ -4652,7 +8549,15 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok) {
       await reloadWorkspace();
-      showToast(`Launched ${res.data.createdCount} Fee Challan(s)!`);
+      const created = Number(res.data?.createdCount || 0);
+      const merged = Number(res.data?.mergedCount || 0);
+      if (merged > 0 && created > 0) {
+        showToast(`Created ${created} new slip(s) & combined ${merged} into existing month!`);
+      } else if (merged > 0) {
+        showToast(`Combined into ${merged} existing monthly slip(s)!`);
+      } else {
+        showToast(`Created ${created} Fee Slip(s)!`);
+      }
     } else {
       render();
       showToast(res.data?.error || 'Could not launch fees');
@@ -4724,6 +8629,7 @@ function bindEvents() {
       method: 'PATCH',
       body: JSON.stringify({
         title: String(fd.get('title') || '').trim(),
+        monthLabel: String(fd.get('monthLabel') || '').trim(),
         issueDate: String(fd.get('issueDate') || ''),
         dueDate: String(fd.get('dueDate') || ''),
         tuitionFee: Number(fd.get('tuitionFee') || 0),
@@ -4743,6 +8649,92 @@ function bindEvents() {
       render();
       showToast(res.data?.error || 'Could not update fee challan');
     }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-fee-entry]').forEach((el) => {
+    el.onclick = async () => {
+      const challanId = el.dataset.removeFeeEntry;
+      const entryId = el.dataset.entryId;
+      if (!challanId || !entryId || el.dataset.busy === '1') return;
+      if (el.dataset.armed !== '1') {
+        el.dataset.armed = '1';
+        el.textContent = 'Confirm?';
+        el.classList.add('bg-rose-600', 'text-white', 'border-rose-600');
+        setTimeout(() => {
+          if (el.isConnected && el.dataset.busy !== '1') {
+            delete el.dataset.armed;
+            el.textContent = 'Remove';
+            el.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+          }
+        }, 4000);
+        return;
+      }
+      el.dataset.busy = '1';
+      el.setAttribute('disabled', 'true');
+      el.textContent = 'Removing...';
+      const savedY = window.scrollY;
+      const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ removeEntryId: entryId }),
+      });
+      if (res.ok) {
+        if (res.data?.deleted) {
+          state.editFeeModalChallanId = null;
+          showToast('Last fee entry removed — slip deleted.');
+        } else {
+          showToast('Fee entry removed & total recalculated!');
+        }
+        await reloadWorkspace();
+        window.scrollTo({ top: savedY });
+      } else {
+        delete el.dataset.busy;
+        delete el.dataset.armed;
+        el.removeAttribute('disabled');
+        el.textContent = 'Remove';
+        el.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+        showToast(res.data?.error || 'Could not remove fee entry');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-fee-challan]').forEach((el) => {
+    el.onclick = async () => {
+      const challanId = el.dataset.deleteFeeChallan;
+      if (!challanId || el.dataset.busy === '1') return;
+      if (el.dataset.armed !== '1') {
+        el.dataset.armed = '1';
+        el.textContent = 'Confirm Delete?';
+        el.classList.add('bg-rose-600', 'text-white', 'border-rose-600');
+        setTimeout(() => {
+          if (el.isConnected && el.dataset.busy !== '1') {
+            delete el.dataset.armed;
+            el.textContent = 'Delete Slip';
+            el.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+          }
+        }, 4000);
+        return;
+      }
+      el.dataset.busy = '1';
+      el.setAttribute('disabled', 'true');
+      el.textContent = 'Deleting...';
+      const savedY = window.scrollY;
+      const res = await api(`/api/admin/fees/${encodeURIComponent(challanId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        state.editFeeModalChallanId = null;
+        await reloadWorkspace();
+        window.scrollTo({ top: savedY });
+        showToast('Fee slip deleted.');
+      } else {
+        delete el.dataset.busy;
+        delete el.dataset.armed;
+        el.removeAttribute('disabled');
+        el.textContent = 'Delete Slip';
+        el.classList.remove('bg-rose-600', 'text-white', 'border-rose-600');
+        showToast(res.data?.error || 'Could not delete fee slip');
+      }
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-fee-mark-status]').forEach((el) => {
@@ -4801,8 +8793,8 @@ function bindEvents() {
       if (!ch) return;
       const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
       const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
-      await downloadVoucherAsPdf(ch, schoolName, logo, state.bankAccounts);
-      showToast('Fee Voucher (.pdf) downloaded to device');
+      await downloadVoucherAsPdf(ch, schoolName, logo, state.bankAccounts, getVoucherArrearsOptions(ch));
+      showToast('3-Copy Fee Voucher (.pdf) downloaded to device');
     };
   });
 
@@ -4816,8 +8808,8 @@ function bindEvents() {
       if (!ch) return;
       const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
       const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
-      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts);
-      showToast('Fee Voucher (.png) downloaded to device');
+      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts, getVoucherArrearsOptions(ch));
+      showToast('3-Copy Fee Voucher (.png) downloaded to device');
     };
   });
 
@@ -4831,8 +8823,8 @@ function bindEvents() {
       if (!ch) return;
       const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
       const logo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
-      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts);
-      showToast('Fee Voucher (.png) downloaded to device');
+      await downloadVoucherAsPng(ch, schoolName, logo, state.bankAccounts, getVoucherArrearsOptions(ch));
+      showToast('3-Copy Fee Voucher (.png) downloaded to device');
     };
   });
 
@@ -4946,12 +8938,21 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-announcement]').forEach((el) => {
     el.onclick = async () => {
       const id = el.dataset.deleteAnnouncement;
-      if (!id) return;
+      if (!id || el.dataset.deleting === '1') return;
+      el.dataset.deleting = '1';
+      const card = el.closest('tr, .card-surface, .card-surface-3d');
+      if (card) card.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/admin/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.announcements = state.announcements.filter((a) => a.id !== id);
+        await new Promise((r) => setTimeout(r, card ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Announcement deleted');
       } else {
+        delete el.dataset.deleting;
+        if (card) card.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete announcement');
       }
     };
@@ -4963,18 +8964,252 @@ function bindEvents() {
       const challanId = form.dataset.submitFeeProof;
       if (!challanId) return;
       const fd = new FormData(form);
-      const bankProvider = String(fd.get('bankProvider') || 'easypaisa');
+      const customBankName = String(fd.get('customBankName') || '').trim();
+      const bankProvider = customBankName ? 'other' : String(fd.get('bankProvider') || 'other');
       const paymentReference = String(fd.get('paymentReference') || '').trim();
+      const paymentProofMode = String(fd.get('paymentProofMode') || 'manual_trx');
       if (!paymentReference) return;
       const res = await api(`/api/student/fees/${encodeURIComponent(challanId)}/submit-proof`, {
         method: 'POST',
-        body: JSON.stringify({ bankProvider, paymentReference }),
+        body: JSON.stringify({ bankProvider, customBankName: customBankName || undefined, paymentReference, paymentProofMode }),
       });
       if (res.ok) {
         await reloadWorkspace();
         showToast('Payment proof sent to Principal for verification!');
       } else {
         showToast(res.data?.error || 'Could not submit payment proof');
+      }
+    };
+  });
+
+  // Tap-to-copy account numbers & IBANs
+  document.querySelectorAll<HTMLElement>('[data-copy-text]').forEach((btn) => {
+    btn.onclick = async () => {
+      const text = btn.dataset.copyText || '';
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('Copied to clipboard!');
+      } catch {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        showToast('Copied to clipboard!');
+      }
+    };
+  });
+
+  // Auto-read payment receipt image/PDF & immediately discard image
+  const readReceiptFileToDataUrl = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Could not read file'));
+      reader.readAsDataURL(file);
+    });
+
+  document.querySelectorAll<HTMLInputElement>('[data-extract-fee-receipt]').forEach((input) => {
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const form = input.closest('form');
+      try {
+        showToast('Scanning receipt — image will be deleted right after...');
+        const dataUrl = await readReceiptFileToDataUrl(file);
+        const res = await api('/api/payments/extract-receipt', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl, mimeType: file.type, fileName: file.name }),
+        });
+        if (res.ok && form) {
+          const bankInput = form.querySelector<HTMLInputElement>('input[name="customBankName"]');
+          const refInput = form.querySelector<HTMLInputElement>('input[name="paymentReference"]');
+          const modeInput = form.querySelector<HTMLInputElement>('input[name="paymentProofMode"]');
+          if (bankInput && res.data?.bankName) bankInput.value = res.data.bankName;
+          if (refInput && res.data?.transactionId) refInput.value = res.data.transactionId;
+          if (modeInput) modeInput.value = 'computerized_receipt_deleted';
+          showToast(
+            res.data?.transactionId
+              ? 'Read from receipt — image deleted! Review & tap Submit Proof.'
+              : 'Receipt scanned & image deleted. Enter TRX ID if needed.'
+          );
+        } else {
+          showToast(res.data?.error || 'Could not read receipt — image discarded.');
+        }
+      } catch {
+        showToast('Could not scan receipt file.');
+      } finally {
+        input.value = '';
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-extract-tour-receipt]').forEach((input) => {
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const form = input.closest('form');
+      try {
+        showToast('Scanning receipt — image will be deleted right after...');
+        const dataUrl = await readReceiptFileToDataUrl(file);
+        const res = await api('/api/payments/extract-receipt', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl, mimeType: file.type, fileName: file.name }),
+        });
+        if (res.ok && form) {
+          const bankInput = form.querySelector<HTMLInputElement>('input[name="customBankName"]');
+          const refInput = form.querySelector<HTMLInputElement>('input[name="paymentReference"]');
+          const modeInput = form.querySelector<HTMLInputElement>('input[name="paymentProofMode"]');
+          if (bankInput && res.data?.bankName) bankInput.value = res.data.bankName;
+          if (refInput && res.data?.transactionId) refInput.value = res.data.transactionId;
+          if (modeInput) modeInput.value = 'computerized_receipt_deleted';
+          showToast(
+            res.data?.transactionId
+              ? 'Read from receipt — image deleted! Review & tap Submit Proof.'
+              : 'Receipt scanned & image deleted. Enter TRX ID if needed.'
+          );
+        } else {
+          showToast(res.data?.error || 'Could not read receipt — image discarded.');
+        }
+      } catch {
+        showToast('Could not scan receipt file.');
+      } finally {
+        input.value = '';
+      }
+    };
+  });
+
+  // School Tour 2-step student registration & Admin verify
+  document.querySelectorAll<HTMLElement>('[data-open-tour-modal]').forEach((btn) => {
+    btn.onclick = () => {
+      const annId = btn.dataset.openTourModal || null;
+      if (!annId) return;
+      const existing = (state.tourRegistrations || []).find(
+        (r) =>
+          r.announcementId === annId &&
+          r.studentId.toLowerCase() === (state.currentUser?.id || '').toLowerCase()
+      );
+      state.activeTourModalAnnId = annId;
+      state.activeTourModalStep = existing ? 2 : 1;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-close-tour-modal]').forEach((btn) => {
+    btn.onclick = () => {
+      state.activeTourModalAnnId = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-tour-step]').forEach((btn) => {
+    btn.onclick = () => {
+      const nextStep = Number(btn.dataset.tourStep) === 2 ? 2 : 1;
+      state.activeTourModalStep = nextStep;
+      render();
+    };
+  });
+
+  document.getElementById('student-tour-register-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const annId = form.dataset.tourAnnId;
+    if (!annId || state.busyAction === 'tour-register') return;
+    const fd = new FormData(form);
+    const answers: Record<string, string> = {};
+    for (const [k, v] of fd.entries()) {
+      if (k.startsWith('tour_field_')) {
+        answers[k.slice('tour_field_'.length)] = String(v || '').trim();
+      }
+    }
+    state.busyAction = 'tour-register';
+    render();
+    const res = await api(`/api/student/tours/${encodeURIComponent(annId)}/register`, {
+      method: 'POST',
+      body: JSON.stringify({ answers }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      state.activeTourModalAnnId = annId;
+      state.activeTourModalStep = 2;
+      render();
+      showToast('Registration saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save tour registration');
+    }
+  });
+
+  document.getElementById('student-tour-proof-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const annId = form.dataset.tourAnnId;
+    if (!annId || state.busyAction === 'tour-proof') return;
+    const fd = new FormData(form);
+    const bankName = String(fd.get('customBankName') || '').trim();
+    const paymentReference = String(fd.get('paymentReference') || '').trim();
+    const paymentProofMode = String(fd.get('paymentProofMode') || 'manual_trx');
+    if (!paymentReference) return;
+    state.busyAction = 'tour-proof';
+    render();
+    const res = await api(`/api/student/tours/${encodeURIComponent(annId)}/submit-proof`, {
+      method: 'POST',
+      body: JSON.stringify({ bankName, paymentReference, paymentProofMode }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      state.activeTourModalAnnId = annId;
+      state.activeTourModalStep = 2;
+      render();
+      showToast('Trip fee proof submitted to Principal!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not submit trip fee proof');
+    }
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-verify-tour-reg]').forEach((btn) => {
+    btn.onclick = async () => {
+      const regId = btn.dataset.verifyTourReg;
+      if (!regId) return;
+      const res = await api(`/api/admin/tours/${encodeURIComponent(regId)}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'mark_paid' }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Tour registration marked Paid!');
+      } else {
+        showToast(res.data?.error || 'Could not verify tour registration');
+      }
+    };
+  });
+
+  // Teacher substitute cover Accept / Decline (Notify Admin)
+  document.querySelectorAll<HTMLElement>('[data-respond-sub]').forEach((btn) => {
+    btn.onclick = async () => {
+      const subId = btn.dataset.respondSub;
+      const action = btn.dataset.subAction === 'reject' ? 'reject' : 'accept';
+      if (!subId) return;
+      const res = await api(`/api/teacher/substitutions/${encodeURIComponent(subId)}/respond`, {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(
+          action === 'accept'
+            ? 'Accepted! This class is now in your schedule.'
+            : 'Sent to Principal so another teacher can be assigned.'
+        );
+      } else {
+        showToast(res.data?.error || 'Could not respond to substitute request');
       }
     };
   });
@@ -5251,6 +9486,8 @@ function bindEvents() {
     const rawMaxTeachers = String(fd.get('maxTeachers') ?? '').trim();
     const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : 0;
     const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : 0;
+    const multiCampusEnabled = fd.get('multiCampusEnabled') === 'on';
+    const maxCampuses = Number(fd.get('maxCampuses') || 5);
 
     const fbEnabled = fd.get('fbEnabled') === 'on';
     const fbProjectId = String(fd.get('fbProjectId') || '').trim();
@@ -5267,6 +9504,12 @@ function bindEvents() {
             ...(fbAppId ? { appId: fbAppId } : {}),
           }
         : null;
+
+    const enabledModules = fd.getAll('enabledModule').map(String) as SchoolModuleKey[];
+    if (enabledModules.length === 0) {
+      showToast('Select at least one module for this school.');
+      return;
+    }
 
     state.busyAction = 'create-school';
     render();
@@ -5285,6 +9528,9 @@ function bindEvents() {
         customDays,
         maxStudents,
         maxTeachers,
+        multiCampusEnabled,
+        maxCampuses: multiCampusEnabled ? maxCampuses : undefined,
+        enabledModules,
         customFirebaseConfig,
       }),
     });
@@ -5328,8 +9574,10 @@ function bindEvents() {
     const lockReason = String(fd.get('lockReason') || '').trim();
     const rawMaxStudents = String(fd.get('maxStudents') ?? '').trim();
     const rawMaxTeachers = String(fd.get('maxTeachers') ?? '').trim();
+    const rawStorageLimit = String(fd.get('storageLimitMb') ?? '').trim();
     const maxStudents = rawMaxStudents !== '' ? Number(rawMaxStudents) : undefined;
     const maxTeachers = rawMaxTeachers !== '' ? Number(rawMaxTeachers) : undefined;
+    const storageLimitMb = rawStorageLimit !== '' ? Number(rawStorageLimit) : undefined;
 
     const hxModeRaw = String(fd.get('hxaiMode') || 'inherit');
     const hxaiMode: 'inherit' | 'enabled' | 'disabled' =
@@ -5375,7 +9623,14 @@ function bindEvents() {
         }
       : null;
 
+    const enabledModules = fd.getAll('enabledModule').map(String) as SchoolModuleKey[];
+    if (enabledModules.length === 0) {
+      showToast('Keep at least one module enabled for this school.');
+      return;
+    }
+
     const saRechargePhone = String(fd.get('rechargePhone') || '').trim();
+    const sendEmail = fd.get('sendEmail') === 'on';
     state.busyAction = 'edit-school';
     render();
     const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
@@ -5393,8 +9648,11 @@ function bindEvents() {
         ...(saRechargePhone ? { rechargePhone: saRechargePhone } : {}),
         ...(maxStudents !== undefined && !Number.isNaN(maxStudents) ? { maxStudents } : {}),
         ...(maxTeachers !== undefined && !Number.isNaN(maxTeachers) ? { maxTeachers } : {}),
+        ...(storageLimitMb !== undefined && !Number.isNaN(storageLimitMb) ? { storageLimitMb } : {}),
+        enabledModules,
         customFirebaseConfig,
         hxaiOverride,
+        sendEmail,
       }),
     });
     state.busyAction = null;
@@ -5402,11 +9660,44 @@ function bindEvents() {
       state.superAdminOverview = res.data.overview;
       if (res.data.overview?.hxaiConfig) state.hxaiConfig = res.data.overview.hxaiConfig;
       state.editingSchool = null;
-      showToast('School settings, HxAI & Cloud DB updated!');
+      if (res.data.emailSent?.error) {
+        showToast(`Settings saved, but email skipped: ${res.data.emailSent.error}`);
+      } else if (res.data.emailSent?.deliveredLive) {
+        showToast(`Settings saved & emailed to Principal (${res.data.emailSent.toEmail || 'Live Inbox'})!`);
+      } else if (res.data.emailSent) {
+        showToast('Settings saved & logged in Outbox!');
+      } else {
+        showToast('School settings, HxAI & Cloud DB updated!');
+      }
     } else {
       showToast(res.data?.error || 'Failed to update school');
     }
     render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-send-school-cred-email]').forEach((el) => {
+    el.onclick = async () => {
+      const schoolId = el.dataset.sendSchoolCredEmail;
+      if (!schoolId) return;
+      el.setAttribute('disabled', 'true');
+      showToast('Sending credentials email...');
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/send-credentials-email`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      el.removeAttribute('disabled');
+      if (res.ok && res.data) {
+        state.superAdminOverview = res.data.overview;
+        showToast(
+          res.data.deliveredLive
+            ? `Credentials & settings emailed to Principal (${res.data.toEmail || 'Live Inbox'})!`
+            : `Credentials email logged in Outbox for ${res.data.toEmail || 'Principal'}!`
+        );
+        render();
+      } else {
+        showToast(res.data?.error || 'Failed to send credentials email');
+      }
+    };
   });
 
   document.querySelectorAll<HTMLElement>('[data-lock-suggestion]').forEach((el) => {
@@ -5523,6 +9814,281 @@ function bindEvents() {
     });
   }
 
+  document.querySelectorAll<HTMLElement>('[data-action="toggle-otp-bypass"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const nextBypass = btn.getAttribute('data-next-bypass') === 'true';
+      const res = await api('/api/superadmin/security', {
+        method: 'POST',
+        body: JSON.stringify({ otpBypassEnabled: nextBypass }),
+      });
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast(
+          nextBypass
+            ? 'OTP Bypass enabled — Demo & Login proceed without OTP.'
+            : 'OTP Verification re-enabled!'
+        );
+      } else {
+        showToast(res.data?.error || 'Could not update OTP bypass setting.');
+      }
+      render();
+    };
+  });
+
+  document.getElementById('superadmin-custom-email-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'custom-email') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const toEmail = String(fd.get('toEmail') || '').trim();
+    const recipientName = String(fd.get('recipientName') || '').trim();
+    const customSubject = String(fd.get('customSubject') || '').trim();
+    const customMessage = String(fd.get('customMessage') || '').trim();
+    if (!toEmail || !customMessage) {
+      showToast('Enter recipient email and message.');
+      return;
+    }
+    state.busyAction = 'custom-email';
+    render();
+    const res = await api('/api/superadmin/emails/dispatch', {
+      method: 'POST',
+      body: JSON.stringify({
+        toEmail,
+        recipientName: recipientName || undefined,
+        recipientRole: 'admin',
+        customSubject: customSubject || undefined,
+        customMessage,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      form.reset();
+      showToast(
+        res.data?.emailLog?.deliveredLive
+          ? `Email sent live to ${toEmail} via ${res.data.emailLog.provider}!`
+          : `Email logged in Super Admin Outbox (${res.data?.emailLog?.deliveryNote || 'add Brevo key for live send'}).`
+      );
+    } else {
+      showToast(res.data?.error || 'Could not send custom email.');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-brevo-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'brevo-config') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const apiKey = String(fd.get('apiKey') || '').trim();
+    const senderEmail = String(fd.get('senderEmail') || '').trim();
+    const senderName = String(fd.get('senderName') || '').trim();
+    state.busyAction = 'brevo-config';
+    render();
+    const res = await api('/api/superadmin/brevo-config', {
+      method: 'POST',
+      body: JSON.stringify({
+        apiKey: apiKey || undefined,
+        senderEmail: senderEmail || undefined,
+        senderName: senderName || undefined,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      showToast('Brevo API Key & Email Sender config saved!');
+    } else {
+      showToast(res.data?.error || 'Could not save Brevo configuration.');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-adsterra-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'adsterra-config') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const enabled = fd.get('enabled') === 'on';
+    const requireAdForDemo = fd.get('requireAdForDemo') === 'on';
+    const blockAdultAds = fd.get('blockAdultAds') === 'on';
+    const saasMixAdsEnabled = fd.get('saasMixAdsEnabled') === 'on';
+    const admobEnabled = fd.get('admobEnabled') === 'on';
+    const adNetworkMixMode = String(fd.get('adNetworkMixMode') || 'smart_pk_yield').trim();
+    const admobAppId = String(fd.get('admobAppId') || '').trim();
+    const admobRewardedUnitId = String(fd.get('admobRewardedUnitId') || '').trim();
+    const admobBannerUnitId = String(fd.get('admobBannerUnitId') || '').trim();
+    const admobAppOpenUnitId = String(fd.get('admobAppOpenUnitId') || '').trim();
+    const admobNativeUnitId = String(fd.get('admobNativeUnitId') || '').trim();
+    const admobWebPublisherId = String(fd.get('admobWebPublisherId') || '').trim();
+    const admobWebBannerSlot = String(fd.get('admobWebBannerSlot') || '').trim();
+    const admobWebRewardedSlot = String(fd.get('admobWebRewardedSlot') || '').trim();
+    const directLinkUrl = String(fd.get('directLinkUrl') || '').trim();
+    const scriptUrl = String(fd.get('scriptUrl') || '').trim();
+    const scriptKey = String(fd.get('scriptKey') || '').trim();
+    const videoAdUrl = String(fd.get('videoAdUrl') || '').trim();
+    const watchDurationSec = Number(fd.get('watchDurationSec') || 15);
+    const videoWatchDurationSec = Number(fd.get('videoWatchDurationSec') || watchDurationSec || 15);
+    state.busyAction = 'adsterra-config';
+    render();
+    const res = await api('/api/superadmin/adsterra-config', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled,
+        requireAdForDemo,
+        blockAdultAds,
+        saasMixAdsEnabled,
+        admobEnabled,
+        adNetworkMixMode,
+        admobAppId,
+        admobRewardedUnitId,
+        admobBannerUnitId,
+        admobAppOpenUnitId,
+        admobNativeUnitId,
+        admobWebPublisherId,
+        admobWebBannerSlot,
+        admobWebRewardedSlot,
+        directLinkUrl,
+        scriptUrl,
+        scriptKey,
+        videoAdUrl,
+        watchDurationSec,
+        videoWatchDurationSec,
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      void fetchPublicAdsterraConfig();
+      showToast('Ads, AdMob & revenue mix settings saved!');
+    } else {
+      showToast(res.data?.error || 'Could not save ad configuration.');
+    }
+    render();
+  });
+
+  document.getElementById('superadmin-brevo-test-otp-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'brevo-test') return;
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const toEmail = String(fd.get('toEmail') || '').trim();
+    if (!toEmail || !toEmail.includes('@')) {
+      showToast('Enter a valid email address for the OTP test.');
+      return;
+    }
+    state.busyAction = 'brevo-test';
+    render();
+    const res = await api('/api/superadmin/brevo-test', {
+      method: 'POST',
+      body: JSON.stringify({ toEmail }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      showToast(
+        res.data?.emailLog?.deliveredLive
+          ? `Test OTP email sent live to ${toEmail} via Brevo!`
+          : `Test OTP logged in Outbox (${res.data?.emailLog?.deliveryNote || 'check Brevo API key'}).`
+      );
+    } else {
+      showToast(res.data?.error || 'Could not run Brevo OTP test.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-email-id]').forEach((btn) => {
+    btn.onclick = async () => {
+      const emailId = btn.getAttribute('data-delete-email-id') || '';
+      if (!emailId || btn.getAttribute('data-busy') === '1') return;
+      btn.setAttribute('data-busy', '1');
+      const res = await api(`/api/superadmin/emails/${encodeURIComponent(emailId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        if (res.data?.overview) {
+          state.superAdminOverview = res.data.overview;
+        } else if (state.superAdminOverview) {
+          state.superAdminOverview = {
+            ...state.superAdminOverview,
+            emailLogs: Array.isArray(res.data?.emails)
+              ? res.data.emails
+              : (state.superAdminOverview.emailLogs || []).filter((e) => e.id !== emailId),
+          };
+        }
+        showToast('Email log deleted permanently.');
+      } else {
+        btn.removeAttribute('data-busy');
+        showToast(res.data?.error || 'Could not remove email log.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="clear-all-email-logs"]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (btn.getAttribute('data-busy') === '1') return;
+      btn.setAttribute('data-busy', '1');
+      const res = await api('/api/superadmin/emails', { method: 'DELETE' });
+      if (res.ok) {
+        if (res.data?.overview) {
+          state.superAdminOverview = res.data.overview;
+        } else if (state.superAdminOverview) {
+          state.superAdminOverview = { ...state.superAdminOverview, emailLogs: [] };
+        }
+        showToast('All email logs cleared.');
+      } else {
+        btn.removeAttribute('data-busy');
+        showToast(res.data?.error || 'Could not clear email logs.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-demo-action]').forEach((btn) => {
+    btn.onclick = async () => {
+      const action = btn.getAttribute('data-demo-action') as 'approve' | 'reject' | 'extend' | null;
+      const id = btn.getAttribute('data-demo-id') || '';
+      if (!action || !id) return;
+      const daysSel = document.querySelector<HTMLSelectElement | HTMLInputElement>(
+        action === 'extend' ? `[data-demo-extend-days="${id}"]` : `[data-demo-approve-days="${id}"]`
+      );
+      const days = daysSel ? Number(daysSel.value || 3) : 3;
+      const res = await api(`/api/superadmin/demo-requests/${encodeURIComponent(id)}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({ action, days }),
+      });
+      if (res.ok) {
+        if (res.data?.overview) state.superAdminOverview = res.data.overview;
+        const otpSuffix = res.data?.otpCode ? ` · OTP: ${res.data.otpCode}` : '';
+        showToast(
+          action === 'reject'
+            ? 'Demo request rejected.'
+            : action === 'extend'
+            ? `Demo extended by ${days} day(s)${otpSuffix}`
+            : `Demo approved (${Math.min(3, days)}d)${otpSuffix}`
+        );
+      } else {
+        showToast(res.data?.error || 'Could not update demo request.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-demo-delete]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute('data-demo-delete') || '';
+      if (!id) return;
+      const res = await api(`/api/superadmin/demo-requests/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok) {
+        if (res.data?.overview) state.superAdminOverview = res.data.overview;
+        showToast('Demo request deleted.');
+      } else {
+        showToast(res.data?.error || 'Could not remove demo request.');
+      }
+      render();
+    };
+  });
+
   document.getElementById('superadmin-saas-contact-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'superadmin-saas-contact') return;
@@ -5618,17 +10184,33 @@ function bindEvents() {
       platformBank: existingBank,
     };
 
+    const pricingModeRaw = String(fd.get('pricingMode') || 'formula');
+    const pricingMode: 'formula' | 'fixed' | 'per_module' =
+      pricingModeRaw === 'fixed' ? 'fixed' : pricingModeRaw === 'per_module' ? 'per_module' : 'formula';
+    const modulePricesMonthly: Record<SchoolModuleKey, number> = {} as Record<SchoolModuleKey, number>;
+    const modulePricesYearly: Record<SchoolModuleKey, number> = {} as Record<SchoolModuleKey, number>;
+    for (const mod of SCHOOL_MODULE_CATALOG) {
+      const mVal = Number(fd.get(`modMonthly_${mod.key}`));
+      const yVal = Number(fd.get(`modYearly_${mod.key}`));
+      modulePricesMonthly[mod.key] = Number.isFinite(mVal) && mVal >= 0 ? Math.round(mVal) : mod.defaultMonthlyPrice;
+      modulePricesYearly[mod.key] = Number.isFinite(yVal) && yVal >= 0 ? Math.round(yVal) : mod.defaultYearlyPrice;
+    }
+
     const pricingFormula = {
-      pricingMode: String(fd.get('pricingMode') || 'formula') === 'fixed' ? 'fixed' : 'formula',
-      monthlyUnder5kPrice: Number(fd.get('monthlyUnder5kPrice') ?? 6000),
-      monthlyAround5kPrice: Number(fd.get('monthlyAround5kPrice') ?? 8500),
+      pricingMode,
+      monthlyUnder2kPrice: Number(fd.get('monthlyUnder2kPrice') ?? 6000),
+      monthlyUnder5kPrice: Number(fd.get('monthlyUnder5kPrice') ?? 7500),
+      monthlyAround5kPrice: Number(fd.get('monthlyAround5kPrice') ?? 9000),
       monthlyAbove5kPrice: Number(fd.get('monthlyAbove5kPrice') ?? 15000),
       monthlyAbove10kPrice: Number(fd.get('monthlyAbove10kPrice') ?? 30000),
-      yearlyUnder5kPrice: Number(fd.get('yearlyUnder5kPrice') ?? 25000),
-      yearlyAround5kPrice: Number(fd.get('yearlyAround5kPrice') ?? 30000),
-      yearlyAbove5kPrice: Number(fd.get('yearlyAbove5kPrice') ?? 35000),
-      yearlyAbove10kPrice: Number(fd.get('yearlyAbove10kPrice') ?? 40000),
+      yearlyUnder2kPrice: Number(fd.get('yearlyUnder2kPrice') ?? 25000),
+      yearlyUnder5kPrice: Number(fd.get('yearlyUnder5kPrice') ?? 30000),
+      yearlyAround5kPrice: Number(fd.get('yearlyAround5kPrice') ?? 36000),
+      yearlyAbove5kPrice: Number(fd.get('yearlyAbove5kPrice') ?? 45000),
+      yearlyAbove10kPrice: Number(fd.get('yearlyAbove10kPrice') ?? 60000),
       incrementPerExtra5k: Number(fd.get('incrementPerExtra5k') ?? 5000),
+      modulePricesMonthly,
+      modulePricesYearly,
     };
 
     state.busyAction = 'superadmin-saas';
@@ -5697,77 +10279,6 @@ function bindEvents() {
     render();
   });
 
-  document.getElementById('school-firebase-config-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.busyAction === 'save-cloud-db-config') return;
-    const fd = new FormData(e.target as HTMLFormElement);
-    const enabled = fd.get('enabled') === 'on';
-    const ownerEmail = String(fd.get('ownerEmail') || '').trim();
-    const projectId = String(fd.get('projectId') || '').trim();
-    const apiKey = String(fd.get('apiKey') || '').trim();
-    const appId = String(fd.get('appId') || '').trim();
-    const authDomain = String(fd.get('authDomain') || '').trim();
-    const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
-
-    if (enabled && !projectId) {
-      showToast('Enter at least the Firebase Project ID (minimum requirement).');
-      return;
-    }
-
-    const config: SchoolFirebaseConfig | null = enabled
-      ? {
-          enabled: true,
-          ownerEmail,
-          projectId,
-          ...(apiKey ? { apiKey } : {}),
-          ...(appId ? { appId } : {}),
-          ...(authDomain ? { authDomain } : {}),
-          ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
-        }
-      : null;
-
-    state.busyAction = 'save-cloud-db-config';
-    render();
-    const res = await api('/api/admin/cloud-db-config', {
-      method: 'POST',
-      body: JSON.stringify({ config }),
-    });
-    state.busyAction = null;
-    if (res.ok && res.data) {
-      state.schoolFirebaseConfig = res.data.schoolFirebaseConfig || null;
-      await releaseCustomSchoolFirebase(state.currentUser.schoolId || 'default-school');
-      showToast(
-        enabled
-          ? `Own School Firebase (${projectId}) saved!`
-          : 'Own School Firebase disconnected.'
-      );
-    } else {
-      showToast(res.data?.error || 'Could not save School Firebase config.');
-    }
-    render();
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-autofill]').forEach((btn) => {
-    btn.onclick = () => {
-      const schoolId = btn.getAttribute('data-sa-fb-autofill') || '';
-      const ta = document.querySelector<HTMLTextAreaElement>(`textarea[data-sa-fb-snippet="${schoolId}"]`);
-      if (!ta || !ta.value.trim()) {
-        showToast('Paste your firebaseConfig snippet first.');
-        return;
-      }
-      const parsed = parseFirebaseSnippetInput(ta.value);
-      const form = document.querySelector<HTMLFormElement>(`form[data-sa-fb-form="${schoolId}"]`);
-      if (form) {
-        if (parsed.projectId) (form.elements.namedItem('projectId') as HTMLInputElement).value = parsed.projectId;
-        if (parsed.apiKey) (form.elements.namedItem('apiKey') as HTMLInputElement).value = parsed.apiKey;
-        if (parsed.appId) (form.elements.namedItem('appId') as HTMLInputElement).value = parsed.appId;
-        if (parsed.authDomain) (form.elements.namedItem('authDomain') as HTMLInputElement).value = parsed.authDomain;
-        if (parsed.firestoreDatabaseId) (form.elements.namedItem('firestoreDatabaseId') as HTMLInputElement).value = parsed.firestoreDatabaseId;
-        showToast(`Auto-filled fields for ${parsed.projectId || 'school project'}!`);
-      }
-    };
-  });
-
   document.querySelectorAll<HTMLElement>('[data-sa-edit-fb-autofill]').forEach((btn) => {
     btn.onclick = () => {
       const inp = document.querySelector<HTMLInputElement>('input[data-sa-edit-fb-snippet]');
@@ -5788,37 +10299,84 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll<HTMLFormElement>('form[data-sa-fb-form]').forEach((form) => {
+  // Super Admin 4-Provider Multi-Cloud DB Management
+  const readCloudDbFormConfig = (form: HTMLFormElement): { config: SchoolCloudDbConfig; storageLimitMb?: number } => {
+    const fd = new FormData(form);
+    const providerRaw = String(fd.get('provider') || 'platform') as CloudDbProvider;
+    const provider: CloudDbProvider =
+      providerRaw === 'firebase' ||
+      providerRaw === 'supabase' ||
+      providerRaw === 'cloudflare' ||
+      providerRaw === 'custom_postgres'
+        ? providerRaw
+        : 'platform';
+    const rawCap = String(fd.get('storageLimitMb') ?? '').trim();
+    const storageLimitMb = rawCap !== '' && !Number.isNaN(Number(rawCap)) ? Math.max(10, Number(rawCap)) : undefined;
+    const trim = (name: string) => String(fd.get(name) || '').trim() || undefined;
+    return {
+      storageLimitMb,
+      config: {
+        provider,
+        enabled: provider !== 'platform',
+        ownerEmail: trim('ownerEmail'),
+        projectId: trim('projectId'),
+        apiKey: trim('apiKey'),
+        appId: trim('appId'),
+        authDomain: trim('authDomain'),
+        firestoreDatabaseId: trim('firestoreDatabaseId'),
+        supabaseUrl: trim('supabaseUrl'),
+        supabaseAnonKey: trim('supabaseAnonKey'),
+        supabaseServiceKey: trim('supabaseServiceKey'),
+        cloudflareAccountId: trim('cloudflareAccountId'),
+        cloudflareD1DatabaseId: trim('cloudflareD1DatabaseId'),
+        cloudflareApiToken: trim('cloudflareApiToken'),
+        cloudflareWorkerUrl: trim('cloudflareWorkerUrl'),
+        connectionString: trim('connectionString'),
+        dbName: trim('dbName'),
+      },
+    };
+  };
+
+  document.querySelectorAll<HTMLSelectElement>('select[data-sa-clouddb-provider]').forEach((sel) => {
+    sel.onchange = () => {
+      const schoolId = sel.getAttribute('data-sa-clouddb-provider') || '';
+      const chosen = sel.value;
+      (['firebase', 'supabase', 'cloudflare', 'custom_postgres'] as const).forEach((p) => {
+        const panel = document.querySelector<HTMLElement>(`[data-provider-fields="${schoolId}-${p}"]`);
+        if (panel) {
+          panel.classList.toggle('hidden', chosen !== p);
+        }
+      });
+    };
+  });
+
+  document.querySelectorAll<HTMLFormElement>('form[data-sa-clouddb-form]').forEach((form) => {
     form.onsubmit = async (e) => {
       e.preventDefault();
-      const schoolId = form.getAttribute('data-sa-fb-form') || '';
+      const schoolId = form.getAttribute('data-sa-clouddb-form') || '';
       if (!schoolId) return;
-      const fd = new FormData(form);
-      const projectId = String(fd.get('projectId') || '').trim();
-      const ownerEmail = String(fd.get('ownerEmail') || '').trim();
-      const apiKey = String(fd.get('apiKey') || '').trim();
-      const appId = String(fd.get('appId') || '').trim();
-      const authDomain = String(fd.get('authDomain') || '').trim();
-      const firestoreDatabaseId = String(fd.get('firestoreDatabaseId') || '').trim();
-
-      if (!projectId) {
-        showToast('Firebase Project ID is required (minimum requirement).');
+      const { config, storageLimitMb } = readCloudDbFormConfig(form);
+      if (config.provider === 'firebase' && !config.projectId) {
+        showToast('Enter Firebase Project ID to enable Firebase DB.');
         return;
       }
-
-      const config: SchoolFirebaseConfig = {
-        enabled: true,
-        projectId,
-        ...(ownerEmail ? { ownerEmail } : {}),
-        ...(apiKey ? { apiKey } : {}),
-        ...(appId ? { appId } : {}),
-        ...(authDomain ? { authDomain } : {}),
-        ...(firestoreDatabaseId ? { firestoreDatabaseId } : {}),
-      };
-
-      state.busyAction = `sa-fb-save-${schoolId}`;
+      if (config.provider === 'supabase' && (!config.supabaseUrl || !config.supabaseServiceKey)) {
+        showToast('Enter Supabase Project URL and Service Role Key.');
+        return;
+      }
+      if (config.provider === 'custom_postgres' && !config.connectionString) {
+        showToast('Enter PostgreSQL / Hosting sync DSN or REST endpoint URL.');
+        return;
+      }
+      state.busyAction = `sa-clouddb-save-${schoolId}`;
       render();
-      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-config`, {
+      if (storageLimitMb !== undefined) {
+        await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ storageLimitMb }),
+        });
+      }
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/cloud-db-config`, {
         method: 'POST',
         body: JSON.stringify({ config }),
       });
@@ -5826,116 +10384,223 @@ function bindEvents() {
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
         await releaseCustomSchoolFirebase(schoolId);
-        showToast(`Firebase DB configured for school (${projectId})!`);
+        showToast(`Cloud DB (${config.provider}) & storage cap saved!`);
       } else {
-        showToast(res.data?.error || 'Could not save Firebase config.');
+        showToast(res.data?.error || 'Could not save Cloud DB configuration.');
       }
       render();
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-clear]').forEach((btn) => {
+  document.querySelectorAll<HTMLElement>('[data-sa-clouddb-migrate]').forEach((btn) => {
     btn.onclick = async () => {
-      const schoolId = btn.getAttribute('data-sa-fb-clear') || '';
+      const schoolId = btn.getAttribute('data-sa-clouddb-migrate') || '';
       if (!schoolId) return;
-      state.busyAction = `sa-fb-save-${schoolId}`;
+      const form = document.querySelector<HTMLFormElement>(`form[data-sa-clouddb-form="${schoolId}"]`);
+      const parsed = form ? readCloudDbFormConfig(form) : { config: null };
+      state.busyAction = `sa-clouddb-migrate-${schoolId}`;
       render();
-      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-config`, {
+      try {
+        const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/cloud-db/migrate`, {
+          method: 'POST',
+          body: JSON.stringify({ config: parsed.config }),
+        });
+        if (!res.ok) {
+          showToast(res.data?.error || 'Cloud DB migration failed.');
+          return;
+        }
+        if (res.data?.requiresClientFirebasePush && res.data?.snapshot) {
+          const snap = res.data.snapshot;
+          const fbCfg = parsed.config;
+          if (fbCfg?.projectId && fbCfg?.apiKey && fbCfg?.appId) {
+            const out = await syncWorkspaceToCustomSchoolFirestore({
+              schoolId,
+              schoolName: snap.schoolName,
+              schoolCode: snap.schoolCode,
+              cfg: {
+                enabled: true,
+                projectId: fbCfg.projectId,
+                apiKey: fbCfg.apiKey,
+                appId: fbCfg.appId,
+                authDomain: fbCfg.authDomain,
+                firestoreDatabaseId: fbCfg.firestoreDatabaseId,
+                ownerEmail: fbCfg.ownerEmail,
+              },
+              dateKey: state.selectedDate,
+              classes: snap.classes,
+              leaveRequests: snap.leaveRequests,
+              auditLogs: snap.auditLogs,
+              teacherAllocations: snap.teacherAllocations,
+              passwordResetRequests: snap.passwordResetRequests,
+              notifications: snap.notifications,
+            });
+            const ack = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-synced`, {
+              method: 'POST',
+              body: JSON.stringify({ ownerEmail: out.email }),
+            });
+            if (ack.ok && ack.data?.overview) {
+              state.superAdminOverview = ack.data.overview;
+            }
+            showToast(`Migrated ${out.syncedClasses} classes to Firebase (${out.projectId})!`);
+          } else {
+            if (res.data?.overview) state.superAdminOverview = res.data.overview;
+            showToast(res.data?.summary || 'Firebase config saved (add API Key + App ID to push snapshot).');
+          }
+        } else {
+          if (res.data?.overview) state.superAdminOverview = res.data.overview;
+          showToast(res.data?.summary || 'Database shifted cleanly!');
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Migration failed.');
+      } finally {
+        state.busyAction = null;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-sa-clouddb-reset]').forEach((btn) => {
+    btn.onclick = async () => {
+      const schoolId = btn.getAttribute('data-sa-clouddb-reset') || '';
+      if (!schoolId) return;
+      state.busyAction = `sa-clouddb-save-${schoolId}`;
+      render();
+      const res = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/cloud-db-config`, {
         method: 'POST',
-        body: JSON.stringify({ config: null }),
+        body: JSON.stringify({ config: { provider: 'platform', enabled: false } }),
       });
       state.busyAction = null;
       if (res.ok && res.data?.overview) {
         state.superAdminOverview = res.data.overview;
         await releaseCustomSchoolFirebase(schoolId);
-        showToast('School Firebase disconnected; reverted to platform shared DB.');
+        showToast('School database reset to Platform Default (Cloudflare DO).');
       } else {
-        showToast(res.data?.error || 'Could not reset Firebase config.');
+        showToast(res.data?.error || 'Could not reset school database.');
       }
       render();
     };
   });
 
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-copy-rules]').forEach((btn) => {
+  // Super Admin Budget 5k PDF, Yearly Vouchers & 1-Day Module Launch Popup
+  document.querySelectorAll<HTMLElement>('[data-action="download-budget-5k-pdf"]').forEach((btn) => {
     btn.onclick = async () => {
-      const email = btn.getAttribute('data-sa-fb-copy-rules') || '';
-      const rules = buildSuggestedSchoolFirestoreRules(email);
       try {
-        await navigator.clipboard.writeText(rules);
-        showToast('Firestore Security Rules copied to clipboard!');
-      } catch {
-        showToast('Rules ready for Firebase Console.');
-      }
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-test]').forEach((btn) => {
-    btn.onclick = async () => {
-      const schoolId = btn.getAttribute('data-sa-fb-test') || '';
-      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
-      const cfg = school?.customFirebaseConfig;
-      if (!cfg || !cfg.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
-        showToast('Please enter and save Project ID, API Key, and App ID to test live connection.');
-        return;
-      }
-      state.busyAction = `sa-fb-save-${schoolId}`;
-      render();
-      const res = await (await cloud()).testCustomSchoolFirestoreConnection(schoolId, cfg);
-      state.busyAction = null;
-      render();
-      if (res.ok) {
-        showToast(`Connected cleanly to school Firebase (${res.projectId}) · Email: ${res.email}`);
-      } else {
-        showToast(res.error || 'Connection to school Firebase failed.');
-      }
-    };
-  });
-
-  document.querySelectorAll<HTMLElement>('[data-sa-fb-sync]').forEach((btn) => {
-    btn.onclick = async () => {
-      const schoolId = btn.getAttribute('data-sa-fb-sync') || '';
-      const school = state.superAdminOverview?.schools?.find((s) => s.id === schoolId);
-      const cfg = school?.customFirebaseConfig;
-      if (!cfg || !cfg.enabled || !cfg.projectId || !cfg.apiKey || !cfg.appId) {
-        showToast('Configure API Key and App ID before storing data in school Firebase.');
-        return;
-      }
-      state.busyAction = `sa-fb-sync-${schoolId}`;
-      render();
-      try {
-        const snapRes = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-snapshot`);
-        if (!snapRes.ok || !snapRes.data?.snapshot) {
-          showToast(snapRes.data?.error || 'Could not fetch school workspace snapshot.');
+        const headers: Record<string, string> = {};
+        if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
+        const resp = await fetch(buildApiUrl('/api/superadmin/budget-guide-pdf'), { headers });
+        if (!resp.ok) {
+          showToast('Could not generate 5,000-user budget PDF.');
           return;
         }
-        const snap = snapRes.data.snapshot;
-        const out = await (await cloud()).syncWorkspaceToCustomSchoolFirestore({
-          schoolId,
-          schoolName: snap.schoolName,
-          schoolCode: snap.schoolCode,
-          cfg,
-          dateKey: state.selectedDate,
-          classes: snap.classes,
-          leaveRequests: snap.leaveRequests,
-          auditLogs: snap.auditLogs,
-          teacherAllocations: snap.teacherAllocations,
-          passwordResetRequests: snap.passwordResetRequests,
-          notifications: snap.notifications,
-        });
-        const ack = await api(`/api/superadmin/schools/${encodeURIComponent(schoolId)}/firebase-synced`, {
-          method: 'POST',
-          body: JSON.stringify({ ownerEmail: out.email }),
-        });
-        if (ack.ok && ack.data?.overview) {
-          state.superAdminOverview = ack.data.overview;
-        }
-        showToast(`Successfully stored ${out.syncedClasses} classes in school Firebase (${out.projectId})!`);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Failed to sync school data to Firebase.');
-      } finally {
-        state.busyAction = null;
-        render();
+        const blob = await resp.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'Backend-Budget-5000-Users-Plan.pdf';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+        showToast('5,000-User Rs. 9,000 Budget PDF downloaded!');
+      } catch {
+        showToast('Could not download 5,000-user budget PDF.');
       }
+    };
+  });
+
+  document.getElementById('create-voucher-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'create-voucher') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const code = String(fd.get('code') || '').trim().toUpperCase();
+    const discountPercent = Number(fd.get('discountPercent') || 0);
+    const note = String(fd.get('note') || '').trim();
+    if (!code || discountPercent <= 0) {
+      showToast('Enter voucher code and valid discount percentage (1–80%).');
+      return;
+    }
+    state.busyAction = 'create-voucher';
+    render();
+    const res = await api('/api/superadmin/vouchers', {
+      method: 'POST',
+      body: JSON.stringify({ code, discountPercent, note: note || undefined }),
+    });
+    state.busyAction = null;
+    if (res.ok && res.data?.overview) {
+      state.superAdminOverview = res.data.overview;
+      showToast(`Yearly Voucher ${code} (-${discountPercent}%) created!`);
+    } else {
+      showToast(res.data?.error || 'Could not create yearly voucher.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-voucher]').forEach((btn) => {
+    btn.onclick = async () => {
+      const id = btn.getAttribute('data-delete-voucher') || '';
+      if (!id || btn.dataset.deleting === '1') return;
+      btn.dataset.deleting = '1';
+      const row = btn.closest('tr, .card-surface, .card-surface-3d');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
+      const res = await api(`/api/superadmin/vouchers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
+        render();
+        window.scrollTo(0, savedY);
+        showToast('Yearly voucher deleted.');
+      } else {
+        delete btn.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
+        showToast(res.data?.error || 'Could not delete voucher.');
+      }
+    };
+  });
+
+  document.getElementById('launch-module-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'launch-module') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const title = String(fd.get('title') || '').trim();
+    const moduleKey = String(fd.get('moduleKey') || 'new_module').trim();
+    const platformScope = String(fd.get('platformScope') || 'all').trim();
+    const description = String(fd.get('description') || '').trim();
+    if (!title || !description) {
+      showToast('Enter feature title and announcement message.');
+      return;
+    }
+    state.busyAction = 'launch-module';
+    render();
+    const res = await api('/api/superadmin/launch-module', {
+      method: 'POST',
+      body: JSON.stringify({ title, moduleKey, platformScope, description }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.overview) state.superAdminOverview = res.data.overview;
+      if (res.data?.announcement) {
+        state.activeModuleLaunch = res.data.announcement;
+        state.dismissedModuleLaunchId = null;
+      }
+      showToast('24-Hour Module Launch Popup broadcasted to Web, EXE & APK!');
+    } else {
+      showToast(res.data?.error || 'Could not publish module launch popup.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="clear-module-launch"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const res = await api('/api/superadmin/launch-module', { method: 'DELETE' });
+      if (res.ok) {
+        if (res.data?.overview) state.superAdminOverview = res.data.overview;
+        state.activeModuleLaunch = null;
+        showToast('Module launch broadcast stopped.');
+      } else {
+        showToast(res.data?.error || 'Could not stop broadcast.');
+      }
+      render();
     };
   });
 
@@ -5996,25 +10661,24 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="voice-lang-select"]').forEach((btn) => {
     btn.onclick = () => {
       const lang = btn.dataset.lang === 'ur-PK' ? 'ur-PK' : 'en-US';
+      micLang = lang;
+      if (state.voiceLogRecording || state.busyAction === 'voice-bullets' || state.voiceLogLang === lang) return;
       state.voiceLogLang = lang;
-      render();
+      formattedDiary = '';
+      if (state.voiceLogTranscript.trim()) void formatVoiceToBullets(state.voiceLogTranscript);
+      else render();
     };
   });
 
   const voiceTranscriptArea = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
   if (voiceTranscriptArea) {
+    voiceTranscriptArea.readOnly = state.voiceLogRecording;
     voiceTranscriptArea.oninput = () => {
+      const edited = formattedDiary === state.voiceLogLang + state.voiceLogTranscript.trim();
       state.voiceLogTranscript = voiceTranscriptArea.value;
+      if (edited) formattedDiary = state.voiceLogTranscript.trim() ? state.voiceLogLang + state.voiceLogTranscript.trim() : '';
     };
   }
-
-  const voiceBulletsArea = document.querySelector<HTMLTextAreaElement>('[data-voice-bullets]');
-  if (voiceBulletsArea) {
-    voiceBulletsArea.oninput = () => {
-      state.voiceLogBulletsText = voiceBulletsArea.value;
-    };
-  }
-
   const formatVoiceToBullets = async (rawTranscript: string) => {
     const clean = rawTranscript.trim();
     if (!clean) {
@@ -6022,35 +10686,40 @@ function bindEvents() {
       return;
     }
     const localBullets = splitSpokenTextToBulletsLocal(clean);
-    if (localBullets.length > 0) {
-      state.voiceLogBulletsText = localBullets.map((b) => `• ${b}`).join('\n');
+    if(!localBullets.length || localBullets.length>20 || clean.length>4000){
+      render();showToast('Use 1–20 points and up to 4,000 characters.');return false;
     }
-    if (!state.isOnline) {
-      render();
-      showToast('Formatted spoken points into clean bullets!');
-      return;
-    }
+    const language = state.voiceLogLang;
     state.busyAction = 'voice-bullets';
     render();
     const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
-    const res = await api('/api/teacher/voice-bullets', {
+    const offlinePoints=lessonPoints(localBullets,language==='en-US');
+    const res = !state.isOnline||offlinePoints?.every(p=>p.startsWith('Today we learned about ')||p.startsWith('طلبہ نے ')) ? {ok:false,data:null} : await api('/api/teacher/voice-bullets', {
       method: 'POST',
       body: JSON.stringify({
-        transcript: clean,
+        transcript:localBullets.join('\n'),
+        lang:state.voiceLogLang,
         subjectName: selectedSub?.subjectName,
         className: selectedSub?.className,
       }),
     });
     state.busyAction = null;
-    if (res.ok && Array.isArray(res.data?.bullets) && res.data.bullets.length > 0) {
-      state.voiceLogBulletsText = res.data.bullets
-        .map((b: string) => (b.startsWith('•') ? b : `• ${b}`))
-        .join('\n');
-      showToast('Lesson formatted into clean bullet points!');
-    } else if (localBullets.length > 0) {
-      showToast('Lesson formatted into bullet points!');
+    if(state.voiceLogTranscript.trim()!==clean || language!==state.voiceLogLang){render();return false;}
+    const ai=res.ok&&res.data?.usedAi&&res.data.bullets?.length;
+    const points=ai?res.data.bullets:await translateLesson(localBullets,language==='en-US');
+    if(state.voiceLogTranscript.trim()!==clean||language!==state.voiceLogLang)return false;
+    if(points){
+      state.voiceLogTranscript=points.map((s:string)=>'• '+s.replace(/^•\s*/, '')).join('\n');
+      formattedDiary=state.voiceLogLang+state.voiceLogTranscript;
+      render();
+      const topic=document.querySelector<HTMLInputElement>('#teacher-upload-course-form input[name="chapterOrTopic"]');
+      if(topic && !topic.value.trim() && ai && res.data.chapterOrTopic){
+        topic.value = String(res.data.chapterOrTopic).slice(0, 45).trim();
+      }
+      return true;
     }
     render();
+    showToast('Translation unavailable for this wording. Original notes retained for editing.');return false;
   };
 
   document.querySelectorAll<HTMLElement>('[data-action="convert-voice-bullets"]').forEach((btn) => {
@@ -6067,11 +10736,18 @@ function bindEvents() {
         } catch {
           // ignore
         }
-        state.voiceLogRecording = false;
-        void formatVoiceToBullets(state.voiceLogTranscript);
+        // Wait for the recognizer's final transcript before translating.
         return;
       }
 
+      if(startAndroidVoice(micLang,text=>{
+        state.voiceLogRecording=false;
+        if(!text || !document.querySelector('[data-voice-transcript]')){render();return}
+        state.voiceLogTranscript=splitSpokenTextToBulletsLocal(state.voiceLogTranscript+'\n'+text).map(p=>'• '+p).join('\n');
+        void formatVoiceToBullets(state.voiceLogTranscript);
+      })){
+        state.voiceLogRecording=true;render();return;
+      }
       const SpeechRec =
         (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
         (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
@@ -6083,30 +10759,50 @@ function bindEvents() {
 
       try {
         const rec = new SpeechRec();
-        rec.lang = state.voiceLogLang || 'en-US';
+        rec.lang=micLang;
         rec.continuous = true;
         rec.interimResults = true;
-        const baseText = state.voiceLogTranscript.trim();
-        rec.onresult = (ev: any) => {
-          let finalStr = '';
-          let interimStr = '';
-          for (let i = 0; i < ev.results.length; i += 1) {
-            const txt = ev.results[i][0]?.transcript || '';
-            if (ev.results[i].isFinal) finalStr += `${txt} `;
-            else interimStr += txt;
+        let baseText = state.voiceLogTranscript.trim();
+        let stopped=false;
+        const stop=rec.stop.bind(rec);
+        rec.stop=()=>{stopped=true;stop()};
+        let lastSpeech=0;
+        let previous = '';
+        const pauseOffsets = new Set<number>();
+        rec.onresult = (ev:any) => {
+          if (voiceRecognition !== rec || !state.voiceLogRecording) return;
+          let speech = '';
+          for (let i=0;i<ev.results.length;i++){
+            const text = ev.results[i][0]?.transcript?.trim();
+            if(text) speech += (speech?' ':'') + text;
           }
-          const combined = [baseText, finalStr.trim(), interimStr.trim()].filter(Boolean).join(' ');
-          state.voiceLogTranscript = combined;
+          if(lastSpeech && Date.now()-lastSpeech>=1000 && previous && speech.startsWith(previous+' ')){
+            pauseOffsets.add(previous.length);
+          }
+          if(previous!==speech)lastSpeech=Date.now();
+          previous=speech;
+          for(const offset of Array.from(pauseOffsets).reverse()){
+            if(speech[offset]===' ') speech=speech.slice(0,offset)+'\n'+speech.slice(offset+1);
+            else pauseOffsets.delete(offset);
+          }
+          const combined=splitSpokenTextToBulletsLocal(baseText+'\n'+speech).map(p=>'• '+p).join('\n');
+          state.voiceLogTranscript=combined;
           const ta = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
-          if (ta) ta.value = combined;
+          if(ta)ta.value=lessonPoints(splitSpokenTextToBulletsLocal(combined),state.voiceLogLang==='en-US')?.map(p=>'• '+p).join('\n')||combined;
         };
         rec.onerror = () => {
+          if(voiceRecognition!==rec)return;
           state.voiceLogRecording = false;
           voiceRecognition = null;
           render();
           showToast('Microphone stopped or permission denied.');
         };
         rec.onend = () => {
+          if(voiceRecognition!==rec)return;
+          if(!stopped&&state.voiceLogRecording&&document.querySelector('[data-voice-transcript]')&&state.voiceLogTranscript.trim()!==baseText){
+            baseText=state.voiceLogTranscript.trim();pauseOffsets.clear();lastSpeech=0;previous='';
+            try{rec.start();return}catch{/* Some recognizers cannot restart. */}
+          }
           const wasRecording = state.voiceLogRecording;
           state.voiceLogRecording = false;
           voiceRecognition = null;
@@ -6120,7 +10816,7 @@ function bindEvents() {
         state.voiceLogRecording = true;
         rec.start();
         render();
-        showToast(`Listening (${state.voiceLogLang === 'ur-PK' ? 'Urdu' : 'English'}) — say "point number 1..."`);
+        showToast('Listening · Pause one second or say next for a new point');
       } catch {
         state.voiceLogRecording = false;
         showToast('Could not start microphone.');
@@ -6139,17 +10835,18 @@ function bindEvents() {
       const file = teacherPhotoInput.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file);
+        const out=await prepare(file,compressPhotoSilently);
+        courseDocumentText=out.text;
         state.courseDraftPdfDataUrl = out.dataUrl;
         state.courseDraftPdfName = out.photoOriginalMeta.fileName;
-        state.courseDraftPdfSize = file.size;
+        state.courseDraftPdfSize=Math.floor(out.dataUrl.split(',')[1].length*0.75);
         courseDraftMimeType = out.photoOriginalMeta.mimeType;
         courseDraftPhotoMeta = out.photoOriginalMeta;
         if (teacherPhotoPreviewWrap && teacherPhotoPreviewName) {
-          teacherPhotoPreviewName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          teacherPhotoPreviewName.textContent=out.photoOriginalMeta.fileName+' · '+Math.ceil(out.dataUrl.length*0.75/1024)+' KB';
           teacherPhotoPreviewWrap.classList.remove('hidden');
         }
-        showToast('Photo attached!');
+        // Preserve unsaved form values while the attachment preview is visible.
       } catch (err) {
         teacherPhotoInput.value = '';
         showToast(err instanceof Error ? err.message : 'Could not load selected photo');
@@ -6226,14 +10923,12 @@ function bindEvents() {
     const chapterOrTopic = String(fd.get('chapterOrTopic') || '').trim() || undefined;
     const uploadDateKey = String(fd.get('uploadDateKey') || getTodayDateKey()).trim();
     const rawVoiceTranscript = String(fd.get('voiceTranscript') || state.voiceLogTranscript || '').trim();
-    const rawBulletsText = String(fd.get('voiceBulletsText') || state.voiceLogBulletsText || '').trim();
-
-    let voiceBullets: string[] = [];
-    if (rawBulletsText) {
-      voiceBullets = splitSpokenTextToBulletsLocal(rawBulletsText);
-    } else if (rawVoiceTranscript) {
-      voiceBullets = splitSpokenTextToBulletsLocal(rawVoiceTranscript);
+    if(state.voiceLogRecording||state.busyAction==='voice-bullets'){showToast('Finish recording and formatting first.');return}
+    if(rawVoiceTranscript&&formattedDiary!==state.voiceLogLang+rawVoiceTranscript){
+      if(!await formatVoiceToBullets(rawVoiceTranscript))return;
     }
+    const voiceBullets=splitSpokenTextToBulletsLocal(state.voiceLogTranscript);
+    if(voiceBullets.length>20||state.voiceLogTranscript.length>4000){showToast('Use up to 20 points and 4,000 characters.');return;}
 
     if (!subjectClassId) {
       showToast('No assigned subject found for your account.');
@@ -6244,8 +10939,19 @@ function bindEvents() {
       return;
     }
 
-    const materialType: CourseMaterialType =
-      voiceBullets.length > 0 ? 'voice_log' : state.courseDraftPdfDataUrl ? 'photo' : 'notes';
+    const isDiaryTab = state.teacherCourseSubTab === 'diary';
+    const diaryExtract = extractDiaryFromLessonContent(
+      voiceBullets.join('\n') || rawVoiceTranscript,
+      voiceBullets,
+      isDiaryTab
+    );
+    const materialType: CourseMaterialType = isDiaryTab
+      ? 'diary'
+      : voiceBullets.length > 0
+      ? 'voice_log'
+      : state.courseDraftPdfDataUrl
+      ? 'photo'
+      : 'notes';
 
     state.busyAction = 'upload-course';
     render();
@@ -6253,10 +10959,13 @@ function bindEvents() {
       method: 'POST',
       body: JSON.stringify({
         subjectClassId,
-        chapterOrTopic,
-        textContent: rawVoiceTranscript || undefined,
+        chapterOrTopic:chapterOrTopic||document.querySelector<HTMLInputElement>('#teacher-upload-course-form input[name="chapterOrTopic"]')?.value.trim()||undefined,
+        textContent:[voiceBullets.join('\n'),state.courseDraftPdfDataUrl&&courseDocumentText].filter(Boolean).join('\n')||undefined,
         voiceBullets: voiceBullets.length > 0 ? voiceBullets : undefined,
-        isVoiceLog: voiceBullets.length > 0,
+        isVoiceLog: !isDiaryTab && voiceBullets.length > 0,
+        hasDiary: diaryExtract.hasDiary || isDiaryTab,
+        diaryText: diaryExtract.diaryText || undefined,
+        diaryBullets: diaryExtract.diaryBullets.length > 0 ? diaryExtract.diaryBullets : undefined,
         uploadDateKey,
         materialType,
         pdfDataUrl: state.courseDraftPdfDataUrl || undefined,
@@ -6269,6 +10978,7 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok) {
+      document.getElementById('teacher-upload-course-form')?.setAttribute('data-discard','true');
       state.courseDraftPdfDataUrl = '';
       state.courseDraftPdfName = '';
       state.courseDraftPdfSize = 0;
@@ -6278,7 +10988,11 @@ function bindEvents() {
       courseDraftMimeType = '';
       courseDraftPhotoMeta = null;
       await reloadWorkspace();
-      showToast('Date-wise lesson entry & bullets shared with students!');
+      showToast(
+        isDiaryTab || diaryExtract.hasDiary
+          ? "Today's Diary & homework shared with enrolled students!"
+          : 'Lesson points shared & enrolled students notified!'
+      );
     } else {
       render();
       showToast(res.data?.error || 'Could not upload course entry');
@@ -6308,7 +11022,7 @@ function bindEvents() {
       }
 
       if (!authToken) return;
-      showToast('Opening photo...');
+      showToast('Opening attachment...');
       try {
         const resp = await fetch(buildApiUrl(`/api/courses/${encodeURIComponent(id)}/file`), {
           headers: { Authorization: `Bearer ${authToken}` },
@@ -6318,16 +11032,16 @@ function bindEvents() {
           showToast(err?.error || 'Could not open attachment');
           return;
         }
-        const blob = await resp.blob();
+        const blob=await unpack(await resp.blob(),item.pdfFileName||'');
         if (state.courseViewingMaterial?.blobUrl) {
           URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
         }
-        const mime = item.attachmentMimeType || resp.headers.get('content-type') || 'image/jpeg';
+        const mime=blob.type||'application/octet-stream';
         const blobUrl = URL.createObjectURL(new Blob([blob], { type: mime }));
         state.courseViewingMaterial = { item, blobUrl };
         render();
       } catch {
-        showToast('Network error while loading photo');
+        showToast('Network error while loading file');
       }
     };
   });
@@ -6341,7 +11055,7 @@ function bindEvents() {
       if (state.isDemoMode) {
         const demoFile = getDemoCourseMaterialBlob(id);
         if (!demoFile) {
-          showToast('No downloadable photo attached');
+          showToast('No downloadable file attached');
           return;
         }
         const url = URL.createObjectURL(demoFile.blob);
@@ -6373,10 +11087,10 @@ function bindEvents() {
           showToast(err?.error || 'Download is restricted for this file');
           return;
         }
-        const blob = await resp.blob();
+        const blob=await unpack(await resp.blob(),item?.pdfFileName||'');
         const url = URL.createObjectURL(blob);
         const mime = (item?.attachmentMimeType || blob.type || '').toLowerCase();
-        if (mime.startsWith('image/') || item?.materialType === 'photo') {
+        if(mime.startsWith('image/')){
           await downloadRestoredPhoto(url, item?.photoOriginalMeta, item?.pdfFileName || `course-${id}.jpg`);
         } else {
           const a = document.createElement('a');
@@ -6387,9 +11101,9 @@ function bindEvents() {
           a.remove();
         }
         URL.revokeObjectURL(url);
-        showToast('Course photo downloaded in original dimensions!');
+        showToast('Course file download started.');
       } catch {
-        showToast('Network error while downloading photo');
+        showToast('Network error while downloading file');
       }
     };
   });
@@ -6405,25 +11119,44 @@ function bindEvents() {
         showToast('No photo attached to this submission');
         return;
       }
-      await downloadRestoredPhoto(sub.fileUrl, sub.photoOriginalMeta, sub.fileName || `homework-${subId}.jpg`);
-      showToast('Homework photo saved in full quality!');
+      if(sub.fileUrl.startsWith('data:image/'))await downloadRestoredPhoto(sub.fileUrl,sub.photoOriginalMeta,sub.fileName);
+      else {
+        const blob=await unpack(await (await fetch(sub.fileUrl)).blob(),sub.fileName||'');
+        const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=sub.fileName||'submission';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      }
+      showToast('Submission downloaded');
     };
   });
 
   document.querySelectorAll<HTMLElement>('[data-delete-course]').forEach((el) => {
-    el.onclick = async () => {
+    el.onclick = async (ev) => {
+      ev.stopPropagation();
       const id = el.dataset.deleteCourse;
-      if (!id) return;
+      if (!id || el.dataset.deleting === '1') return;
+      if (!confirm('Delete this entry permanently?')) return;
+      el.dataset.deleting = '1';
+      el.setAttribute('disabled', 'true');
+      const cardEl = document.querySelector<HTMLElement>(`[data-course-card="${CSS.escape(id)}"]`);
+      if (cardEl) {
+        cardEl.classList.add('card-deleting');
+      }
+      const savedY = window.scrollY;
       const res = await api(`/api/courses/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
         if (state.courseViewingMaterial?.item.id === id) {
           URL.revokeObjectURL(state.courseViewingMaterial.blobUrl);
           state.courseViewingMaterial = null;
         }
-        await reloadWorkspace();
-        showToast('Course entry removed');
+        state.courseMaterials = state.courseMaterials.filter((m) => m.id !== id);
+        await new Promise((r) => window.setTimeout(r, cardEl ? 180 : 0));
+        render();
+        window.scrollTo(0, savedY);
+        showToast('Entry removed');
       } else {
-        showToast(res.data?.error || 'Could not remove course entry');
+        delete el.dataset.deleting;
+        el.removeAttribute('disabled');
+        if (cardEl) cardEl.classList.remove('card-deleting');
+        showToast(res.data?.error || 'Could not remove entry');
       }
     };
   });
@@ -6431,7 +11164,39 @@ function bindEvents() {
   // Teacher course subtab toggle
   document.querySelectorAll<HTMLElement>('[data-teacher-subtab]').forEach((el) => {
     el.onclick = () => {
-      state.teacherCourseSubTab = el.dataset.teacherSubtab === 'assignments' ? 'assignments' : 'syllabus';
+      const nextSub =
+        el.dataset.teacherSubtab === 'assignments'
+          ? 'assignments'
+          : el.dataset.teacherSubtab === 'diary'
+          ? 'diary'
+          : 'syllabus';
+      if (nextSub !== state.teacherCourseSubTab) {
+        state.courseDraftPdfDataUrl = '';
+        state.courseDraftPdfName = '';
+        state.courseDraftPdfSize = 0;
+        courseDraftMimeType = '';
+        courseDraftPhotoMeta = null;
+        courseDocumentText = '';
+      }
+      state.teacherTab = 'courses';
+      state.teacherCourseSubTab = nextSub;
+      state.mobileDrawerOpen = false;
+      render();
+    };
+  });
+
+  // Student course subtab toggle
+  document.querySelectorAll<HTMLElement>('[data-student-course-subtab]').forEach((el) => {
+    el.onclick = () => {
+      const nextSub =
+        el.dataset.studentCourseSubtab === 'diary'
+          ? 'diary'
+          : el.dataset.studentCourseSubtab === 'assignments'
+          ? 'assignments'
+          : 'all';
+      state.studentTab = 'courses';
+      state.studentCourseSubTab = nextSub;
+      state.mobileDrawerOpen = false;
       render();
     };
   });
@@ -6503,17 +11268,18 @@ function bindEvents() {
       const file = teacherAssignPhotoInput.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file);
+        const out=await prepare(file,compressPhotoSilently);
+        courseDocumentText=out.text;
         state.courseDraftPdfDataUrl = out.dataUrl;
         state.courseDraftPdfName = out.photoOriginalMeta.fileName;
-        state.courseDraftPdfSize = file.size;
+        state.courseDraftPdfSize=Math.floor(out.dataUrl.split(',')[1].length*0.75);
         courseDraftMimeType = out.photoOriginalMeta.mimeType;
         courseDraftPhotoMeta = out.photoOriginalMeta;
         if (teacherAssignPhotoWrap && teacherAssignPhotoName) {
-          teacherAssignPhotoName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          teacherAssignPhotoName.textContent=out.photoOriginalMeta.fileName+' · '+Math.ceil(out.dataUrl.length*0.75/1024)+' KB';
           teacherAssignPhotoWrap.classList.remove('hidden');
         }
-        showToast('Worksheet photo attached!');
+        // Preserve unsaved form values while the attachment preview is visible.
       } catch (err) {
         teacherAssignPhotoInput.value = '';
         showToast(err instanceof Error ? err.message : 'Could not attach worksheet photo');
@@ -6569,13 +11335,15 @@ function bindEvents() {
     const res = await api('/api/courses', {
       method: 'POST',
       body: JSON.stringify({
+        editId:form.dataset.editId,removeAttachment:fd.has('removeAttachment'),
         subjectClassId,
         title,
         chapterOrTopic,
         description,
+        textContent:state.courseDraftPdfDataUrl&&courseDocumentText||undefined,
         materialType: 'assignment',
         isAssignment: true,
-        assignmentDeadline,
+        assignmentDeadline,similarityLimit:Number(fd.get('similarityLimit')),aiLimit:Number(fd.get('aiLimit')),
         allowLateSubmissions,
         latePenaltyPercent,
         maxMarks,
@@ -6590,6 +11358,7 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok) {
+      document.getElementById('teacher-create-assignment-form')?.setAttribute('data-discard','true');
       state.courseDraftPdfDataUrl = '';
       state.courseDraftPdfName = '';
       state.courseDraftPdfSize = 0;
@@ -6614,18 +11383,28 @@ function bindEvents() {
       const file = studentFileInput.files?.[0];
       if (!file) return;
       try {
-        const out = await compressPhotoSilently(file);
+        const out = await prepareLosslessSubmission(
+          file,
+          compressPhotoSilently,
+          state.currentUser.id,
+          state.studentSubmittingMaterial?.id || '',
+        );
+        studentDocumentText = out.text;
         studentDraftFileDataUrl = out.dataUrl;
         studentDraftFileName = out.photoOriginalMeta.fileName;
         studentDraftPhotoMeta = out.photoOriginalMeta;
+        studentDraftFileMeta = out.fileMeta;
         if (studentFilePreviewWrap && studentFilePreviewName) {
-          studentFilePreviewName.textContent = `${out.photoOriginalMeta.fileName} (${out.photoOriginalMeta.width}×${out.photoOriginalMeta.height})`;
+          const savedPct = Math.max(0, Math.round((1 - (out.fileMeta.compressionRatio || 1)) * 100));
+          studentFilePreviewName.textContent =
+            `${out.photoOriginalMeta.fileName} · ${Math.ceil(out.fileMeta.compressedSizeBytes / 1024)} KB` +
+            (savedPct > 0 ? ` (${savedPct}% smaller)` : '') +
+            ` · Ready to send`;
           studentFilePreviewWrap.classList.remove('hidden');
         }
-        showToast('Homework photo ready!');
       } catch (err) {
         studentFileInput.value = '';
-        showToast(err instanceof Error ? err.message : 'Could not load selected photo');
+        showToast(err instanceof Error ? err.message : 'Could not load selected file');
       }
     };
   }
@@ -6635,6 +11414,7 @@ function bindEvents() {
       studentDraftFileDataUrl = '';
       studentDraftFileName = '';
       studentDraftPhotoMeta = null;
+      studentDraftFileMeta = null;
       if (studentFileInput) studentFileInput.value = '';
       if (studentFilePreviewWrap) studentFilePreviewWrap.classList.add('hidden');
     };
@@ -6653,7 +11433,7 @@ function bindEvents() {
     const driveUrl = String(fd.get('fileUrl') || '').trim();
 
     if (!submissionText && !driveUrl && !studentDraftFileDataUrl) {
-      showToast('Please type an answer, attach a photo, or provide a Google Drive link');
+      showToast('Please type an answer, attach a file, or provide a Google Drive link');
       return;
     }
 
@@ -6671,10 +11451,11 @@ function bindEvents() {
     const res = await api(`/api/courses/${encodeURIComponent(materialId)}/submissions`, {
       method: 'POST',
       body: JSON.stringify({
-        submissionText: submissionText || undefined,
+        submissionText:[submissionText,studentDraftFileDataUrl&&studentDocumentText].filter(Boolean).join('\n')||undefined,
         fileUrl: effectiveFileUrl,
         fileName: effectiveFileName,
         photoOriginalMeta: studentDraftFileDataUrl ? studentDraftPhotoMeta || undefined : undefined,
+        fileMeta: studentDraftFileDataUrl ? studentDraftFileMeta || undefined : undefined,
       }),
     });
 
@@ -6683,6 +11464,7 @@ function bindEvents() {
       studentDraftFileDataUrl = '';
       studentDraftFileName = '';
       studentDraftPhotoMeta = null;
+      studentDraftFileMeta = null;
       state.studentSubmittingMaterial = null;
       await reloadWorkspace();
       showToast('Homework submitted successfully!');
@@ -6691,6 +11473,103 @@ function bindEvents() {
       showToast(res.data?.error || 'Could not submit assignment');
     }
   });
+
+  // Interactive Teacher Checking Pen Canvases inside Assignment Review Modal
+  if (!state.assignmentModalMaterial) {
+    annotationStates.clear();
+  } else {
+    document.querySelectorAll<HTMLCanvasElement>('[data-annotate-canvas]').forEach((canvas) => {
+      const subId = canvas.dataset.annotateCanvas || '';
+      if (!subId) return;
+      const img = document.querySelector<HTMLImageElement>(`[data-annotate-img="${subId}"]`);
+      if (!img) return;
+      if (!annotationStates.has(subId)) {
+        annotationStates.set(subId, { tool: 'red-pen', strokes: [] });
+      }
+      const syncSize = () => {
+        const w = Math.min(1200, img.naturalWidth || img.clientWidth || 800);
+        const h = Math.min(1200, img.naturalHeight || img.clientHeight || 600);
+        if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+          canvas.width = w;
+          canvas.height = h;
+          redrawAnnotationCanvas(subId, canvas);
+        }
+      };
+      if (img.complete) syncSize();
+      else img.onload = syncSize;
+
+      let drawing = false;
+      const getPos = (ev: PointerEvent) => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+        const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+        return { x: (ev.clientX - rect.left) * scaleX, y: (ev.clientY - rect.top) * scaleY };
+      };
+      canvas.onpointerdown = (ev) => {
+        ev.preventDefault();
+        syncSize();
+        canvas.setPointerCapture(ev.pointerId);
+        const st = annotationStates.get(subId);
+        if (!st) return;
+        drawing = true;
+        st.strokes.push({ tool: st.tool, points: [getPos(ev)] });
+        redrawAnnotationCanvas(subId, canvas);
+      };
+      canvas.onpointermove = (ev) => {
+        if (!drawing) return;
+        const st = annotationStates.get(subId);
+        const curStroke = st?.strokes[st.strokes.length - 1];
+        if (!curStroke) return;
+        curStroke.points.push(getPos(ev));
+        redrawAnnotationCanvas(subId, canvas);
+      };
+      const endStroke = () => {
+        drawing = false;
+      };
+      canvas.onpointerup = endStroke;
+      canvas.onpointercancel = endStroke;
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tool-sub][data-pen-tool]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.toolSub || '';
+        const tool = btn.dataset.penTool as PenTool | undefined;
+        if (!subId || !tool) return;
+        const st = annotationStates.get(subId) || { tool: 'red-pen', strokes: [] };
+        st.tool = tool;
+        annotationStates.set(subId, st);
+        document.querySelectorAll<HTMLElement>(`[data-tool-sub="${subId}"]`).forEach((b) => {
+          b.classList.toggle('ring-2', b === btn);
+          b.classList.toggle('ring-offset-1', b === btn);
+          b.classList.toggle('ring-red-400', b === btn);
+        });
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-annotate-undo]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.annotateUndo || '';
+        const st = annotationStates.get(subId);
+        const canvas = document.querySelector<HTMLCanvasElement>(`[data-annotate-canvas="${subId}"]`);
+        if (st && st.strokes.length > 0 && canvas) {
+          st.strokes.pop();
+          redrawAnnotationCanvas(subId, canvas);
+        }
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-annotate-clear]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.annotateClear || '';
+        const st = annotationStates.get(subId);
+        const canvas = document.querySelector<HTMLCanvasElement>(`[data-annotate-canvas="${subId}"]`);
+        if (st && canvas) {
+          st.strokes = [];
+          redrawAnnotationCanvas(subId, canvas);
+        }
+      };
+    });
+  }
 
   // Teacher grade assignment form
   document.querySelectorAll<HTMLFormElement>('[data-grade-assignment-form]').forEach((form) => {
@@ -6703,10 +11582,34 @@ function bindEvents() {
       const fd = new FormData(form);
       const marksObtained = parseFloat(String(fd.get('marksObtained') || '0'));
       const teacherFeedback = String(fd.get('teacherFeedback') || '').trim();
+      const improvementSuggestions = String(fd.get('improvementSuggestions') || '').trim();
+      const questionMarks = checkingState.questionsBySub.get(submissionId);
 
       if (Number.isNaN(marksObtained) || marksObtained < 0) {
         showToast('Please enter valid marks');
         return;
+      }
+
+      let annotatedFileUrl: string | undefined;
+      const st = annotationStates.get(submissionId);
+      const canvas = document.querySelector<HTMLCanvasElement>(`[data-annotate-canvas="${submissionId}"]`);
+      const img = document.querySelector<HTMLImageElement>(`[data-annotate-img="${submissionId}"]`);
+      if (st && st.strokes.length > 0 && canvas && img && canvas.width > 0 && canvas.height > 0) {
+        try {
+          const out = document.createElement('canvas');
+          out.width = canvas.width;
+          out.height = canvas.height;
+          const octx = out.getContext('2d');
+          if (octx) {
+            octx.fillStyle = '#ffffff';
+            octx.fillRect(0, 0, out.width, out.height);
+            octx.drawImage(img, 0, 0, out.width, out.height);
+            octx.drawImage(canvas, 0, 0, out.width, out.height);
+            annotatedFileUrl = out.toDataURL('image/jpeg', 0.85);
+          }
+        } catch {
+          // fallback without composite
+        }
       }
 
       const res = await api(`/api/courses/${encodeURIComponent(materialId)}/grade`, {
@@ -6715,22 +11618,366 @@ function bindEvents() {
           submissionId,
           marksObtained,
           teacherFeedback: teacherFeedback || undefined,
+          improvementSuggestions: improvementSuggestions || undefined,
+          questionMarks: questionMarks && questionMarks.length ? questionMarks : undefined,
+          annotatedFileUrl,
+          sendToStudent: true,
         }),
       });
 
       if (res.ok) {
+        annotationStates.delete(submissionId);
         await reloadWorkspace();
         const updatedMat = state.courseMaterials.find((c) => c.id === materialId);
         if (updatedMat) {
           state.assignmentModalMaterial = updatedMat;
         }
         render();
-        showToast('Grade & feedback saved successfully!');
+        showToast(annotatedFileUrl ? 'Grade, feedback & checked copy published to Student!' : 'Result published directly to Student!');
       } else {
         showToast(res.data?.error || 'Could not save grade');
       }
     };
   });
+
+  // Advanced Assignment Checking Toolkit handlers
+  if (state.assignmentModalMaterial) {
+    const activeMat = state.assignmentModalMaterial;
+    const syncQuestionMarksSum = (subId: string) => {
+      const qs = checkingState.questionsBySub.get(subId) || [];
+      const sum = Math.round(qs.reduce((acc, q) => acc + (Number(q.obtainedMarks) || 0), 0) * 2) / 2;
+      const form = document.querySelector<HTMLFormElement>(`[data-grade-assignment-form][data-submission-id="${subId}"]`);
+      const marksInput = form?.querySelector<HTMLInputElement>('[name="marksObtained"]');
+      if (marksInput && qs.length > 0) marksInput.value = String(Math.min(activeMat.maxMarks || 100, sum));
+    };
+
+    const renderPdfPage = async (subId: string) => {
+      if (!checkingState.pdfDoc || checkingState.pdfSubId !== subId) return;
+      const canvas = document.getElementById(`tk-pdf-canvas-${subId}`) as HTMLCanvasElement | null;
+      if (!canvas) return;
+      const page = await checkingState.pdfDoc.getPage(checkingState.page);
+      const viewport = page.getViewport({ scale: checkingState.zoom, rotation: checkingState.rotation });
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      const ctx = canvas.getContext('2d');
+      if (ctx) await page.render({ canvasContext: ctx, viewport }).promise;
+    };
+
+    if (checkingState.pdfSubId && checkingState.pdfDoc) {
+      void renderPdfPage(checkingState.pdfSubId);
+    }
+
+    document.querySelectorAll<HTMLElement>('[data-check-filter]').forEach((btn) => {
+      btn.onclick = () => {
+        checkingState.filter = (btn.dataset.checkFilter as typeof checkingState.filter) || 'all';
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-download-verified-sub]').forEach((btn) => {
+      btn.onclick = async () => {
+        const [matId, subId] = (btn.dataset.downloadVerifiedSub || '').split('|');
+        const fname = btn.dataset.filename || 'submission';
+        const expectedSha = btn.dataset.sha || '';
+        if (!matId || !subId) return;
+        try {
+          const resp = await fetch(
+            buildApiUrl(`/api/courses/${encodeURIComponent(matId)}/submissions/${encodeURIComponent(subId)}/file?download=1`),
+            { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} },
+          );
+          if (!resp.ok) {
+            showToast('Could not download original file.');
+            return;
+          }
+          const buf = await resp.arrayBuffer();
+          const actualSha = await computeSha256Hex(buf);
+          const blob = new Blob([buf], { type: resp.headers.get('Content-Type') || 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = fname;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          if (expectedSha && actualSha.toLowerCase() === expectedSha.toLowerCase()) {
+            showToast('Original file downloaded and checked!');
+          } else {
+            showToast('Original file downloaded.');
+          }
+        } catch {
+          showToast('Download failed.');
+        }
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-add-q]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.tkAddQ || '';
+        const sub = (activeMat.submissions || []).find((s) => s.id === subId);
+        if (!sub) return;
+        const cur = checkingState.questionsBySub.get(subId) || [...(sub.questionMarks || [])];
+        cur.push({
+          id: `Q${cur.length + 1}`,
+          label: `Q${cur.length + 1}`,
+          status: 'ungraded',
+          maxMarks: Math.max(1, Math.round((activeMat.maxMarks || 10) / Math.max(1, cur.length + 1))),
+          obtainedMarks: 0,
+          feedback: '',
+        });
+        checkingState.questionsBySub.set(subId, cur);
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLInputElement>('[data-q-field]').forEach((inp) => {
+      inp.oninput = () => {
+        const subId = inp.dataset.qSub || '';
+        const idx = Number(inp.dataset.qIdx);
+        const field = inp.dataset.qField as 'label' | 'obtainedMarks' | 'maxMarks' | 'feedback';
+        const sub = (activeMat.submissions || []).find((s) => s.id === subId);
+        if (!sub) return;
+        const cur = checkingState.questionsBySub.get(subId) || [...(sub.questionMarks || [])];
+        if (!cur[idx]) return;
+        if (field === 'obtainedMarks' || field === 'maxMarks') {
+          cur[idx] = { ...cur[idx], [field]: Math.max(0, Number(inp.value) || 0) };
+        } else {
+          cur[idx] = { ...cur[idx], [field]: inp.value };
+        }
+        checkingState.questionsBySub.set(subId, cur);
+        if (field === 'obtainedMarks') syncQuestionMarksSum(subId);
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-q-status]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.qSub || '';
+        const idx = Number(btn.dataset.qIdx);
+        const st = btn.dataset.qStatus as 'correct' | 'partial' | 'incorrect';
+        const sub = (activeMat.submissions || []).find((s) => s.id === subId);
+        if (!sub) return;
+        const cur = checkingState.questionsBySub.get(subId) || [...(sub.questionMarks || [])];
+        if (!cur[idx]) return;
+        const obt =
+          st === 'correct'
+            ? cur[idx].maxMarks
+            : st === 'partial'
+              ? Math.round((cur[idx].maxMarks / 2) * 2) / 2
+              : 0;
+        cur[idx] = { ...cur[idx], status: st, obtainedMarks: obt };
+        checkingState.questionsBySub.set(subId, cur);
+        render();
+        syncQuestionMarksSum(subId);
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-q-del]').forEach((btn) => {
+      btn.onclick = () => {
+        const [subId, idxStr] = (btn.dataset.qDel || '').split('|');
+        const idx = Number(idxStr);
+        const cur = checkingState.questionsBySub.get(subId) || [];
+        cur.splice(idx, 1);
+        checkingState.questionsBySub.set(subId, [...cur]);
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-save-draft]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkSaveDraft || '';
+        const form = document.querySelector<HTMLFormElement>(`[data-grade-assignment-form][data-submission-id="${subId}"]`);
+        const fd = form ? new FormData(form) : null;
+        checkingState.draftBusySubId = subId;
+        render();
+        const res = await api(`/api/courses/${encodeURIComponent(activeMat.id)}/submissions/${encodeURIComponent(subId)}/draft`, {
+          method: 'POST',
+          body: JSON.stringify({
+            marksObtained: fd && fd.get('marksObtained') !== '' ? Number(fd.get('marksObtained')) : undefined,
+            teacherFeedback: fd ? String(fd.get('teacherFeedback') || '') : undefined,
+            improvementSuggestions: fd ? String(fd.get('improvementSuggestions') || '') : undefined,
+            questionMarks: checkingState.questionsBySub.get(subId),
+          }),
+        });
+        checkingState.draftBusySubId = '';
+        if (res.ok) {
+          await reloadWorkspace();
+          const updated = state.courseMaterials.find((c) => c.id === activeMat.id);
+          if (updated) state.assignmentModalMaterial = updated;
+          showToast('Draft saved! You can resume checking anytime.');
+        } else {
+          showToast(res.data?.error || 'Could not save draft.');
+        }
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-ai-check]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkAiCheck || '';
+        checkingState.aiBusySubId = subId;
+        render();
+        const res = await api(`/api/courses/${encodeURIComponent(activeMat.id)}/submissions/${encodeURIComponent(subId)}/ai-assist`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        checkingState.aiBusySubId = '';
+        if (res.ok && res.data?.ok) {
+          checkingState.aiReportBySub.set(subId, res.data);
+          showToast('AI Question-First check complete!');
+        } else {
+          showToast(res.data?.error || 'AI Assistant could not analyze this submission.');
+        }
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-apply-ai]').forEach((btn) => {
+      btn.onclick = () => {
+        const subId = btn.dataset.tkApplyAi || '';
+        const report = checkingState.aiReportBySub.get(subId);
+        if (!report) return;
+        const form = document.querySelector<HTMLFormElement>(`[data-grade-assignment-form][data-submission-id="${subId}"]`);
+        if (form) {
+          const mEl = form.querySelector<HTMLInputElement>('[name="marksObtained"]');
+          const fEl = form.querySelector<HTMLInputElement>('[name="teacherFeedback"]');
+          const sEl = form.querySelector<HTMLInputElement>('[name="improvementSuggestions"]');
+          if (mEl) mEl.value = String(report.suggestedMarks);
+          if (fEl && report.suggestedFeedback) fEl.value = report.suggestedFeedback;
+          if (sEl && report.improvementSuggestions) sEl.value = report.improvementSuggestions;
+        }
+        if (Array.isArray(report.questionBreakdown) && report.questionBreakdown.length > 0) {
+          checkingState.questionsBySub.set(
+            subId,
+            report.questionBreakdown.map((q: any, i: number) => ({
+              id: q.id || `Q${i + 1}`,
+              label: q.label || `Q${i + 1}`,
+              questionWrittenCorrectly: q.questionWrittenCorrectly ?? null,
+              status: q.answerCorrect || 'ungraded',
+              maxMarks: Number(q.maxMarks) || 1,
+              obtainedMarks: Number(q.obtainedMarks) || 0,
+              feedback: q.feedback || '',
+              answerExcerpt: q.answerExcerpt || '',
+            })),
+          );
+          render();
+        }
+        showToast('Applied AI suggestions — review and publish when ready!');
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-pdf-report]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkPdfReport || '';
+        const sub = (activeMat.submissions || []).find((s) => s.id === subId);
+        if (!sub) return;
+        try {
+          const bytes = await generateResultReportPdf({
+            schoolName: state.currentUser.schoolName || 'MarkIt Campus',
+            assignmentTitle: activeMat.title,
+            subjectName: activeMat.subjectName,
+            className: activeMat.className,
+            studentName: sub.studentName,
+            studentId: sub.studentId,
+            marksObtained: sub.marksObtained ?? 0,
+            maxMarks: activeMat.maxMarks || 10,
+            feedback: sub.teacherFeedback,
+            improvementSuggestions: sub.improvementSuggestions,
+            questionMarks: checkingState.questionsBySub.get(subId) || sub.questionMarks,
+            history: sub.checkingHistory,
+          });
+          const blob = new Blob([new Uint8Array(bytes)], { type: 'application/pdf' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `${sub.studentId}-${activeMat.title.replace(/[^a-zA-Z0-9_-]/g, '_')}-report.pdf`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 3000);
+          showToast('Result report PDF downloaded!');
+        } catch {
+          showToast('Could not generate result PDF.');
+        }
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-open-pdf]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkOpenPdf || '';
+        try {
+          const resp = await fetch(
+            buildApiUrl(`/api/courses/${encodeURIComponent(activeMat.id)}/submissions/${encodeURIComponent(subId)}/file`),
+            { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} },
+          );
+          if (!resp.ok) throw Error('Unable to load PDF');
+          const data = new Uint8Array(await resp.arrayBuffer());
+          const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+          pdfjs.GlobalWorkerOptions.workerSrc = (await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')).default;
+          const doc = await pdfjs.getDocument({ data, isEvalSupported: false }).promise;
+          checkingState.pdfDoc = doc;
+          checkingState.pdfSubId = subId;
+          checkingState.page = 1;
+          checkingState.totalPages = doc.numPages;
+          checkingState.zoom = 1;
+          checkingState.rotation = 0;
+          render();
+        } catch {
+          showToast('Could not open PDF viewer. Try Download Original.');
+        }
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-pdf-nav]').forEach((btn) => {
+      btn.onclick = () => {
+        if (btn.dataset.pdfNav === 'prev') checkingState.page = Math.max(1, checkingState.page - 1);
+        else checkingState.page = Math.min(checkingState.totalPages, checkingState.page + 1);
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>('[data-pdf-zoom]').forEach((btn) => {
+      btn.onclick = () => {
+        checkingState.zoom = Math.max(0.5, Math.min(2.6, checkingState.zoom + Number(btn.dataset.pdfZoom || 0)));
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>('[data-pdf-rotate]').forEach((btn) => {
+      btn.onclick = () => {
+        checkingState.rotation = (checkingState.rotation + 90) % 360;
+        render();
+      };
+    });
+    document.querySelectorAll<HTMLElement>('[data-pdf-close]').forEach((btn) => {
+      btn.onclick = () => {
+        checkingState.pdfSubId = '';
+        checkingState.pdfDoc = null;
+        render();
+      };
+    });
+
+    document.querySelectorAll<HTMLElement>('[data-tk-open-docx]').forEach((btn) => {
+      btn.onclick = async () => {
+        const subId = btn.dataset.tkOpenDocx || '';
+        try {
+          const resp = await fetch(
+            buildApiUrl(`/api/courses/${encodeURIComponent(activeMat.id)}/submissions/${encodeURIComponent(subId)}/file`),
+            { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} },
+          );
+          if (!resp.ok) throw Error('Unable to load DOCX');
+          const data = new Uint8Array(await resp.arrayBuffer());
+          const { unzipSync, strFromU8 } = await import('fflate');
+          const entries = unzipSync(data, {
+            filter: (f) => f.name === 'word/document.xml' && f.originalSize < 4_000_000,
+          });
+          const xml = entries['word/document.xml'];
+          if (!xml) throw Error('No readable DOCX body');
+          const doc = new DOMParser().parseFromString(strFromU8(xml), 'application/xml');
+          checkingState.docxText = Array.from(doc.getElementsByTagNameNS('*', 'p'), (p) => p.textContent || '')
+            .filter(Boolean)
+            .join('\n');
+          checkingState.docxSubId = subId;
+          render();
+        } catch {
+          showToast('Could not preview DOCX. Use Download Original.');
+        }
+      };
+    });
+  }
 
   document.querySelectorAll<HTMLElement>('[data-jump-upload-subject]').forEach((el) => {
     el.onclick = () => {
@@ -6747,6 +11994,13 @@ function bindEvents() {
       if (state.selectedDate < todayKey) {
         showToast('Previous day attendance is locked.');
         return;
+      }
+      if (state.currentUser.role !== 'admin') {
+        const off = isDateOffDay(state.selectedDate, state.workingSchedule);
+        if (off.isOff) {
+          showToast(`Off Day (${off.reason || 'Holiday'}) — Attendance is paused today.`);
+          return;
+        }
       }
       const myRec = state.teacherAttendance.find(
         (r) => r.teacherId.toLowerCase() === state.currentUser.id.toLowerCase() && r.dateKey === state.selectedDate
@@ -6771,10 +12025,10 @@ function bindEvents() {
         const endedCount = Array.isArray(res.data?.endedSubstitutions) ? res.data.endedSubstitutions.length : 0;
         showToast(
           status === 'Late'
-            ? `Late attendance logged at ${clientLocalTime} & Admin notified!`
+            ? `Late attendance logged at ${clientLocalTime} & Principal notified!`
             : endedCount > 0
-            ? 'Attendance sent to Admin — active substitution completed!'
-            : `Teacher attendance sent to Admin (${clientLocalTime})!`
+            ? 'Attendance sent to Principal — active substitution completed!'
+            : `Teacher attendance sent to Principal (${clientLocalTime})!`
         );
       } else {
         render();
@@ -6815,15 +12069,202 @@ function bindEvents() {
       if (!teacherId) return;
       const res = await api('/api/admin/teacher-late-alert', {
         method: 'POST',
-        body: JSON.stringify({ teacherId, dateKey: state.selectedDate }),
+        body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType: 'attendance' }),
       });
       if (res.ok) {
         await reloadWorkspace();
-        showToast('Late Teacher alert sent to teacher & logged!');
+        const pushCount = Number(res.data?.pushSubscribers || 0);
+        showToast(
+          pushCount > 0
+            ? `Late Alert sent with long vibration (${pushCount} push device${pushCount === 1 ? '' : 's'})!`
+            : `Late Alert saved inside teacher's portal (0 browser push devices registered yet — teacher sees it on open/sync).`
+        );
       } else {
         showToast(res.data?.error || 'Could not send Late Teacher alert');
       }
     };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-admin-open-alert]').forEach((el) => {
+    el.onclick = () => {
+      const teacherId = el.dataset.adminOpenAlert;
+      const teacherName = el.dataset.adminOpenAlertName || teacherId;
+      if (!teacherId) return;
+      document.getElementById('admin-teacher-alert-modal')?.remove();
+      const modal = document.createElement('div');
+      modal.id = 'admin-teacher-alert-modal';
+      modal.className = 'fixed inset-0 z-[70] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4';
+      modal.innerHTML = `
+        <div class="w-full max-w-md rounded-2xl bg-white dark:bg-[#0B1F4B] border border-[#081A42]/20 dark:border-[#FFBA05]/40 shadow-2xl p-5 space-y-4">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <h3 class="font-display text-base font-extrabold text-[#081A42] dark:text-[#FFBA05]">Send Alert to Teacher</h3>
+              <p class="text-xs text-slate-600 dark:text-slate-300 mt-0.5">${escapeHtml(teacherName || '')} <span class="font-mono">(${escapeHtml(teacherId)})</span></p>
+            </div>
+            <button type="button" data-close-talert class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold cursor-pointer">&times;</button>
+          </div>
+          <form id="admin-teacher-alert-form" class="space-y-3">
+            <div class="grid grid-cols-1 gap-2 text-xs">
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="class" checked class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Class / Period Reminder</strong><span class="text-[11px] text-slate-500">Remind teacher to start their scheduled lecture</span></div>
+              </label>
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="duty" class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Exam Duty Reminder</strong><span class="text-[11px] text-slate-500">Remind invigilator to report to exam hall/room</span></div>
+              </label>
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="attendance" class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Attendance / Late Alert</strong><span class="text-[11px] text-slate-500">Marks teacher Late &amp; sends urgent push alert</span></div>
+              </label>
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="office" class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Come to the Principal&apos;s Office</strong><span class="text-[11px] text-slate-500">Ask teacher to report immediately to the Principal&apos;s Office</span></div>
+              </label>
+              <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                <input type="radio" name="alertType" value="custom" class="accent-[#081A42]">
+                <div><strong class="block text-slate-900 dark:text-white">Custom Principal Alert</strong><span class="text-[11px] text-slate-500">Send a custom high-vibration notice</span></div>
+              </label>
+            </div>
+            <div>
+              <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Optional Message / Room / Subject Note</label>
+              <textarea name="note" rows="2" placeholder="e.g. Please start Grade 9 Mathematics in Room 4 now." class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"></textarea>
+            </div>
+            <div class="flex items-center justify-end gap-2 pt-1">
+              <button type="button" data-close-talert class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
+              <button type="submit" class="h-9 px-5 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] text-[#FFBA05] text-xs font-extrabold cursor-pointer">Send Alert Now</button>
+            </div>
+          </form>
+        </div>
+      `;
+      modal.querySelectorAll('[data-close-talert]').forEach((b) =>
+        b.addEventListener('click', () => modal.remove())
+      );
+      modal.addEventListener('click', (ev) => {
+        if (ev.target === modal) modal.remove();
+      });
+      modal.querySelector('#admin-teacher-alert-form')?.addEventListener('submit', async (ev) => {
+        ev.preventDefault();
+        const fd = new FormData(ev.target as HTMLFormElement);
+        const alertType = String(fd.get('alertType') || 'class');
+        const note = String(fd.get('note') || '').trim() || undefined;
+        const submitBtn = modal.querySelector<HTMLButtonElement>('button[type=submit]');
+        if (submitBtn) submitBtn.disabled = true;
+        const res = await api('/api/admin/teacher-late-alert', {
+          method: 'POST',
+          body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType, note }),
+        });
+        modal.remove();
+        if (res.ok) {
+          await reloadWorkspace();
+          const pushCount = Number(res.data?.pushSubscribers || 0);
+          showToast(
+            pushCount > 0
+              ? `Alert sent to ${teacherName} with long vibration (${pushCount} push device${pushCount === 1 ? '' : 's'})!`
+              : `Alert saved for ${teacherName} (0 browser push devices registered — teacher will receive it on open/sync).`
+          );
+        } else {
+          showToast(res.data?.error || 'Could not send alert');
+        }
+      });
+      document.body.appendChild(modal);
+    };
+  });
+
+  const readCustomOffDatesFromDom = (): string[] => {
+    const hidden = document.getElementById('custom-off-dates-json') as HTMLInputElement | null;
+    if (!hidden?.value) return [];
+    try {
+      const arr = JSON.parse(hidden.value);
+      return Array.isArray(arr) ? arr.filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)) : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const syncCustomOffDatesDom = (dates: string[]) => {
+    const sorted = Array.from(new Set(dates)).sort();
+    const hidden = document.getElementById('custom-off-dates-json') as HTMLInputElement | null;
+    if (hidden) hidden.value = JSON.stringify(sorted);
+    const list = document.getElementById('custom-off-dates-list');
+    if (!list) return;
+    if (sorted.length === 0) {
+      list.innerHTML = `<span class="text-xs text-slate-400">No specific holiday dates added yet.</span>`;
+      return;
+    }
+    list.innerHTML = sorted
+      .map(
+        (d) => `<span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100/80 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-xs font-mono font-bold text-amber-950 dark:text-amber-200">${escapeHtml(d)}<button type="button" data-remove-custom-off="${escapeHtml(d)}" class="text-amber-800 dark:text-amber-300 hover:text-red-600 font-extrabold cursor-pointer leading-none">&times;</button></span>`
+      )
+      .join('');
+    list.querySelectorAll<HTMLElement>('[data-remove-custom-off]').forEach((btn) => {
+      btn.onclick = () => {
+        const target = btn.dataset.removeCustomOff || '';
+        syncCustomOffDatesDom(readCustomOffDatesFromDom().filter((d) => d !== target));
+      };
+    });
+  };
+
+  document.getElementById('add-custom-off-date-btn')?.addEventListener('click', () => {
+    const input = document.getElementById('custom-off-date-input') as HTMLInputElement | null;
+    const val = input?.value?.trim() || '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) {
+      showToast('Please select a valid holiday date.');
+      return;
+    }
+    syncCustomOffDatesDom([...readCustomOffDatesFromDom(), val]);
+    if (input) input.value = '';
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-custom-off]').forEach((btn) => {
+    btn.onclick = () => {
+      const target = btn.dataset.removeCustomOff || '';
+      syncCustomOffDatesDom(readCustomOffDatesFromDom().filter((d) => d !== target));
+    };
+  });
+
+  document.getElementById('working-schedule-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'save-working-schedule') return;
+    const form = e.target as HTMLFormElement;
+    const workingDays = Array.from(form.querySelectorAll<HTMLInputElement>('input[name="workingDays"]:checked'))
+      .map((cb) => Number(cb.value))
+      .filter((n) => Number.isFinite(n) && n >= 0 && n <= 6);
+    if (workingDays.length === 0) {
+      showToast('Select at least one regular working day.');
+      return;
+    }
+    const offWeekdaysOfMonth = Array.from(
+      form.querySelectorAll<HTMLInputElement>('input[name="offWeekdaysOfMonth"]:checked')
+    )
+      .map((cb) => {
+        const [wd, nth] = String(cb.value).split(':').map(Number);
+        if (!Number.isFinite(wd) || !Number.isFinite(nth)) return null;
+        return { weekday: wd, nth: nth as 1 | 2 | 3 | 4 | 5 };
+      })
+      .filter((x): x is { weekday: number; nth: 1 | 2 | 3 | 4 | 5 } => Boolean(x));
+    const customOffDates = readCustomOffDatesFromDom();
+
+    state.busyAction = 'save-working-schedule';
+    render();
+    const res = await api('/api/admin/working-schedule', {
+      method: 'POST',
+      body: JSON.stringify({ workingDays, offWeekdaysOfMonth, customOffDates }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      if (res.data?.workingSchedule) state.workingSchedule = res.data.workingSchedule;
+      const sentCount = Number(res.data?.notificationsSent || 0);
+      await reloadWorkspace();
+      showToast(
+        sentCount > 0
+          ? `Schedule saved & ${sentCount} push notice${sentCount === 1 ? '' : 's'} sent to Teachers & Students!`
+          : 'Working days & off-day schedule saved!'
+      );
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save working schedule');
+    }
   });
 
   document.getElementById('teacher-substitution-form')?.addEventListener('submit', async (e) => {
@@ -6831,11 +12272,15 @@ function bindEvents() {
     if (state.busyAction === 'create-sub') return;
     const fd = new FormData(e.target as HTMLFormElement);
     const substituteTeacherId = String(fd.get('substituteTeacherId') || '').trim();
+    const targetScope = String(fd.get('targetScope') || '').trim();
     const startDate = String(fd.get('startDate') || getTodayDateKey()).trim();
     const durationDays = Number(fd.get('durationDays') || 1);
-    const reason = String(fd.get('reason') || '').trim() || undefined;
+    const note = String(fd.get('reason') || '').trim();
+    const reason = [targetScope && targetScope !== 'All My Classes Today' ? targetScope : '', note]
+      .filter(Boolean)
+      .join(' · ') || undefined;
     if (!substituteTeacherId) {
-      showToast('Please select a Substitute Teacher');
+      showToast('Please select an available teacher');
       return;
     }
     state.busyAction = 'create-sub';
@@ -6847,10 +12292,10 @@ function bindEvents() {
     state.busyAction = null;
     if (res.ok) {
       await reloadWorkspace();
-      showToast(`Class assigned to substitute for ${durationDays} day(s)`);
+      showToast('Request sent! Waiting for the teacher to accept or decline.');
     } else {
       render();
-      showToast(res.data?.error || 'Could not create substitution');
+      showToast(res.data?.error || 'Could not send substitute request');
     }
   });
 
@@ -6904,7 +12349,7 @@ function bindEvents() {
       showToast(
         coverTeacherId
           ? 'Teacher leave submitted & substitute teacher assigned!'
-          : 'Teacher leave request sent to Admin!'
+          : 'Teacher leave request sent to Principal!'
       );
     } else {
       render();
@@ -6913,9 +12358,88 @@ function bindEvents() {
   });
 
   // ==================== HxAI GOVERNANCE & ASSISTANT HANDLERS ====================
-  const submitHxAIChatPrompt = async (promptText: string) => {
+  const detectQuizDifficulty = (txt: string): 'Easy' | 'Standard' | 'Hard' | undefined => {
+    if (/(?:\beasy\b|\bsimple\b|\bbasic\b|آسان|آسان)/i.test(txt)) return 'Easy';
+    if (/(?:\bhard\b|\bdifficult\b|\btough\b|\badvanced\b|مشکل|سخت)/i.test(txt)) return 'Hard';
+    if (/(?:\bstandard\b|\bmedium\b|\bmoderate\b|\bnormal\b|درمیانہ|نارمل)/i.test(txt)) return 'Standard';
+    return undefined;
+  };
+
+  const generateQuizFromPendingFile = async (
+    difficulty: 'Easy' | 'Standard' | 'Hard',
+    extraInstruction = ''
+  ) => {
+    const pending = state.hxaiPendingFileQuiz;
+    if (!pending || state.busyAction === 'hxai-chat') return;
+    const subjectId = pending.subjectId || state.subjectClasses[0]?.id || '';
+    if (!subjectId) {
+      showToast('No assigned subject found. Assign a subject first to build a quiz.');
+      return;
+    }
+    state.busyAction = 'hxai-chat';
+    render();
+    const instruction = [
+      `Analyze uploaded file "${pending.fileName}" and generate a complete quiz with MCQs & short questions.`,
+      extraInstruction.trim(),
+      `Difficulty: ${difficulty}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    const generated = await api('/api/hxai/teacher/quiz', {
+      method: 'POST',
+      body: JSON.stringify({
+        subjectId,
+        materialIds: [],
+        instruction,
+        referenceText: pending.extractedText.slice(0, 30000),
+      }),
+    });
+    state.busyAction = null;
+    const quiz = generated.data?.quiz;
+    if (generated.ok && quiz) {
+      quiz.durationMinutes = Math.max(
+        1,
+        Math.min(360, Number(extraInstruction.match(/(\d+)\s*(?:min|منٹ)/i)?.[1] || 30))
+      );
+      state.hxaiTeacherMode = 'quiz_builder';
+      state.hxaiQuizResult = quiz;
+      state.hxaiQuizSubjectId = subjectId;
+      state.hxaiQuizInstruction = instruction;
+      state.hxaiPendingFileQuiz = null;
+      state.hxaiChatAttachedFile = null;
+      state.hxaiMessages = [
+        ...state.hxaiMessages,
+        {
+          id: `quiz-${Date.now()}`,
+          role: 'assistant',
+          text: `${quiz.title} (${difficulty}) · ${quiz.questions.length} questions · ${quiz.durationMinutes} min ready in Quiz & Outline Builder.`,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ];
+      render();
+      await openQuiz(state);
+    } else {
+      const errMsg = generated.data?.error || 'Could not build quiz from this file.';
+      state.hxaiMessages = [
+        ...state.hxaiMessages,
+        {
+          id: `quiz-err-${Date.now()}`,
+          role: 'assistant',
+          text: errMsg,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ];
+      render();
+      showToast(errMsg);
+    }
+  };
+
+  const submitHxAIChatPrompt = async (promptText: string, skipDemoAd = false) => {
     const clean = promptText.trim();
     if (!clean || state.busyAction === 'hxai-chat') return;
+    if (!skipDemoAd && maybeGateDemoAiAction(() => submitHxAIChatPrompt(promptText, true))) {
+      return;
+    }
     const userMsg: HxAIChatMessage = {
       id: `hxai-u-${Date.now()}`,
       role: 'user',
@@ -6927,12 +12451,161 @@ function bindEvents() {
       text: m.text,
     }));
     state.hxaiMessages = [...state.hxaiMessages, userMsg];
+
+    const isQuiz = /(?:\b(?:quiz|quizzes|mcqs?|outline|question paper|test)\b|کوئز|کویز|پرچہ|آؤٹ لائن|بنا دو)/i.test(
+      clean
+    );
+
+    if (state.currentUser.role === 'teacher' && state.hxaiPendingFileQuiz) {
+      if (/^(cancel|stop|exit)$/i.test(clean)) {
+        state.hxaiPendingFileQuiz = null;
+        render();
+        return;
+      }
+      const pickedDifficulty = detectQuizDifficulty(clean);
+      if (pickedDifficulty) {
+        await generateQuizFromPendingFile(pickedDifficulty, clean);
+        return;
+      }
+    }
+
+    if (state.currentUser.role === 'teacher' && state.hxaiChatAttachedFile && isQuiz) {
+      const attached = state.hxaiChatAttachedFile;
+      const pickedDifficulty = detectQuizDifficulty(clean);
+      const matchedSubject =
+        state.subjectClasses.find(
+          (sub) =>
+            clean.toLowerCase().includes(sub.subjectName.toLowerCase()) ||
+            clean.toLowerCase().includes(sub.className.toLowerCase())
+        ) || state.subjectClasses[0];
+      state.hxaiPendingFileQuiz = {
+        fileName: attached.name,
+        extractedText: attached.extractedText,
+        subjectId: matchedSubject?.id || '',
+      };
+      if (pickedDifficulty) {
+        await generateQuizFromPendingFile(pickedDifficulty, clean);
+        return;
+      }
+      state.hxaiMessages = [
+        ...state.hxaiMessages,
+        {
+          id: `hxai-diff-${Date.now()}`,
+          role: 'assistant',
+          text: `I analyzed "${attached.name}". What difficulty level do you want for this quiz — Easy, Standard, or Hard? Pick a button below or reply with Easy / Standard / Hard.`,
+          createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ];
+      render();
+      const scrollBox = document.querySelector<HTMLElement>('[data-scroll-box="hxai-chat"]');
+      if (scrollBox) scrollBox.scrollTop = scrollBox.scrollHeight;
+      return;
+    }
+
     state.busyAction = 'hxai-chat';
     render();
+    if (state.currentUser.role === 'teacher' && (isQuiz || quizRequest)) {
+      if (/^(cancel|stop|exit)$/i.test(clean)) {
+        quizRequest = '';
+        quizFollowups = 0;
+        state.busyAction = null;
+        render();
+        return;
+      }
+      if (isQuiz && !quizRequest) quizFollowups = 0;
+      const request = [quizRequest, clean].filter(Boolean).join('\n');
+      const materials = selectLessons(state, request);
+      const ids = [
+        ...new Map(materials.map((m) => [m.className + ' / ' + m.subjectName, m.subjectClassId])).values(),
+      ];
+      const choices = state.subjectClasses.filter(
+        (sub) =>
+          request.toLowerCase().includes(sub.className.toLowerCase()) &&
+          request.toLowerCase().includes(sub.subjectName.toLowerCase())
+      );
+      const id =
+        choices.length === 1
+          ? choices[0].id
+          : ids.length === 1
+          ? ids[0]
+          : state.subjectClasses.length === 1
+          ? state.subjectClasses[0].id
+          : '';
+      let message = '';
+      try {
+        if (!id)
+          throw Error(
+            'Which class and subject? Include the chapter or link if needed. Example: Class 9 Maths, fractions, 5 easy MCQs, 15 minutes.'
+          );
+        const link =
+          request.match(/https:\/\/[^\s<>]+/i)?.[0] ||
+          materials.find((m) => m.externalUrl && !m.textContent)?.externalUrl;
+        const referenceText = link ? await readReference(link) : undefined;
+        if (link && !referenceText)
+          throw Error(
+            'No readable text in that reference. Paste the section using Topic: or attach the book in Quiz Builder.'
+          );
+        const generated = await api('/api/hxai/teacher/quiz', {
+          method: 'POST',
+          body: JSON.stringify({
+            subjectId: id,
+            materialIds: materials.map((m) => m.id),
+            instruction: request.replace(/https:\/\/[^\s<>]+/gi, 'reference'),
+            referenceText,
+          }),
+        });
+        const quiz = generated.data?.quiz;
+        if (!generated.ok || !quiz) throw Error(generated.data?.error || 'Could not build the quiz.');
+        quiz.durationMinutes = Math.max(
+          1,
+          Math.min(360, Number(request.match(/(\d+)\s*(?:min|منٹ)/i)?.[1] || 30))
+        );
+        state.hxaiTeacherMode = 'quiz_builder';
+        state.hxaiQuizResult = quiz;
+        state.hxaiQuizSubjectId = id;
+        state.hxaiQuizInstruction = request;
+        message = quiz.questions.length
+          ? quiz.title +
+            ' · ' +
+            quiz.questions.length +
+            ' questions · ' +
+            quiz.durationMinutes +
+            ' min. Review before saving.'
+          : 'Outline ready in Quiz & Outline Builder.';
+        quizRequest = '';
+        quizFollowups = 0;
+      } catch (err) {
+        if (quizFollowups < 2) {
+          quizRequest = request.slice(-2000);
+          quizFollowups++;
+          message = (err as Error).message + ' Type cancel to exit.';
+        } else {
+          quizRequest = '';
+          quizFollowups = 0;
+          message = 'Open Quiz Builder to select your subject and source.';
+        }
+      }
+      state.busyAction = null;
+      state.hxaiMessages.push({
+        role: 'assistant',
+        id: 'quiz-' + Date.now(),
+        text: message,
+        createdAt: new Date().toLocaleTimeString(),
+      });
+      render();
+      if (message.endsWith('Review before saving.')) await openQuiz(state);
+      return;
+    }
+
+    const attachedText =
+      state.currentUser.role === 'teacher' && state.hxaiChatAttachedFile
+        ? `\n\n[Uploaded File: ${state.hxaiChatAttachedFile.name}]\n${state.hxaiChatAttachedFile.extractedText.slice(0, 12000)}`
+        : '';
+
     const res = await api('/api/hxai/chat', {
       method: 'POST',
       body: JSON.stringify({
-        message: clean,
+        message: `${clean}${attachedText}`,
         history,
         dateKey: state.selectedDate,
       }),
@@ -6962,25 +12635,92 @@ function bindEvents() {
     }
   };
 
+  const hxaiChatFileInput = document.getElementById('hxai-chat-file-input') as HTMLInputElement | null;
+  if (hxaiChatFileInput) {
+    hxaiChatFileInput.onchange = async () => {
+      const file = hxaiChatFileInput.files?.[0];
+      if (!file) return;
+      hxaiChatFileInput.value = '';
+      showToast(`Analyzing "${file.name}"...`);
+      try {
+        const extractedText = await readReference(file, 1, 20);
+        if (!extractedText || !extractedText.trim()) {
+          showToast('Could not extract readable text from that file. Try PDF, DOCX, TXT, or a clear photo.');
+          return;
+        }
+        state.hxaiChatAttachedFile = {
+          name: file.name,
+          size: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          extractedText: extractedText.slice(0, 30000),
+        };
+        render();
+        showToast('File analyzed — ask HxAI to build a quiz or summarize it!');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to analyze file.');
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-chat-clear-file"]').forEach((el) => {
+    el.onclick = () => {
+      state.hxaiChatAttachedFile = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-cancel-file-quiz"]').forEach((el) => {
+    el.onclick = () => {
+      state.hxaiPendingFileQuiz = null;
+      render();
+    };
+  });
+
+  const hxaiPendingSubjSel = document.querySelector<HTMLSelectElement>('[data-hxai-pending-subject]');
+  if (hxaiPendingSubjSel) {
+    hxaiPendingSubjSel.onchange = () => {
+      if (state.hxaiPendingFileQuiz) {
+        state.hxaiPendingFileQuiz.subjectId = hxaiPendingSubjSel.value;
+      }
+    };
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-hxai-file-quiz-difficulty]').forEach((el) => {
+    el.onclick = () => {
+      const diffRaw = el.dataset.hxaiFileQuizDifficulty;
+      const diff: 'Easy' | 'Standard' | 'Hard' =
+        diffRaw === 'Easy' || diffRaw === 'Hard' ? diffRaw : 'Standard';
+      void generateQuizFromPendingFile(diff);
+    };
+  });
+
   document.getElementById('hxai-chat-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.target as HTMLFormElement;
     const fd = new FormData(form);
     const message = String(fd.get('message') || '').trim();
     if (!message) return;
+    if (trySmartCommandInline(message)) {
+      form.reset();
+      return;
+    }
     await submitHxAIChatPrompt(message);
   });
 
   document.querySelectorAll<HTMLElement>('[data-hxai-prompt]').forEach((el) => {
     el.onclick = () => {
       const prompt = el.dataset.hxaiPrompt || '';
-      if (prompt) void submitHxAIChatPrompt(prompt);
+      if (prompt) {
+        const handled = trySmartCommandInline(prompt);
+        if (!handled) void submitHxAIChatPrompt(prompt);
+      }
     };
   });
 
   document.querySelectorAll<HTMLElement>('[data-action="hxai-clear-chat"]').forEach((el) => {
     el.onclick = () => {
       state.hxaiMessages = [];
+      state.hxaiPendingFileQuiz = null;
       render();
     };
   });
@@ -7128,12 +12868,7 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-hxai-teacher-mode]').forEach((el) => {
     el.onclick = () => {
       const mode = el.dataset.hxaiTeacherMode;
-      if (
-        mode === 'assignment_check' ||
-        mode === 'plagiarism_check' ||
-        mode === 'ai_detection' ||
-        mode === 'quiz_builder'
-      ) {
+      if (mode === 'assignment_check' || mode === 'ai_detection' || mode === 'quiz_builder' || mode === 'paper_checker') {
         state.hxaiTeacherMode = mode;
         state.hxaiTeacherResult = null;
         render();
@@ -7157,43 +12892,48 @@ function bindEvents() {
     };
   }
 
-  document.getElementById('hxai-teacher-quiz-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.busyAction === 'hxai-quiz') return;
-    const fd = new FormData(e.target as HTMLFormElement);
+  const runTeacherQuizSubmit = async (fd: FormData, isManual: boolean) => {
     const subjectId = String(fd.get('subjectId') || state.hxaiQuizSubjectId || '').trim();
     const materialIds = fd
       .getAll('materialIds')
       .map((v) => String(v))
       .filter(Boolean);
-    const instruction = String(fd.get('instruction') || state.hxaiQuizInstruction || '').trim();
-    state.hxaiQuizSubjectId = subjectId;
-    state.hxaiQuizInstruction = instruction;
+    const instruction=String(fd.get('instruction')||'').trim()||'Build a quiz with 6 MCQs';
+    state.hxaiQuizSubjectId=subjectId;state.hxaiQuizInstruction=instruction;
+    const minutes=Number(fd.get('minutes'))||30;
+    try{
+      if(isManual){
+        state.hxaiQuizResult=manualQuiz(state,subjectId,String(fd.get('manualQuestions')||''));
+      }else{
+        const f=fd.get('referenceFile') as File;
+        const url=String(fd.get('referenceUrl')||'').trim();
+        const text=String(fd.get('chapterText')||'').trim();
+        if([f?.size,url,text].filter(Boolean).length>1)throw Error('Choose only one book, URL or pasted passage.');
+        const source=f?.size?f:url||state.courseMaterials.find(m=>materialIds.includes(m.id)&&m.externalUrl&&!m.textContent&&!text)?.externalUrl;
+        const referenceText=source?await readReference(source,Number(fd.get('firstPage')),Number(fd.get('lastPage'))):text;
+        if(source&&!referenceText)throw Error('No readable text. Choose text pages or a photo.');
+        if(referenceText.length>30000)throw Error('Select a shorter section of up to 30,000 characters.');
+        if(!referenceText&&!materialIds.length&&!/topic\s*:|outline\s*:/i.test(instruction))throw Error('Select lessons or provide a reference.');
+        state.busyAction='hxai-quiz';
+        const res=await api('/api/hxai/teacher/quiz',{method:'POST',body:JSON.stringify({subjectId,materialIds,instruction:instruction+'\nDifficulty: '+fd.get('level'),referenceText})});
+        state.busyAction=null;
+        if(!res.ok||!res.data?.quiz)throw Error(res.data?.error||'Quiz could not be built.');
+        state.hxaiQuizResult=res.data.quiz;
+      }
+      if(state.hxaiQuizResult)state.hxaiQuizResult.durationMinutes=minutes;
+      render();await openQuiz(state);
+    }catch(err){state.busyAction=null;showToast((err as Error).message)}
+  };
 
-    if (!instruction) {
-      showToast('Enter quiz instructions (topics, question count, or marks) to build quiz.');
+  document.getElementById('hxai-teacher-quiz-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'hxai-quiz') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const isManual = (e as SubmitEvent).submitter?.getAttribute('name') === 'manual';
+    if (!isManual && maybeGateDemoAiAction(() => runTeacherQuizSubmit(fd, false))) {
       return;
     }
-
-    state.busyAction = 'hxai-quiz';
-    render();
-    const res = await api('/api/hxai/teacher/quiz', {
-      method: 'POST',
-      body: JSON.stringify({
-        subjectId: subjectId || undefined,
-        materialIds,
-        instruction,
-      }),
-    });
-    state.busyAction = null;
-    if (res.ok && res.data?.quiz) {
-      state.hxaiQuizResult = res.data.quiz;
-      render();
-      showToast('HxAI Quiz & Course Coverage generated!');
-    } else {
-      render();
-      showToast(res.data?.error || 'Could not build quiz.');
-    }
+    await runTeacherQuizSubmit(fd, isManual);
   });
 
   document.querySelectorAll<HTMLElement>('[data-hxai-quiz-export]').forEach((el) => {
@@ -7297,31 +13037,86 @@ function bindEvents() {
     };
   }
 
-  document.getElementById('hxai-teacher-analyze-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.busyAction === 'hxai-analyze') return;
-    const fd = new FormData(e.target as HTMLFormElement);
-    const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
-    const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
-    const customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
-    state.hxaiSelectedMaterialId = materialId;
-    state.hxaiSelectedStudentId = studentId;
-    state.hxaiCustomText = customText;
+  const hxaiDirectPhotoInput = document.getElementById('hxai-direct-photo-input') as HTMLInputElement | null;
+  if (hxaiDirectPhotoInput) {
+    hxaiDirectPhotoInput.onchange = async () => {
+      const file = hxaiDirectPhotoInput.files?.[0];
+      if (!file) return;
+      try {
+        const photo = await compressPhotoSilently(file, 100 * 1024 * 1024, 900_000);
+        state.hxaiDirectPhotoUrl = photo.dataUrl;
+        showToast('Photo ready! Click Run Assignment Check to evaluate.');
+        render();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not load photo.');
+      }
+    };
+  }
 
-    if (!studentId && !customText) {
-      showToast('Select a student submission or paste text to run HxAI review.');
-      return;
-    }
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-clear-photo"]').forEach((btn) => {
+    btn.onclick = () => {
+      state.hxaiDirectPhotoUrl = '';
+      render();
+    };
+  });
 
+  document.querySelectorAll<HTMLElement>('[data-check-work]').forEach(button=>button.onclick=()=>{
+    state.hxaiSelectedMaterialId=button.dataset.checkWork!;
+    state.hxaiSelectedStudentId=button.dataset.student!;
+    state.hxaiCustomText='';
+    state.hxaiDirectPhotoUrl='';
+    state.hxaiTeacherResult=null;
+    state.hxaiTeacherMode='assignment_check';
+    state.assignmentModalMaterial=null;
+    state.teacherTab='hxai';
+    render();
+    document.querySelector<HTMLFormElement>('#hxai-teacher-analyze-form')?.requestSubmit();
+  });
+  const runTeacherAnalyzeSubmit = async (
+    materialId: string,
+    studentId: string,
+    customText: string,
+    directPhoto: string
+  ) => {
     state.busyAction = 'hxai-analyze';
     render();
+    let localOcrText = '';
+    let imageBase64: string | undefined;
+    let mimeType: string | undefined;
+
+    let photoUrlToRead = directPhoto;
+    if (!photoUrlToRead && materialId && studentId && !customText) {
+      const mat = state.courseMaterials.find((m) => m.id === materialId);
+      const sub = mat?.submissions?.find((s) => s.studentId.toLowerCase() === studentId.toLowerCase());
+      if (sub?.fileUrl?.startsWith('data:image/')) {
+        photoUrlToRead = sub.fileUrl;
+      }
+    }
+
+    if (photoUrlToRead && photoUrlToRead.startsWith('data:image/')) {
+      const m = /^data:(image\/[^;]+);base64,(.+)$/i.exec(photoUrlToRead);
+      if (m) {
+        mimeType = m[1];
+        imageBase64 = photoUrlToRead;
+      }
+      showToast('Reading student work photo…');
+      try {
+        localOcrText = await (await import('./portal/ocr')).readPhoto(photoUrlToRead);
+      } catch {
+        // Non-fatal: backend Gemini Vision can still inspect imageBase64 directly
+      }
+    }
+
     const res = await api('/api/hxai/teacher/analyze', {
       method: 'POST',
       body: JSON.stringify({
-        mode: state.hxaiTeacherMode || 'assignment_check',
+        mode: state.hxaiTeacherMode === 'ai_detection' ? 'ai_detection' : 'assignment_check',
         materialId: materialId || undefined,
         studentId: studentId || undefined,
         customText: customText || undefined,
+        ocrText: localOcrText || undefined,
+        imageBase64,
+        mimeType,
       }),
     });
     state.busyAction = null;
@@ -7333,6 +13128,69 @@ function bindEvents() {
       render();
       showToast(res.data?.error || 'Could not analyze assignment.');
     }
+  };
+
+  document.getElementById('hxai-teacher-analyze-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'hxai-analyze') return;
+    const fd = new FormData(e.target as HTMLFormElement);
+    const materialId = String(fd.get('materialId') || state.hxaiSelectedMaterialId || '').trim();
+    const studentId = String(fd.get('studentId') || state.hxaiSelectedStudentId || '').trim();
+    const customText = String(fd.get('customText') || state.hxaiCustomText || '').trim();
+    const directPhoto = state.hxaiDirectPhotoUrl || '';
+    state.hxaiSelectedMaterialId = materialId;
+    state.hxaiSelectedStudentId = studentId;
+    state.hxaiCustomText = customText;
+
+    if (!studentId && !customText && !directPhoto) {
+      showToast('Select a student submission, upload a photo, or paste text to run HxAI review.');
+      return;
+    }
+
+    if (
+      maybeGateDemoAiAction(() =>
+        runTeacherAnalyzeSubmit(materialId, studentId, customText, directPhoto)
+      )
+    ) {
+      return;
+    }
+    await runTeacherAnalyzeSubmit(materialId, studentId, customText, directPhoto);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="hxai-confirm-apply-marks"]').forEach((btn) => {
+    btn.onclick = async () => {
+      if (state.busyAction === 'hxai-apply-marks') return;
+      const materialId = btn.dataset.materialId || '';
+      const submissionId = btn.dataset.submissionId || '';
+      const customInp = btn.parentElement?.querySelector<HTMLInputElement>('[data-hxai-grade-input]');
+      const marks = customInp && customInp.value !== '' ? Number(customInp.value) : Number(btn.dataset.marks);
+      if(customInp&&!customInp.reportValidity())return;
+      if (!materialId || !submissionId || Number.isNaN(marks)) {
+        showToast('Missing assignment or recommended mark details.');
+        return;
+      }
+      const feedback =
+        [state.hxaiTeacherResult?.summary,...(state.hxaiTeacherResult?.strengthReasons||[]).slice(0,2),...(state.hxaiTeacherResult?.deductionReasons||[]).slice(0,3)].filter(Boolean).join('\n').slice(0,1500) ||
+        'Graded with HxAI assistant review.';
+      state.busyAction = 'hxai-apply-marks';
+      render();
+      const res = await api(`/api/courses/${encodeURIComponent(materialId)}/grade`, {
+        method: 'POST',
+        body: JSON.stringify({
+          submissionId,
+          marksObtained: marks,
+          teacherFeedback: feedback,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Applied ${marks} marks cleanly to student submission!`);
+      } else {
+        showToast(res.data?.error || 'Could not apply recommended marks.');
+      }
+      render();
+    };
   });
 
   const updateSuperAdminHxAIConfig = async (body: Record<string, unknown>, successMsg: string) => {
@@ -7429,8 +13287,12 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-admin-exam-subtab]').forEach((btn) => {
     btn.onclick = () => {
       const val = btn.getAttribute('data-admin-exam-subtab') as PortalState['adminExamSubTab'];
-      if (val === 'rooms' || val === 'scheduler' || val === 'seating' || val === 'results') {
+      if (val === 'rooms' || val === 'scheduler' || val === 'seating' || val === 'results' || val === 'test_series' || val === 'performance') {
+        if (state.currentUser.role === 'admin' && state.adminTab !== 'exams') {
+          state.adminTab = 'exams';
+        }
         state.adminExamSubTab = val;
+        state.mobileDrawerOpen = false;
         render();
       }
     };
@@ -7440,7 +13302,11 @@ function bindEvents() {
     btn.onclick = () => {
       const val = btn.getAttribute('data-teacher-exam-subtab') as PortalState['teacherExamSubTab'];
       if (val === 'duty' || val === 'papers' || val === 'ocr') {
+        if (state.currentUser.role === 'teacher' && state.teacherTab !== 'exams') {
+          state.teacherTab = 'exams';
+        }
         state.teacherExamSubTab = val;
+        state.mobileDrawerOpen = false;
         render();
       }
     };
@@ -7449,8 +13315,12 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-student-exam-subtab]').forEach((btn) => {
     btn.onclick = () => {
       const val = btn.getAttribute('data-student-exam-subtab') as PortalState['studentExamSubTab'];
-      if (val === 'datesheet' || val === 'results') {
+      if (val === 'datesheet' || val === 'results' || val === 'test_series') {
+        if (state.currentUser.role === 'student' && state.studentTab !== 'exams') {
+          state.studentTab = 'exams';
+        }
         state.studentExamSubTab = val;
+        state.mobileDrawerOpen = false;
         render();
       }
     };
@@ -7493,6 +13363,60 @@ function bindEvents() {
     }
   });
 
+  const runBulkExamRooms = async (useClassRooms: boolean) => {
+    const form = document.getElementById('exam-room-form') as HTMLFormElement | null;
+    const rowsCount = Number(form?.querySelector<HTMLInputElement>('input[name="rowsCount"]')?.value || 4);
+    const seatsPerRow = Number(form?.querySelector<HTMLInputElement>('input[name="seatsPerRow"]')?.value || 6);
+    const isHall = Boolean(form?.querySelector<HTMLInputElement>('input[name="isHall"]')?.checked);
+    const prefix = (document.getElementById('bulk-room-prefix') as HTMLInputElement | null)?.value?.trim() || 'Room';
+    const count = Number((document.getElementById('bulk-room-count') as HTMLInputElement | null)?.value || 5);
+    const res = await api('/api/exams/rooms/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ useClassRooms, prefix, count, rowsCount, seatsPerRow, isHall }),
+    });
+    if (res.ok) {
+      await reloadWorkspace();
+      const created = Number(res.data?.createdCount || 0);
+      showToast(
+        created > 0
+          ? `${created} exam room(s) created (${rowsCount}×${seatsPerRow})!`
+          : 'All matching rooms already exist.'
+      );
+    } else {
+      showToast(res.data?.error || 'Could not create bulk exam rooms.');
+    }
+  };
+
+  document.getElementById('exam-rooms-bulk-btn')?.addEventListener('click', () => {
+    void runBulkExamRooms(false);
+  });
+  document.getElementById('exam-rooms-class-bulk-btn')?.addEventListener('click', () => {
+    void runBulkExamRooms(true);
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-toggle-paper-vis]').forEach((btn) => {
+    btn.onclick = async () => {
+      const paperId = btn.dataset.togglePaperVis;
+      const showStudents = btn.dataset.paperShow === '1';
+      if (!paperId) return;
+      const paper = (state.examPapers || []).find((p) => p.id === paperId);
+      const currentVis = Array.isArray(paper?.visibility) ? paper.visibility : [];
+      const nextVis = showStudents
+        ? Array.from(new Set([...currentVis, 'admin', 'students']))
+        : currentVis.filter((v) => v !== 'students');
+      const res = await api('/api/exams/papers/visibility', {
+        method: 'POST',
+        body: JSON.stringify({ paperId, visibility: nextVis }),
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(showStudents ? 'Paper is now visible to students.' : 'Paper hidden from students (Principal review).');
+      } else {
+        showToast(res.data?.error || 'Could not update paper visibility.');
+      }
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-toggle-exam-room]').forEach((btn) => {
     btn.onclick = async () => {
       const id = btn.getAttribute('data-toggle-exam-room') || '';
@@ -7514,12 +13438,21 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-exam-room]').forEach((btn) => {
     btn.onclick = async () => {
       const id = btn.getAttribute('data-delete-exam-room') || '';
-      if (!id) return;
+      if (!id || btn.dataset.deleting === '1') return;
+      btn.dataset.deleting = '1';
+      const card = btn.closest('tr, .card-surface, .card-surface-3d');
+      if (card) card.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/exams/rooms/${encodeURIComponent(id)}`, { method: 'DELETE' });
       if (res.ok) {
+        state.examRooms = state.examRooms.filter((r) => r.id !== id);
+        await new Promise((r) => setTimeout(r, card ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Exam room removed.');
       } else {
+        delete btn.dataset.deleting;
+        if (card) card.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete room.');
       }
     };
@@ -7581,6 +13514,7 @@ function bindEvents() {
       showToast('Enter Class and Subject for manual slot.');
       return;
     }
+    const fallbackRoom = (state.examRooms || []).find((r) => r.active !== false) || (state.examRooms || [])[0];
     const newSlot = {
       id: `slot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       dateKey,
@@ -7590,7 +13524,25 @@ function bindEvents() {
       className,
       subjectName,
       maxMarks,
-      allocations: [],
+      allocations: fallbackRoom
+        ? [
+            {
+              roomId: fallbackRoom.id,
+              roomNumber: fallbackRoom.roomNumber || fallbackRoom.name || 'Main Hall',
+              roomName: fallbackRoom.name || fallbackRoom.roomNumber || 'Main Hall',
+              rows: [],
+              totalSeated: 0,
+            },
+          ]
+        : [
+            {
+              roomId: 'main-hall',
+              roomNumber: 'Main Hall',
+              roomName: 'Main Hall',
+              rows: [],
+              totalSeated: 0,
+            },
+          ],
     };
     const updatedCycle = { ...cycle, slots: [...cycle.slots, newSlot] };
     const res = await api('/api/exams/cycles', {
@@ -7609,16 +13561,25 @@ function bindEvents() {
     btn.onclick = async () => {
       const slotId = btn.getAttribute('data-remove-exam-slot') || '';
       const cycle = state.examCycles.find((c) => c.id === state.selectedExamCycleId) || state.examCycles[0];
-      if (!cycle || !slotId) return;
+      if (!cycle || !slotId || btn.dataset.deleting === '1') return;
+      btn.dataset.deleting = '1';
+      const row = btn.closest('tr, .card-surface, .card-surface-3d');
+      if (row) row.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const updatedCycle = { ...cycle, slots: cycle.slots.filter((s) => s.id !== slotId) };
       const res = await api('/api/exams/cycles', {
         method: 'POST',
         body: JSON.stringify({ cycle: updatedCycle }),
       });
       if (res.ok) {
+        state.examCycles = state.examCycles.map((c) => (c.id === updatedCycle.id ? updatedCycle : c));
+        await new Promise((r) => setTimeout(r, row ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Paper slot removed.');
       } else {
+        delete btn.dataset.deleting;
+        if (row) row.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not remove paper slot.');
       }
     };
@@ -7646,13 +13607,22 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-delete-exam-cycle]').forEach((btn) => {
     btn.onclick = async () => {
       const cycleId = btn.getAttribute('data-delete-exam-cycle') || '';
-      if (!cycleId) return;
+      if (!cycleId || btn.dataset.deleting === '1') return;
+      btn.dataset.deleting = '1';
+      const card = btn.closest('.card-surface, .card-surface-3d, tr');
+      if (card) card.classList.add('card-deleting');
+      const savedY = window.scrollY;
       const res = await api(`/api/exams/cycles/${encodeURIComponent(cycleId)}`, { method: 'DELETE' });
       if (res.ok) {
         if (state.selectedExamCycleId === cycleId) state.selectedExamCycleId = '';
+        state.examCycles = state.examCycles.filter((c) => c.id !== cycleId);
+        await new Promise((r) => setTimeout(r, card ? 140 : 0));
         await reloadWorkspace();
+        window.scrollTo(0, savedY);
         showToast('Exam cycle deleted.');
       } else {
+        delete btn.dataset.deleting;
+        if (card) card.classList.remove('card-deleting');
         showToast(res.data?.error || 'Could not delete exam cycle.');
       }
     };
@@ -7761,20 +13731,14 @@ function bindEvents() {
       showToast('Please enter exam paper heading, class, subject, and questions.');
       return;
     }
-    const sections = questionsText
-      .split(/\n{2,}/)
-      .map((blk, i) => ({
-        heading: `Section ${String.fromCharCode(65 + i)}`,
-        marks: Math.max(5, Math.round(maxMarks / Math.max(1, questionsText.split(/\n{2,}/).length))),
-        questionText: blk.trim(),
-      }))
-      .filter((s) => s.questionText);
+    const sections=[{heading:'Questions',marks:maxMarks,questionText:questionsText}];
 
     state.busyAction = 'exam-paper';
     render();
     const res = await api('/api/exams/papers', {
       method: 'POST',
       body: JSON.stringify({
+        visibility:fd.getAll('visibility'),id:(e.target as HTMLFormElement).dataset.editId,instructions:String(fd.get('instructions')||''),
         examId,
         examTitle: cycleMatch?.title || 'Term Assessment',
         className,
@@ -7787,6 +13751,7 @@ function bindEvents() {
     });
     state.busyAction = null;
     if (res.ok) {
+      document.getElementById('teacher-exam-paper-form')?.setAttribute('data-discard','true');
       await reloadWorkspace();
       showToast('Exam Paper saved!');
     } else {
@@ -7795,21 +13760,228 @@ function bindEvents() {
     }
   });
 
-  document.querySelectorAll<HTMLInputElement>('[data-action="ocr-marks-image-input"]').forEach((inp) => {
-    inp.onchange = async () => {
-      const file = inp.files?.[0];
-      if (!file) return;
-      try {
-        const out = await compressPhotoSilently(file, 2 * 1024 * 1024, 180_000);
-        state.ocrSourceImageUrl = out.dataUrl;
-        render();
-        showToast('Marks sheet photo loaded — click Detect & Computerize Marks List!');
-      } catch (err) {
-        inp.value = '';
-        showToast(err instanceof Error ? err.message : 'Could not load marks photo.');
+  // Live Student ID & Name Autocomplete helper (supports spaces, dashes, school prefix & Urdu digits)
+  const normalizeLookupToken = (raw: string) =>
+    raw
+      .replace(/[۰-۹٠-٩]/g, (c) => String('۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩'.indexOf(c) % 10))
+      .replace(/[^a-zA-Z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  const findStudentSuggestions = (rawQuery: string, clsName?: string) => {
+    const clean = normalizeLookupToken(rawQuery);
+    const compact = clean.replace(/\s+/g, '');
+    const students = state.directory.filter((u) => u.role === 'student');
+    const inClass = clsName
+      ? students.filter((u) => u.className.toLowerCase() === clsName.trim().toLowerCase())
+      : students;
+    const pool = inClass.length > 0 ? inClass : students;
+    if (!clean) return pool.slice(0, 8);
+    // Score ID prefix/substring, homoglyph match, name, nickname
+    const scored = pool
+      .map((u) => {
+        const idNorm = u.id.toLowerCase();
+        const idCompact = idNorm.replace(/[^a-z0-9]/g, '');
+        const nameNorm = (u.name || '').toLowerCase();
+        const nickNorm = (u.nickname || '').toLowerCase();
+        let score = 0;
+        if (idCompact === compact) score = 100;
+        else if (compact && idCompact.startsWith(compact)) score = 85;
+        else if (compact && idCompact.includes(compact)) score = 70;
+        else if (compact && normIdHomoglyph(u.id).includes(normIdHomoglyph(compact))) score = 65;
+        else if (nameNorm.startsWith(clean) || nickNorm.startsWith(clean)) score = 60;
+        else if (nameNorm.includes(clean) || nickNorm.includes(clean)) score = 45;
+        else {
+          const digitsOnly = compact.replace(/\D+/g, '');
+          if (digitsOnly && idCompact.replace(/\D+/g, '').includes(digitsOnly)) score = 40;
+        }
+        return { u, score };
+      })
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((x) => x.u);
+    return scored;
+  };
+
+  const renderSuggestionsInto = (
+    box: HTMLElement | null,
+    list: typeof state.directory,
+    onPick: (stu: (typeof state.directory)[number]) => void,
+    headerText: string
+  ) => {
+    if (!box) return;
+    if (!list.length) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <p class="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">${escapeHtml(headerText)}</p>
+      <div class="flex flex-wrap gap-1.5">
+        ${list
+          .map(
+            (s) => `<button type="button" data-pick-stu-id="${escapeHtml(s.id)}" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-[#081A42]/20 dark:border-[#FFBA05]/40 hover:bg-[#081A42] hover:text-[#FFBA05] dark:hover:bg-[#FFBA05] dark:hover:text-[#081A42] text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5">
+              <span class="font-mono font-extrabold">${escapeHtml(s.id)}</span>
+              <span>${escapeHtml(formatUserDisplayName(s.name, s.nickname, s.id))}</span>
+            </button>`
+          )
+          .join('')}
+      </div>
+    `;
+    box.querySelectorAll<HTMLButtonElement>('[data-pick-stu-id]').forEach((btn) => {
+      btn.onmousedown = (ev) => {
+        ev.preventDefault();
+        const found = list.find((s) => s.id === btn.dataset.pickStuId);
+        if (found) onPick(found);
+      };
+    });
+  };
+
+  const marksForm = document.querySelector<HTMLFormElement>('#teacher-ocr-scan-form');
+  const transcriptInput = marksForm?.querySelector<HTMLTextAreaElement>('[name=rawText]');
+  const textareaSugBox = document.getElementById('marks-id-suggestions');
+  if (transcriptInput) {
+    const refreshTextareaSuggestions = () => {
+      state.ocrTranscript = transcriptInput.value;
+      const cls = marksForm?.querySelector<HTMLInputElement>('[name=className]')?.value || state.ocrClassName;
+      const caret = transcriptInput.selectionStart ?? transcriptInput.value.length;
+      const before = transcriptInput.value.slice(0, caret);
+      const lineStart = before.lastIndexOf('\n') + 1;
+      const activeLine = before.slice(lineStart);
+      // Extract the non-trailing-number part the teacher is currently typing on this line
+      const idOrNamePart = activeLine.replace(/\s+\d+(?:\.\d+)?\s*(?:\/\s*\d+)?\s*$/, '').trim();
+      const matches = findStudentSuggestions(idOrNamePart, cls);
+      renderSuggestionsInto(
+        textareaSugBox,
+        matches,
+        (stu) => {
+          const val = transcriptInput.value;
+          const afterLineIdx = val.indexOf('\n', caret);
+          const lineEnd = afterLineIdx === -1 ? val.length : afterLineIdx;
+          const existingScoreMatch = val.slice(lineStart, lineEnd).match(/(\s+\d+(?:\.\d+)?(?:\s*\/\s*\d+)?)\s*$/);
+          const suffix = existingScoreMatch ? existingScoreMatch[1] : ' ';
+          const replacement = `${stu.id}${suffix}`;
+          transcriptInput.value = val.slice(0, lineStart) + replacement + val.slice(lineEnd);
+          state.ocrTranscript = transcriptInput.value;
+          const nextPos = lineStart + replacement.length;
+          transcriptInput.focus();
+          transcriptInput.setSelectionRange(nextPos, nextPos);
+          textareaSugBox?.classList.add('hidden');
+        },
+        idOrNamePart ? `Matching students for "${idOrNamePart}" (${cls || 'Class'})` : `Students in ${cls || 'Class'} — tap to insert ID`
+      );
+    };
+    transcriptInput.oninput = refreshTextareaSuggestions;
+    transcriptInput.onfocus = refreshTextareaSuggestions;
+    transcriptInput.onclick = refreshTextareaSuggestions;
+    transcriptInput.onblur = () => {
+      setTimeout(() => textareaSugBox?.classList.add('hidden'), 180);
+    };
+  }
+  const quickWhoInput = document.querySelector<HTMLInputElement>('#quick-student');
+  const quickSugBox = document.getElementById('quick-student-suggestions');
+  const quickPreviewEl = document.getElementById('quick-student-preview');
+  const resolveStudentLocally = (query: string, clsName?: string) => {
+    const clean = query.trim();
+    if (!clean) return null;
+    const nq = normIdHomoglyph(clean.replace(/[\s\-_]/g, ''));
+    const compact = clean.replace(/[\s\-_]/g, '').toLowerCase();
+    const students = state.directory.filter((u) => u.role === 'student');
+    const inClass = clsName ? students.filter((u) => u.className.toLowerCase() === clsName.trim().toLowerCase()) : students;
+    const pool = inClass.length > 0 ? inClass : students;
+    const exact =
+      pool.find((u) => u.id.toLowerCase() === clean.toLowerCase() || u.id.toLowerCase() === compact) ||
+      students.find((u) => u.id.toLowerCase() === clean.toLowerCase() || u.id.toLowerCase() === compact);
+    if (exact) return exact;
+    const homoMatches = pool.filter((u) => normIdHomoglyph(u.id) === nq);
+    if (homoMatches.length === 1) return homoMatches[0];
+    const allHomo = students.filter((u) => normIdHomoglyph(u.id) === nq);
+    if (allHomo.length === 1) return allHomo[0];
+    const nameMatches = pool.filter(
+      (u) =>
+        u.name.toLowerCase().includes(clean.toLowerCase()) ||
+        (u.nickname && u.nickname.toLowerCase().includes(clean.toLowerCase()))
+    );
+    return nameMatches.length === 1 ? nameMatches[0] : null;
+  };
+  if (quickWhoInput && quickPreviewEl) {
+    const refreshQuickSuggestions = () => {
+      const q = quickWhoInput.value.trim();
+      const cls = marksForm?.querySelector<HTMLInputElement>('[name=className]')?.value || state.ocrClassName;
+      const matches = findStudentSuggestions(q, cls);
+      renderSuggestionsInto(
+        quickSugBox,
+        matches,
+        (stu) => {
+          quickWhoInput.value = stu.id;
+          quickPreviewEl.textContent = `✓ Selected: ${stu.name} (${stu.id}) · ${stu.className}`;
+          quickPreviewEl.className = 'text-[11px] font-semibold text-emerald-700 dark:text-emerald-300';
+          quickSugBox?.classList.add('hidden');
+          document.getElementById('quick-mark')?.focus();
+        },
+        q ? `Suggestions for "${q}"` : `Students in ${cls || 'Class'}`
+      );
+      if (!q) {
+        quickPreviewEl.textContent = '';
+        quickPreviewEl.classList.add('hidden');
+        return;
+      }
+      const match = resolveStudentLocally(q, cls);
+      if (match) {
+        quickPreviewEl.textContent = `✓ Matched: ${match.name} (${match.id}) · ${match.className}`;
+        quickPreviewEl.className = 'text-[11px] font-semibold text-emerald-700 dark:text-emerald-300';
+      } else {
+        quickPreviewEl.textContent = `Tap a suggestion above or type full ID (e.g. OS001)`;
+        quickPreviewEl.className = 'text-[11px] font-medium text-amber-700 dark:text-amber-300';
       }
     };
-  });
+    quickWhoInput.oninput = refreshQuickSuggestions;
+    quickWhoInput.onfocus = refreshQuickSuggestions;
+    quickWhoInput.onblur = () => {
+      setTimeout(() => quickSugBox?.classList.add('hidden'), 180);
+    };
+  }
+  const sendOne=document.querySelector<HTMLButtonElement>('#quick-send');
+  if(sendOne&&marksForm)sendOne.onclick=async()=>{
+    const who=document.querySelector<HTMLInputElement>('#quick-student')!;
+    const score=document.querySelector<HTMLInputElement>('#quick-mark')!;
+    const rawWho=who.value.trim(),marks=score.valueAsNumber;
+    if(!rawWho||!Number.isFinite(marks)||!score.reportValidity()||!syncMarks()||marks<0||marks>state.ocrMaxMarks){showToast('Check student Login ID (e.g. OS001) or name and valid marks.');return}
+    const localMatch = resolveStudentLocally(rawWho, state.ocrClassName);
+    const lookupKey = localMatch ? localMatch.id : rawWho;
+    sendOne.disabled=true;
+    try{
+      const context={className:state.ocrClassName,subjectName:state.ocrSubjectName,maxMarks:state.ocrMaxMarks};
+      const found=await api('/api/exams/ocr-marks',{method:'POST',body:JSON.stringify({...context,rawText:lookupKey+' - '+marks})});
+      const rows=found.data?.rows;
+      if(!found.ok||rows?.length!==1||!rows[0].studentId||rows[0].studentId.startsWith('ROW-')){
+        showToast(found.data?.error||'No unique student matched. Check Login ID (e.g. OS001) and Class.');
+        return;
+      }
+      const examId=state.ocrExamId||'Mid-Term Exam';
+      const result=await api('/api/exams/results/submit',{method:'POST',body:JSON.stringify({...context,examId,examTitle:state.examCycles.find(c=>c.id===examId)?.title||examId,rows})});
+      if(result.ok){
+        who.value='';score.value='';
+        if(quickPreviewEl){quickPreviewEl.textContent='';quickPreviewEl.classList.add('hidden');}
+        await reloadWorkspace();
+        showToast(`Sent ${rows[0].studentName} (${rows[0].studentId}) · ${marks}/${context.maxMarks} to Principal for approval!`);
+      }else showToast(result.data?.error||'Result not sent.');
+    }finally{sendOne.disabled=false}
+  };
+  function syncMarks(){
+    if(!marksForm || !marksForm.reportValidity())return false;
+    const fd=new FormData(marksForm);
+    state.ocrClassName=String(fd.get('className')||'').trim();
+    state.ocrExamId=String(fd.get('examId')||'').trim();
+    state.ocrSubjectName=String(fd.get('subjectName')||'').trim();
+    state.ocrMaxMarks=Number(fd.get('maxMarks'));
+    state.ocrMarksRows=state.ocrMarksRows.map(row=>({...row,className:state.ocrClassName,maxMarks:state.ocrMaxMarks,grade:computeExamGrade(row.obtainedMarks,state.ocrMaxMarks)}));
+    return Boolean(state.ocrClassName && state.ocrSubjectName && state.ocrMaxMarks>=1);
+  }
+  marksForm?.addEventListener('change',e=>{if((e.target as HTMLElement).matches('[name=className],[name=maxMarks],[name=subjectName],[name=examId]'))syncMarks()});
 
   document.getElementById('teacher-ocr-scan-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -7826,34 +13998,86 @@ function bindEvents() {
     state.ocrSubjectName = subjectName;
     state.ocrMaxMarks = maxMarks;
 
-    if (!state.ocrSourceImageUrl && !rawText) {
-      showToast('Upload a handwritten/printed marks sheet photo or paste marks lines first.');
+    if (!rawText) {
+      showToast('Enter student ID and marks (e.g. OS001 40) or use Voice Marks Entry above.');
       return;
     }
 
     state.busyAction = 'ocr-scan';
     render();
+    const detected = rawText;
+    state.ocrTranscript = rawText;
     const res = await api('/api/exams/ocr-marks', {
       method: 'POST',
       body: JSON.stringify({
-        imageBase64: state.ocrSourceImageUrl || undefined,
-        mimeType: 'image/jpeg',
-        rawText: rawText || undefined,
+        rawText: detected,
         className,
         subjectName,
         maxMarks,
       }),
     });
-    state.busyAction = null;
-    if (res.ok && Array.isArray(res.data?.rows)) {
-      state.ocrMarksRows = res.data.rows;
-      showToast(`Detected ${res.data.rows.length} student mark entry/entries!`);
+    if (res.ok && Array.isArray(res.data?.rows) && res.data.rows.length > 0) {
+      const rows = res.data.rows as ExamMarkRow[];
+      const allResolved = rows.every(
+        (r) =>
+          Boolean(r.studentId) &&
+          !r.studentId.startsWith('ROW-') &&
+          Boolean(r.studentName?.trim()) &&
+          Number.isFinite(r.obtainedMarks) &&
+          r.obtainedMarks >= 0 &&
+          r.obtainedMarks <= r.maxMarks
+      );
+      if (allResolved) {
+        const cycle = state.examCycles.find((c) => c.id === examId);
+        const submitRes = await api('/api/exams/results/submit', {
+          method: 'POST',
+          body: JSON.stringify({
+            examId,
+            examTitle: cycle?.title || examId,
+            className,
+            subjectName,
+            maxMarks,
+            rows,
+          }),
+        });
+        state.busyAction = null;
+        if (submitRes.ok) {
+          state.ocrMarksRows = [];
+          state.ocrTranscript = '';
+          state.ocrResultNote = '';
+          await reloadWorkspace();
+          showToast(`Sent ${rows.length} student mark(s) to Principal for approval!`);
+          render();
+          return;
+        }
+        state.ocrMarksRows = rows;
+        state.ocrResultNote = submitRes.data?.error || 'Parsed marks — tap Send Marks List to Principal to retry.';
+        showToast(submitRes.data?.error || 'Could not submit marks to Principal.');
+      } else {
+        state.busyAction = null;
+        state.ocrMarksRows = rows;
+        state.ocrResultNote =
+          'Please confirm the highlighted unclear student row(s) below, then tap Send Marks List to Principal.';
+        showToast('Some student IDs need quick confirmation below before sending.');
+      }
     } else {
-      showToast(res.data?.error || 'Could not detect marks from sheet.');
+      state.busyAction = null;
+      state.ocrResultNote = '';
+      showToast(res.data?.error || 'Could not match any student marks. Check ID (e.g. OS001 40).');
     }
     render();
+    const scanned = document.querySelector<HTMLTextAreaElement>('#teacher-ocr-scan-form [name=rawText]');
+    if (scanned) scanned.value = detected;
+    document.querySelector('#marks-word')?.scrollIntoView({ block: 'center' });
   });
 
+  document.getElementById('marks-word')?.addEventListener('click',async()=>{
+    if(syncMarks())(await import('./portal/ocr')).downloadMarks(state.ocrMarksRows,state.currentUser.schoolName||'MarkIt',state.ocrSubjectName);
+  });
+  document.querySelectorAll<HTMLSelectElement>('[data-select-student]').forEach(select=>select.onchange=()=>{
+    const row=state.ocrMarksRows[Number(select.dataset.selectStudent)],student=state.directory.find(u=>u.id===select.value);
+    if(row&&student){row.studentId=student.id;row.studentName=student.name;render()}
+  });
   document.querySelectorAll<HTMLInputElement>('[data-ocr-field]').forEach((inp) => {
     inp.oninput = () => {
       const idx = Number(inp.dataset.ocrIdx);
@@ -7861,16 +14085,38 @@ function bindEvents() {
       if (Number.isNaN(idx) || !field || !state.ocrMarksRows[idx]) return;
       const cur = state.ocrMarksRows[idx];
       if (field === 'obtainedMarks') {
-        const val = Math.max(0, Math.min(cur.maxMarks || state.ocrMaxMarks || 100, Number(inp.value) || 0));
-        state.ocrMarksRows[idx] = { ...cur, obtainedMarks: val };
-      } else if (field === 'studentId' || field === 'studentName') {
-        state.ocrMarksRows[idx] = { ...cur, [field]: inp.value };
+        const val = inp.valueAsNumber;
+        const grade = computeExamGrade(val, cur.maxMarks);
+        state.ocrMarksRows[idx] = { ...cur, obtainedMarks: val, grade };
+        const cell = inp.closest('tr')?.querySelector('[data-ocr-grade-cell]');
+        if (cell) cell.textContent = inp.validity.valid && Number.isFinite(val) ? grade : '—';
+      } else if (field === 'studentId') {
+        const matched = resolveStudentLocally(inp.value, cur.className || state.ocrClassName);
+        if (matched) {
+          state.ocrMarksRows[idx] = { ...cur, studentId: matched.id, studentName: matched.name };
+          const nameInput = inp.closest('tr')?.querySelector<HTMLInputElement>('[data-ocr-field="studentName"]');
+          if (nameInput) nameInput.value = matched.name;
+        } else {
+          state.ocrMarksRows[idx] = { ...cur, studentId: inp.value };
+        }
+      } else if (field === 'studentName') {
+        state.ocrMarksRows[idx] = { ...cur, studentName: inp.value };
       }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-remove-ocr-row]').forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.getAttribute('data-remove-ocr-row'));
+      if (Number.isNaN(idx)) return;
+      state.ocrMarksRows = state.ocrMarksRows.filter((_, i) => i !== idx);
+      render();
     };
   });
 
   document.querySelectorAll<HTMLElement>('[data-action="add-ocr-row"]').forEach((btn) => {
     btn.onclick = () => {
+      if(!syncMarks())return;
       const maxM = state.ocrMaxMarks || 100;
       state.ocrMarksRows = [
         ...state.ocrMarksRows,
@@ -7890,6 +14136,18 @@ function bindEvents() {
   document.querySelectorAll<HTMLElement>('[data-action="submit-ocr-results"]').forEach((btn) => {
     btn.onclick = async () => {
       if (state.busyAction === 'submit-ocr-results' || state.ocrMarksRows.length === 0) return;
+      if(!syncMarks())return;
+      const resolvedRows = state.ocrMarksRows.map((row) => {
+        if (!row.studentId || row.studentId.startsWith('ROW-') || !row.studentName.trim()) {
+          const m = resolveStudentLocally(row.studentId || row.studentName, row.className || state.ocrClassName);
+          if (m) return { ...row, studentId: m.id, studentName: m.name };
+        }
+        return row;
+      });
+      state.ocrMarksRows = resolvedRows;
+      if(resolvedRows.some(row=>!Number.isFinite(row.obtainedMarks)||row.obtainedMarks<0||row.obtainedMarks>state.ocrMaxMarks||!row.studentId.trim()||row.studentId.startsWith('ROW-')||!row.studentName.trim())){
+        showToast('Check student Login IDs (e.g. OS001), names and marks before submitting.');return;
+      }
       const cycle = state.examCycles.find((c) => c.id === state.ocrExamId);
       state.busyAction = 'submit-ocr-results';
       render();
@@ -7902,13 +14160,12 @@ function bindEvents() {
           subjectName: state.ocrSubjectName || 'Mathematics',
           maxMarks: state.ocrMaxMarks || 100,
           rows: state.ocrMarksRows,
-          ocrSourceImageUrl: state.ocrSourceImageUrl || undefined,
         }),
       });
       state.busyAction = null;
       if (res.ok) {
-        state.ocrMarksRows = [];
-        state.ocrSourceImageUrl = '';
+        state.ocrMarksRows = [];state.ocrTranscript='';
+        state.ocrResultNote = '';
         await reloadWorkspace();
         showToast('Computerized marks list sent to Admin for final approval!');
       } else {
@@ -7919,6 +14176,270 @@ function bindEvents() {
   });
 }
 
+let voiceMarksRec: any = null;
+let voiceMarksListening = false;
+
+function upsertOcrRowForStudent(student: { id: string; name: string; className?: string }, marks: number, className: string, maxMarks: number) {
+  const safeMax = Math.max(1, maxMarks || 100);
+  const existingIdx = state.ocrMarksRows.findIndex(
+    (r) => r.studentId.toLowerCase() === student.id.toLowerCase()
+  );
+  const row = {
+    studentId: student.id,
+    studentName: student.name,
+    className: className || student.className || '',
+    obtainedMarks: marks,
+    maxMarks: safeMax,
+    grade: computeExamGrade(marks, safeMax),
+    matched: true,
+    confidence: 1,
+  };
+  if (existingIdx >= 0) {
+    state.ocrMarksRows[existingIdx] = { ...state.ocrMarksRows[existingIdx], ...row };
+  } else {
+    state.ocrMarksRows.push(row);
+  }
+}
+
+function bindVoiceMarksPanel() {
+  const btn = document.getElementById('voice-marks-btn') as HTMLButtonElement | null;
+  const input = document.getElementById('voice-marks-input') as HTMLInputElement | null;
+  const matchBtn = document.getElementById('voice-marks-match-btn') as HTMLButtonElement | null;
+  const langSel = document.getElementById('voice-marks-lang') as HTMLSelectElement | null;
+  const resultsEl = document.getElementById('voice-marks-results');
+  if (!btn || !input || !matchBtn || !resultsEl) return;
+
+  const getContext = () => {
+    const marksForm = document.getElementById('teacher-ocr-scan-form') as HTMLFormElement | null;
+    const className =
+      marksForm?.querySelector<HTMLInputElement>('[name=className]')?.value?.trim() ||
+      state.ocrClassName ||
+      '';
+    const maxMarks = Math.max(
+      1,
+      Number(marksForm?.querySelector<HTMLInputElement>('[name=maxMarks]')?.value || state.ocrMaxMarks || 100)
+    );
+    state.ocrClassName = className;
+    state.ocrMaxMarks = maxMarks;
+    return { className, maxMarks };
+  };
+
+  const runMatch = (rawText: string) => {
+    const { className, maxMarks } = getContext();
+    const entries = parseVoiceMarksSpeech(rawText, state.directory, className, maxMarks);
+    if (!entries.length) {
+      resultsEl.innerHTML = '';
+      return;
+    }
+    let addedCount = 0;
+    resultsEl.innerHTML = '';
+    for (const entry of entries) {
+      const card = document.createElement('div');
+      if (entry.bestMatch && entry.marks !== null && !entry.error) {
+        upsertOcrRowForStudent(entry.bestMatch, entry.marks, className, maxMarks);
+        addedCount++;
+        card.className =
+          'p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2';
+        card.textContent = `✓ Added: ${entry.bestMatch.name} (${entry.bestMatch.id}) · ${entry.marks}/${maxMarks}`;
+      } else {
+        card.className =
+          'p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-100 space-y-1.5';
+        const msg = document.createElement('p');
+        msg.className = 'font-semibold';
+        msg.textContent = entry.error
+          ? `⚠ "${entry.raw}" — ${entry.error}`
+          : `Did you mean one of these for "${entry.query}" (${entry.marks}/${maxMarks})?`;
+        card.appendChild(msg);
+        if (entry.candidates.length > 0 && entry.marks !== null && entry.marks >= 0 && entry.marks <= maxMarks) {
+          const btnRow = document.createElement('div');
+          btnRow.className = 'flex flex-wrap gap-1.5';
+          for (const cand of entry.candidates) {
+            const pick = document.createElement('button');
+            pick.type = 'button';
+            pick.className =
+              'px-2.5 py-1 rounded-lg bg-[#081A42] text-[#FFBA05] font-bold text-[11px] cursor-pointer';
+            pick.textContent = `${cand.student.name} (${cand.student.id}) · ${cand.reason}`;
+            pick.onclick = () => {
+              upsertOcrRowForStudent(cand.student, entry.marks!, className, maxMarks);
+              showToast(`Added ${cand.student.name} (${cand.student.id}) · ${entry.marks}/${maxMarks}`);
+              render();
+            };
+            btnRow.appendChild(pick);
+          }
+          card.appendChild(btnRow);
+        }
+      }
+      resultsEl.appendChild(card);
+    }
+    if (addedCount > 0) {
+      showToast(`Matched & added ${addedCount} student mark(s) from voice!`);
+      render();
+      const restoredResults = document.getElementById('voice-marks-results');
+      if (restoredResults) restoredResults.replaceChildren(...Array.from(resultsEl.childNodes));
+    }
+  };
+
+  matchBtn.onclick = () => runMatch(input.value.trim());
+  input.onkeydown = (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      runMatch(input.value.trim());
+    }
+  };
+
+  btn.onclick = async () => {
+    if (voiceMarksListening && voiceMarksRec) {
+      try { voiceMarksRec.stop(); } catch { /* ignore */ }
+      return;
+    }
+    const lang = langSel?.value === 'ur-PK' ? 'ur-PK' : 'en-US';
+    if (startAndroidVoice(lang, (text) => {
+      voiceMarksListening = false;
+      btn.textContent = '🎙️ Speak Marks';
+      if (text) {
+        input.value = text;
+        runMatch(text);
+      }
+    })) {
+      voiceMarksListening = true;
+      btn.textContent = '⏹ Stop Mic';
+      return;
+    }
+    const SpeechRec =
+      (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast('Voice mic unavailable in this browser — type e.g. "Hamza Ali 30" and press Find.');
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = lang;
+      rec.continuous = false;
+      rec.interimResults = true;
+      let latest = '';
+      rec.onresult = (ev: any) => {
+        let txt = '';
+        for (let i = 0; i < ev.results.length; i++) {
+          txt += (txt ? ' ' : '') + (ev.results[i][0]?.transcript || '');
+        }
+        latest = txt.trim();
+        input.value = latest;
+      };
+      rec.onerror = () => {
+        voiceMarksListening = false;
+        voiceMarksRec = null;
+        btn.textContent = '🎙️ Speak Marks';
+        btn.classList.remove('animate-pulse', 'bg-red-600');
+        showToast('Microphone stopped or permission denied. Allow Microphone in site settings.');
+      };
+      rec.onend = () => {
+        voiceMarksListening = false;
+        voiceMarksRec = null;
+        btn.textContent = '🎙️ Speak Marks';
+        btn.classList.remove('animate-pulse', 'bg-red-600');
+        if (latest) runMatch(latest);
+      };
+      voiceMarksRec = rec;
+      voiceMarksListening = true;
+      btn.textContent = '⏹ Listening…';
+      btn.classList.add('animate-pulse', 'bg-red-600');
+      rec.start();
+    } catch {
+      voiceMarksListening = false;
+      btn.textContent = '🎙️ Speak Marks';
+      showToast('Could not start microphone.');
+    }
+  };
+}
+
+let permissionsBannerShown = false;
+async function checkAndPromptAppPermissions() {
+  if (permissionsBannerShown || !state.isAuthenticated || state.isDemoMode) return;
+  if ((window as any).markitDesktop || typeof (window as any).voiceResult === 'function') return;
+  const notifPerm = getNotificationPermissionState();
+  const micPerm = await getMicrophonePermissionState();
+  const camPerm = await getCameraPermissionState();
+
+  const needsNotif = notifPerm !== 'granted' && notifPerm !== 'unsupported';
+  const needsMic = micPerm !== 'granted' && micPerm !== 'unsupported';
+  if (!needsNotif && !needsMic) return;
+
+  // Attempt automatic Notification prompt if allowed by browser context
+  if (notifPerm === 'default') {
+    const res = await requestPushPermission();
+    if (res === 'granted' && state.isAuthenticated) {
+      await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+    }
+  }
+  const latestNotif = getNotificationPermissionState();
+  const latestMic = await getMicrophonePermissionState();
+  if ((latestNotif === 'granted' || latestNotif === 'unsupported') && (latestMic === 'granted' || latestMic === 'unsupported')) {
+    return;
+  }
+
+  permissionsBannerShown = true;
+  document.getElementById('markit-permissions-gate')?.remove();
+  const wrap = document.createElement('div');
+  wrap.id = 'markit-permissions-gate';
+  wrap.className =
+    'fixed bottom-4 inset-x-4 sm:left-auto sm:right-4 sm:w-[400px] z-[90] rounded-2xl bg-[#081A42] text-white border border-[#FFBA05]/50 shadow-2xl p-4 space-y-3';
+  const missing: string[] = [];
+  if (latestNotif !== 'granted' && latestNotif !== 'unsupported') missing.push('Notifications (Class-start alerts)');
+  if (latestMic !== 'granted' && latestMic !== 'unsupported') missing.push('Microphone (Voice Marks & Course Upload)');
+  if (camPerm !== 'granted' && camPerm !== 'unsupported') missing.push('Camera / Photos (Paper checking)');
+
+  const blocked = latestNotif === 'denied' || latestMic === 'denied';
+  wrap.innerHTML = `
+    <div class="flex items-start justify-between gap-2">
+      <div>
+        <p class="text-sm font-extrabold text-[#FFBA05]">Required App Permissions</p>
+        <p class="text-[11px] text-slate-200 mt-0.5">${
+          blocked
+            ? 'Some permissions are blocked by your browser. Open Site Settings (lock icon in address bar) and set them to Allow, then reload.'
+            : 'Please allow these permissions so class-start alerts, voice marks, and photo uploads work automatically:'
+        }</p>
+      </div>
+      <button type="button" id="perm-gate-close" class="text-slate-300 hover:text-white text-xs font-bold cursor-pointer px-1">✕</button>
+    </div>
+    <ul class="text-[11px] text-slate-100 space-y-1 list-disc pl-4">
+      ${missing.map((m) => `<li>${m}</li>`).join('')}
+    </ul>
+    <div class="flex flex-wrap gap-2">
+      <button type="button" id="perm-gate-allow" class="flex-1 h-9 px-3 rounded-xl bg-[#FFBA05] hover:bg-amber-400 text-[#081A42] text-xs font-extrabold cursor-pointer">Allow All Permissions</button>
+    </div>
+  `;
+  document.body.appendChild(wrap);
+  wrap.querySelector<HTMLButtonElement>('#perm-gate-close')!.onclick = () => wrap.remove();
+  wrap.querySelector<HTMLButtonElement>('#perm-gate-allow')!.onclick = async () => {
+    const np = await requestPushPermission();
+    if (np === 'granted' && state.isAuthenticated) {
+      await bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+    }
+    if ((await getMicrophonePermissionState()) !== 'granted') {
+      await requestMicrophonePermission();
+    }
+    if ((await getCameraPermissionState()) !== 'granted') {
+      await requestCameraPermission();
+    }
+    const finalNotif = getNotificationPermissionState();
+    const finalMic = await getMicrophonePermissionState();
+    if (finalNotif === 'granted' && finalMic === 'granted') {
+      showToast('All permissions enabled! Class alerts & voice mic are ready.');
+      wrap.remove();
+    } else if (finalNotif === 'denied' || finalMic === 'denied') {
+      showToast('Blocked in browser settings — tap the address-bar lock icon and select Allow.');
+    } else {
+      wrap.remove();
+    }
+  };
+}
+
+// Automatically check & request Notifications + Microphone on authenticated entry
+document.addEventListener('click', (e) => {
+  if (!e.isTrusted || !state.isAuthenticated || state.isDemoMode || !authToken || !state.isOnline) return;
+  void checkAndPromptAppPermissions();
+}, { capture: true });
 async function bootstrap() {
 
   window.addEventListener('keydown', (e) => {
@@ -7947,17 +14468,134 @@ async function bootstrap() {
     render();
   });
 
+  window.addEventListener('popstate', () => {
+    if (!state.isAuthenticated) {
+      state.routePath = window.location.pathname.toLowerCase();
+      render();
+      return;
+    }
+    if (closeTopOverlay()) {
+      ensureHistorySentinel();
+      render();
+      return;
+    }
+    if (!isOnHomeScreen()) {
+      navigateToHomeScreen();
+      ensureHistorySentinel();
+      render();
+      return;
+    }
+    const now = Date.now();
+    if (now - lastBackPressAt < 2200) {
+      lastBackPressAt = 0;
+      historySentinelActive = false;
+      window.history.back();
+      return;
+    }
+    lastBackPressAt = now;
+    ensureHistorySentinel();
+    showToast('Press back again to exit');
+  });
+
+  // Real-time Teacher Class-Start Notifications (checks every 30s)
+  const checkTeacherClassStartAlerts = () => {
+    if (!state.isAuthenticated || state.currentUser.role !== 'teacher') return;
+    const slots = state.timetableSlots || [];
+    if (!slots.length) return;
+    const now = new Date();
+    const todayKey = getTodayDateKey();
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const teacherIdLower = state.currentUser.id.toLowerCase();
+
+    for (const slot of slots) {
+      if (slot.isBreak) continue;
+      const slotTeacherId = (slot.teacherId || '').toLowerCase();
+      if (slotTeacherId && slotTeacherId !== teacherIdLower) continue;
+      if (!slotTeacherId && slot.teacherName?.toLowerCase() !== state.currentUser.name.toLowerCase()) continue;
+      const timeParts = String(slot.startTime || '').trim().match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i);
+      if (!timeParts) continue;
+      let hh = parseInt(timeParts[1], 10);
+      const mm = parseInt(timeParts[2], 10);
+      const mer = (timeParts[3] || '').toLowerCase();
+      if (mer === 'pm' && hh < 12) hh += 12;
+      if (mer === 'am' && hh === 12) hh = 0;
+      const slotMins = hh * 60 + mm;
+      const diff = slotMins - nowMins;
+      if (diff >= -1 && diff <= 5) {
+        const alertKey = `markit_class_alert_${todayKey}_${slot.id || slot.subjectName}_${slotMins}`;
+        try {
+          if (localStorage.getItem(alertKey)) continue;
+          localStorage.setItem(alertKey, '1');
+        } catch {
+          // ignore
+        }
+        const title = `Class Reminder: ${slot.subjectName || 'Period'} (${slot.className || slot.sectionCode || 'Class'})`;
+        const body = diff <= 0
+          ? `Your class is starting NOW (${slot.startTime})${slot.room ? ` · Room ${slot.room}` : ''}.`
+          : `Starts in ${diff} min (${slot.startTime})${slot.room ? ` · Room ${slot.room}` : ''}.`;
+        showToast(`${title} — ${body}`);
+        void triggerDeviceNotification(title, body, alertKey, state.schoolLogo || state.currentUser.schoolLogo);
+      }
+    }
+  };
+  window.setInterval(checkTeacherClassStartAlerts, 30000);
+  window.setTimeout(checkTeacherClassStartAlerts, 4000);
+
   void registerNotificationServiceWorker();
-  setupFirstOpenNotificationPermissionPrompt();
+  const routeDeepLinkNotification = (title: string, body: string) => {
+    if (!state.isAuthenticated) return;
+    const tab = resolveNotificationTargetTab({ title, message: body }, state.currentUser.role);
+    state.notifPanelOpen = false;
+    if (state.currentUser.role === 'admin') {
+      state.adminTab = tab as AdminTab;
+      if (tab === 'exams') state.adminExamSubTab = 'results';
+    } else if (state.currentUser.role === 'teacher') {
+      state.teacherTab = tab as TeacherTab;
+    } else if (state.currentUser.role === 'student') {
+      state.studentTab = tab as StudentTab;
+    }
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (ev) => {
+      const d = ev.data as { type?: string; title?: string; body?: string } | null;
+      if (d?.type === 'MARKIT_OPEN_NOTIF') {
+        routeDeepLinkNotification(String(d.title || ''), String(d.body || ''));
+      }
+    });
+  }
+  void testFirestoreConnection();
+  // Restore cached workspace synchronously when a saved token exists to avoid any login flash
+  if (authToken) {
+    state.showSplash = false;
+    const cached = loadCachedWorkspaceForRememberedUser();
+    if (cached?.user?.id) {
+      applyWorkspace(cached);
+      state.sessionRestoring = false;
+    } else {
+      state.sessionRestoring = true;
+    }
+  }
+
+  subscribeAudioGuide(() => {
+    render();
+  });
 
   render();
 
-  const statusRes = await api('/api/auth/status');
-  if(statusRes.ok && statusRes.data?.publicPricing)sendAndroid({type:'connected'});
+  const statusPromise = api('/api/auth/status');
+  void fetchPublicAdsterraConfig();
+  const workspacePromise = authToken && state.isOnline ? reloadWorkspace() : Promise.resolve();
+
+  const [statusRes] = await Promise.all([statusPromise, workspacePromise]);
   if (statusRes.ok) {
     state.adminSetupRequired = Boolean(statusRes.data?.adminSetupRequired);
     if (statusRes.data?.publicPricing) {
       state.publicPricing = statusRes.data.publicPricing;
+      if (statusRes.data.publicPricing.activeModuleLaunch !== undefined) {
+        state.activeModuleLaunch = statusRes.data.publicPricing.activeModuleLaunch || null;
+      }
     }
   } else if (statusRes.networkError) {
     state.isOnline = false;
@@ -7965,32 +14603,65 @@ async function bootstrap() {
 
   if (authToken) {
     state.showSplash = false;
-    if (state.isOnline) {
-      await reloadWorkspace();
-      if (state.isAuthenticated) {
-        state.showSplash = false;
-        void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
-        if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
-          void fetchYearAnalytics();
-        }
-        if (state.currentUser.role === 'superadmin') {
-          void reloadSuperAdminOverview();
-        }
-        connectWs();
-        void flushOfflineQueue();
-        void pollDeviceNotifications();
+    state.sessionRestoring = false;
+    if (state.isAuthenticated) {
+      void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+      if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
+        void fetchYearAnalytics();
       }
-    } else {
+      if (state.currentUser.role === 'superadmin') {
+        void reloadSuperAdminOverview();
+      }
+      connectWs();
+      void flushOfflineQueue();
+      void pollDeviceNotifications();
+      const params = new URLSearchParams(location.search);
+      const nt = params.get('notifTitle');
+      const nb = params.get('notifBody');
+      if (nt || nb) {
+        routeDeepLinkNotification(nt || '', nb || '');
+        params.delete('notifTitle');
+        params.delete('notifBody');
+        const nextUrl = params.toString() ? `${location.pathname}?${params}` : location.pathname;
+        history.replaceState(null, '', nextUrl);
+      }
+    } else if (!state.isOnline) {
       const cached = loadCachedWorkspaceForRememberedUser();
       if (cached) {
         applyWorkspace(cached);
-        state.showSplash = false;
       }
     }
   } else {
-    const lastUserId = localStorage.getItem(STORAGE_ACTIVE_USER_KEY);
+    const lastUserId =
+      localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId || '';
     if (lastUserId) {
-      void syncDeviceUserToServiceWorker(state.deviceId, lastUserId, getConfiguredApiBaseUrl());
+      const rememberedLogo = resolveSchoolLogoIconUrl(
+        state.rememberedLogin?.schoolId,
+        state.rememberedLogin?.schoolLogo,
+        getConfiguredApiBaseUrl()
+      );
+      void syncDeviceUserToServiceWorker(
+        state.deviceId,
+        lastUserId,
+        getConfiguredApiBaseUrl(),
+        rememberedLogo
+      );
+      const desktopBridge = (window as unknown as {
+        markitDesktop?: {
+          registerDeviceNotifications?: (payload: {
+            deviceId: string;
+            userId: string;
+            apiBaseUrl: string;
+            schoolLogoUrl?: string;
+          }) => Promise<void>;
+        };
+      }).markitDesktop;
+      void desktopBridge?.registerDeviceNotifications?.({
+        deviceId: state.deviceId,
+        userId: lastUserId,
+        apiBaseUrl: getConfiguredApiBaseUrl(),
+        schoolLogoUrl: rememberedLogo,
+      });
       if (state.isOnline) {
         void pollDeviceNotifications();
       }
@@ -8001,7 +14672,8 @@ async function bootstrap() {
     if (
       !state.isDemoMode &&
       state.isOnline &&
-      (state.isAuthenticated || Boolean(localStorage.getItem(STORAGE_ACTIVE_USER_KEY)))
+      (state.isAuthenticated ||
+        Boolean(localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId))
     ) {
       void pollDeviceNotifications();
     }
@@ -8011,9 +14683,466 @@ async function bootstrap() {
   render();
 }
 
-window.addEventListener('popstate',()=>{state.routePath=location.pathname;render()});
-bootstrap().catch(()=>{if(!document.querySelector('#app > *'))document.body.dataset.startError='INIT'});
+let pendingSuggestedAction: { label: string; run: () => void } | null = null;
 
+function findClassMention(q: string) {
+  const aliases: Array<{ pat: RegExp; key: string }> = [
+    { pat: /(play\s*group|\bpg\b|پلے\s*گروپ)/i, key: 'pg' },
+    { pat: /(nursery|nursry|نرسری)/i, key: 'nursery' },
+    { pat: /(prep|kg|k\.g|پریپ|کے\s*جی)/i, key: 'prep' },
+    { pat: /(\bclass\s*1\b|\bgrade\s*1\b|\b1st\b|\bone\b|پہلی|جماعت\s*1|کلاس\s*1)/i, key: '1' },
+    { pat: /(\bclass\s*2\b|\bgrade\s*2\b|\b2nd\b|\btwo\b|دوسری|جماعت\s*2|کلاس\s*2)/i, key: '2' },
+    { pat: /(\bclass\s*3\b|\bgrade\s*3\b|\b3rd\b|\bthree\b|تیسری|جماعت\s*3|کلاس\s*3)/i, key: '3' },
+    { pat: /(\bclass\s*4\b|\bgrade\s*4\b|\b4th\b|\bfour\b|چوتھی|جماعت\s*4|کلاس\s*4)/i, key: '4' },
+    { pat: /(\bclass\s*5\b|\bgrade\s*5\b|\b5th\b|\bfive\b|پانچویں|جماعت\s*5|کلاس\s*5)/i, key: '5' },
+    { pat: /(\bclass\s*6\b|\bgrade\s*6\b|\b6th\b|\bsix\b|چھٹی|جماعت\s*6|کلاس\s*6)/i, key: '6' },
+    { pat: /(\bclass\s*7\b|\bgrade\s*7\b|\b7th\b|\bseven\b|ساتویں|جماعت\s*7|کلاس\s*7)/i, key: '7' },
+    { pat: /(\bclass\s*8\b|\bgrade\s*8\b|\b8th\b|\beight\b|آٹھویں|جماعت\s*8|کلاس\s*8)/i, key: '8' },
+    { pat: /(\bclass\s*9\b|\bgrade\s*9\b|\b9th\b|\bnine\b|نویں|جماعت\s*9|کلاس\s*9)/i, key: '9' },
+    { pat: /(\bclass\s*10\b|\bgrade\s*10\b|\b10th\b|\bten\b|matric|دسویں|میٹرک|جماعت\s*10|کلاس\s*10)/i, key: '10' },
+  ];
+  const matched = aliases.find((a) => a.pat.test(q));
+  if (!matched) {
+    return state.classes.find((c) => {
+      const hay = `${c.code} ${c.gradeLabel} ${c.sectionLabel}`.toLowerCase();
+      return q.includes(c.code.toLowerCase()) || (c.gradeLabel && q.includes(c.gradeLabel.toLowerCase()));
+    }) || null;
+  }
+  const key = matched.key;
+  return (
+    state.classes.find((c) => {
+      const hay = `${c.code} ${c.gradeCode || ''} ${c.gradeLabel} ${c.sectionLabel}`.toLowerCase();
+      if (key === 'pg') return /\bpg\b|play\s*group/.test(hay);
+      if (key === 'nursery') return /nursery|nur/.test(hay);
+      if (key === 'prep') return /prep|\bkg\b/.test(hay);
+      return new RegExp(`(^|[^0-9])${key}([^0-9]|$)`).test(`${c.gradeCode || ''} ${c.gradeLabel} ${c.code}`.toLowerCase());
+    }) || null
+  );
+}
 
+function findRelatedSuggestion(q: string, isUrdu: boolean, makeNav: (a: AdminTab, t: TeacherTab, s: StudentTab) => () => void) {
+  if (/(salary|payroll|expense|budget|income|profit|تنخواہ|بجٹ|خرچہ|اکاؤنٹ)/i.test(q)) {
+    return {
+      label: isUrdu ? 'فیس اور چالان سیکشن' : 'Fees & Slips',
+      action: makeNav('fees', 'today', 'fees'),
+    };
+  }
+  if (/(grade|gpa|report\s*card|certificate|transcript|رپورٹ\s*کارڈ|سرٹیفکیٹ|گریڈ)/i.test(q)) {
+    return {
+      label: isUrdu ? 'امتحانات اور رزلٹ' : 'Exams & Results',
+      action: makeNav('exams', 'exams', 'exams'),
+    };
+  }
+  if (/(bus|transport|van|route|hostel|library|بس|ٹرانسپورٹ|لائبریری)/i.test(q)) {
+    return {
+      label: isUrdu ? 'سٹاف اور کوآرڈینیشن ہب' : 'Staff & Coordination Hub',
+      action: makeNav('coordination', 'today', 'today'),
+    };
+  }
+  if (/(parent|guardian|phone|contact|number|والدین|رابطہ|نمبر)/i.test(q)) {
+    return {
+      label: isUrdu ? 'یوزرز اور ڈائریکٹری' : 'Users & Directory',
+      action: makeNav('directory', 'profile', 'profile'),
+    };
+  }
+  if (/(holiday|vacation|event|notice|circular|چھٹیاں|اعلان|نوٹس)/i.test(q)) {
+    return {
+      label: isUrdu ? 'لیوز اور اسکول سیٹنگز' : 'Leaves & Announcements',
+      action: makeNav('announcements', 'alerts', 'today'),
+    };
+  }
+  if (/(graph|chart|stat|summary|progress|گراف|رپورٹ|تجزیہ)/i.test(q)) {
+    return {
+      label: isUrdu ? 'ڈیش بورڈ / اٹینڈنس انالیٹکس' : 'Dashboard Overview',
+      action: makeNav('overview', 'today', 'today'),
+    };
+  }
+  return null;
+}
 
+function interpretAppQuery(raw: string): {
+  reply: string;
+  action?: () => void;
+  fallbackToHxAI?: boolean;
+  label?: string;
+  isSuggestion?: boolean;
+} {
+  const text = raw.trim();
+  const q = text.toLowerCase();
+  const isUrdu = /[\u0600-\u06FF]/.test(text) || /(salam|kaise|kya|dikhao|kholo|dekhni|mujhe|yaar|hazri|chutti|kitne|batao|haan|ji)/i.test(text);
+  const role = state.currentUser.role;
+  const isStaff = role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal';
 
+  const makeNav = (adminTab: AdminTab, teacherTab: TeacherTab, studentTab: StudentTab, extra?: () => void) => () => {
+    if (isStaff) state.adminTab = adminTab;
+    else if (role === 'teacher') state.teacherTab = teacherTab;
+    else if (role === 'student') state.studentTab = studentTab;
+    extra?.();
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Confirm previous related suggestion ("yes", "haan", "ji", "open it", "دکھا دو", "کھول دو")
+  if (pendingSuggestedAction && /^(yes|yeah|yep|ok|okay|sure|haan|han|ji|g|open|show|ہاں|جی|کھول\s*دو|دکھا\s*دو|ٹھیک\s*ہے)\b/i.test(q)) {
+    const chosen = pendingSuggestedAction;
+    pendingSuggestedAction = null;
+    return {
+      reply: isUrdu ? `جی بالکل! ${chosen.label} کھول رہا ہوں۔` : `Great! Opening ${chosen.label} for you.`,
+      label: chosen.label,
+      action: chosen.run,
+    };
+  }
+
+  // Clear pending suggestion if user moves on to a new topic
+  if (!/^(no|nahi|نہیں)/i.test(q)) pendingSuggestedAction = null;
+
+  if (/^(no|nahi|cancel|نہیں)\b/i.test(q)) {
+    pendingSuggestedAction = null;
+    return {
+      reply: isUrdu ? 'کوئی بات نہیں! آپ کچھ اور پوچھ سکتے ہیں۔' : 'No problem! Let me know what else you need.',
+    };
+  }
+
+  // 1. Friendly Greetings
+  if (/^(\s*(hi+|hello+|hey+|salam|salaam|assalam[- ]?o?[- ]?alaikum|aoa|ہیلو|ہائے|سلام|السلام\s*علیکم)\b|.*(kaise\s*ho|kya\s*haal|how\s*are\s*you|کیسے\s*ہو|کیا\s*حال))/i.test(q) && q.length < 48) {
+    return {
+      reply: isUrdu
+        ? `وعلیکم السلام ${state.currentUser.name || ''}! میں ٹھیک ہوں، آپ کیسے ہیں؟ آپ مجھ سے ایپ میں کوئی بھی چیز تلاش کروا سکتے ہیں — جیسے "نرسری کی اٹینڈنس"، "غیر حاضر طلباء"، یا "فیس چالان"۔`
+        : `Hello ${state.currentUser.name || ''}! I'm doing well and ready to help. You can ask me to find anything in the app — like "Nursery attendance", "Absent students", "Pending fees", or "Exams".`,
+    };
+  }
+
+  // 2. Class-specific Attendance
+  const matchedClass = findClassMention(q);
+  if (matchedClass && /(attendance|hazri|حاضری|اٹینڈنس|absent|present|غیر\s*حاضر|دیکھنی|دکھاؤ|open|show|check)/i.test(q)) {
+    const p = matchedClass.students.filter((s) => s.status === 'P').length;
+    const a = matchedClass.students.filter((s) => s.status === 'A').length;
+    const l = matchedClass.students.filter((s) => s.status === 'L').length;
+    const name = `${matchedClass.gradeLabel || matchedClass.code} ${matchedClass.sectionLabel || ''}`.trim();
+    return {
+      reply: isUrdu
+        ? `${name} کی حاضری مل گئی ہے: ${p} حاضر، ${a} غیر حاضر، اور ${l} چھٹی پر ہیں۔`
+        : `Found ${name} attendance: ${p} Present, ${a} Absent, and ${l} on Leave.`,
+      label: `Open ${name}`,
+      action: makeNav('registry', 'today', 'today', () => {
+        state.activeClassId = matchedClass.id;
+      }),
+    };
+  }
+
+  // 3. Notifications / Alerts
+  if (/(notif|alert|نوٹیفکیشن|الرٹ|پیغام)/i.test(q)) {
+    const unread = (state.notifications || []).filter((n) => !n.read).length;
+    return {
+      reply: isUrdu ? `آپ کے ${unread} ان پڑھے نوٹیفکیشنز ہیں۔` : `You have ${unread} unread notifications.`,
+      label: 'Open Notifications',
+      action: () => {
+        state.notifPanelOpen = true;
+        render();
+      },
+    };
+  }
+
+  // 4. Absent Students summary
+  if (/(absent|ghair\s*hazir|غیر\s*حاضر|ایبسنٹ)/i.test(q)) {
+    let absent = 0;
+    let present = 0;
+    for (const c of state.classes || []) {
+      for (const s of c.students || []) {
+        if (s.status === 'A') absent++;
+        if (s.status === 'P') present++;
+      }
+    }
+    return {
+      reply: isUrdu
+        ? `آج کل ${absent} طلباء غیر حاضر اور ${present} حاضر ہیں۔`
+        : `Today there are ${absent} absent and ${present} present students.`,
+      label: 'Open Attendance',
+      action: makeNav('registry', 'today', 'today'),
+    };
+  }
+
+  // 5. General Attendance
+  if (/(attendance|hazri|حاضری|اٹینڈنس|roll\s*call)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'جی بالکل، ڈیلی اٹینڈنس ماڈیول دستیاب ہے۔' : 'Daily Attendance module is ready to open.',
+      label: 'Open Attendance',
+      action: makeNav('registry', 'today', 'today'),
+    };
+  }
+
+  // 6. Fees & Challans
+  if (/(fee|challan|voucher|فیس|چالان|وؤچر|payment|پیمنٹ)/i.test(q)) {
+    const pendingCount = (state.feeChallans || []).filter((c) => c.status !== 'Paid').length;
+    return {
+      reply: isUrdu ? `اس وقت ${pendingCount} فیس چالان پینڈنگ ہیں۔` : `There are currently ${pendingCount} unpaid fee slips.`,
+      label: 'Open Fees & Slips',
+      action: makeNav('fees', 'today', 'fees'),
+    };
+  }
+
+  // 7. Exams & Results
+  if (/(exam|result|marks|paper|امتحان|نتیجہ|رزلٹ|پیپر)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'امتحانات اور رزلٹ ماڈیول دستیاب ہے۔' : 'Exams & Results module is ready.',
+      label: 'Open Exams',
+      action: makeNav('exams', 'exams', 'exams'),
+    };
+  }
+
+  // 8. Timetable & Teachers
+  if (/(timetable|schedule|period|teacher|ٹائم\s*ٹیبل|کلاس|ٹیچر|اساتذہ)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'ٹائم ٹیبل اور اساتذہ کا سیکشن دستیاب ہے۔' : 'Timetable & Faculty Schedule is ready.',
+      label: 'Open Timetable',
+      action: makeNav('incharges', 'subjects', 'classes'),
+    };
+  }
+
+  // 9. Leaves
+  if (/(leave|chutti|چھٹی|لیو)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'چھٹیوں کی درخواستیں دستیاب ہیں۔' : 'Leave Requests section is ready.',
+      label: 'Open Leaves',
+      action: makeNav('reports', 'leaves', 'leave'),
+    };
+  }
+
+  // 10. Staff / Coordination / VP Tasks
+  if (/(staff|coordinator|vice\s*principal|task|سٹاف|ٹاسک|وائس\s*پرنسپل|کوآرڈینیٹر)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'سٹاف اور کوآرڈینیشن ہب (VP ٹاسکس سمیت) دستیاب ہے۔' : 'Staff & Coordination Hub (including VP tasks) is ready.',
+      label: 'Open Coordination Hub',
+      action: makeNav('coordination', 'today', 'today'),
+    };
+  }
+
+  // 11. Courses & Homework
+  if (/(course|homework|diary|ہوم\s*ورک|ڈائری|کورس|سلیبس)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'کورسز اور ڈائری سیکشن دستیاب ہے۔' : 'Courses & Diary section is ready.',
+      label: 'Open Courses',
+      action: makeNav('courses', 'courses', 'courses'),
+    };
+  }
+
+  // 12. Users / Passwords / Directory
+  if (/(user|password|login|directory|یوزر|پاسورڈ|آئی\s*ڈی)/i.test(q)) {
+    return {
+      reply: isUrdu ? 'یوزرز اور پاسورڈ ڈائریکٹری دستیاب ہے۔' : 'Users & Passwords Directory is ready.',
+      label: 'Open Users',
+      action: makeNav('directory', 'profile', 'profile'),
+    };
+  }
+
+  // 13. Not found directly -> offer closest related feature!
+  const related = findRelatedSuggestion(q, isUrdu, makeNav);
+  if (related) {
+    pendingSuggestedAction = { label: related.label, run: related.action };
+    return {
+      reply: isUrdu
+        ? `معذرت، میں "${text}" براہِ راست نہیں دکھا سکتا، لیکن اس سے متعلقہ چیز **${related.label}** ہے۔ اگر آپ کہیں تو میں کھول دوں؟`
+        : `Sorry, I can't show "${text}" directly, but the closest related feature in the app is **${related.label}**. Would you like me to open it for you?`,
+      label: `Yes, Open ${related.label}`,
+      action: related.action,
+      isSuggestion: true,
+    };
+  }
+
+  // 14. General polite not-found / send to Full HxAI Assistant
+  return {
+    reply: isUrdu
+      ? `مجھے ایپ میں "${text}" کا براہِ راست رزلٹ نہیں ملا۔ اگر آپ چاہیں تو میں یہ سوال مکمل HxAI اسسٹنٹ کو بھیج دوں تاکہ وہ تفصیلی جواب دے سکے؟`
+      : `I couldn't find a direct app screen for "${text}". Would you like me to ask the full HxAI Assistant for a detailed answer?`,
+    label: 'Ask Full HxAI',
+    fallbackToHxAI: true,
+    action: () => {
+      if (isStaff) state.adminTab = 'hxai';
+      else if (role === 'teacher') state.teacherTab = 'hxai';
+      else if (role === 'student') state.studentTab = 'hxai';
+      state.hxaiCustomText = text;
+      render();
+      window.setTimeout(() => {
+        const inputEl = document.querySelector<HTMLInputElement>('#hxai-chat-form input[name="message"]');
+        if (inputEl) {
+          inputEl.value = text;
+          const formEl = document.getElementById('hxai-chat-form') as HTMLFormElement | null;
+          formEl?.requestSubmit();
+        }
+      }, 150);
+    },
+  };
+}
+
+function trySmartCommandInline(raw: string): boolean {
+  const res = interpretAppQuery(raw);
+  if (res.fallbackToHxAI || res.isSuggestion) return false;
+  const nowIso = new Date().toISOString();
+  state.hxaiMessages = [
+    ...state.hxaiMessages,
+    { id: `u-${Date.now()}`, role: 'user', text: raw.trim(), createdAt: nowIso },
+    { id: `a-${Date.now() + 1}`, role: 'assistant', text: res.reply.replace(/\*\*/g, ''), createdAt: nowIso },
+  ];
+  if (res.action) {
+    showToast(res.reply.replace(/\*\*/g, ''));
+    window.setTimeout(() => res.action?.(), 450);
+  } else {
+    render();
+  }
+  return true;
+}
+
+const quickPopupHistory: Array<{
+  role: 'user' | 'assistant';
+  text: string;
+  actionLabel?: string;
+  onAction?: () => void;
+}> = [];
+
+function openHxAIQuickChatPopup() {
+  const existing = document.getElementById('markit-hxai-popup');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'markit-hxai-popup';
+  overlay.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4';
+
+  const closePopup = () => overlay.remove();
+
+  overlay.innerHTML = `
+    <div class="w-full max-w-md h-[80vh] sm:h-[560px] rounded-3xl bg-white dark:bg-[#0f172a] border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden flex flex-col animate-enter">
+      <div class="bg-gradient-to-r from-[#081A42] via-[#102c70] to-[#173f9a] px-4 py-3.5 text-white flex items-center justify-between gap-2 shrink-0 border-b border-amber-400/30">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <div class="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center shrink-0">
+            <svg viewBox="0 0 24 24" class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z"/></svg>
+          </div>
+          <div class="min-w-0">
+            <h3 class="font-display font-bold text-sm leading-tight truncate">HxAI Assistant</h3>
+            <p class="text-[11px] text-slate-200/85 truncate">Ask formally in Urdu, Roman Urdu, or English</p>
+          </div>
+        </div>
+        <button type="button" id="hxq-close" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white text-sm cursor-pointer shrink-0">✕</button>
+      </div>
+
+      <div id="hxq-messages" class="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50 dark:bg-[#0b1326]"></div>
+
+      <div class="px-3 pt-2.5 pb-1.5 bg-white dark:bg-[#0f172a] border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-1.5 shrink-0">
+        ${[
+          ['Hello', 'Hello'],
+          ['نرسری حاضری', 'نرسری کی اٹینڈنس دکھاؤ'],
+          ['Absent', 'Absent students'],
+          ['Fees', 'Pending fees'],
+          ['Exams', 'Exams & results'],
+          ['Timetable', 'Timetable'],
+        ]
+          .map(
+            ([label, cmd]) =>
+              `<button type="button" data-hxq-chip="${esc(cmd)}" class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-amber-400/25 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">${esc(label)}</button>`
+          )
+          .join('')}
+      </div>
+
+      <div class="p-3 bg-white dark:bg-[#0f172a] space-y-2 shrink-0">
+        <form id="hxq-form" class="flex gap-2">
+          <input id="hxq-input" dir="auto" autocomplete="off" placeholder='e.g. "مجھے نرسری کی اٹینڈنس دیکھنی ہے"' class="flex-1 h-10 px-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-400" />
+          <button type="submit" class="h-10 px-4 rounded-xl bg-[#081A42] hover:bg-[#13368a] text-[#FFBA05] text-xs font-bold cursor-pointer shrink-0">Send</button>
+        </form>
+        <button type="button" id="hxq-open-full" class="w-full h-9 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-amber-400 text-[#081A42] dark:text-amber-300 text-[11px] font-bold cursor-pointer">
+          Open Full HxAI Assistant →
+        </button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  overlay.onclick = (e) => {
+    if (e.target === overlay) closePopup();
+  };
+
+  const messagesEl = overlay.querySelector<HTMLElement>('#hxq-messages')!;
+  const formEl = overlay.querySelector<HTMLFormElement>('#hxq-form')!;
+  const inputEl = overlay.querySelector<HTMLInputElement>('#hxq-input')!;
+
+  const renderMessages = () => {
+    if (quickPopupHistory.length === 0) {
+      messagesEl.innerHTML = `
+        <div class="p-5 text-center space-y-2">
+          <div class="w-11 h-11 rounded-2xl bg-[#081A42]/10 dark:bg-amber-400/15 text-[#081A42] dark:text-amber-300 mx-auto flex items-center justify-center font-bold">AI</div>
+          <p class="text-xs font-bold text-slate-800 dark:text-white">How can I help you today?</p>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            Ask for any app record or section. If an exact item isn't available, I'll show the closest related feature and ask before opening it.
+          </p>
+        </div>
+      `;
+      return;
+    }
+    messagesEl.innerHTML = quickPopupHistory
+      .map((m, idx) => {
+        if (m.role === 'user') {
+          return `<div class="flex justify-end"><div dir="auto" class="max-w-[85%] px-3.5 py-2 rounded-2xl rounded-br-sm bg-[#081A42] text-white text-xs leading-relaxed">${esc(m.text)}</div></div>`;
+        }
+        return `<div class="flex justify-start"><div class="max-w-[90%] px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-100 space-y-2 shadow-xs">
+          <p dir="auto" class="leading-relaxed whitespace-pre-wrap">${esc(m.text.replace(/\*\*/g, ''))}</p>
+          ${
+            m.actionLabel && m.onAction
+              ? `<button type="button" data-hxq-act="${idx}" class="h-8 px-3 rounded-lg bg-[#081A42] hover:bg-[#13368a] text-[#FFBA05] text-[11px] font-bold cursor-pointer">${esc(m.actionLabel)} →</button>`
+              : ''
+          }
+        </div></div>`;
+      })
+      .join('');
+    messagesEl.querySelectorAll<HTMLButtonElement>('[data-hxq-act]').forEach((b) => {
+      b.onclick = () => {
+        const entry = quickPopupHistory[Number(b.dataset.hxqAct)];
+        if (entry?.onAction) {
+          closePopup();
+          entry.onAction();
+        }
+      };
+    });
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  };
+
+  const handleSend = (raw: string) => {
+    const clean = raw.trim();
+    if (!clean) return;
+    quickPopupHistory.push({ role: 'user', text: clean });
+    const res = interpretAppQuery(clean);
+    quickPopupHistory.push({
+      role: 'assistant',
+      text: res.reply,
+      actionLabel: res.label,
+      onAction: res.action,
+    });
+    inputEl.value = '';
+    renderMessages();
+  };
+
+  renderMessages();
+  inputEl.focus();
+
+  overlay.querySelector('#hxq-close')?.addEventListener('click', closePopup);
+  overlay.querySelector('#hxq-open-full')?.addEventListener('click', () => {
+    closePopup();
+    const role = state.currentUser.role;
+    if (role === 'admin' || role === 'coordinator' || role === 'finance' || role === 'vice_principal') {
+      state.adminTab = 'hxai';
+    } else if (role === 'teacher') {
+      state.teacherTab = 'hxai';
+    } else if (role === 'student') {
+      state.studentTab = 'hxai';
+    }
+    render();
+  });
+
+  formEl.onsubmit = (e) => {
+    e.preventDefault();
+    handleSend(inputEl.value);
+  };
+
+  overlay.querySelectorAll<HTMLButtonElement>('[data-hxq-chip]').forEach((chip) => {
+    chip.onclick = () => handleSend(chip.dataset.hxqChip || '');
+  });
+}
+
+void bootstrap();

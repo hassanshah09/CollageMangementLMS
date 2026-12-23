@@ -38,6 +38,7 @@ import {
   WatchlistStudent,
   YearAnalyticsPayload,
 } from '../types/markit';
+import { extractDiaryFromLessonContent } from '../portal/lesson';
 
 export type DemoRoleChoice = 'admin' | 'teacher' | 'student';
 
@@ -772,7 +773,7 @@ function buildUserProfile(u: DemoUserRecord, demo: DemoSandboxState): UserProfil
         : u.role === 'teacher'
         ? 'Demo Faculty'
         : 'Demo Student',
-    subtitle: `${demo.schoolName} · Sandbox Mode`,
+    subtitle: `${demo.schoolName} · Practice Mode`,
     initials: getInitials(u.nickname || u.name),
     className: u.className,
     sectionCode: u.sectionCode,
@@ -836,7 +837,7 @@ function buildStudentSummary(stu: DemoUserRecord, demo: DemoSandboxState): Stude
         id: `dr-${dk}-${stu.id}`,
         dateKey: dk,
         dayNumber: dk.slice(-2),
-        subject: cls?.subject || 'Morning Roll Call',
+        subject: cls?.subject || 'Morning Attendance',
         dateLabel: dk,
         teacher: cls?.teacherName || 'Class Teacher',
         period: cls?.period || 'Morning',
@@ -929,6 +930,90 @@ function buildDemoYearAnalytics(demo: DemoSandboxState, year: number): YearAnaly
     .slice(0, 60)
     .map((stu) => buildStudentSummary(stu, demo));
 
+  const todayKey = new Date().toISOString().slice(0, 10);
+  const currentMonthPrefix = todayKey.slice(0, 7);
+  const tDates = Object.keys(demo.teacherAttendanceByDate || {}).filter((d) =>
+    d.startsWith(`${year}-`)
+  ).sort((a, b) => b.localeCompare(a));
+
+  const teacherSummaries = demo.users
+    .filter((u) => u.role === 'teacher')
+    .map((teacher) => {
+      const tid = teacher.id.toLowerCase();
+      let present = 0;
+      let late = 0;
+      let absent = 0;
+      let leave = 0;
+      let cmPresent = 0;
+      let cmAbsent = 0;
+      let cmLeave = 0;
+      const recentDays: { dateKey: string; dateLabel: string; status: string; note?: string }[] = [];
+      for (const dk of tDates) {
+        const rec = (demo.teacherAttendanceByDate[dk] || []).find(
+          (r) => r.teacherId.toLowerCase() === tid
+        );
+        if (!rec) continue;
+        const isCurMonth = dk.startsWith(currentMonthPrefix);
+        if (rec.status === 'Present') {
+          present++;
+          if (isCurMonth) cmPresent++;
+        } else if (rec.status === 'Late') {
+          late++;
+          if (isCurMonth) cmPresent++;
+        } else if (rec.status === 'Absent') {
+          absent++;
+          if (isCurMonth) cmAbsent++;
+        } else if (rec.status === 'Leave') {
+          leave++;
+          if (isCurMonth) cmLeave++;
+        }
+        recentDays.push({
+          dateKey: dk,
+          dateLabel: dk === todayKey ? 'Today' : dk,
+          status: rec.status,
+          note: rec.note || (rec.checkInTime ? `Checked in at ${rec.checkInTime}` : undefined),
+        });
+      }
+      const attended = present + late;
+      const total = attended + absent + leave;
+      const rate = total > 0 ? Number(((attended / total) * 100).toFixed(1)) : 0;
+      const todayRec = (demo.teacherAttendanceByDate[todayKey] || []).find(
+        (r) => r.teacherId.toLowerCase() === tid
+      );
+      return {
+        teacherId: teacher.id,
+        teacherName: teacher.name,
+        email: teacher.email || '',
+        phone: (teacher as { contactNumber?: string }).contactNumber || '',
+        qualification: (teacher as { qualification?: string }).qualification || '',
+        presentDays: attended,
+        lateDays: late,
+        absentDays: absent,
+        leaveDays: leave,
+        totalMarkedDays: total,
+        attendanceRate: rate,
+        currentMonthPresent: cmPresent,
+        currentMonthAbsent: cmAbsent,
+        currentMonthLeave: cmLeave,
+        todayStatus: todayRec?.status || 'Unmarked',
+        todayCheckInTime: todayRec?.checkInTime,
+        monthlyCatalog: [
+          {
+            monthKey: currentMonthPrefix,
+            label: new Date().toLocaleString('en-US', { month: 'short' }),
+            present: cmPresent,
+            absent: cmAbsent,
+            leave: cmLeave,
+            rate:
+              cmPresent + cmAbsent + cmLeave > 0
+                ? Number(((cmPresent / (cmPresent + cmAbsent + cmLeave)) * 100).toFixed(1))
+                : 0,
+          },
+        ],
+        recentDays,
+      };
+    });
+
   return {
     year,
     availableYears: [year],
@@ -949,6 +1034,7 @@ function buildDemoYearAnalytics(demo: DemoSandboxState, year: number): YearAnaly
     ],
     byClass,
     students: stuSummaries,
+    teachers: teacherSummaries,
   };
 }
 
@@ -1120,14 +1206,16 @@ function buildDemoWorkspacePayload(dateKey: string, year: number): { user: UserP
       hxaiTeacherUsageLogs: [],
       schoolFirebaseConfig: null,
       hxaiAccess: {
-        enabled: false,
-        globalEnabled: false,
+        enabled: me.role !== 'student',
+        globalEnabled: true,
         schoolOverrideMode: 'inherit',
         roleAllowed: me.role !== 'student',
         engineMode: 'auto',
         allowAdminUrlAnalysis: true,
         geminiConfigured: false,
-        statusMessage: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+        statusMessage: me.role !== 'student'
+          ? 'HxAI Assistant is active in Live Demo mode.'
+          : 'Student HxAI access is controlled by Super Admin.',
         futureModules: {
           studentAssistant: false,
           smartTimetable: false,
@@ -1211,8 +1299,59 @@ export async function handleDemoApiRequest(
     if (me.role === 'admin' && (body.newPassword || pathname === '/api/auth/change-password')) {
       return errResp('Demo protection: Changing the Demo Principal password is locked so every visitor can explore freely.', 403);
     }
-    if (body.name && String(body.name).trim().length >= 2) me.name = String(body.name).trim();
-    if (body.nickname !== undefined) me.nickname = String(body.nickname).trim() || undefined;
+    const prevName = me.name;
+    const cleanName = body.name !== undefined ? String(body.name).trim() : '';
+    if (cleanName.length >= 2 && cleanName !== me.name) {
+      me.name = cleanName;
+      if (
+        body.nickname === undefined ||
+        (me.nickname &&
+          me.nickname.trim().toLowerCase() === prevName.trim().toLowerCase() &&
+          String(body.nickname).trim().toLowerCase() === prevName.trim().toLowerCase())
+      ) {
+        me.nickname = undefined;
+      }
+      // Sync demo allocations, classes & course materials so rosters/admin update live
+      const uidLower = me.id.toLowerCase();
+      if (me.role === 'teacher') {
+        const alloc = demo.teacherAllocations.find((t) => t.teacherId.toLowerCase() === uidLower);
+        if (alloc) {
+          alloc.name = me.name;
+          alloc.initials = me.name
+            .split(/\s+/)
+            .filter(Boolean)
+            .slice(0, 2)
+            .map((p) => p[0]?.toUpperCase() || '')
+            .join('');
+        }
+        demo.subjectClasses.forEach((sc) => {
+          if (sc.teacherId.toLowerCase() === uidLower) sc.teacherName = me.name;
+        });
+        demo.courseMaterials.forEach((m) => {
+          if (m.teacherId.toLowerCase() === uidLower) m.teacherName = me.name;
+        });
+      } else if (me.role === 'student') {
+        Object.values(demo.classesByDate).forEach((clsList) => {
+          clsList.forEach((cls) => {
+            cls.students.forEach((st) => {
+              if (st.id.toLowerCase() === uidLower) st.name = me.name;
+            });
+          });
+        });
+      }
+    }
+    if (body.nickname !== undefined) {
+      const cleanNick = String(body.nickname).trim();
+      const unchangedDup =
+        cleanName &&
+        cleanName !== prevName &&
+        cleanNick.toLowerCase() === prevName.trim().toLowerCase();
+      me.nickname = unchangedDup
+        ? undefined
+        : cleanNick && cleanNick.toLowerCase() !== me.name.trim().toLowerCase()
+        ? cleanNick
+        : undefined;
+    }
     if (body.bio !== undefined) me.bio = String(body.bio).trim() || undefined;
     if (body.subjectDetails !== undefined && me.role === 'teacher') {
       me.subjectDetails = String(body.subjectDetails).trim() || undefined;
@@ -1230,7 +1369,7 @@ export async function handleDemoApiRequest(
     const targetId = String(body.userId || me.id || '').trim();
     const target = demo.users.find((u) => u.id.toLowerCase() === targetId.toLowerCase());
     if (target?.role === 'admin') {
-      return errResp('Demo protection: Demo Principal password resets are locked in Sandbox mode.', 403);
+      return errResp('Demo protection: Demo Principal password resets are locked in Practice Mode.', 403);
     }
     const reqItem: PasswordResetRequest = {
       id: `demo-pr-${Date.now()}`,
@@ -1248,7 +1387,7 @@ export async function handleDemoApiRequest(
       id: `dn-${Date.now()}`,
       targetUserId: DEMO_ADMIN_ID,
       title: 'Demo Password Reset Request',
-      message: `${reqItem.userName} (${reqItem.userId}) requested a password reset inside Demo Sandbox.`,
+      message: `${reqItem.userName} (${reqItem.userId}) requested a password reset inside Practice Mode.`,
       type: 'password_reset',
       createdAt: 'Just now',
       read: false,
@@ -1299,11 +1438,17 @@ export async function handleDemoApiRequest(
   // First login setup (teacher & student)
   if (pathname === '/api/auth/first-login-setup' || pathname === '/api/student/complete-first-login') {
     const nick = String(body.nickname || '').trim();
+    const fullNameInput = String(body.fullName || '').trim();
     const pwd = String(body.newPassword || '').trim();
-    if (nick.length < 2) return errResp('Name/nickname must be at least 2 characters');
+    if (nick.length < 2 && fullNameInput.length < 2) return errResp('Name/nickname must be at least 2 characters');
     if (pwd.length < 6) return errResp('Password must be at least 6 characters');
     if (me.role !== 'admin') {
-      me.nickname = nick;
+      const nextPrimaryName = fullNameInput.length >= 2 ? fullNameInput : nick;
+      if (nextPrimaryName.length >= 2) {
+        me.name = nextPrimaryName;
+      }
+      me.nickname =
+        nick && nick.toLowerCase() !== me.name.trim().toLowerCase() ? nick : undefined;
       me.password = pwd;
       me.assignedPassword = pwd;
       me.isActive = true;
@@ -1730,11 +1875,33 @@ export async function handleDemoApiRequest(
     return okResp({ ok: true });
   }
 
-  // 7. Courses (RAM-only Notes / Links / Files)
+  // 7. Courses (RAM-only Notes / Links / Files / Diary)
   if (pathname === '/api/courses' && method === 'POST') {
     const subj = demo.subjectClasses.find((s) => s.id === body.subjectClassId);
     if (!subj) return errResp('Assigned subject not found', 404);
-    const matType = (body.materialType || 'pdf') as CourseMaterialType;
+    const matTypeRaw = (body.materialType || 'pdf') as CourseMaterialType;
+    const rawText = body.textContent ? String(body.textContent).trim() : undefined;
+    const rawBullets = Array.isArray(body.voiceBullets)
+      ? body.voiceBullets.map((b: unknown) => String(b || '').trim()).filter(Boolean)
+      : undefined;
+    const extracted =
+      matTypeRaw === 'assignment'
+        ? { hasDiary: false, diaryBullets: [] as string[], diaryText: '', lessonBullets: rawBullets || [], lessonText: rawText || '', isPureDiary: false }
+        : extractDiaryFromLessonContent(rawText, rawBullets, matTypeRaw === 'diary');
+    const finalMatType: CourseMaterialType =
+      matTypeRaw === 'assignment'
+        ? 'assignment'
+        : extracted.isPureDiary
+        ? 'diary'
+        : matTypeRaw;
+    const finalLessonBullets = extracted.isPureDiary ? [] : extracted.lessonBullets;
+    const autoTitle =
+      String(body.title || '').trim() ||
+      (extracted.hasDiary && extracted.diaryBullets[0]
+        ? `${subj.subjectName} Diary: ${extracted.diaryBullets[0].slice(0, 44)}`
+        : '') ||
+      (finalLessonBullets[0] ? `${subj.subjectName}: ${finalLessonBullets[0].slice(0, 48)}` : `${subj.subjectName} · Lesson`);
+
     const mat: DemoStoredMaterial = {
       id: `demo-crs-${Date.now()}`,
       subjectClassId: subj.id,
@@ -1743,11 +1910,16 @@ export async function handleDemoApiRequest(
       subjectName: subj.subjectName,
       teacherId: me.id,
       teacherName: me.name,
-      title: String(body.title || 'Lesson Note').trim(),
+      title: autoTitle,
       chapterOrTopic: body.chapterOrTopic,
       description: body.description,
-      textContent: body.textContent ? String(body.textContent) : undefined,
-      materialType: matType,
+      textContent: extracted.isPureDiary ? undefined : (extracted.lessonText || rawText),
+      voiceBullets: finalLessonBullets.length > 0 ? finalLessonBullets : undefined,
+      isVoiceLog: Boolean(body.isVoiceLog || finalMatType === 'voice_log' || extracted.hasDiary || finalLessonBullets.length > 0),
+      hasDiary: extracted.hasDiary,
+      diaryText: extracted.diaryText || undefined,
+      diaryBullets: extracted.diaryBullets.length > 0 ? extracted.diaryBullets : undefined,
+      materialType: finalMatType,
       externalUrl: body.externalUrl,
       hasPdf: Boolean(body.pdfDataUrl),
       pdfFileName: body.pdfFileName,
@@ -1758,7 +1930,7 @@ export async function handleDemoApiRequest(
       createdAt: new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' }),
       createdAtMs: Date.now(),
       rawDataUrl: body.pdfDataUrl,
-      isAssignment: Boolean(body.isAssignment || matType === 'assignment' || matType === 'quiz'),
+      isAssignment: Boolean(body.isAssignment || finalMatType === 'assignment' || finalMatType === 'quiz'),
       assignmentDeadline: body.assignmentDeadline,
       allowLateSubmissions: body.allowLateSubmissions !== false,
       latePenaltyPercent: typeof body.latePenaltyPercent === 'number' ? body.latePenaltyPercent : 20,
@@ -1766,6 +1938,31 @@ export async function handleDemoApiRequest(
       submissions: [],
     };
     demo.courseMaterials.unshift(mat);
+
+    const enrolledStudents = demo.users.filter(
+      (u) => u.role === 'student' && (!u.className || u.className === subj.className)
+    );
+    const notifTitle =
+      finalMatType === 'assignment'
+        ? `New Assignment: ${subj.subjectName}`
+        : mat.hasDiary
+        ? `Today's Diary: ${subj.subjectName}`
+        : `New Course Upload: ${subj.subjectName}`;
+    const notifMsg = mat.hasDiary && mat.diaryBullets?.[0]
+      ? `${me.name} uploaded ${subj.subjectName} — Diary: ${mat.diaryBullets[0]}`
+      : `${me.name} uploaded "${mat.title}" for ${subj.className} (${subj.subjectName}).`;
+    for (const stu of enrolledStudents) {
+      demo.notifications.unshift({
+        id: `dn-crs-${Date.now()}-${stu.id}`,
+        targetUserId: stu.id,
+        title: notifTitle,
+        message: notifMsg,
+        type: 'announcement',
+        createdAt: 'Just now',
+        read: false,
+      });
+    }
+
     return okResp({ ok: true, material: mat });
   }
 
@@ -1856,47 +2053,169 @@ export async function handleDemoApiRequest(
       if (u.role !== 'student') return false;
       if (body.scope === 'student') return u.id === body.studentId;
       if (body.scope === 'class') return u.className === body.className;
+      if (body.scope === 'section') return u.className === body.className && u.sectionCode === body.sectionCode;
       return true;
     });
-    const base = Number(body.tuitionFee || 0) + Number(body.examFee || 0) + Number(body.otherFee || 0) + Number(body.lateFine || 0);
+    const tuitionFee = Math.max(0, Math.round(Number(body.tuitionFee || 0)));
+    const examFee = Math.max(0, Math.round(Number(body.examFee || 0)));
+    const otherFee = Math.max(0, Math.round(Number(body.otherFee || 0)));
+    const lateFine = Math.max(0, Math.round(Number(body.lateFine || 0)));
+    const addAmount = tuitionFee + examFee + otherFee + lateFine;
+    const monthLabel = String(body.monthLabel || getTodayDateKey().slice(0, 7)).trim();
+    const issueDate = String(body.issueDate || getTodayDateKey());
+    const dueDate = String(body.dueDate || addDaysToDateKey(issueDate, 10));
+    const title = String(body.title || 'Tuition Fee').trim();
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    let createdCount = 0;
+    let mergedCount = 0;
+
     targets.forEach((st, idx) => {
-      demo.feeChallans.unshift({
-        id: `demo-fee-${Date.now()}-${idx}`,
-        challanNo: `CH-${Date.now().toString().slice(-4)}-${idx + 1}`,
-        studentId: st.id,
-        studentName: st.name,
-        guardianName: st.guardianName || 'Guardian',
-        className: st.className,
-        sectionCode: st.sectionCode,
-        title: body.title || 'Tuition Fee',
-        monthLabel: body.monthLabel || 'Current Month',
-        issueDate: body.issueDate || getTodayDateKey(),
-        dueDate: body.dueDate || addDaysToDateKey(getTodayDateKey(), 10),
-        tuitionFee: Number(body.tuitionFee || 0),
-        examFee: Number(body.examFee || 0),
-        otherFee: Number(body.otherFee || 0),
-        lateFine: Number(body.lateFine || 0),
-        baseAmount: base,
-        scholarshipPercent: 0,
-        scholarshipAmount: 0,
-        netAmount: base,
-        status: 'Unpaid',
-        autoLockOnOverdue: Boolean(body.autoLockOnOverdue),
-        createdAt: getTodayDateKey(),
-      });
+      const existing = demo.feeChallans.find(
+        (c) =>
+          c.studentId.toLowerCase() === st.id.toLowerCase() &&
+          (c.monthLabel || '').trim().toLowerCase() === monthLabel.toLowerCase() &&
+          c.status !== 'Paid'
+      );
+      const newEntry = {
+        id: `fe-${nowMs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        title,
+        tuitionFee,
+        examFee,
+        otherFee,
+        lateFine,
+        amount: addAmount,
+        issueDate,
+        dueDate,
+        addedAt: nowIso,
+        addedAtMs: nowMs,
+        addedBy: me.name,
+      };
+      if (existing) {
+        const prevEntries =
+          existing.entries && existing.entries.length > 0
+            ? existing.entries
+            : [
+                {
+                  id: `fe-init-${existing.id}`,
+                  title: existing.title || 'Tuition Fee',
+                  tuitionFee: Number(existing.tuitionFee || 0),
+                  examFee: Number(existing.examFee || 0),
+                  otherFee: Number(existing.otherFee || 0),
+                  lateFine: Number(existing.lateFine || 0),
+                  amount: Number(existing.baseAmount || 0),
+                  issueDate: existing.issueDate,
+                  dueDate: existing.dueDate,
+                  addedAt: existing.createdAt || nowIso,
+                  addedAtMs: nowMs - 1000,
+                },
+              ];
+        existing.entries = [...prevEntries, newEntry];
+        existing.tuitionFee = existing.entries.reduce((s, e) => s + (e.tuitionFee || 0), 0);
+        existing.examFee = existing.entries.reduce((s, e) => s + (e.examFee || 0), 0);
+        existing.otherFee = existing.entries.reduce((s, e) => s + (e.otherFee || 0), 0);
+        existing.lateFine = existing.entries.reduce((s, e) => s + (e.lateFine || 0), 0);
+        if (dueDate && (!existing.dueDate || dueDate > existing.dueDate)) existing.dueDate = dueDate;
+        const uniqueTitles = Array.from(new Set(existing.entries.map((e) => e.title).filter(Boolean)));
+        existing.title = uniqueTitles.slice(0, 2).join(' + ') + (uniqueTitles.length > 2 ? ` (+${uniqueTitles.length - 2})` : '');
+        existing.baseAmount = existing.tuitionFee + existing.examFee + existing.otherFee + existing.lateFine;
+        existing.scholarshipAmount = Math.round((existing.baseAmount * (existing.scholarshipPercent || 0)) / 100);
+        existing.netAmount = Math.max(0, existing.baseAmount - existing.scholarshipAmount);
+        mergedCount += 1;
+      } else {
+        demo.feeChallans.unshift({
+          id: `demo-fee-${nowMs}-${idx}`,
+          challanNo: `CH-${String(nowMs).slice(-4)}-${idx + 1}`,
+          studentId: st.id,
+          studentName: st.name,
+          guardianName: st.guardianName || 'Guardian',
+          className: st.className,
+          sectionCode: st.sectionCode,
+          title,
+          monthLabel,
+          issueDate,
+          dueDate,
+          tuitionFee,
+          examFee,
+          otherFee,
+          lateFine,
+          baseAmount: addAmount,
+          scholarshipPercent: 0,
+          scholarshipAmount: 0,
+          netAmount: addAmount,
+          status: 'Unpaid',
+          autoLockOnOverdue: Boolean(body.autoLockOnOverdue),
+          entries: [newEntry],
+          createdAt: getTodayDateKey(),
+        });
+        createdCount += 1;
+      }
     });
-    return okResp({ ok: true, createdCount: targets.length });
+    return okResp({ ok: true, createdCount, mergedCount, totalAffected: createdCount + mergedCount });
   }
 
   if (pathname.startsWith('/api/admin/fees/') && method === 'PATCH') {
     const cid = decodeURIComponent(pathname.split('/')[4] || '');
     const ch = demo.feeChallans.find((c) => c.id === cid);
     if (!ch) return errResp('Challan not found', 404);
-    Object.assign(ch, body);
-    ch.baseAmount = ch.tuitionFee + ch.examFee + ch.otherFee + ch.lateFine;
+    if (body.removeEntryId) {
+      const currentEntries =
+        ch.entries && ch.entries.length > 0
+          ? ch.entries
+          : [
+              {
+                id: `fe-init-${ch.id}`,
+                title: ch.title || 'Tuition Fee',
+                tuitionFee: Number(ch.tuitionFee || 0),
+                examFee: Number(ch.examFee || 0),
+                otherFee: Number(ch.otherFee || 0),
+                lateFine: Number(ch.lateFine || 0),
+                amount: Number(ch.baseAmount || 0),
+                issueDate: ch.issueDate,
+                dueDate: ch.dueDate,
+                addedAt: ch.createdAt,
+              },
+            ];
+      const nextEntries = currentEntries.filter((e) => e.id !== body.removeEntryId);
+      if (nextEntries.length === 0) {
+        demo.feeChallans = demo.feeChallans.filter((c) => c.id !== cid);
+        return okResp({ ok: true, deleted: true, id: cid });
+      }
+      ch.entries = nextEntries;
+      ch.tuitionFee = nextEntries.reduce((s, e) => s + (e.tuitionFee || 0), 0);
+      ch.examFee = nextEntries.reduce((s, e) => s + (e.examFee || 0), 0);
+      ch.otherFee = nextEntries.reduce((s, e) => s + (e.otherFee || 0), 0);
+      ch.lateFine = nextEntries.reduce((s, e) => s + (e.lateFine || 0), 0);
+      const dueDates = nextEntries.map((e) => e.dueDate).filter(Boolean).sort();
+      if (dueDates.length > 0) ch.dueDate = dueDates[dueDates.length - 1];
+      const uniqueTitles = Array.from(new Set(nextEntries.map((e) => e.title).filter(Boolean)));
+      ch.title = uniqueTitles.slice(0, 2).join(' + ') + (uniqueTitles.length > 2 ? ` (+${uniqueTitles.length - 2})` : '');
+    } else {
+      Object.assign(ch, body);
+      if (Array.isArray(ch.entries) && ch.entries.length === 1) {
+        const e0 = ch.entries[0];
+        e0.title = ch.title;
+        e0.issueDate = ch.issueDate;
+        e0.dueDate = ch.dueDate;
+        e0.tuitionFee = Number(ch.tuitionFee || 0);
+        e0.examFee = Number(ch.examFee || 0);
+        e0.otherFee = Number(ch.otherFee || 0);
+        e0.lateFine = Number(ch.lateFine || 0);
+        e0.amount = e0.tuitionFee + e0.examFee + e0.otherFee + e0.lateFine;
+      }
+    }
+    ch.baseAmount = Number(ch.tuitionFee || 0) + Number(ch.examFee || 0) + Number(ch.otherFee || 0) + Number(ch.lateFine || 0);
     ch.scholarshipAmount = Math.round((ch.baseAmount * (ch.scholarshipPercent || 0)) / 100);
     ch.netAmount = Math.max(0, ch.baseAmount - ch.scholarshipAmount);
     return okResp({ ok: true, challan: ch });
+  }
+
+  if (pathname.startsWith('/api/admin/fees/') && method === 'DELETE') {
+    const cid = decodeURIComponent(pathname.split('/')[4] || '');
+    const before = demo.feeChallans.length;
+    demo.feeChallans = demo.feeChallans.filter((c) => c.id !== cid);
+    if (demo.feeChallans.length === before) return errResp('Challan not found', 404);
+    return okResp({ ok: true, id: cid });
   }
 
   if (pathname.startsWith('/api/admin/fees/') && pathname.endsWith('/verify-proof')) {
@@ -1930,7 +2249,14 @@ export async function handleDemoApiRequest(
       title: String(body.title || 'Announcement'),
       message: String(body.message || ''),
       imageUrl: body.imageUrl,
+      category: body.category || 'general',
       targetAudience: body.targetAudience || 'all',
+      targetClassName: body.targetClassName,
+      targetSectionCode: body.targetSectionCode,
+      targetUserIds: body.targetUserIds,
+      tourDate: body.tourDate,
+      tourDestination: body.tourDestination,
+      tourFee: body.tourFee,
       showAsPopup: body.showAsPopup !== false,
       createdBy: me.id,
       createdByName: me.name,
@@ -1940,6 +2266,66 @@ export async function handleDemoApiRequest(
       acknowledgedBy: [],
     });
     return okResp({ ok: true });
+  }
+
+  if (pathname === '/api/admin/teacher-attendance-window' && method === 'POST') {
+    return okResp({
+      ok: true,
+      teacherAttendanceWindow: {
+        startTime: body.startTime || '08:00',
+        endTime: body.endTime || '09:00',
+        reminderEnabled: body.reminderEnabled !== false,
+      },
+    });
+  }
+
+  if (pathname === '/api/admin/teacher-attendance-remind' && method === 'POST') {
+    return okResp({ ok: true, notifiedCount: demo.users.filter((u) => u.role === 'teacher').length });
+  }
+
+  if (pathname === '/api/admin/auto-fee-config' && method === 'POST') {
+    return okResp({ ok: true, autoFeeConfig: body });
+  }
+
+  if (pathname === '/api/admin/salaries/set' && method === 'POST') {
+    if (body.teacherId) {
+      const t = demo.users.find((u) => u.id.toLowerCase() === String(body.teacherId).toLowerCase());
+      if (t) (t as ProvisionedUser).monthlySalary = Number(body.amount) || 0;
+    }
+    return okResp({ ok: true, defaultTeacherSalary: Number(body.defaultSalary) || 35000 });
+  }
+
+  if (pathname === '/api/admin/salaries/pay' && method === 'POST') {
+    return okResp({ ok: true, record: { teacherId: body.teacherId, monthKey: body.monthKey, status: 'paid', amount: Number(body.amount) || 35000 } });
+  }
+
+  if (pathname === '/api/admin/salaries/pay-all' && method === 'POST') {
+    return okResp({ ok: true, paidCount: demo.users.filter((u) => u.role === 'teacher').length, totalAmount: 0 });
+  }
+
+  if (pathname === '/api/admin/sections/create' && method === 'POST') {
+    const cleanLetter = String(body.sectionLetter || 'D').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 3);
+    const gradeCode = String(body.gradeCode || 'PG').trim().toUpperCase();
+    const label = `${gradeCode}-${cleanLetter}`;
+    return okResp({
+      ok: true,
+      section: {
+        code: label,
+        gradeCode,
+        gradeName: gradeCode,
+        sectionLetter: cleanLetter,
+        label: cleanLetter,
+        maxCapacity: Number(body.maxCapacity) || 50,
+        active: true,
+        teacherId: '',
+        teacherName: 'Unassigned',
+        enrolledCount: 0,
+      },
+    });
+  }
+
+  if (pathname === '/api/head/campuses') {
+    return okResp({ ok: true, multiCampusEnabled: false, maxCampuses: 5, branches: [] });
   }
 
   if (pathname.startsWith('/api/admin/announcements/') && method === 'DELETE') {
@@ -1961,14 +2347,16 @@ export async function handleDemoApiRequest(
   if (pathname === '/api/hxai/status') {
     return okResp({
       hxaiAccess: {
-        enabled: false,
-        globalEnabled: false,
+        enabled: me.role !== 'student',
+        globalEnabled: true,
         schoolOverrideMode: 'inherit',
         roleAllowed: me.role !== 'student',
         engineMode: 'auto',
         allowAdminUrlAnalysis: true,
         geminiConfigured: false,
-        statusMessage: 'HxAI is coming soon. Your intelligent school assistant is under development.',
+        statusMessage: me.role !== 'student'
+          ? 'HxAI Assistant is active in Live Demo mode.'
+          : 'Student HxAI access is controlled by Super Admin.',
         futureModules: {
           studentAssistant: false,
           smartTimetable: false,
@@ -1979,11 +2367,28 @@ export async function handleDemoApiRequest(
   }
 
   if (pathname === '/api/admin/cloud-db-config' || pathname === '/api/admin/cloud-db-synced') {
-    return errResp('Own Firebase Cloud DB configuration is disabled in Live Demo Sandbox.', 403);
+    return errResp('Own Cloud Database setup is disabled in Live School Demo (Practice Mode).', 403);
+  }
+
+  if (pathname === '/api/hxai/chat' && method === 'POST') {
+    const prompt = String(body?.message || '').trim();
+    const totalStudents = demo.users.filter((u) => u.role === 'student').length;
+    const totalTeachers = demo.users.filter((u) => u.role === 'teacher').length;
+    const pendingChallans = demo.feeChallans.filter((c) => c.status !== 'Paid').length;
+    const activeSections = demo.enabledSections.length;
+    return okResp({
+      ok: true,
+      message: {
+        id: `hxai-demo-${Date.now()}`,
+        role: 'assistant',
+        text: `Demo Campus Summary for "${prompt.slice(0, 80)}":\n• Active Class Sections: ${activeSections} · Subjects: ${demo.subjectClasses.length}\n• Students: ${totalStudents} · Teachers: ${totalTeachers}\n• Unpaid / Pending Fee Challans: ${pendingChallans}\n\nSign in with a live school account to generate full PDF/Word/Excel reports and live AI grading.`,
+        createdAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      },
+    });
   }
 
   if (pathname.startsWith('/api/hxai/')) {
-    return errResp('HxAI is coming soon. Your intelligent school assistant is under development.', 403);
+    return errResp('Advanced HxAI actions require a live school account.', 403);
   }
 
   // Fallback success for benign notification/audit/broadcast clicks inside demo

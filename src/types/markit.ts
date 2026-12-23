@@ -155,7 +155,7 @@ export function getGradeBlockBounds(className: string): { start: number; end: nu
 }
 
 export const PLATFORM_LAUNCH_DATE = '2027-03-02';
-export const FEATURE_ONBOARDING_VERSION = '2026-12-pak-suite-v4';
+export const FEATURE_ONBOARDING_VERSION = '2027-stylish-tour-v5';
 
 export type SectionLetter = string;
 export const STANDARD_SECTION_LETTERS = ['A', 'B', 'C'] as const;
@@ -289,6 +289,21 @@ export interface SchoolBankAccount {
 
 export type FeeChallanStatus = 'Unpaid' | 'PendingVerification' | 'Paid' | 'Overdue';
 
+export interface FeeChallanEntry {
+  id: string;
+  title: string;
+  tuitionFee: number;
+  examFee: number;
+  otherFee: number;
+  lateFine: number;
+  amount: number;
+  issueDate: string;
+  dueDate: string;
+  addedAt: string;
+  addedAtMs?: number;
+  addedBy?: string;
+}
+
 export interface FeeChallan {
   opened?: number;
   escalated?: boolean;
@@ -319,6 +334,7 @@ export interface FeeChallan {
   netAmount: number;
   status: FeeChallanStatus;
   autoLockOnOverdue: boolean;
+  entries?: FeeChallanEntry[];
   paidAt?: string;
   paymentBankProvider?: BankProvider;
   paymentBankName?: string;
@@ -1119,7 +1135,7 @@ export interface SubjectClass {
   substitutionDays?: number;
 }
 
-export type CourseMaterialType = 'voice_log' | 'notes' | 'link' | 'assignment' | 'photo' | 'quiz' | 'pdf' | 'ppt' | 'doc';
+export type CourseMaterialType = 'voice_log' | 'diary' | 'notes' | 'link' | 'assignment' | 'photo' | 'quiz' | 'pdf' | 'ppt' | 'doc';
 export type CoursePdfAccessMode = 'open_only' | 'open_and_download';
 
 export interface PhotoOriginalMeta {
@@ -1143,6 +1159,9 @@ export interface CourseMaterial {
   description?: string;
   textContent?: string;
   voiceBullets?: string[];
+  hasDiary?: boolean;
+  diaryText?: string;
+  diaryBullets?: string[];
   isVoiceLog?: boolean;
   materialType: CourseMaterialType;
   externalUrl?: string;

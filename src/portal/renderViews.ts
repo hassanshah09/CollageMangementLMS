@@ -1,6 +1,8 @@
 import {examCheckView,quizFields} from './assessment';
 import {attendanceOverview,storageControl,roleInsights} from './overview';
-import {desk,myRecord} from './coordination';
+import {desk,isAcademicProfileIncomplete,myRecord} from './coordination';
+import {formatDateWithDay} from '../types/coordination';
+import {getAudioGuideState, stopAudioGuide} from '../utils/audioGuide';
 import {renderVoiceMarksPanelHtml} from './voiceMarks';
 import {
   filterSubmissions,
@@ -473,7 +475,8 @@ export interface PortalState {
   voiceLogLang: 'en-US' | 'ur-PK';
   voiceLogTranscript: string;
   voiceLogBulletsText: string;
-  teacherCourseSubTab: 'syllabus' | 'assignments';
+  teacherCourseSubTab: 'syllabus' | 'diary' | 'assignments';
+  studentCourseSubTab?: 'all' | 'diary' | 'assignments';
   assignmentModalMaterial: CourseMaterial | null;
   studentSubmittingMaterial: CourseMaterial | null;
   customProfileFields: CustomProfileField[];
@@ -621,13 +624,52 @@ export function formatCourseBytes(bytes?: number): string {
 
 function renderMaterialBulletsHtml(m: CourseMaterial): string {
   const bullets = Array.isArray(m.voiceBullets) ? m.voiceBullets.filter(Boolean) : [];
-  if (bullets.length === 0) return '';
-  return `<div class="p-3 rounded-xl bg-emerald-50/75 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
-    <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Daily Lecture Summary (${bullets.length} Key Points)</p>
+  const diaryBullets = Array.isArray(m.diaryBullets) ? m.diaryBullets.filter(Boolean) : [];
+  const diarySet = new Set(diaryBullets.map((d) => d.trim().toLowerCase()));
+  const lessonOnly = diaryBullets.length > 0 ? bullets.filter((b) => !diarySet.has(b.trim().toLowerCase())) : bullets;
+
+  const lessonHtml =
+    lessonOnly.length > 0
+      ? `<div class="p-3 rounded-xl bg-emerald-50/75 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
+    <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Lesson Covered (${lessonOnly.length} Point${lessonOnly.length === 1 ? '' : 's'})</p>
     <ul class="list-disc pl-4 space-y-1 text-xs text-slate-800 dark:text-slate-100 leading-relaxed">
-      ${bullets.map((b) => `<li>${esc(b)}</li>`).join('')}
+      ${lessonOnly.map((b) => `<li>${esc(b)}</li>`).join('')}
     </ul>
-  </div>`;
+  </div>`
+      : '';
+
+  const diaryHtml =
+    m.hasDiary && diaryBullets.length > 0
+      ? `<div class="p-3.5 rounded-xl bg-gradient-to-br from-amber-50 to-orange-50/70 dark:from-amber-950/45 dark:to-slate-900 border-2 border-amber-300/80 dark:border-amber-700/70 space-y-1.5 shadow-xs">
+    <p class="text-[10px] font-extrabold uppercase tracking-wider text-amber-900 dark:text-amber-300 flex items-center gap-1.5">Today&apos;s Diary / Homework (${diaryBullets.length})</p>
+    <ul class="list-disc pl-4 space-y-1 text-xs font-medium text-slate-900 dark:text-amber-50 leading-relaxed">
+      ${diaryBullets.map((b) => `<li>${esc(b)}</li>`).join('')}
+    </ul>
+  </div>`
+      : m.hasDiary && m.diaryText
+      ? `<div class="p-3.5 rounded-xl bg-gradient-to-br from-amber-50 to-orange-50/70 dark:from-amber-950/45 dark:to-slate-900 border-2 border-amber-300/80 dark:border-amber-700/70 space-y-1.5 shadow-xs">
+    <p class="text-[10px] font-extrabold uppercase tracking-wider text-amber-900 dark:text-amber-300">Today&apos;s Diary / Homework</p>
+    <p class="text-xs font-medium text-slate-900 dark:text-amber-50 whitespace-pre-wrap leading-relaxed">${esc(m.diaryText)}</p>
+  </div>`
+      : '';
+
+  return `${lessonHtml}${diaryHtml}`;
+}
+
+function resolveExamSlotRoomLabel(
+  sl: { allocations?: Array<{ roomNumber?: string; roomName?: string }>; roomNumber?: string },
+  examRooms?: ExamRoomConfig[]
+): string {
+  if (sl.allocations && sl.allocations.length > 0) {
+    return sl.allocations
+      .map((a) => esc(a.roomNumber || a.roomName || 'Main Hall'))
+      .join(', ');
+  }
+  if (sl.roomNumber && sl.roomNumber.trim() && !/tbd/i.test(sl.roomNumber)) {
+    return esc(sl.roomNumber.trim());
+  }
+  const activeRoom = (examRooms || []).find((r) => r.active !== false) || (examRooms || [])[0];
+  return esc(activeRoom ? `${activeRoom.roomNumber || activeRoom.name}` : 'Main Hall');
 }
 
 function groupCourseMaterialsByDate(list: CourseMaterial[]): Array<{ dateKey: string; label: string; items: CourseMaterial[] }> {
@@ -643,7 +685,7 @@ function groupCourseMaterialsByDate(list: CourseMaterial[]): Array<{ dateKey: st
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([dateKey, items]) => ({
       dateKey,
-      label: dateKey === today ? `Today · ${dateKey}` : dateKey,
+      label: dateKey === today ? `Today · ${formatDateWithDay(dateKey)}` : formatDateWithDay(dateKey),
       items: items.slice().sort((x, y) => (y.createdAt || '').localeCompare(x.createdAt || '')),
     }));
 }
@@ -680,12 +722,15 @@ function computeStudentArrearsMap(
     if (c.status === 'Paid') continue;
     const key = c.studentId.toLowerCase();
     const cur = map.get(key) || { count: 0, months: [], total: 0 };
-    cur.count += 1;
     if (c.monthLabel && !cur.months.includes(c.monthLabel)) cur.months.push(c.monthLabel);
+    cur.count = cur.months.length || 1;
     cur.total += Number(c.netAmount || 0);
     map.set(key, cur);
   }
-  for (const v of map.values()) v.months.sort();
+  for (const v of map.values()) {
+    v.months.sort();
+    v.count = v.months.length || (v.total > 0 ? 1 : 0);
+  }
   return map;
 }
 
@@ -978,9 +1023,21 @@ function renderMissingTeacherAlertBanner(state: PortalState, compact = false): s
 }
 
 function getCourseBadgeInfo(m: CourseMaterial): { label: string; cls: string } {
+  if (m.materialType === 'diary') {
+    return {
+      label: "Today's Diary",
+      cls: 'bg-amber-400/25 text-amber-900 dark:bg-amber-900/50 dark:text-amber-200 font-extrabold border border-amber-400/50',
+    };
+  }
+  if (m.hasDiary) {
+    return {
+      label: "Lesson & Diary",
+      cls: 'bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200 font-bold',
+    };
+  }
   if (m.materialType === 'voice_log' || m.isVoiceLog) {
     return {
-      label: 'Voice Teaching Diary',
+      label: 'Lesson Summary',
       cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-bold',
     };
   }
@@ -1670,7 +1727,7 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
     student: [
       {
         badge: 'Student Portal · Attendance, Fees & Courses',
-        title: `Welcome, ${state.currentUser.nickname || state.currentUser.name}`,
+        title: `Welcome, ${state.currentUser.name || state.currentUser.nickname}`,
         subtitle: `${state.currentUser.className || 'Class'}${state.currentUser.sectionCode ? ` · Section ${state.currentUser.sectionCode}` : ''} · All active features unlocked for your class.`,
         items: [
           {
@@ -1907,117 +1964,190 @@ function findInvoiceChallanAndContext(state: PortalState): {
   };
 }
 
+function formatFeeEntryTimestamp(iso?: string): string {
+  if (!iso) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
+  return d.toLocaleString('en-PK', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 function renderFamilyInvoiceModal(state: PortalState): string {
   const { challan, schoolName, schoolLogo, banks } = findInvoiceChallanAndContext(state);
   if (!challan) return '';
 
-  const statusColors =
-    challan.status === 'Paid'
-      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-      : challan.status === 'PendingVerification'
-      ? 'bg-blue-100 text-blue-800 border-blue-300'
-      : challan.status === 'Overdue'
-      ? 'bg-red-100 text-red-800 border-red-300'
-      : 'bg-amber-100 text-amber-800 border-amber-300';
+  const isPaid = challan.status === 'Paid';
+  const isOverdue = challan.status === 'Overdue';
+  const isPending = challan.status === 'PendingVerification';
+  const statusText = isPaid ? 'PAID' : isPending ? 'VERIFYING' : isOverdue ? 'OVERDUE' : 'UNPAID';
+
+  const dailyFine = Number(challan.dailyFineRate || 50);
+  const netAfterDue = Number(challan.netAmount || 0) + dailyFine * 5;
+  const combinedEntries = Array.isArray(challan.entries) && challan.entries.length > 1 ? challan.entries : [];
 
   const arrearsMap = computeStudentArrearsMap(state.feeChallans || []);
   const arrears = arrearsMap.get(challan.studentId.toLowerCase());
-  const copyTitles = ['Bank Copy', 'School Copy', 'Student / Family Copy'] as const;
+  const copies = ['Bank Copy', 'School Copy', 'Student / Family Copy'] as const;
 
-  const renderSingleVoucherSlip = (copyLabel: string) => `
-    <div class="bg-white text-slate-900 flex flex-col justify-between p-3.5 text-[10.5px] leading-snug min-w-0">
-      <div class="space-y-2.5">
-        <div class="flex items-start justify-between gap-2 pb-2 border-b border-slate-300">
-          <div class="flex items-center gap-2 min-w-0">
-            <img src="${esc(schoolLogo)}" alt="Logo" class="w-9 h-9 rounded-lg object-cover border border-amber-400 shrink-0" />
-            <div class="min-w-0">
-              <p class="font-display font-extrabold text-[#0a2463] text-[12px] truncate">${esc(schoolName)}</p>
-              <p class="text-[9.5px] font-semibold text-slate-500 uppercase tracking-wide">${esc(challan.monthLabel)} · ${esc(challan.challanNo)}</p>
+  const renderSingleVoucherColumn = (copyLabel: string) => `
+    <div class="voucher-portrait-slip bg-white text-slate-950 rounded-lg border-2 border-slate-900 flex flex-col justify-between overflow-hidden min-w-0 text-[10px] leading-snug">
+      <div class="flex flex-col flex-1">
+        <!-- Top Copy Bar (Light Ink-Saving B&W Friendly) -->
+        <div class="px-3 py-1.5 bg-slate-100 border-b-[1.5px] border-slate-900 flex items-center justify-between gap-2">
+          <span class="font-extrabold text-[10px] uppercase tracking-wider text-slate-950 truncate">${esc(copyLabel)}</span>
+          <span class="px-2 py-0.5 rounded border border-slate-900 bg-white text-[8.5px] font-black uppercase tracking-wider text-slate-950 shrink-0">${esc(statusText)}</span>
+        </div>
+
+        <!-- School Header -->
+        <div class="px-3 pt-2.5 pb-2 border-b-2 border-double border-slate-900 flex items-center gap-2.5">
+          <img src="${esc(schoolLogo)}" alt="Logo" class="w-10 h-10 rounded-md object-cover bg-white border-[1.5px] border-slate-900 shrink-0" />
+          <div class="min-w-0">
+            <p class="font-display font-extrabold text-[12.5px] leading-tight text-slate-950 truncate">${esc(schoolName)}</p>
+            <p class="text-[8px] font-bold uppercase tracking-wider text-slate-700">Official Fee Challan · Bank Deposit Slip</p>
+            <p class="text-[8.5px] font-mono font-bold text-slate-900 mt-0.5 truncate">#${esc(challan.challanNo)} &nbsp;|&nbsp; ${esc(challan.monthLabel)}</p>
+          </div>
+        </div>
+
+        <!-- Slip Body -->
+        <div class="p-2.5 space-y-2 flex-1 flex flex-col">
+          <!-- Student Info Grid -->
+          <div class="rounded-md border border-slate-600 bg-slate-50/70 divide-y divide-slate-300 text-[9.5px]">
+            <div class="flex items-center justify-between gap-2 px-2 py-1"><span class="uppercase text-[8px] font-bold text-slate-600 shrink-0">Student</span><strong class="text-slate-950 truncate text-right">${esc(challan.studentName)}</strong></div>
+            <div class="flex items-center justify-between gap-2 px-2 py-1"><span class="uppercase text-[8px] font-bold text-slate-600 shrink-0">Guardian</span><strong class="text-slate-900 truncate text-right">${esc(challan.guardianName || 'Parent / Guardian')}</strong></div>
+            <div class="flex items-center justify-between gap-2 px-2 py-1"><span class="uppercase text-[8px] font-bold text-slate-600 shrink-0">ID / Roll</span><strong class="font-mono text-slate-950 text-right">${esc(challan.studentId)}</strong></div>
+            <div class="flex items-center justify-between gap-2 px-2 py-1"><span class="uppercase text-[8px] font-bold text-slate-600 shrink-0">Class</span><strong class="text-slate-950 text-right">${esc(challan.className)}${challan.sectionCode ? ` - ${esc(challan.sectionCode)}` : ''}</strong></div>
+            <div class="flex items-center justify-between gap-2 px-2 py-1"><span class="uppercase text-[8px] font-bold text-slate-600 shrink-0">Issue Date</span><strong class="font-mono text-slate-900 text-right">${esc(challan.issueDate)}</strong></div>
+            <div class="flex items-center justify-between gap-2 px-2 py-1"><span class="uppercase text-[8px] font-bold text-slate-600 shrink-0">Due Date</span><strong class="font-mono text-slate-950 text-right">${esc(challan.dueDate)}</strong></div>
+          </div>
+
+          <!-- Fee Particulars Table -->
+          <table class="w-full text-left border border-slate-900 border-collapse text-[9.5px]">
+            <thead>
+              <tr class="bg-slate-200 text-slate-950 border-b-[1.5px] border-slate-900">
+                <th class="px-2 py-1 font-extrabold uppercase text-[8.5px]">Particulars</th>
+                <th class="px-2 py-1 font-extrabold uppercase text-[8.5px] text-right">Amount</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-400">
+              ${
+                combinedEntries.length > 0
+                  ? combinedEntries
+                      .map(
+                        (e, idx) => `<tr class="${idx % 2 === 0 ? 'bg-white' : 'bg-slate-50'}">
+                          <td class="px-2 py-1">
+                            <span class="font-bold text-slate-950 block leading-tight">${idx + 1}. ${esc(e.title)}</span>
+                            <span class="text-[7.5px] text-slate-600 font-mono">Due ${esc(e.dueDate)}${e.addedAt ? ` · ${esc(formatFeeEntryTimestamp(e.addedAt))}` : ''}</span>
+                          </td>
+                          <td class="px-2 py-1 text-right font-mono font-bold tabular-nums align-top whitespace-nowrap">${Number(e.amount || 0).toLocaleString()}</td>
+                        </tr>`
+                      )
+                      .join('')
+                  : `<tr><td class="px-2 py-1 font-semibold">Monthly Tuition Fee</td><td class="px-2 py-1 text-right font-mono font-bold tabular-nums">${Number(challan.tuitionFee || 0).toLocaleString()}</td></tr>
+                     ${challan.examFee > 0 ? `<tr class="bg-slate-50"><td class="px-2 py-1 font-semibold">Exam &amp; Test Fee</td><td class="px-2 py-1 text-right font-mono font-bold tabular-nums">${challan.examFee.toLocaleString()}</td></tr>` : ''}
+                     ${challan.otherFee > 0 ? `<tr><td class="px-2 py-1 font-semibold">Other Charges</td><td class="px-2 py-1 text-right font-mono font-bold tabular-nums">${challan.otherFee.toLocaleString()}</td></tr>` : ''}`
+              }
+              ${challan.lateFine > 0 ? `<tr class="bg-slate-50"><td class="px-2 py-1 font-semibold">Late Fine${challan.daysLate ? ` (${challan.daysLate}d)` : ''}</td><td class="px-2 py-1 text-right font-mono font-bold tabular-nums">${challan.lateFine.toLocaleString()}</td></tr>` : ''}
+              ${challan.scholarshipPercent > 0 ? `<tr class="bg-slate-100"><td class="px-2 py-1 font-bold">Scholarship (${challan.scholarshipPercent}%)</td><td class="px-2 py-1 text-right font-mono font-bold tabular-nums">- ${challan.scholarshipAmount.toLocaleString()}</td></tr>` : ''}
+            </tbody>
+          </table>
+
+          ${
+            arrears && arrears.count > 1
+              ? `<div class="px-2 py-1 rounded border border-slate-800 bg-slate-50 text-slate-950 text-[8.5px] font-bold">
+                  Arrears: ${arrears.count} unpaid months (${esc(arrears.months.join(', '))}) · Total Rs. ${arrears.total.toLocaleString()}
+                </div>`
+              : ''
+          }
+
+          <!-- Payable Before / After Due Date -->
+          <div class="space-y-1.5 mt-auto pt-1">
+            <div class="px-2.5 py-1.5 rounded-md border-2 border-slate-900 bg-slate-100 flex items-center justify-between gap-2">
+              <div class="leading-tight">
+                <p class="text-[8px] font-extrabold uppercase tracking-wide text-slate-900">Within Due Date</p>
+                <p class="text-[7.5px] font-mono text-slate-700">${esc(challan.dueDate)}</p>
+              </div>
+              <p class="font-mono text-[14.5px] font-black text-slate-950 tabular-nums">Rs. ${Number(challan.netAmount || 0).toLocaleString()}</p>
+            </div>
+            <div class="px-2.5 py-1 rounded-md border border-dashed border-slate-700 bg-white flex items-center justify-between gap-2">
+              <p class="text-[8px] font-bold uppercase text-slate-700">After Due (+Rs. ${dailyFine}/d)</p>
+              <p class="font-mono text-[11px] font-extrabold text-slate-950 tabular-nums">Rs. ${netAfterDue.toLocaleString()}+</p>
             </div>
           </div>
-          <span class="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-[#0a2463] text-amber-300 shrink-0">${esc(copyLabel)}</span>
-        </div>
 
-        <div class="grid grid-cols-2 gap-x-2 gap-y-1 p-2 rounded-lg bg-slate-50 border border-slate-200">
-          <div><span class="text-[9px] uppercase text-slate-500 block">Student</span><strong class="text-slate-900 truncate block">${esc(challan.studentName)}</strong></div>
-          <div><span class="text-[9px] uppercase text-slate-500 block">ID · Class</span><strong class="font-mono text-[#0a2463] block truncate">${esc(challan.studentId)} · ${esc(challan.className)}</strong></div>
-          <div><span class="text-[9px] uppercase text-slate-500 block">Father / Guardian</span><strong class="text-slate-800 truncate block">${esc(challan.guardianName || 'Parent / Guardian')}</strong></div>
-          <div><span class="text-[9px] uppercase text-slate-500 block">Due Date</span><strong class="font-mono text-red-700 block">${esc(challan.dueDate)}</strong></div>
-        </div>
+          <!-- Authorized Bank Accounts -->
+          <div class="rounded-md border border-slate-600 overflow-hidden bg-white">
+            <div class="px-2 py-1 bg-slate-100 border-b border-slate-500 text-[8px] font-extrabold uppercase tracking-wider text-slate-900">Bank / Deposit Accounts</div>
+            <div class="p-1.5 space-y-1">
+              ${
+                banks.length === 0
+                  ? `<p class="text-[8.5px] text-slate-700 italic">Deposit at School Accounts Office &amp; keep stamped copy.</p>`
+                  : banks
+                      .slice(0, 3)
+                      .map(
+                        (b) => `<div class="leading-tight pb-1 border-b border-slate-200 last:border-0 last:pb-0">
+                          <p class="font-bold text-slate-950 text-[8.5px] truncate">${esc(b.bankName)} · ${esc(b.accountTitle)}</p>
+                          <p class="font-mono text-[8px] text-slate-800 truncate">A/C: ${esc(b.accountNumber)}</p>
+                        </div>`
+                      )
+                      .join('')
+              }
+            </div>
+          </div>
 
-        ${
-          arrears && arrears.count > 1
-            ? `<div class="px-2 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[9.5px] font-semibold">
-                Pending Arrears: ${arrears.count} months unpaid (${esc(arrears.months.join(', '))}) · Total Due: Rs. ${arrears.total.toLocaleString()}
-              </div>`
-            : ''
-        }
+          <!-- Bank Stamp & Seal Box -->
+          <div class="rounded-md border-[1.5px] border-dashed border-slate-700 bg-white p-2 flex items-center justify-between gap-2 min-h-[62px]">
+            <div class="min-w-0 space-y-1.5">
+              <p class="text-[7.5px] font-extrabold uppercase tracking-wider text-slate-800">Bank Stamp &amp; Date</p>
+              ${challan.paymentReference ? `<p class="font-mono text-[8px] font-bold text-slate-950 truncate">TRX: ${esc(challan.paymentReference)}</p>` : ''}
+              <p class="text-[8px] font-mono text-slate-600">__ / __ / ____</p>
+            </div>
+            <div class="w-11 h-11 rounded-full border-2 border-slate-900 flex flex-col items-center justify-center shrink-0 -rotate-12 bg-white">
+              <span class="text-[7.5px] font-black text-slate-950">${esc(statusText)}</span>
+              <span class="text-[6.5px] font-mono text-slate-700">${esc((challan.issueDate || '').slice(0, 7))}</span>
+            </div>
+          </div>
 
-        <table class="w-full text-left border border-slate-200 rounded-lg overflow-hidden">
-          <thead class="bg-[#091d4a] text-white text-[9.5px] uppercase">
-            <tr><th class="px-2 py-1.5">Description</th><th class="px-2 py-1.5 text-right">Amount</th></tr>
-          </thead>
-          <tbody class="divide-y divide-slate-200">
-            <tr><td class="px-2 py-1">Tuition Fee</td><td class="px-2 py-1 text-right font-mono tabular-nums">Rs. ${challan.tuitionFee.toLocaleString()}</td></tr>
-            ${challan.examFee > 0 ? `<tr><td class="px-2 py-1">Exam / Lab Fee</td><td class="px-2 py-1 text-right font-mono tabular-nums">Rs. ${challan.examFee.toLocaleString()}</td></tr>` : ''}
-            ${challan.otherFee > 0 ? `<tr><td class="px-2 py-1">Other Charges</td><td class="px-2 py-1 text-right font-mono tabular-nums">Rs. ${challan.otherFee.toLocaleString()}</td></tr>` : ''}
-            ${challan.lateFine > 0 ? `<tr><td class="px-2 py-1 text-red-700">Late Fee Fine</td><td class="px-2 py-1 text-right font-mono text-red-700 tabular-nums">Rs. ${challan.lateFine.toLocaleString()}</td></tr>` : ''}
-            ${challan.scholarshipPercent > 0 ? `<tr class="bg-emerald-50 text-emerald-900"><td class="px-2 py-1 font-semibold">Scholarship (${challan.scholarshipPercent}%)</td><td class="px-2 py-1 text-right font-mono font-semibold tabular-nums">- Rs. ${challan.scholarshipAmount.toLocaleString()}</td></tr>` : ''}
-          </tbody>
-          <tfoot class="bg-amber-50 border-t border-amber-400 font-bold text-[#091d4a]">
-            <tr><td class="px-2 py-1.5">Net Payable</td><td class="px-2 py-1.5 text-right font-mono tabular-nums">Rs. ${challan.netAmount.toLocaleString()}</td></tr>
-          </tfoot>
-        </table>
-
-        <div class="space-y-1">
-          <p class="text-[9px] font-bold uppercase tracking-wider text-slate-500">Pay At Bank / Wallet</p>
-          ${
-            banks.length === 0
-              ? `<p class="text-[9.5px] text-slate-500 italic">Pay at the School Accounts Office.</p>`
-              : banks
-                  .slice(0, 3)
-                  .map(
-                    (b) => `<div class="flex items-center gap-1.5 p-1.5 rounded border border-slate-200 bg-slate-50/70">
-                      ${renderBankLogoSvg(b.provider, 'w-5 h-5')}
-                      <div class="min-w-0 leading-tight">
-                        <p class="font-bold text-slate-900 text-[9.5px] truncate">${esc(b.bankName)} · ${esc(b.accountTitle)}</p>
-                        <p class="font-mono text-[9px] text-[#0a2463] truncate">${esc(b.accountNumber)}</p>
-                      </div>
-                    </div>`
-                  )
-                  .join('')
-          }
+          <!-- Signatures -->
+          <div class="grid grid-cols-2 gap-3 pt-4 text-center text-[8px] font-bold text-slate-900">
+            <div class="border-t border-slate-900 pt-0.5">Depositor</div>
+            <div class="border-t border-slate-900 pt-0.5">Bank Officer</div>
+          </div>
         </div>
       </div>
 
-      <div class="pt-4 mt-3 border-t border-dashed border-slate-300 flex items-end justify-between text-[9px] text-slate-500">
-        <span class="border-t border-slate-400 pt-0.5 px-2">Depositor</span>
-        <span class="px-1.5 py-0.5 rounded border text-[8.5px] font-bold ${statusColors}">${esc(challan.status)}</span>
-        <span class="border-t border-slate-400 pt-0.5 px-2">Bank / Stamp</span>
+      <!-- Bottom Copy Footer -->
+      <div class="bg-slate-100 border-t border-slate-900 text-slate-900 text-center py-1 text-[7.5px] font-extrabold uppercase tracking-wider">
+        ${esc(copyLabel)} · Grace ${challan.graceDays || 5}d
       </div>
     </div>
   `;
 
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-2 sm:p-5 overflow-y-auto">
-      <div class="w-full max-w-6xl space-y-3 my-auto">
-        <div class="flex flex-wrap items-center justify-between gap-2 bg-[#091d4a] text-white px-4 py-3 rounded-xl border border-amber-400/40 shadow-lg no-print">
+    <div class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-start justify-center p-2 sm:p-4 overflow-y-auto">
+      <div class="w-full max-w-[1140px] space-y-3 my-auto">
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-[#091d4a] text-white px-4 py-3 rounded-xl border border-amber-400/40 shadow-lg no-print sticky top-2 z-10">
           <div class="flex items-center gap-2 text-xs font-semibold">
             ${icon('receipt', 'w-4 h-4 text-amber-400')}
-            <span>3-Copy Landscape Fee Voucher · ${esc(challan.challanNo)}</span>
+            <span>3-Copy Single-Page Fee Voucher (B&amp;W Ready) · ${esc(challan.challanNo)}</span>
           </div>
           <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
-            <button type="button" data-download-invoice-pdf="${esc(challan.id)}" class="h-8 px-2.5 sm:px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download 3-Copy PDF Voucher">
+            <button type="button" data-download-invoice-pdf="${esc(challan.id)}" class="h-8 px-2.5 sm:px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download 1-Page 3-Copy PDF Voucher">
               ${icon('download', 'w-3.5 h-3.5')}
               <span>Download PDF</span>
             </button>
-            <button type="button" data-download-invoice-png="${esc(challan.id)}" class="h-8 px-2.5 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download 3-Copy PNG Voucher">
+            <button type="button" data-download-invoice-png="${esc(challan.id)}" class="h-8 px-2.5 sm:px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer" title="Download 1-Page 3-Copy PNG Voucher">
               ${icon('download', 'w-3.5 h-3.5')}
               <span>Download PNG</span>
             </button>
             <button type="button" data-action="print-invoice" class="h-8 px-2.5 sm:px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">
               ${icon('printer', 'w-3.5 h-3.5')}
-              <span>Print 3-Copy</span>
+              <span>Print 1 Page</span>
             </button>
             <button type="button" data-action="close-invoice-modal" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 text-white flex items-center justify-center cursor-pointer" aria-label="Close voucher">
               ${icon('close', 'w-4 h-4')}
@@ -2025,9 +2155,22 @@ function renderFamilyInvoiceModal(state: PortalState): string {
           </div>
         </div>
 
-        <div id="printable-family-voucher-3copy" class="bg-white text-slate-900 rounded-2xl border border-slate-300 shadow-2xl overflow-hidden">
-          <div class="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-dashed divide-slate-400">
-            ${copyTitles.map((label) => renderSingleVoucherSlip(label)).join('')}
+        <div id="printable-family-voucher-3copy" class="bg-white text-slate-950 rounded-2xl border border-slate-300 shadow-2xl p-2.5 sm:p-3">
+          <div class="voucher-3col-grid grid grid-cols-1 lg:grid-cols-[1fr_auto_1fr_auto_1fr] items-stretch gap-3 lg:gap-0">
+            ${copies
+              .map((label, idx) =>
+                idx < 2
+                  ? `${renderSingleVoucherColumn(label)}
+                     <div class="hidden lg:flex flex-col items-center justify-between px-2 py-1 select-none" aria-hidden="true">
+                       <span class="text-[11px] font-bold text-slate-800 leading-none">✂</span>
+                       <div class="flex-1 border-l-[1.5px] border-dashed border-slate-500 my-1"></div>
+                       <span class="text-[11px] font-bold text-slate-800 leading-none">✂</span>
+                       <div class="flex-1 border-l-[1.5px] border-dashed border-slate-500 my-1"></div>
+                       <span class="text-[11px] font-bold text-slate-800 leading-none">✂</span>
+                     </div>`
+                  : renderSingleVoucherColumn(label)
+              )
+              .join('')}
           </div>
         </div>
       </div>
@@ -2093,9 +2236,10 @@ function renderScholarshipModal(state: PortalState): string {
 function renderEditFeeModal(state: PortalState): string {
   const ch = state.feeChallans.find((c) => c.id === state.editFeeModalChallanId);
   if (!ch) return '';
+  const entries = Array.isArray(ch.entries) ? ch.entries : [];
   return `
     <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
-      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
+      <div class="w-full max-w-lg max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Edit Fee Challan</h3>
@@ -2103,43 +2247,76 @@ function renderEditFeeModal(state: PortalState): string {
           </div>
           <button type="button" data-action="close-edit-fee-modal" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
         </div>
+
+        ${
+          entries.length > 1
+            ? `<div class="rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/25 p-3 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <p class="text-xs font-bold text-amber-950 dark:text-amber-200">Combined Fee Entries (${entries.length})</p>
+                  <span class="text-[10px] font-semibold text-amber-800 dark:text-amber-300">Remove any mistake below</span>
+                </div>
+                <div class="space-y-1.5">
+                  ${entries
+                    .map(
+                      (e, idx) => `<div class="flex items-center justify-between gap-2 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/70 px-2.5 py-2 text-xs">
+                        <div class="min-w-0">
+                          <p class="font-semibold text-slate-900 dark:text-white truncate">${idx + 1}. ${esc(e.title)} · <span class="font-mono text-[#0a2463] dark:text-amber-300">Rs. ${Number(e.amount || 0).toLocaleString()}</span></p>
+                          <p class="text-[10px] text-slate-500 font-mono">Issue: ${esc(e.issueDate)} · Due: ${esc(e.dueDate)}${e.addedAt ? ` · ${esc(formatFeeEntryTimestamp(e.addedAt))}` : ''}</p>
+                        </div>
+                        <button type="button" data-remove-fee-entry="${esc(ch.id)}" data-entry-id="${esc(e.id)}" class="h-8 px-2.5 rounded-lg border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[11px] font-bold shrink-0 cursor-pointer">
+                          Remove
+                        </button>
+                      </div>`
+                    )
+                    .join('')}
+                </div>
+              </div>`
+            : ''
+        }
+
         <form id="edit-fee-form" data-challan-id="${esc(ch.id)}" class="space-y-3">
-          <div>
-            <label class="block text-xs font-semibold mb-1">Challan Title</label>
-            <input name="title" value="${esc(ch.title)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs" />
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-semibold mb-1">Challan Title</label>
+              <input name="title" value="${esc(ch.title)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold mb-1">Billing Month</label>
+              <input name="monthLabel" value="${esc(ch.monthLabel)}" placeholder="2026-12" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+            </div>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
             <div>
               <label class="block text-xs font-semibold mb-1">Issue Date</label>
-              <input name="issueDate" type="date" value="${esc(ch.issueDate)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono" />
+              <input name="issueDate" type="date" value="${esc(ch.issueDate)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
               <label class="block text-xs font-semibold mb-1">Due Date</label>
-              <input name="dueDate" type="date" value="${esc(ch.dueDate)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono" />
+              <input name="dueDate" type="date" value="${esc(ch.dueDate)}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
             <div>
               <label class="block text-xs font-semibold mb-1">Tuition Fee (PKR)</label>
-              <input name="tuitionFee" type="number" min="0" value="${ch.tuitionFee}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono" />
+              <input name="tuitionFee" type="number" min="0" value="${ch.tuitionFee}" required class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
               <label class="block text-xs font-semibold mb-1">Exam Fee</label>
-              <input name="examFee" type="number" min="0" value="${ch.examFee}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono" />
+              <input name="examFee" type="number" min="0" value="${ch.examFee}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
               <label class="block text-xs font-semibold mb-1">Other Charges</label>
-              <input name="otherFee" type="number" min="0" value="${ch.otherFee}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono" />
+              <input name="otherFee" type="number" min="0" value="${ch.otherFee}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
             <div>
               <label class="block text-xs font-semibold mb-1">Late Fine</label>
-              <input name="lateFine" type="number" min="0" value="${ch.lateFine}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-mono" />
+              <input name="lateFine" type="number" min="0" value="${ch.lateFine}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
             </div>
           </div>
           <div class="grid grid-cols-2 gap-2.5">
             <div>
               <label class="block text-xs font-semibold mb-1">Status</label>
-              <select name="status" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+              <select name="status" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">
                 <option value="Unpaid" ${ch.status === 'Unpaid' ? 'selected' : ''}>Unpaid</option>
                 <option value="PendingVerification" ${ch.status === 'PendingVerification' ? 'selected' : ''}>PendingVerification</option>
                 <option value="Overdue" ${ch.status === 'Overdue' ? 'selected' : ''}>Overdue</option>
@@ -2151,7 +2328,10 @@ function renderEditFeeModal(state: PortalState): string {
               <span>Auto-Lock Overdue</span>
             </label>
           </div>
-          <div class="flex gap-2 pt-1">
+          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
+            <button type="button" data-delete-fee-challan="${esc(ch.id)}" class="h-10 px-3.5 rounded-xl border border-rose-300 dark:border-rose-700 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-bold cursor-pointer">
+              Delete Slip
+            </button>
             <button type="button" data-action="close-edit-fee-modal" class="flex-1 h-10 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
             <button type="submit" ${state.busyAction === 'save-edit-fee' ? 'disabled' : ''} class="flex-1 h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-bold cursor-pointer">
               ${busyBtnContent(state, 'save-edit-fee', 'Save Changes')}
@@ -2795,6 +2975,53 @@ export function renderSplashScreen(state: PortalState): string {
             ${icon('chevron-right', 'w-4 h-4')}
           </button>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+export function renderAudioGuideFloatingBanner(): string {
+  const guide = getAudioGuideState();
+  if (!guide.isPlaying && !guide.activeKey) return '';
+  const isUrdu = guide.activeLang === 'ur';
+
+  return `
+    <div data-audio-guide-banner class="fixed bottom-4 left-3 right-3 sm:left-auto sm:right-6 sm:max-w-md z-50 animate-enter pointer-events-auto">
+      <div class="rounded-2xl bg-[#071947]/95 text-white p-3.5 sm:p-4 shadow-2xl border-2 border-amber-400 backdrop-blur-xl flex flex-col gap-2">
+        <div class="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+          <div class="flex items-center gap-2">
+            <span class="flex items-center gap-0.5 text-amber-400 h-4">
+              <span class="audio-wave-bar"></span>
+              <span class="audio-wave-bar"></span>
+              <span class="audio-wave-bar"></span>
+              <span class="audio-wave-bar"></span>
+            </span>
+            <span class="font-display font-bold text-xs sm:text-sm text-amber-300">
+              ${guide.isPlaying ? 'بول رہا ہے · Speaking' : 'گائیڈ · Guide'} · ${esc(guide.activeTitle || 'Voice Guide')}
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-audio-lang-toggle
+              title="Switch Language"
+              class="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-bold text-amber-300 border border-amber-400/40 cursor-pointer transition-colors"
+            >
+              ${isUrdu ? 'English میں سنیں' : 'اردو میں سنیں'}
+            </button>
+            <button
+              type="button"
+              data-action="stop-audio-guide"
+              aria-label="Stop Voice Guide"
+              class="w-7 h-7 rounded-lg bg-white/10 hover:bg-red-500/80 text-white flex items-center justify-center text-xs font-bold cursor-pointer transition-colors"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+        <p class="text-xs sm:text-[13px] leading-relaxed text-slate-100 ${isUrdu ? 'font-urdu' : ''}">
+          ${esc(guide.activeText)}
+        </p>
       </div>
     </div>
   `;
@@ -4701,6 +4928,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
             ${icon(state.theme === 'light' ? 'moon' : 'sun', 'w-3.5 h-3.5 sm:w-4 sm:h-4')}
             <span class="hidden lg:inline">${state.theme === 'light' ? 'Dark' : 'Light'}</span>
           </button>
+
           <button type="button" data-action="goto-login" class="h-8 sm:h-10 px-2.5 sm:px-4 rounded-xl border border-slate-200 dark:border-white/20 bg-white dark:bg-white/5 hover:bg-slate-100 dark:hover:bg-white/10 text-[11px] sm:text-xs font-bold text-slate-800 dark:text-white transition-colors cursor-pointer whitespace-nowrap">
             Login
           </button>
@@ -4715,6 +4943,7 @@ export function renderSchoolMarkazLanding(state: PortalState): string {
       ${renderInstallApkModal(state)}
       ${renderModuleLaunchPopupModal(state)}
       ${renderFloatingInstallApkWidget(state)}
+      ${renderAudioGuideFloatingBanner()}
 
       <!-- Hero Section -->
       <main class="relative z-10 max-w-7xl mx-auto px-3.5 sm:px-8 pt-8 sm:pt-12 pb-16 sm:pb-20 space-y-16 sm:space-y-24">
@@ -5115,6 +5344,7 @@ export function renderLoginScreen(state: PortalState): string {
       </header>
 
       ${renderOfflineBanner(state)}
+      ${renderAudioGuideFloatingBanner()}
       ${
         state.backendUnreachable
           ? `<div class="bg-amber-50 dark:bg-amber-950/60 border-b border-amber-200 dark:border-amber-800 px-4 sm:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
@@ -5147,6 +5377,7 @@ export function renderLoginScreen(state: PortalState): string {
                       : 'Sign in with your School ID or Principal Login ID to access daily attendance, fees, and courses.'
                   }
                 </p>
+
               </div>
             </div>
 
@@ -5473,35 +5704,35 @@ function getNavItems(
   }
   if (role === 'admin') {
     const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [
-      { id: 'overview', label: 'Home Overview', shortLabel: 'Home', iconName: 'overview' },
+      { id: 'overview', label: 'Dashboard', shortLabel: 'Dashboard', iconName: 'overview' },
     ];
     if (isMultiCampusHead) {
       items.push({ id: 'campuses', label: 'My Campuses', shortLabel: 'Campuses', iconName: 'grid' });
     }
     if (hasMod('coordination')) {
-      items.push({ id: 'coordination', label: 'Staff Office', shortLabel: 'Staff', iconName: 'directory' });
+      items.push({ id: 'coordination', label: 'Staff & Tasks', shortLabel: 'Staff', iconName: 'directory' });
     }
     if (hasMod('attendance')) {
-      items.push({ id: 'registry', label: 'Attendance', shortLabel: 'Attendance', iconName: 'classes' });
+      items.push({ id: 'registry', label: 'Daily Roll Call', shortLabel: 'Attendance', iconName: 'classes' });
     }
     if (hasMod('exams')) {
-      items.push({ id: 'exams', label: 'Exams & Results', shortLabel: 'Exams', iconName: 'schedule' });
+      items.push({ id: 'exams', label: 'Exams & DateSheet', shortLabel: 'Exams', iconName: 'schedule' });
     }
     if (hasMod('courses')) {
-      items.push({ id: 'courses', label: 'Subjects & Diary', shortLabel: 'Subjects', iconName: 'subjects' });
+      items.push({ id: 'courses', label: "Today's Diary & Lessons", shortLabel: 'Diary', iconName: 'subjects' });
     }
     if (hasMod('fees')) {
-      items.push({ id: 'fees', label: 'Fees & Accounts', shortLabel: 'Finance', iconName: 'receipt' });
+      items.push({ id: 'fees', label: 'Fee Slips & Vouchers', shortLabel: 'Fees', iconName: 'receipt' });
     }
-    items.push({ id: 'hxai', label: 'HxAI', shortLabel: 'HxAI', iconName: 'hxai' });
+    items.push({ id: 'hxai', label: 'HxAI Assistant', shortLabel: 'HxAI', iconName: 'hxai' });
     if (hasMod('incharges')) {
-      items.push({ id: 'incharges', label: 'Teachers & Timetable', shortLabel: 'Teachers', iconName: 'roster' });
+      items.push({ id: 'incharges', label: 'Teachers & Timetable', shortLabel: 'Timetable', iconName: 'roster' });
     }
     if (hasMod('coordination')) {
-      items.push({ id: 'directory', label: 'Students & Logins', shortLabel: 'Logins', iconName: 'directory' });
+      items.push({ id: 'directory', label: 'Students & Staff List', shortLabel: 'Members', iconName: 'directory' });
     }
     if (hasMod('leaves')) {
-      items.push({ id: 'reports', label: 'Leaves & Notices', shortLabel: 'Settings', iconName: 'audit' });
+      items.push({ id: 'reports', label: 'Notices & Leaves', shortLabel: 'Notices', iconName: 'audit' });
     } else {
       items.push({ id: 'profile', label: 'School Settings', shortLabel: 'Settings', iconName: 'profile' });
     }
@@ -5510,10 +5741,10 @@ function getNavItems(
   if (role === 'teacher') {
     const items: Array<{ id: string; label: string; shortLabel: string; iconName: IconName }> = [];
     if (hasMod('attendance')) {
-      items.push({ id: 'today', label: 'Daily Attendance', shortLabel: 'Attendance', iconName: 'classes' });
+      items.push({ id: 'today', label: 'Class Attendance', shortLabel: 'Attendance', iconName: 'classes' });
     }
     if (hasMod('courses')) {
-      items.push({ id: 'courses', label: 'Courses & Voice Diary', shortLabel: 'Courses', iconName: 'subjects' });
+      items.push({ id: 'courses', label: "Today's Diary & Lessons", shortLabel: 'Diary', iconName: 'subjects' });
     }
     if (hasMod('exams')) {
       items.push({ id: 'exams', label: 'Exams, Duty & Marks', shortLabel: 'Exams', iconName: 'schedule' });
@@ -5525,7 +5756,7 @@ function getNavItems(
       items.push({ id: 'hxai', label: 'HxAI Tools', shortLabel: 'HxAI', iconName: 'hxai' });
     }
     if (hasMod('incharges')) {
-      items.push({ id: 'subjects', label: 'Timetable & Subjects', shortLabel: 'Schedule', iconName: 'schedule' });
+      items.push({ id: 'subjects', label: 'My Teaching Timetable', shortLabel: 'Schedule', iconName: 'schedule' });
     }
     items.push(
       { id: 'alerts', label: 'Notifications', shortLabel: 'Alerts', iconName: 'alerts' },
@@ -5538,16 +5769,16 @@ function getNavItems(
     items.push({ id: 'today', label: 'My Attendance', shortLabel: 'Home', iconName: 'home' });
   }
   if (hasMod('courses')) {
-    items.push({ id: 'courses', label: 'My Class Courses', shortLabel: 'Courses', iconName: 'subjects' });
+    items.push({ id: 'courses', label: "Today's Diary & Homework", shortLabel: 'Diary', iconName: 'subjects' });
   }
   if (hasMod('exams')) {
-    items.push({ id: 'exams', label: 'Exams & Results', shortLabel: 'Exams', iconName: 'schedule' });
+    items.push({ id: 'exams', label: 'Exams & DateSheet', shortLabel: 'Exams', iconName: 'schedule' });
   }
   if (hasMod('fees')) {
-    items.push({ id: 'fees', label: 'Fees & Invoices', shortLabel: 'Fees', iconName: 'receipt' });
+    items.push({ id: 'fees', label: 'Fee Slips & Vouchers', shortLabel: 'Fees', iconName: 'receipt' });
   }
   if (hasMod('incharges')) {
-    items.push({ id: 'classes', label: 'Timetable & Subjects', shortLabel: 'Timetable', iconName: 'schedule' });
+    items.push({ id: 'classes', label: 'Class Timetable', shortLabel: 'Timetable', iconName: 'schedule' });
   }
   if (hxaiEnabled) {
     items.push({ id: 'hxai', label: 'HxAI Assistant', shortLabel: 'HxAI', iconName: 'hxai' });
@@ -5603,6 +5834,19 @@ function getNavBadge(
     }
     return null;
   }
+  const myProfileIncomplete =
+    (role === 'student' || role === 'teacher') && state.desk && !state.isDemoMode
+      ? isAcademicProfileIncomplete(state.currentUser, state.desk.records?.[0]?.record, {
+          cvMandatory: state.desk.cvMandatory,
+          customFields: state.customProfileFields,
+          builtInFields: state.desk.builtInFormFields,
+        })
+      : { incomplete: false, missingLabels: [] as string[] };
+
+  if (tabId === 'profile' && myProfileIncomplete.incomplete) {
+    return { count: myProfileIncomplete.missingLabels.length || 1, toneClass: 'bg-rose-600 text-white' };
+  }
+
   if (role === 'teacher') {
     if (tabId === 'today') {
       const n = state.classes.filter((c) => c.status !== 'marked').length;
@@ -5791,6 +6035,9 @@ function renderNotificationDrawer(state: PortalState): string {
                       <span class="inline-flex items-center gap-1.5">${icon('trash', 'w-4 h-4')}<span>Delete</span></span>
                     </div>
                     <div data-notif-swipe-card="${esc(n.id)}" data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="notif-swipe-card bg-white dark:bg-[#0f172a] p-4 hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors cursor-pointer flex items-start justify-between gap-2.5 select-none shadow-xs border-b border-slate-100 dark:border-slate-800/80">
+                      <div class="w-9 h-9 rounded-xl bg-[#091d4a] p-0.5 border border-amber-400/50 overflow-hidden shrink-0">
+                        <img src="${esc(state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo)}" alt="MarkIt Campus" referrerpolicy="no-referrer" class="w-full h-full object-cover rounded-lg" />
+                      </div>
                       <div class="space-y-1 min-w-0 flex-1">
                         <div class="flex items-center gap-2 flex-wrap">
                           ${!n.read ? `<span class="w-2 h-2 rounded-full bg-amber-500 shrink-0"></span>` : ''}
@@ -5947,7 +6194,7 @@ export function renderAppShell(state: PortalState): string {
         : activeTab
       : activeTab;
   const unreadCount = state.notifications.filter((n) => !n.read).length;
-  const displayName = state.currentUser.nickname || state.currentUser.name;
+  const displayName = state.currentUser.name || state.currentUser.nickname;
   const rawSchoolName =
     state.currentUser.schoolName || state.currentUser.campusName || 'School Portal';
   const schoolName =
@@ -6089,7 +6336,8 @@ export function renderAppShell(state: PortalState): string {
                       (sc) => (sc.teacherId || '').toLowerCase() === (state.currentUser?.id || '').toLowerCase()
                     );
                     return [
-                      { label: 'All My Courses', attrs: `data-sidebar-teacher-subject=""`, isActive: state.teacherTab === 'courses' && (state.courseClassFilter || 'All') === 'All' },
+                      { label: "Today's Diary", attrs: `data-teacher-subtab="diary"`, isActive: state.teacherTab === 'courses' && state.teacherCourseSubTab === 'diary' },
+                      { label: 'All My Courses', attrs: `data-sidebar-teacher-subject=""`, isActive: state.teacherTab === 'courses' && state.teacherCourseSubTab === 'syllabus' && (state.courseClassFilter || 'All') === 'All' },
                       ...mySubjs.map((sc) => ({
                         label: `${formatClassDisplay(state, sc.className)} · ${sc.subjectName}`,
                         attrs: `data-sidebar-teacher-subject="${esc(sc.id)}"`,
@@ -6109,7 +6357,8 @@ export function renderAppShell(state: PortalState): string {
                   if (item.id === 'courses') {
                     const mySubjs = state.subjectClasses || [];
                     return [
-                      { label: 'All Subjects', attrs: `data-sidebar-student-subject=""`, isActive: state.studentTab === 'courses' && (state.courseClassFilter || 'All') === 'All' },
+                      { label: "Today's Diary", attrs: `data-student-course-subtab="diary"`, isActive: state.studentTab === 'courses' && state.studentCourseSubTab === 'diary' },
+                      { label: 'All Subjects', attrs: `data-sidebar-student-subject=""`, isActive: state.studentTab === 'courses' && (state.studentCourseSubTab || 'all') === 'all' && (state.courseClassFilter || 'All') === 'All' },
                       ...mySubjs.map((sc) => ({
                         label: sc.subjectName,
                         attrs: `data-sidebar-student-subject="${esc(sc.id)}"`,
@@ -6194,11 +6443,11 @@ export function renderAppShell(state: PortalState): string {
 
       <div class="space-y-2.5 pt-4 border-t border-white/10 mt-4">
         <div class="p-3 rounded-xl bg-white/8 border border-white/10 flex items-center gap-3">
-          <div class="w-9 h-9 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 font-display font-bold text-xs flex items-center justify-center shrink-0">
+          <div data-live-profile-initials class="w-9 h-9 rounded-full bg-amber-400/15 border border-amber-400/40 text-amber-300 font-display font-bold text-xs flex items-center justify-center shrink-0">
             ${esc(state.currentUser.initials)}
           </div>
           <div class="min-w-0">
-            <p class="text-xs font-semibold text-white truncate">${esc(displayName)}</p>
+            <p data-live-profile-name class="text-xs font-semibold text-white truncate">${esc(displayName)}</p>
             <p class="text-[11px] font-mono text-slate-300 truncate">${esc(state.currentUser.id)}</p>
           </div>
         </div>
@@ -6332,7 +6581,7 @@ export function renderAppShell(state: PortalState): string {
           ? `
         <div class="fixed inset-0 z-50 lg:hidden flex">
           <div data-action="close-drawer" class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"></div>
-          <aside class="relative w-72 max-w-[85vw] h-full sidebar-navy-gold z-10 shadow-2xl">
+          <aside class="relative w-72 max-w-[85vw] h-full sidebar-navy-gold z-10 shadow-2xl animate-drawer-slide">
             ${sidebarContent}
           </aside>
         </div>
@@ -6365,6 +6614,7 @@ export function renderAppShell(state: PortalState): string {
       ${renderModuleLaunchPopupModal(state)}
       ${renderTourRegistrationModal(state)}
       ${renderDemoAdBlockHardLockOverlay(state)}
+      ${renderAudioGuideFloatingBanner()}
 
       <div class="flex-1 min-w-0 w-full flex flex-col">
         ${
@@ -6409,6 +6659,7 @@ export function renderAppShell(state: PortalState): string {
           </div>
 
           <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+
             ${
               role === 'admin'
                 ? `<button
@@ -8509,7 +8760,7 @@ function renderAdminContent(state: PortalState): string {
                               const safeUrl = safeCourseExternalUrl(m.externalUrl);
                               const badge = getCourseBadgeInfo(m);
                               return `
-                            <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                            <div data-course-card="${esc(m.id)}" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs card-surface-3d animate-enter">
                               <div class="flex flex-wrap items-start justify-between gap-2">
                                 <div class="min-w-0 space-y-1.5 flex-1">
                                   <div class="flex flex-wrap items-center gap-1.5">
@@ -8860,9 +9111,31 @@ function renderAdminContent(state: PortalState): string {
                                 }
                                 ${ch.paymentReference ? `<p class="text-[11px] font-mono text-blue-700 dark:text-blue-300">TRX #${esc(ch.paymentReference)} (${esc(ch.paymentBankName || 'Bank')})${ch.receiptDeletedAt ? ' · Receipt auto-read & image deleted' : ''}</p>` : ''}
                                 ${ch.rejectionReason ? `<p class="text-[11px] text-rose-600 font-semibold">Rejected: ${esc(ch.rejectionReason)}</p>` : ''}
+                                ${
+                                  Array.isArray(ch.entries) && ch.entries.length > 0
+                                    ? `<div class="mt-1.5 pt-1.5 border-t border-slate-200/80 dark:border-slate-700/80 space-y-1">
+                                        ${
+                                          ch.entries.length > 1
+                                            ? `<p class="text-[10.5px] font-bold text-[#0a2463] dark:text-amber-300">${ch.entries.length} entries combined in ${esc(ch.monthLabel)}:</p>`
+                                            : ''
+                                        }
+                                        <div class="space-y-0.5">
+                                          ${ch.entries
+                                            .map(
+                                              (e, idx) => `<div class="flex flex-wrap items-center gap-x-2 text-[10.5px] text-slate-600 dark:text-slate-300">
+                                                <span class="font-semibold text-slate-800 dark:text-slate-200">${ch.entries!.length > 1 ? `${idx + 1}. ` : ''}${esc(e.title)}</span>
+                                                <span class="font-mono font-bold text-[#0a2463] dark:text-amber-300">+Rs. ${Number(e.amount || 0).toLocaleString()}</span>
+                                                <span class="font-mono text-slate-400">Due ${esc(e.dueDate)}${e.addedAt ? ` · ${esc(formatFeeEntryTimestamp(e.addedAt))}` : ''}</span>
+                                              </div>`
+                                            )
+                                            .join('')}
+                                        </div>
+                                      </div>`
+                                    : ''
+                                }
                               </div>
 
-                              <div class="flex items-center gap-2 shrink-0">
+                              <div class="flex flex-wrap items-center gap-2 shrink-0">
                                 ${
                                   ch.status === 'PendingVerification'
                                     ? `<button type="button" data-verify-trx="${esc(ch.id)}" class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer">Approve</button>
@@ -8874,6 +9147,11 @@ function renderAdminContent(state: PortalState): string {
                                   <p class="font-mono text-sm font-extrabold text-[#0a2463] dark:text-amber-300 tabular-nums">Rs. ${ch.netAmount.toLocaleString()}</p>
                                 </div>
 
+                                <button type="button" data-open-edit-fee-modal="${esc(ch.id)}" class="h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0a2463] dark:hover:border-amber-400 text-[#0a2463] dark:text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer">
+                                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                                  <span>Edit Fee</span>
+                                </button>
+
                                 <div class="relative">
                                   <button type="button" data-toggle-fee-menu="${esc(ch.id)}" aria-label="More options" class="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#0a2463] flex items-center justify-center cursor-pointer">
                                     ${icon('dots', 'w-4 h-4')}
@@ -8881,7 +9159,7 @@ function renderAdminContent(state: PortalState): string {
                                   ${
                                     menuOpen
                                       ? `<div class="popover-elevated absolute right-0 top-10 z-50 w-56 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-1.5 space-y-0.5 text-xs">
-                                          <button type="button" data-open-invoice="${esc(ch.id)}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-[#0a2463] dark:text-amber-300 cursor-pointer">View / Print 3-Copy Voucher</button>
+                                          <button type="button" data-open-invoice="${esc(ch.id)}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-[#0a2463] dark:text-amber-300 cursor-pointer">View / Print Portrait Voucher</button>
                                           <button type="button" data-download-invoice-pdf="${esc(ch.id)}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-rose-700 dark:text-rose-400 cursor-pointer">Download Voucher (PDF)</button>
                                           <button type="button" data-download-invoice-png="${esc(ch.id)}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-emerald-700 dark:text-emerald-400 cursor-pointer">Download Voucher (PNG)</button>
                                           <button type="button" data-fee-mark-status="${esc(ch.id)}" data-next-status="${ch.status === 'Paid' ? 'Unpaid' : 'Paid'}" class="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold cursor-pointer">${ch.status === 'Paid' ? 'Mark Unpaid' : 'Mark as Paid'}</button>
@@ -10652,73 +10930,86 @@ function renderTeacherContent(state: PortalState): string {
     const selectedSubjectObj =
       mySubjects.find((s) => s.id === state.courseSelectedSubjectId) || mySubjects[0];
     const selectedSubjectId = selectedSubjectObj?.id || '';
-    const syllabusList = (state.courseMaterials || []).filter((m) => !m.isAssignment);
+    const isDiaryMode = state.teacherCourseSubTab === 'diary';
+    const isAssignmentsMode = state.teacherCourseSubTab === 'assignments';
+    const syllabusList = (state.courseMaterials || []).filter((m) => !m.isAssignment && m.materialType !== 'diary');
+    const diaryList = (state.courseMaterials || []).filter((m) => !m.isAssignment && (m.materialType === 'diary' || m.hasDiary));
     const assignmentsList = (state.courseMaterials || []).filter((m) => !!m.isAssignment);
-    const myMaterials = syllabusList.filter(
+    const activePool = isDiaryMode ? diaryList : syllabusList;
+    const myMaterials = activePool.filter(
       (m) => state.courseClassFilter === 'All' || m.subjectClassId === state.courseClassFilter || m.className === state.courseClassFilter
     );
     const todayKey = getTodayDateKey();
     const todayUploads = (state.courseMaterials || []).filter((m) => m.uploadDateKey === todayKey).length;
 
     return `
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-tab-enter">
         <div>
-          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Courses &amp; Syllabus Uploads</h2>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Speak or write today&apos;s lesson topic and upload date-wise bullet points or class photos directly to students.</p>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Courses, Today&apos;s Diary &amp; Homework</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Speak or write once — pick a single language (EN / UR), and any diary/homework is separated and sent to enrolled students.</p>
         </div>
         <div class="flex items-center gap-2 text-xs">
-          <span class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200">
-            Assigned Subjects: <strong>${mySubjects.length}</strong>
+          <span class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 tabular-nums">
+            Subjects: <strong>${mySubjects.length}</strong>
           </span>
-          <span class="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 font-semibold text-emerald-800 dark:text-emerald-300">
-            Uploaded Today: <strong>${todayUploads}</strong>
+          <span class="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 font-semibold text-emerald-800 dark:text-emerald-300 tabular-nums">
+            Today: <strong>${todayUploads}</strong>
           </span>
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
-        <button type="button" data-teacher-subtab="syllabus" class="h-10 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
-          state.teacherCourseSubTab !== 'assignments'
+      <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
+        <button type="button" data-teacher-subtab="syllabus" class="min-h-[44px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
+          !isDiaryMode && !isAssignmentsMode
             ? 'bg-[#0a2463] text-white shadow-sm'
             : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
         }">
           ${icon('subjects', 'w-4 h-4')}
-          <span>Course &amp; Syllabus Upload</span>
-          <span class="px-2 py-0.5 rounded-full text-[10px] ${state.teacherCourseSubTab !== 'assignments' ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'}">${syllabusList.length}</span>
+          <span>Lessons &amp; Notes</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] tabular-nums ${!isDiaryMode && !isAssignmentsMode ? 'bg-white/20 text-white' : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'}">${syllabusList.length}</span>
         </button>
-        <button type="button" data-teacher-subtab="assignments" class="h-10 px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
-          state.teacherCourseSubTab === 'assignments'
+        <button type="button" data-teacher-subtab="diary" class="min-h-[44px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
+          isDiaryMode
+            ? 'bg-gradient-to-r from-[#0a2463] to-[#13368a] text-amber-300 shadow-md ring-1 ring-amber-400/40'
+            : 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800 hover:bg-amber-100'
+        }">
+          ${icon('file-text', 'w-4 h-4')}
+          <span>Today&apos;s Diary</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] tabular-nums ${isDiaryMode ? 'bg-amber-400 text-[#071947] font-extrabold' : 'bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-200 font-bold'}">${diaryList.length}</span>
+        </button>
+        <button type="button" data-teacher-subtab="assignments" class="min-h-[44px] px-4 rounded-xl text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-all ${
+          isAssignmentsMode
             ? 'bg-[#0a2463] text-white shadow-sm'
             : 'bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
         }">
           ${icon('roster', 'w-4 h-4 text-amber-400')}
-          <span>Assignments &amp; Homework Grading</span>
-          <span class="px-2 py-0.5 rounded-full text-[10px] ${state.teacherCourseSubTab === 'assignments' ? 'bg-amber-400 text-[#071947] font-extrabold' : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold'}">${assignmentsList.length}</span>
+          <span>Homework &amp; Grading</span>
+          <span class="px-2 py-0.5 rounded-full text-[10px] tabular-nums ${isAssignmentsMode ? 'bg-amber-400 text-[#071947] font-extrabold' : 'bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 font-bold'}">${assignmentsList.length}</span>
         </button>
       </div>
 
       ${
-        state.teacherCourseSubTab === 'assignments'
+        isAssignmentsMode
           ? renderTeacherAssignmentsView(state, mySubjects, selectedSubjectId)
           : mySubjects.length === 0
-          ? `<div class="card-surface p-6 text-center space-y-2 border-amber-300 dark:border-amber-800">
+          ? `<div class="card-surface card-surface-3d p-6 text-center space-y-2 border-amber-300 dark:border-amber-800">
               <div class="w-11 h-11 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 flex items-center justify-center mx-auto">
                 ${icon('subjects', 'w-5 h-5')}
               </div>
-              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Course Subjects Assigned Yet</h3>
+              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Subjects Assigned Yet</h3>
               <p class="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">Ask your School Principal to assign a Class &amp; Subject under <strong>Courses &amp; Syllabus</strong>. Once assigned, it appears here automatically.</p>
             </div>`
-          : `<div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <form id="teacher-upload-course-form" class="lg:col-span-5 card-surface p-5 space-y-3.5 h-fit">
-                <div class="flex items-start justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+          : `<div class="grid grid-cols-1 lg:grid-cols-12 gap-5 animate-enter">
+              <form id="teacher-upload-course-form" class="lg:col-span-5 card-surface card-surface-3d card-3d p-5 space-y-4 h-fit border ${isDiaryMode ? 'border-amber-300 dark:border-amber-700/70' : 'border-slate-200 dark:border-slate-800'}">
+                <div class="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
                   <div>
-                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Upload Course Material</h3>
-                    <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Defaulted to your subject. Tap the mic to speak bullets!</p>
+                    <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${isDiaryMode ? "Post Today's Diary" : 'Share Lesson or Diary'}</h3>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${isDiaryMode ? 'Write or speak homework — students get notified right away.' : 'Speak or type once. Say “Today’s Diary” or “آج کی ڈائری” to separate homework.'}</p>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
-                    <button type="button" data-action="voice-lang-select" data-lang="en-US" class="h-8 px-2 rounded-lg text-[10px] font-bold cursor-pointer ${state.voiceLogLang === 'en-US' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">EN</button>
-                    <button type="button" data-action="voice-lang-select" data-lang="ur-PK" class="h-8 px-2 rounded-lg text-[10px] font-bold cursor-pointer ${state.voiceLogLang === 'ur-PK' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">UR</button>
-                    <button type="button" data-action="toggle-course-voice" title="${state.voiceLogRecording ? 'Stop Voice Recording' : 'Speak Today\'s Lesson'}" class="h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm ${
+                    <button type="button" data-action="voice-lang-select" data-lang="en-US" class="min-h-[38px] px-2.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${state.voiceLogLang === 'en-US' ? 'bg-[#0a2463] text-white shadow-xs' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">EN</button>
+                    <button type="button" data-action="voice-lang-select" data-lang="ur-PK" class="min-h-[38px] px-2.5 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${state.voiceLogLang === 'ur-PK' ? 'bg-[#0a2463] text-white shadow-xs' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">UR</button>
+                    <button type="button" data-action="toggle-course-voice" title="${state.voiceLogRecording ? 'Stop Recording' : 'Speak Notes'}" class="min-h-[40px] px-3.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-sm ${
                       state.voiceLogRecording
                         ? 'bg-red-600 hover:bg-red-700 text-white animate-pulse'
                         : 'bg-emerald-600 hover:bg-emerald-700 text-white'
@@ -10728,87 +11019,88 @@ function renderTeacherContent(state: PortalState): string {
                   </div>
                 </div>
 
-                <div class="p-3 rounded-xl bg-blue-50/60 dark:bg-slate-800/70 border border-blue-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs">
+                <div class="p-3 rounded-xl bg-blue-50/70 dark:bg-slate-800/70 border border-blue-200 dark:border-slate-700 flex items-center justify-between gap-2 text-xs">
                   <div class="min-w-0">
-                    <span class="text-[10px] uppercase font-bold tracking-wider text-[#0a2463] dark:text-amber-300 block">Default Course &amp; Subject</span>
+                    <span class="text-[10px] uppercase font-bold tracking-wider text-[#0a2463] dark:text-amber-300 block">Class &amp; Subject</span>
                     <p class="font-bold text-slate-900 dark:text-white truncate">${esc(selectedSubjectObj?.className || '')} — ${esc(selectedSubjectObj?.subjectName || '')}</p>
                   </div>
                   ${
                     mySubjects.length > 1
-                      ? `<select name="subjectClassId" data-action="course-select-subject" class="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold max-w-[160px]">
+                      ? `<select name="subjectClassId" data-action="course-select-subject" class="min-h-[40px] px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold max-w-[175px]">
                           ${mySubjects
                             .map((sc) => `<option value="${esc(sc.id)}" ${sc.id === selectedSubjectId ? 'selected' : ''}>${esc(sc.className)} · ${esc(sc.subjectName)}</option>`)
                             .join('')}
                         </select>`
                       : `<input type="hidden" name="subjectClassId" value="${esc(selectedSubjectId)}" />
-                         <span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">Auto-Set</span>`
+                         <span class="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold">Auto-Selected</span>`
                   }
                 </div>
 
-                <div class="grid grid-cols-2 gap-2.5">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Chapter / Unit</label>
-                    <input name="chapterOrTopic" placeholder="Chapter 1" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">${isDiaryMode ? 'Diary Heading / Chapter' : 'Topic / Chapter'}</label>
+                    <input name="chapterOrTopic" placeholder="${isDiaryMode ? "e.g. Today's Math Homework" : 'e.g. Chapter 1 · Fractions'}" class="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
                   </div>
                   <div>
-                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Upload Date (Changeable)</label>
-                    <input name="uploadDateKey" type="date" value="${esc(todayKey)}" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
+                    <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Date</label>
+                    <input name="uploadDateKey" type="date" value="${esc(todayKey)}" class="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs font-mono" />
                   </div>
                 </div>
 
-                <div class="p-3.5 rounded-2xl bg-emerald-50/75 dark:bg-emerald-950/30 border border-emerald-300 dark:border-emerald-700 space-y-2.5 text-xs">
+                <div class="p-3.5 rounded-2xl ${isDiaryMode ? 'bg-amber-50/75 dark:bg-amber-950/25 border-amber-300 dark:border-amber-700' : 'bg-emerald-50/75 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-700'} border space-y-2.5 text-xs">
                   <div class="flex flex-wrap items-center justify-between gap-2">
-                    <span class="font-bold text-emerald-900 dark:text-emerald-200">Lesson Description &amp; Bullet Points</span>
-                    <button type="button" data-action="convert-voice-bullets" ${state.busyAction === 'voice-bullets' ? 'disabled' : ''} class="h-7 px-2.5 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[11px] font-bold cursor-pointer">
-                      ${busyBtnContent(state, 'voice-bullets', '✨ Format Bullets')}
+                    <span class="font-bold ${isDiaryMode ? 'text-amber-950 dark:text-amber-200' : 'text-emerald-900 dark:text-emerald-200'}">${isDiaryMode ? "Diary / Homework Points" : 'Lesson Notes & Auto-Diary'}</span>
+                    <button type="button" data-action="convert-voice-bullets" ${state.busyAction === 'voice-bullets' ? 'disabled' : ''} class="min-h-[34px] px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[11px] font-bold cursor-pointer">
+                      ${busyBtnContent(state, 'voice-bullets', '✨ Organize Points')}
                     </button>
                   </div>
 
                   <div>
-                    <label class="block mb-2 text-[11px] text-emerald-900 dark:text-emerald-200"><strong>Smart Translation:</strong> ${state.voiceLogLang === 'ur-PK' ? 'Urdu output mode.' : 'English output mode — speak or type Urdu / Roman Urdu and it automatically translates into proper professional English!'}</label>
-                    <label class="text-[11px] font-semibold">I speak <select data-mic-language class="rounded-lg border border-emerald-300 bg-white dark:bg-slate-900 px-2 py-0.5"><option value="ur-PK">Urdu</option><option value="en-US">English</option></select></label>
-                    <textarea name="voiceTranscript" data-voice-transcript rows="6" dir="auto" placeholder="Speak Urdu or English — or type here. Say “next” or pause 1 second for a new bullet." class="w-full rounded-xl border border-emerald-300 p-3 mt-2">${esc(state.voiceLogTranscript)}</textarea>
+                    <p class="mb-2 text-[11px] ${isDiaryMode ? 'text-amber-900 dark:text-amber-200' : 'text-emerald-900 dark:text-emerald-200'}">
+                      <strong>Single Language (${state.voiceLogLang === 'ur-PK' ? 'Urdu' : 'English'}):</strong> Mic &amp; summary follow the top EN/UR switch. Saying <em>“Today’s diary”</em> or <em>“آج کی ڈائری”</em> highlights homework automatically.
+                    </p>
+                    <textarea name="voiceTranscript" data-voice-transcript rows="5" dir="auto" placeholder="${isDiaryMode ? "Write or speak today's homework & diary points..." : "Speak or write what was taught today, plus say 'Today's Diary: ...' to highlight homework."}" class="w-full rounded-xl border ${isDiaryMode ? 'border-amber-300' : 'border-emerald-300'} p-3 mt-1">${esc(state.voiceLogTranscript)}</textarea>
                   </div>
                 </div>
 
                 <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-dashed border-slate-300 dark:border-slate-600 space-y-2 text-xs">
-            <label>Attach photo, MP3, PDF, DOCX or text · Smart compression to 2 MB</label>
-            <input id="teacher-course-photo-input" type="file" accept="image/*,.pdf,.txt,.docx,.mp3" class="block w-full text-xs cursor-pointer"/>
+                  <label class="font-medium text-slate-600 dark:text-slate-300 block">Attach Board Photo, PDF, Audio or Document (auto-compressed)</label>
+                  <input id="teacher-course-photo-input" type="file" accept="image/*,.pdf,.txt,.docx,.mp3" class="block w-full text-xs cursor-pointer"/>
                   <div id="teacher-photo-preview-wrap" class="hidden flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px]">
                     <span id="teacher-photo-preview-name" class="font-semibold text-emerald-800 dark:text-emerald-300 truncate"></span>
-                    <button type="button" id="teacher-photo-clear-btn" class="ui-btn-danger ui-btn-sm">Remove File</button>
+                    <button type="button" id="teacher-photo-clear-btn" class="ui-btn-danger ui-btn-sm">Remove</button>
                   </div>
                 </div>
 
-                <button type="submit" ${state.busyAction === 'upload-course' ? 'disabled' : ''} class="w-full h-10 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
-                  ${busyBtnContent(state, 'upload-course', 'Upload Date-Wise Course Entry')}
+                <button type="submit" ${state.busyAction === 'upload-course' ? 'disabled' : ''} class="w-full min-h-[46px] rounded-xl bg-gradient-to-r from-[#0a2463] to-[#13368a] hover:from-[#13368a] hover:to-[#1d4ed8] text-white text-xs font-bold shadow-md cursor-pointer transition-all active:scale-[0.99]">
+                  ${busyBtnContent(state, 'upload-course', isDiaryMode ? "Send Today's Diary & Notify Students" : 'Publish Lesson & Notify Students')}
                 </button>
               </form>
 
               <div class="lg:col-span-7 space-y-4">
-                <div class="card-surface p-5 space-y-3">
-                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">My Assigned &amp; Substituted Subjects</h3>
+                <div class="card-surface card-surface-3d p-5 space-y-3">
+                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">My Teaching Subjects</h3>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     ${mySubjects
                       .map((sc) => {
                         const count = (state.courseMaterials || []).filter((m) => m.subjectClassId === sc.id).length;
                         const activePick = selectedSubjectId === sc.id;
                         return `
-                      <button type="button" data-pick-teacher-subject="${esc(sc.id)}" class="p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                      <button type="button" data-pick-teacher-subject="${esc(sc.id)}" class="p-3.5 rounded-xl border text-left transition-all cursor-pointer card-3d min-h-[44px] ${
                         activePick
-                          ? 'bg-blue-50/70 dark:bg-blue-950/30 border-[#0a2463] dark:border-amber-400'
+                          ? 'bg-blue-50/80 dark:bg-blue-950/35 border-[#0a2463] dark:border-amber-400 shadow-xs'
                           : sc.isSubstitution
                           ? 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700'
                           : 'bg-slate-50 dark:bg-slate-800/50 border-slate-200 dark:border-slate-700'
                       }">
                         <div class="flex items-center justify-between gap-2">
                           <span class="px-2 py-0.5 rounded bg-[#0a2463] text-white text-[10px] font-bold">${esc(sc.className)}</span>
-                          <span class="text-[11px] font-mono text-slate-500">${count} uploaded</span>
+                          <span class="text-[11px] font-mono text-slate-500 tabular-nums">${count} post${count === 1 ? '' : 's'}</span>
                         </div>
                         <p class="font-display text-sm font-bold text-slate-900 dark:text-white mt-1.5">${esc(sc.subjectName)}</p>
                         ${
                           sc.isSubstitution && sc.substituteForTeacherName
-                            ? `<p class="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5">Today's Substitution · For ${esc(sc.substituteForTeacherName)} (Until ${esc(sc.substitutionEndDate || '')})</p>`
+                            ? `<p class="text-[10px] font-bold text-amber-800 dark:text-amber-300 mt-0.5">Today's Cover · For ${esc(sc.substituteForTeacherName)}</p>`
                             : sc.substituteTeacherName
                             ? `<p class="text-[10px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5">Covered by ${esc(sc.substituteTeacherName)}</p>`
                             : ''
@@ -10820,10 +11112,10 @@ function renderTeacherContent(state: PortalState): string {
                   </div>
                 </div>
 
-                <div class="card-surface p-5 space-y-3">
+                <div class="card-surface card-surface-3d p-5 space-y-3">
                   <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Date-Wise Teaching Diary &amp; Course Posts (${myMaterials.length})</h3>
-                    <select data-action="course-class-filter" class="h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
+                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">${isDiaryMode ? "Published Today's Diary Entries" : 'Date-Wise Lesson & Diary Feed'} (${myMaterials.length})</h3>
+                    <select data-action="course-class-filter" class="min-h-[40px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">
                       <option value="All" ${state.courseClassFilter === 'All' ? 'selected' : ''}>All My Subjects</option>
                       ${mySubjects
                         .map(
@@ -10835,23 +11127,23 @@ function renderTeacherContent(state: PortalState): string {
                   </div>
                   ${
                     myMaterials.length === 0
-                      ? `<p class="text-xs text-slate-500 py-4 text-center">No entries yet. Speak or write today's lesson summary on the left to publish date-wise bullets.</p>`
+                      ? `<p class="text-xs text-slate-500 py-5 text-center">${isDiaryMode ? 'No diary posts yet. Use the form on the left to send homework directly to enrolled students.' : 'No lessons posted yet. Speak or write today’s points on the left to publish.'}</p>`
                       : `<div class="space-y-4">
                           ${groupCourseMaterialsByDate(myMaterials)
                             .map(
                               (grp) => `
-                            <div class="space-y-2">
+                            <div class="space-y-2.5">
                               <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-bold text-[#0a2463] dark:text-amber-300">
                                 <span>📅 ${esc(grp.label)}</span>
-                                <span class="font-mono text-slate-500 dark:text-slate-400">${grp.items.length} entry</span>
+                                <span class="font-mono text-slate-500 dark:text-slate-400 tabular-nums">${grp.items.length} post${grp.items.length === 1 ? '' : 's'}</span>
                               </div>
-                              <div class="space-y-2">
+                              <div class="space-y-2.5">
                                 ${grp.items
                                   .map((m) => {
                                     const safeUrl = safeCourseExternalUrl(m.externalUrl);
                                     const badge = getCourseBadgeInfo(m);
                                     return `
-                                  <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                                  <div data-course-card="${esc(m.id)}" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/55 border border-slate-200 dark:border-slate-700 space-y-2 text-xs card-surface-3d card-3d animate-enter">
                                     <div class="flex flex-wrap items-start justify-between gap-2">
                                       <div class="min-w-0 space-y-1.5 flex-1">
                                         <div class="flex flex-wrap items-center gap-1.5">
@@ -10862,38 +11154,38 @@ function renderTeacherContent(state: PortalState): string {
                                           </span>
                                           ${
                                             m.isSubstitution && m.substituteForTeacherName
-                                              ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Substitution · By ${esc(m.teacherName)} (For ${esc(m.substituteForTeacherName)})</span>`
+                                              ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-[#071947] text-[10px] font-extrabold">Substitution · By ${esc(m.teacherName)}</span>`
                                               : ''
                                           }
                                         </div>
                                         <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.chapterOrTopic || m.title)}</h4>
                                         ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
                                         ${renderMaterialBulletsHtml(m)}
-                                        ${!m.voiceBullets?.length && m.textContent ? `<div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
+                                        ${!m.voiceBullets?.length && !m.diaryBullets?.length && m.textContent ? `<div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
                                         <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Sub for ${esc(m.substituteForTeacherName)})` : ''}</p>
                                       </div>
                                       <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
                                         ${
                                           m.hasPdf
-                                            ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                                            ? `<button type="button" data-view-course-pdf="${esc(m.id)}" class="min-h-[38px] px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
                                                 ${icon('eye', 'w-3.5 h-3.5 text-amber-300')}
-                                                <span>View Photo</span>
+                                                <span>View File</span>
                                               </button>
-                                              <button type="button" data-download-course-pdf="${esc(m.id)}" class="h-8 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
+                                              <button type="button" data-download-course-pdf="${esc(m.id)}" class="min-h-[38px] px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
                                                 ${icon('download', 'w-3.5 h-3.5')}
-                                                <span>Download</span>
+                                                <span>Save</span>
                                               </button>`
                                             : ''
                                         }
                                         ${
                                           safeUrl
-                                            ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="h-8 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5">
+                                            ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="min-h-[38px] px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold inline-flex items-center gap-1.5">
                                                 ${icon('link', 'w-3.5 h-3.5')}
                                                 <span>Open Link</span>
                                               </a>`
                                             : ''
                                         }
-                                        <button type="button" data-delete-course="${esc(m.id)}" title="Delete" class="ui-btn-icon-danger">
+                                        <button type="button" data-delete-course="${esc(m.id)}" title="Delete" class="ui-btn-icon-danger min-h-[38px] min-w-[38px]">
                                           ${icon('trash', 'w-3.5 h-3.5')}
                                         </button>
                                       </div>
@@ -11166,8 +11458,8 @@ function renderTeacherContent(state: PortalState): string {
                 </div>
                 <div data-notif-swipe-card="${esc(n.id)}" data-open-notif-id="${esc(n.id)}" data-open-notif-tab="${esc(targetTab)}" data-open-notif-title="${esc(n.title)}" class="notif-swipe-card bg-white dark:bg-[#0f172a] p-4 flex items-start justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-850 transition-colors select-none border-b border-slate-100 dark:border-slate-800/80 shadow-xs">
                   <div class="flex items-start gap-3 min-w-0 flex-1">
-                    <div class="w-9 h-9 rounded-lg ${teacherTabMode === 'student' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300' : 'bg-[#081A42]/10 text-[#081A42] dark:bg-slate-800 dark:text-[#FFBA05]'} flex items-center justify-center shrink-0">
-                      ${icon('bell', 'w-4 h-4')}
+                    <div class="w-9 h-9 rounded-xl bg-[#091d4a] p-0.5 border border-amber-400/50 overflow-hidden shrink-0">
+                      <img src="${esc(state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo)}" alt="MarkIt Campus" referrerpolicy="no-referrer" class="w-full h-full object-cover rounded-lg" />
                     </div>
                     <div class="min-w-0 flex-1">
                       <p class="text-sm ${n.read ? 'font-medium text-slate-800 dark:text-slate-200' : 'font-semibold text-slate-900 dark:text-white'}">${esc(n.title)}</p>
@@ -11563,33 +11855,47 @@ function renderStudentContent(state: PortalState): string {
   if (state.studentTab === 'courses') {
     const myClass = state.currentUser.className || 'My Class';
     const mySubjects = state.subjectClasses || [];
-    const myMaterials = (state.courseMaterials || []).filter(
-      (m) => state.courseClassFilter === 'All' || m.subjectClassId === state.courseClassFilter || m.subjectName === state.courseClassFilter
-    );
+    const subMode = state.studentCourseSubTab || 'all';
+    const diaryCount = (state.courseMaterials || []).filter((m) => m.hasDiary || m.materialType === 'diary').length;
+    const assignCount = (state.courseMaterials || []).filter((m) => !!m.isAssignment).length;
+    const myMaterials = (state.courseMaterials || []).filter((m) => {
+      if (state.courseClassFilter !== 'All' && m.subjectClassId !== state.courseClassFilter && m.subjectName !== state.courseClassFilter) {
+        return false;
+      }
+      if (subMode === 'diary') return Boolean(m.hasDiary || m.materialType === 'diary');
+      if (subMode === 'assignments') return Boolean(m.isAssignment);
+      return true;
+    });
 
     return `
-      <div class="course-mast card-surface p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div class="course-mast card-surface card-surface-3d p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-tab-enter">
         <div>
           <small>${esc(myClass)} · ${mySubjects.length} subjects</small>
-          <h2 class="font-display text-xl sm:text-2xl font-bold mt-1">My class courses</h2>
-          <p class="text-xs mt-1">Lessons, notes and assignments by date</p>
+          <h2 class="font-display text-xl sm:text-2xl font-bold mt-1">Courses, Diary &amp; Homework</h2>
+          <p class="text-xs mt-1">Daily lessons, today&apos;s diary, and homework grouped clearly by date</p>
         </div>
         <div class="flex items-center gap-3 shrink-0">
           <div class="text-left sm:text-right">
-            <span class="text-xs text-slate-300 block">Available Lessons</span>
+            <span class="text-xs text-slate-300 block">Total Posts</span>
             <span class="font-display text-2xl font-extrabold text-amber-300 tabular-nums">${(state.courseMaterials || []).length}</span>
           </div>
-          <button type="button" data-nav-tab="classes" class="h-9 px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+          <button type="button" data-nav-tab="classes" class="min-h-[40px] px-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shrink-0">
             ${icon('schedule', 'w-3.5 h-3.5')}
-            <span>View Timetable</span>
+            <span>Timetable</span>
           </button>
         </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+        <button type="button" data-student-course-subtab="all" class="min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-all ${subMode === 'all' ? 'bg-[#0a2463] text-white shadow-xs' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'}">All Materials (${(state.courseMaterials || []).length})</button>
+        <button type="button" data-student-course-subtab="diary" class="min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-all ${subMode === 'diary' ? 'bg-amber-400 text-[#071947] shadow-xs' : 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800'}">Today&apos;s Diary (${diaryCount})</button>
+        <button type="button" data-student-course-subtab="assignments" class="min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-all ${subMode === 'assignments' ? 'bg-[#0a2463] text-white shadow-xs' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'}">Assignments (${assignCount})</button>
       </div>
 
       ${
         mySubjects.length > 0
           ? `<div class="flex items-center gap-1.5 overflow-x-auto pb-1">
-              <button type="button" data-course-subject-chip="All" class="h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
+              <button type="button" data-course-subject-chip="All" class="min-h-[40px] px-3.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
                 state.courseClassFilter === 'All'
                   ? 'bg-[#0a2463] text-white'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
@@ -11598,7 +11904,7 @@ function renderStudentContent(state: PortalState): string {
                 .map((sc) => {
                   const cnt = (state.courseMaterials || []).filter((m) => m.subjectClassId === sc.id).length;
                   return `
-                <button type="button" data-course-subject-chip="${esc(sc.id)}" class="h-9 px-3.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
+                <button type="button" data-course-subject-chip="${esc(sc.id)}" class="min-h-[40px] px-3.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
                   state.courseClassFilter === sc.id
                     ? 'bg-[#0a2463] text-white'
                     : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200'
@@ -11611,12 +11917,12 @@ function renderStudentContent(state: PortalState): string {
 
       ${
         myMaterials.length === 0
-          ? `<div class="card-surface p-8 text-center space-y-2">
+          ? `<div class="card-surface card-surface-3d p-8 text-center space-y-2">
               <div class="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#0a2463] dark:text-amber-300 flex items-center justify-center mx-auto">
                 ${icon('subjects', 'w-5 h-5')}
               </div>
-              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No Course Material Yet for ${esc(myClass)}</h3>
-              <p class="text-xs text-slate-500 dark:text-slate-400">When your teachers post Daily Voice Teaching Diaries, notes, or study links for ${esc(myClass)}, they will appear right here date-wise.</p>
+              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">No ${subMode === 'diary' ? 'Diary Entries' : subMode === 'assignments' ? 'Assignments' : 'Course Material'} Yet for ${esc(myClass)}</h3>
+              <p class="text-xs text-slate-500 dark:text-slate-400">When your teachers post lessons, today&apos;s diary, or homework for ${esc(myClass)}, they appear here by date.</p>
             </div>`
           : `<div class="space-y-5">
               ${groupCourseMaterialsByDate(myMaterials)
@@ -11625,7 +11931,7 @@ function renderStudentContent(state: PortalState): string {
                 <div class="space-y-3">
                   <div class="flex items-center justify-between px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-xs font-bold text-[#0a2463] dark:text-amber-300">
                     <span>📅 ${esc(grp.label)}</span>
-                    <span class="font-mono text-slate-500 dark:text-slate-400">${grp.items.length} item(s)</span>
+                    <span class="font-mono text-slate-500 dark:text-slate-400 tabular-nums">${grp.items.length} item(s)</span>
                   </div>
                   <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                     ${grp.items
@@ -11643,7 +11949,7 @@ function renderStudentContent(state: PortalState): string {
                           const cannotSubmit = isLateNow && !lateAllowed;
 
                           return `
-                        <div class="card-surface p-5 flex flex-col justify-between gap-4 border-2 border-amber-400/50 dark:border-amber-600/50 bg-gradient-to-b from-white to-amber-50/20 dark:from-slate-900 dark:to-amber-950/10">
+                        <div class="card-surface card-surface-3d card-3d p-5 flex flex-col justify-between gap-4 border-2 border-amber-400/50 dark:border-amber-600/50 bg-gradient-to-b from-white to-amber-50/20 dark:from-slate-900 dark:to-amber-950/10 animate-enter">
                           <div class="space-y-2 text-xs">
                             <div class="flex flex-wrap items-center justify-between gap-2">
                               <div class="flex flex-wrap items-center gap-1.5">
@@ -11728,7 +12034,7 @@ function renderStudentContent(state: PortalState): string {
                         </div>`;
                         }
                         return `
-                      <div class="card-surface p-5 flex flex-col justify-between gap-4">
+                      <div class="card-surface card-surface-3d card-3d p-5 flex flex-col justify-between gap-4 animate-enter">
                         <div class="space-y-2.5 text-xs">
                           <div class="flex flex-wrap items-center justify-between gap-2">
                             <div class="flex flex-wrap items-center gap-1.5">
@@ -11737,7 +12043,7 @@ function renderStudentContent(state: PortalState): string {
                                 ${esc(badge.label)}
                               </span>
                             </div>
-                            <span class="font-mono text-[11px] text-slate-500">${esc(m.uploadDateKey)}</span>
+                            <span class="font-mono text-[11px] text-slate-500">${esc(formatDateWithDay(m.uploadDateKey))}</span>
                           </div>
                           <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">${esc(m.chapterOrTopic || m.title)}</h3>
                           ${
@@ -11747,7 +12053,7 @@ function renderStudentContent(state: PortalState): string {
                           }
                           ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
                           ${renderMaterialBulletsHtml(m)}
-                          ${!m.voiceBullets?.length && m.textContent ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
+                          ${!m.voiceBullets?.length && !m.diaryBullets?.length && m.textContent ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
                           <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Substitute for ${esc(m.substituteForTeacherName)})` : ''}</p>
                         </div>
 
@@ -11869,6 +12175,18 @@ function renderStudentContent(state: PortalState): string {
                           ${ch.scholarshipPercent > 0 ? `<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">${ch.scholarshipPercent}% Scholarship</span>` : ''}
                         </div>
                         <p class="text-slate-500 font-mono">${esc(ch.challanNo)} · Issue: ${esc(ch.issueDate)} · Due: <strong class="text-red-600 dark:text-red-400">${esc(ch.dueDate)}</strong></p>
+                        ${
+                          Array.isArray(ch.entries) && ch.entries.length > 1
+                            ? `<div class="mt-1.5 p-2 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-1">
+                                <p class="text-[10.5px] font-bold text-[#0a2463] dark:text-amber-300">${ch.entries.length} combined fee entries for ${esc(ch.monthLabel)}:</p>
+                                ${ch.entries
+                                  .map(
+                                    (e, idx) => `<p class="text-[10.5px] text-slate-600 dark:text-slate-300 font-mono">${idx + 1}. ${esc(e.title)} · <strong>+Rs. ${Number(e.amount || 0).toLocaleString()}</strong> · Due ${esc(e.dueDate)}${e.addedAt ? ` · ${esc(formatFeeEntryTimestamp(e.addedAt))}` : ''}</p>`
+                                  )
+                                  .join('')}
+                              </div>`
+                            : ''
+                        }
                       </div>
                       <div class="flex flex-wrap items-center gap-2 shrink-0">
                         <div class="text-right mr-1">
@@ -12344,17 +12662,41 @@ function renderPasswordProfile(state: PortalState): string {
   const isTeacher = state.currentUser.role === 'teacher';
   const isStudent = state.currentUser.role === 'student';
   const currentLogo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
+  const profileStatus =
+    !isAdmin && !state.isDemoMode && state.desk
+      ? isAcademicProfileIncomplete(state.currentUser, state.desk.records?.[0]?.record, {
+          cvMandatory: state.desk.cvMandatory,
+          customFields: state.customProfileFields,
+          builtInFields: state.desk.builtInFormFields,
+        })
+      : { incomplete: false, missingLabels: [] as string[] };
+  const nameBlank = !String(state.currentUser.name || '').trim() || String(state.currentUser.name || '').trim().length < 2;
   return `
     <div class="max-w-xl space-y-4">
-      <div class="card-surface p-5 flex items-center gap-3.5">
-        <div class="w-12 h-12 rounded-full bg-[#0a2463] text-amber-400 font-display font-bold text-sm flex items-center justify-center shrink-0">
-          ${esc(state.currentUser.initials)}
+      <div class="card-surface card-surface-3d p-5 flex items-center justify-between gap-3.5 ${profileStatus.incomplete ? 'border-rose-300 dark:border-rose-700' : ''}">
+        <div class="flex items-center gap-3.5 min-w-0">
+          <div data-live-profile-initials class="w-12 h-12 rounded-full bg-[#0a2463] text-amber-400 font-display font-bold text-sm flex items-center justify-center shrink-0">
+            ${esc(state.currentUser.initials)}
+          </div>
+          <div class="min-w-0">
+            <h2 data-live-profile-name class="font-display text-lg font-bold text-slate-900 dark:text-white truncate">${esc(state.currentUser.name || state.currentUser.nickname)}</h2>
+            <p class="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">${esc(state.currentUser.id)} · ${esc(state.currentUser.className || state.currentUser.subtitle)}</p>
+          </div>
         </div>
-        <div class="min-w-0">
-          <h2 class="font-display text-lg font-bold text-slate-900 dark:text-white truncate">${esc(state.currentUser.nickname || state.currentUser.name)}</h2>
-          <p class="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">${esc(state.currentUser.id)} · ${esc(state.currentUser.className || state.currentUser.subtitle)}</p>
-        </div>
+        ${profileStatus.incomplete ? `<span class="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-extrabold uppercase shrink-0">Incomplete (${profileStatus.missingLabels.length})</span>` : `<span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold shrink-0">Verified</span>`}
       </div>
+
+      ${
+        profileStatus.incomplete
+          ? `<div class="rounded-2xl border-2 border-rose-400 dark:border-rose-700 bg-rose-50 dark:bg-rose-950/40 p-3.5 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
+              <span class="w-2.5 h-2.5 rounded-full bg-rose-600 mt-1 shrink-0"></span>
+              <div>
+                <p class="font-bold">Profile Incomplete — Please Complete Marked Red Fields</p>
+                <p class="text-[11px] mt-0.5">Missing: <strong>${esc(profileStatus.missingLabels.join(', '))}</strong></p>
+              </div>
+            </div>`
+          : ''
+      }
 
       ${
         isAdmin
@@ -12384,10 +12726,13 @@ function renderPasswordProfile(state: PortalState): string {
           : ''
       }
 
-      <form id="update-profile-form" class="card-surface p-5 space-y-3.5">
-        <div class="flex items-center gap-2">
-          <span class="text-[#0a2463] dark:text-amber-400">${icon('profile', 'w-4 h-4')}</span>
-          <h3 class="font-display text-sm font-bold">Edit My Profile &amp; ${isAdmin ? 'Principal Credentials' : 'Password'}</h3>
+      <form id="update-profile-form" class="card-surface card-surface-3d p-5 space-y-3.5">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="text-[#0a2463] dark:text-amber-400">${icon('profile', 'w-4 h-4')}</span>
+            <h3 class="font-display text-sm font-bold">Account Details &amp; ${isAdmin ? 'Principal Credentials' : 'Password'}</h3>
+          </div>
+          <span data-profile-autosave-status class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">Auto-saves live</span>
         </div>
         ${
           isAdmin
@@ -12398,18 +12743,18 @@ function renderPasswordProfile(state: PortalState): string {
             : ''
         }
         <div>
-          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Full Name</label>
-          <input name="name" value="${esc(state.currentUser.name)}" required minlength="2" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+          <label class="block text-xs font-semibold ${nameBlank ? 'text-rose-700 dark:text-rose-300' : 'text-slate-700 dark:text-slate-300'} mb-1">Full Name * ${nameBlank ? '<span class="ml-1 text-[10px] font-extrabold text-rose-600">(Required)</span>' : ''}</label>
+          <input name="name" value="${esc(state.currentUser.name)}" required minlength="2" class="w-full min-h-[44px] px-3 rounded-xl border ${nameBlank ? 'border-rose-500 ring-2 ring-rose-500/20 bg-rose-50/40' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900'} text-slate-900 dark:text-white text-xs" />
         </div>
         <div>
-          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">${isStudent ? 'Nickname (shown across your Student portal)' : 'Nickname / Short Title (optional)'}</label>
-          <input name="nickname" value="${esc(state.currentUser.nickname || '')}" placeholder="e.g. Ahsan" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+          <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">${isStudent ? 'Nickname (optional display badge)' : 'Short Title / Nickname (optional)'}</label>
+          <input name="nickname" value="${esc(state.currentUser.nickname || '')}" placeholder="Optional short name" class="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
         </div>
         ${
           isTeacher
             ? `<div>
                 <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Subjects &amp; Teaching Details (visible to Students)</label>
-                <input name="subjectDetails" value="${esc(state.currentUser.subjectDetails || '')}" placeholder="e.g. Algebra, Geometry & Problem Solving" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+                <input name="subjectDetails" value="${esc(state.currentUser.subjectDetails || '')}" placeholder="e.g. Algebra, Geometry & Problem Solving" class="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
               </div>`
             : ''
         }
@@ -12419,15 +12764,15 @@ function renderPasswordProfile(state: PortalState): string {
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">New Password (leave empty to keep current; ${isAdmin ? 'updated password syncs to Super Admin' : 'old password stops working once changed'})</label>
-          <input name="newPassword" type="password" minlength="6" placeholder="Minimum 6 characters" class="w-full h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
+          <input name="newPassword" type="password" minlength="6" placeholder="Minimum 6 characters" class="w-full min-h-[44px] px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs" />
         </div>
         <div class="flex flex-wrap items-center gap-2 pt-1">
-          <button type="submit" class="h-10 px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
-            ${busyBtnContent(state, 'update-profile', isAdmin ? 'Save Profile & ID' : 'Save Profile')}
+          <button type="submit" class="min-h-[44px] px-4 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white text-xs font-semibold cursor-pointer">
+            ${busyBtnContent(state, 'update-profile', isAdmin ? 'Save Profile & ID' : 'Save Changes & Password')}
           </button>
           ${
             !isAdmin
-              ? `<button type="button" data-action="inner-forgot-password" class="h-10 px-3.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs font-semibold cursor-pointer">
+              ? `<button type="button" data-action="inner-forgot-password" class="min-h-[44px] px-3.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 text-xs font-semibold cursor-pointer">
                   Forgot Password? Ask Principal
                 </button>`
               : ''
@@ -16416,7 +16761,7 @@ function renderTeacherAssignmentsView(
                       const safeUrl = safeCourseExternalUrl(m.externalUrl);
 
                       return `
-                    <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
+                    <div data-course-card="${esc(m.id)}" class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3 card-surface-3d card-3d animate-enter">
                       <div class="flex flex-wrap items-start justify-between gap-2">
                         <div class="space-y-1 flex-1 min-w-0">
                           <div class="flex flex-wrap items-center gap-1.5">
@@ -17215,15 +17560,11 @@ function renderAdminExamsView(state: PortalState): string {
                         .map(
                           (sl) => `
                         <tr>
-                          <td class="px-3 py-2 font-mono">${esc(sl.dateKey)}</td>
+                          <td class="px-3 py-2 font-mono whitespace-nowrap">${esc(formatDateWithDay(sl.dateKey))}</td>
                           <td class="px-3 py-2 font-mono">${esc(sl.startTime)} – ${esc(sl.endTime)}</td>
                           <td class="px-3 py-2 font-bold">${esc(sl.className)}</td>
                           <td class="px-3 py-2 font-semibold">${esc(sl.subjectName)}</td>
-                          <td class="px-3 py-2 font-mono text-[11px]">${
-                            sl.allocations.length > 0
-                              ? sl.allocations.map((a) => esc(a.roomNumber)).join(', ')
-                              : '<span class="text-slate-400">Room TBD</span>'
-                          }</td>
+                          <td class="px-3 py-2 font-mono text-[11px]">${resolveExamSlotRoomLabel(sl, state.examRooms)}</td>
                           <td class="px-3 py-2 text-right">
                             <button type="button" data-remove-exam-slot="${esc(sl.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                           </td>
@@ -17486,7 +17827,7 @@ function renderTeacherExamsView(state: PortalState): string {
                             .map((sl) => {
                               const myAlloc = sl.allocations.find((a) => dutyBySlotKey.has(`${sl.dateKey}::${a.roomNumber}`) && a.invigilatorTeacherId);
                               return `<tr>
-                                <td class="px-3 py-2 font-mono">${esc(sl.dateKey)}</td>
+                                <td class="px-3 py-2 font-mono whitespace-nowrap">${esc(formatDateWithDay(sl.dateKey))}</td>
                                 <td class="px-3 py-2 font-mono">${esc(sl.startTime)}–${esc(sl.endTime)}</td>
                                 <td class="px-3 py-2"><strong>${esc(sl.className)}</strong> · ${esc(sl.subjectName)}</td>
                                 <td class="px-3 py-2">${
@@ -17776,10 +18117,10 @@ function renderStudentExamsView(state: PortalState): string {
                           ${cyc.slots
                             .map(
                               (sl) => `<tr>
-                                <td class="px-3 py-2 font-mono">${esc(sl.dateKey)}</td>
+                                <td class="px-3 py-2 font-mono whitespace-nowrap">${esc(formatDateWithDay(sl.dateKey))}</td>
                                 <td class="px-3 py-2 font-mono">${esc(sl.startTime)}–${esc(sl.endTime)}</td>
                                 <td class="px-3 py-2 font-bold">${esc(sl.subjectName)}</td>
-                                <td class="px-3 py-2 font-mono">${sl.allocations.length > 0 ? sl.allocations.map((a) => esc(a.roomNumber)).join(', ') : 'Room TBD'}</td>
+                                <td class="px-3 py-2 font-mono">${resolveExamSlotRoomLabel(sl, state.examRooms)}</td>
                               </tr>`
                             )
                             .join('')}

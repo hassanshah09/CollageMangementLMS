@@ -19,12 +19,52 @@ export const defaults: Grant[] = ['records','attendance','timetable','requests']
 export const VP_CORE_GRANTS: Grant[] = ['monitor_staff', 'monitor_classes', 'forms'];
 export const COORDINATOR_CORE_GRANTS: Grant[] = ['timetable', 'attendance'];
 export const FINANCE_CORE_GRANTS: Grant[] = ['fees'];
+export type BuiltInFieldKey =
+  | 'name'
+  | 'user_id'
+  | 'phone'
+  | 'cnic'
+  | 'dob'
+  | 'city'
+  | 'address'
+  | 'qualification'
+  | 'history'
+  | 'emergencyContact'
+  | 'bloodGroup';
+
+export interface BuiltInProfileFieldConfig {
+  id: BuiltInFieldKey;
+  label: string;
+  targetRole: 'all' | 'student' | 'teacher';
+  isRequired: boolean;
+  enabled: boolean;
+  lockedDelete?: boolean;
+}
+
+export const DEFAULT_BUILT_IN_PROFILE_FIELDS: BuiltInProfileFieldConfig[] = [
+  { id: 'name', label: 'Full Name', targetRole: 'all', isRequired: true, enabled: true, lockedDelete: false },
+  { id: 'user_id', label: 'User ID / Email', targetRole: 'all', isRequired: true, enabled: true, lockedDelete: true },
+  { id: 'phone', label: 'Phone Number', targetRole: 'all', isRequired: false, enabled: true },
+  { id: 'cnic', label: 'CNIC / B-Form', targetRole: 'all', isRequired: false, enabled: true },
+  { id: 'dob', label: 'Date of Birth', targetRole: 'student', isRequired: true, enabled: true },
+  { id: 'city', label: 'City / Village', targetRole: 'all', isRequired: false, enabled: true },
+  { id: 'address', label: 'Home Address', targetRole: 'all', isRequired: false, enabled: true },
+  { id: 'qualification', label: 'Qualification / Grade', targetRole: 'all', isRequired: true, enabled: true },
+  { id: 'history', label: 'Education History', targetRole: 'all', isRequired: false, enabled: true },
+  { id: 'emergencyContact', label: 'Emergency Contact', targetRole: 'all', isRequired: false, enabled: true },
+  { id: 'bloodGroup', label: 'Blood Group', targetRole: 'all', isRequired: false, enabled: true },
+];
+
 export interface AcademicRecord {
   dob: string;
   address: string;
   city: string;
   qualification: string;
   history: string;
+  phone?: string;
+  cnic?: string;
+  emergencyContact?: string;
+  bloodGroup?: string;
   cvName?: string;
   custom?: Record<string, string>;
   updatedAt: string;
@@ -227,6 +267,7 @@ export type Desk = {
   records?: { id: string; record?: AcademicRecord }[];
   tickets?: (Ticket & { userId: string })[];
   cvMandatory?: boolean;
+  builtInFormFields?: BuiltInProfileFieldConfig[];
   coordinatorLogs?: {
     id: string;
     actor: string;
@@ -271,4 +312,14 @@ export function formatPendingElapsed(openedMs?: number, nowMs = Date.now()): str
 }
 export function isOver24Hours(openedMs?: number, nowMs = Date.now()): boolean {
   return Boolean(openedMs && nowMs - openedMs >= 86400000);
+}
+
+const SHORT_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export function formatDateWithDay(dateKey?: string): string {
+  const clean = String(dateKey || '').trim();
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(clean);
+  if (!m) return clean;
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  if (!Number.isFinite(dt.getTime())) return clean;
+  return `${SHORT_WEEKDAYS[dt.getDay()]} · ${clean.slice(0, 10)}`;
 }

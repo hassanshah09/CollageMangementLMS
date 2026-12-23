@@ -17,6 +17,7 @@ import {
   type ExamMarkRow,
   type ExamPaperSection,
   type ExamStatus,
+  type FeeChallanEntry,
   type FeeChallanStatus,
   getTodayDateKey,
   GRADE_CATALOG,
@@ -3444,15 +3445,24 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if ('error' in result) {
       return jsonResponse({ error: result.error }, 400, cors);
     }
+    const launchMsg =
+      result.mergedCount > 0 && result.createdCount > 0
+        ? `Fee challans updated (${result.createdCount} new, ${result.mergedCount} combined)`
+        : result.mergedCount > 0
+        ? `Fee challans combined (${result.mergedCount} updated)`
+        : `Fee challans launched (${result.createdCount} invoices)`;
     broadcastForSchool(
       auth.tenant.id,
       auth.store,
       {
         kind: 'fees:launched',
-        message: `Fee challans launched (${result.createdCount} invoices)`,
+        message: launchMsg,
       },
       {
-        title: `New Fee Challan · ${result.sampleChallan.title}`,
+        title:
+          result.mergedCount > 0
+            ? `Fee Challan Updated · ${result.sampleChallan.monthLabel}`
+            : `New Fee Challan · ${result.sampleChallan.title}`,
         body: `Rs. ${result.sampleChallan.netAmount.toLocaleString()} due by ${result.sampleChallan.dueDate}. Grace period: ${result.sampleChallan.graceDays || 5} days.`,
         targetUserIds: result.studentIds,
       }
@@ -3470,6 +3480,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const challanId = decodeURIComponent(updateFeeMatch[1]);
     const body = await readJsonBody<{
       title?: string;
+      monthLabel?: string;
       issueDate?: string;
       dueDate?: string;
       tuitionFee?: number;
@@ -3483,10 +3494,20 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       scholarshipReason?: string;
       status?: FeeChallanStatus;
       autoLockOnOverdue?: boolean;
+      removeEntryId?: string;
+      entries?: FeeChallanEntry[];
     }>(req);
     const updated = auth.store.updateFeeChallan(challanId, body, auth.userRecord.id);
     if (!updated) {
       return jsonResponse({ error: 'Fee challan not found.' }, 404, cors);
+    }
+    if ((updated as unknown as { deleted?: boolean }).deleted) {
+      const delInfo = updated as unknown as { deleted: true; id: string; studentId: string; challanNo: string };
+      broadcastForSchool(auth.tenant.id, auth.store, {
+        kind: 'fees:deleted',
+        message: `${delInfo.challanNo} removed`,
+      });
+      return jsonResponse({ ok: true, deleted: true, id: delInfo.id }, 200, cors);
     }
     const stu = auth.store.getUserById(updated.studentId);
     if (stu) {
@@ -3513,6 +3534,24 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       }
     );
     return jsonResponse({ challan: updated }, 200, cors);
+  }
+
+  if (method === 'DELETE' && updateFeeMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = auth.store.can(auth.userRecord,'fees') ? null : jsonResponse({error:'Module not assigned.'},403,cors);
+    if (roleErr) return roleErr;
+    const challanId = decodeURIComponent(updateFeeMatch[1]);
+    const removed = auth.store.deleteFeeChallan(challanId, auth.userRecord.id);
+    if (!removed) {
+      return jsonResponse({ error: 'Fee challan not found.' }, 404, cors);
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'fees:deleted',
+      message: `${removed.challanNo} deleted`,
+    });
+    return jsonResponse({ ok: true, id: challanId }, 200, cors);
   }
 
   if (method === 'POST' && path === '/api/admin/fees/class-lock') {
@@ -3728,7 +3767,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
 
     const materialType: CourseMaterialType =
       body.materialType &&
-      ['voice_log', 'notes', 'link', 'assignment', 'photo'].includes(body.materialType)
+      ['voice_log', 'diary', 'notes', 'link', 'assignment', 'photo'].includes(body.materialType)
         ? body.materialType
         : 'voice_log';
 
@@ -3742,7 +3781,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       description: body.description,
       textContent: body.textContent,
       voiceBullets: Array.isArray(body.voiceBullets) ? body.voiceBullets : undefined,
-      isVoiceLog: Boolean(body.isVoiceLog || materialType === 'voice_log'),
+      isVoiceLog: Boolean(body.isVoiceLog || materialType === 'voice_log' || materialType === 'diary'),
       materialType,
       externalUrl: body.externalUrl,
       pdfDataUrl: body.pdfDataUrl,
@@ -3766,6 +3805,12 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: result.error }, 400, cors);
     }
 
+    const pushTitle = result.item.materialType === 'diary'
+      ? `Today's Diary · ${result.item.subjectName}`
+      : result.item.hasDiary
+      ? `New ${result.item.subjectName} Lesson & Diary`
+      : `New ${result.item.subjectName} Course`;
+
     broadcastForSchool(
       auth.tenant.id,
       auth.store,
@@ -3774,7 +3819,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
         message: `${result.teacherName} uploaded ${result.item.subjectName} (${result.item.className}): ${result.item.title}`,
       },
       {
-        title: `New ${result.item.subjectName} Course`,
+        title: pushTitle,
         body: `${result.teacherName} uploaded "${result.item.title}" for ${result.item.className}.`,
         targetUserIds: ['admin', ...result.recipientStudentIds],
       }

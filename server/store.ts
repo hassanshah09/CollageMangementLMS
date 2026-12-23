@@ -1,5 +1,6 @@
 import {gunzipSync} from 'node:zlib';
-import {modules, VP_CORE_GRANTS, COORDINATOR_CORE_GRANTS, FINANCE_CORE_GRANTS, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, type DelegatedTask, type VpTeacherMonitorRow, type VpClassMonitorRow, formatPendingElapsed} from '../src/types/coordination';
+import {modules, VP_CORE_GRANTS, COORDINATOR_CORE_GRANTS, FINANCE_CORE_GRANTS, DEFAULT_BUILT_IN_PROFILE_FIELDS, type BuiltInProfileFieldConfig, type BuiltInFieldKey, type Grant, type Desk, type AcademicRecord, type Ticket, type AccountActivity, type DelegatedTask, type VpTeacherMonitorRow, type VpClassMonitorRow, formatPendingElapsed} from '../src/types/coordination';
+import { extractDiaryFromLessonContent } from '../src/portal/lesson';
 import crypto from 'node:crypto';
 import {
   addDaysToDateKey,
@@ -51,6 +52,7 @@ import {
   type ExamScheduleItem,
   type ExamStatus,
   type FeeChallan,
+  type FeeChallanEntry,
   type FeeChallanStatus,
   FIREBASE_10K_QUOTA_LIMITS,
   formatSchoolUserId,
@@ -224,6 +226,7 @@ export interface StoreState {
   bulkPasswordOverrides?: BulkPasswordOverrides;
   migratedAcademy123?: boolean;
   customProfileFields?: CustomProfileField[];
+  builtInFormFields?: BuiltInProfileFieldConfig[];
   cvMandatoryForTeachers?: boolean;
   classStartAlertsSent?: Record<string, boolean>;
   holidayAlertsSent?: Record<string, boolean>;
@@ -2881,6 +2884,7 @@ export class MarkItStore {
     return {
       grants: user.grants,
       cvMandatory: this.state.cvMandatoryForTeachers === true,
+      builtInFormFields: this.getBuiltInFormFields(),
       accounts: canMonitorStaff ? monitoredStaff.map(u=>({
         id:u.id,
         name:u.name,
@@ -2978,7 +2982,11 @@ export class MarkItStore {
   public coordinate(actor: StoredUserRecord, body: Record<string,unknown>) {
     const value = (key:string, max=150) => typeof body[key]==='string' ? body[key].trim().slice(0,max) : '';
     const id = value('id');
-    const target = this.state.users.find(u=>u.id===id);
+    const target = id
+      ? this.state.users.find((u) => u.id.toLowerCase() === id.toLowerCase())
+      : ['student', 'teacher'].includes(actor.role)
+      ? actor
+      : undefined;
     const audit = (title:string, subject:string, changeSummary:string) => {
       this.recordCoordinatorActivity(actor, title, `${subject} · ${changeSummary}`);
       return this.addAudit({
@@ -3099,6 +3107,81 @@ export class MarkItStore {
           fields[idx] = fields[swap];
           fields[swap] = tmp;
         }
+        break;
+      }
+      case 'builtin-edit': {
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
+        const fid = value('fieldId', 40) as BuiltInFieldKey;
+        const label = value('label', 120);
+        const targetRole = (value('targetRole', 20) || 'all') as BuiltInProfileFieldConfig['targetRole'];
+        const list = this.getBuiltInFormFields();
+        const fld = list.find((f) => f.id === fid);
+        if (!fld) throw Error('Built-in field not found.');
+        if (!label) throw Error('Field label is required.');
+        fld.label = label;
+        fld.targetRole = ['all', 'student', 'teacher'].includes(targetRole) ? targetRole : 'all';
+        fld.isRequired = body.isRequired === true;
+        audit('Built-in form field edited', fld.label, `${fld.targetRole} · ${fld.isRequired ? 'Required' : 'Optional'}`);
+        break;
+      }
+      case 'builtin-delete': {
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
+        const fid = value('fieldId', 40) as BuiltInFieldKey;
+        const list = this.getBuiltInFormFields();
+        const fld = list.find((f) => f.id === fid);
+        if (!fld) throw Error('Built-in field not found.');
+        if (fld.lockedDelete) {
+          throw Error('User ID / Login ID is required for portal login and cannot be deleted.');
+        }
+        fld.enabled = false;
+        audit('Built-in form field deleted', fld.label, 'Removed from profile form');
+        break;
+      }
+      case 'builtin-toggle-req': {
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
+        const fid = value('fieldId', 40) as BuiltInFieldKey;
+        const list = this.getBuiltInFormFields();
+        const fld = list.find((f) => f.id === fid);
+        if (!fld) throw Error('Built-in field not found.');
+        fld.isRequired = !fld.isRequired;
+        audit('Built-in form requirement updated', fld.label, fld.isRequired ? 'Now Required' : 'Now Optional');
+        break;
+      }
+      case 'builtin-move': {
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
+        const fid = value('fieldId', 40) as BuiltInFieldKey;
+        const dir = value('dir', 10) === 'up' ? -1 : 1;
+        const list = this.getBuiltInFormFields();
+        const idx = list.findIndex((f) => f.id === fid);
+        const swap = idx + dir;
+        if (idx >= 0 && swap >= 0 && swap < list.length) {
+          const tmp = list[idx];
+          list[idx] = list[swap];
+          list[swap] = tmp;
+        }
+        break;
+      }
+      case 'builtin-restore': {
+        if (actor.role !== 'admin' && actor.role !== 'vice_principal' && !this.can(actor, 'forms')) {
+          throw Error('Principal or Vice Principal required.');
+        }
+        for (const def of DEFAULT_BUILT_IN_PROFILE_FIELDS) {
+          const existing = this.getBuiltInFormFields().find((f) => f.id === def.id);
+          if (existing) {
+            existing.enabled = true;
+          } else {
+            this.getBuiltInFormFields().push({ ...def });
+          }
+        }
+        audit('Default form fields restored', 'Built-in fields', 'All default profile fields restored');
         break;
       }
       case 'vp-remind': {
@@ -3253,13 +3336,56 @@ export class MarkItStore {
           !!target &&
           ['student', 'teacher'].includes(target.role) &&
           (target === actor ||
+            target.id.toLowerCase() === actor.id.toLowerCase() ||
             this.can(actor, 'records') ||
             (target.role === 'student' && this.can(actor, 'records_students')) ||
             (target.role === 'teacher' && this.can(actor, 'records_teachers')));
         if (!canAccessTarget) throw Error('Record unavailable.');
         if(body.action==='download') return {cv:target.cv?.startsWith('gz:')?gunzipSync(Buffer.from(target.cv.slice(3),'base64'),{maxOutputLength:8388608}).toString('base64'):target.cv};
-        const name=value('name'), dob=value('dob'), qualification=value('qualification',1200);
-        if(!name || !qualification || (target.role==='student'&&!dob) || (dob && (!/^\d{4}-\d{2}-\d{2}$/.test(dob)||dob>getTodayDateKey()||!Number.isFinite(Date.parse(dob))))) throw Error('Complete the required profile fields.');
+        const isAutoSave = body.autosave === true;
+        const activeBuiltIns = this.getBuiltInFormFields().filter(
+          (f) => f.enabled && (f.targetRole === 'all' || f.targetRole === target.role)
+        );
+        const isReqBuiltIn = (k: BuiltInFieldKey) => {
+          const cfg = activeBuiltIns.find((f) => f.id === k);
+          return Boolean(cfg && cfg.isRequired);
+        };
+        const rawName = value('name');
+        const dob = value('dob');
+        const qualification = value('qualification', 1200);
+        const phone = value('phone', 60);
+        const cnic = value('cnic', 60);
+        const emergencyContact = value('emergencyContact', 60);
+        const bloodGroup = value('bloodGroup', 20);
+        const city = value('city');
+        const address = value('address', 500);
+        const history = value('history', 2000);
+
+        if (dob && (!/^\d{4}-\d{2}-\d{2}$/.test(dob) || dob > getTodayDateKey() || !Number.isFinite(Date.parse(dob)))) {
+          throw Error('Please enter a valid Date of Birth.');
+        }
+
+        const valueByKey: Record<string, string> = {
+          name: rawName,
+          dob,
+          qualification,
+          phone,
+          cnic,
+          emergencyContact,
+          bloodGroup,
+          city,
+          address,
+          history,
+        };
+        if (!isAutoSave) {
+          for (const cfg of activeBuiltIns) {
+            if (cfg.id === 'user_id') continue;
+            if (cfg.isRequired && !valueByKey[cfg.id]) {
+              throw Error(`Please complete required field: ${cfg.label}`);
+            }
+          }
+        }
+
         const cv=value('cv',2796205), filename=value('filename');
         if(cv) {
           const payload=Buffer.from(cv,'base64');
@@ -3270,7 +3396,7 @@ export class MarkItStore {
             (/\.docx$/i.test(filename)&&bytes.readUInt16LE(0)===0x4b50)||(/\.txt$/i.test(filename)&&!bytes.includes(0)))) throw Error('Use a valid PDF, DOCX or TXT up to 2 MB after compression.');
           target.cv=body.packed===true?'gz:'+cv:cv;
         }
-        if(target.role==='teacher' && this.state.cvMandatoryForTeachers === true && !target.cv) throw Error('Teacher CV is required by Admin policy.');
+        if(!isAutoSave && target.role==='teacher' && this.state.cvMandatoryForTeachers === true && !target.cv) throw Error('Teacher CV is required by Admin policy.');
         // Collect & validate custom form answers configured by Admin
         const customMap: Record<string, string> = { ...(target.academic?.custom || {}) };
         const rawCustom = body.custom && typeof body.custom === 'object' ? (body.custom as Record<string, unknown>) : {};
@@ -3280,14 +3406,35 @@ export class MarkItStore {
             const val = typeof rawCustom[f.id] === 'boolean' ? (rawCustom[f.id] ? 'Yes' : '') : String(rawCustom[f.id] ?? '').trim().slice(0, 1500);
             customMap[f.id] = val;
           }
-          if (f.isRequired && f.fieldType !== 'file' && !customMap[f.id]) {
+          if (!isAutoSave && f.isRequired && f.fieldType !== 'file' && !customMap[f.id]) {
             throw Error(`Please complete required field: ${f.label}`);
           }
         }
-        target.name=name;
-        target.academic={dob,qualification,city:value('city'),address:value('address',500),history:value('history',2000),
-          cvName:cv?filename:target.academic?.cvName,custom:customMap,updatedAt:new Date().toISOString()};
-        audit('Academic profile saved',id,cv?'CV and profile updated':'Record updated');
+        const prevTargetName = target.name;
+        if (rawName && rawName.length >= 2) {
+          target.name = rawName;
+          if (target.nickname && target.nickname.trim().toLowerCase() === prevTargetName.trim().toLowerCase()) {
+            target.nickname = undefined;
+          }
+        }
+        target.academic = {
+          dob: isReqBuiltIn('dob') || dob ? dob : (target.academic?.dob || ''),
+          qualification: qualification || (!isAutoSave ? '' : target.academic?.qualification || ''),
+          city,
+          address,
+          history,
+          phone,
+          cnic,
+          emergencyContact,
+          bloodGroup,
+          cvName: cv ? filename : target.academic?.cvName,
+          custom: customMap,
+          updatedAt: new Date().toISOString(),
+        };
+        this.syncUserIdentityEverywhere(target);
+        if (!isAutoSave) {
+          audit('Academic profile saved', id, cv ? 'CV and profile updated' : 'Record updated');
+        }
         break;
       }
       case 'ask': {
@@ -4944,8 +5091,9 @@ export class MarkItStore {
       return { error: 'You can only upload course content for subjects assigned to you or currently substituted to you.' };
     }
 
-    const materialType: CourseMaterialType =
+    const materialTypeRaw: CourseMaterialType =
       params.materialType === 'voice_log' ||
+      params.materialType === 'diary' ||
       params.materialType === 'link' ||
       params.materialType === 'notes' ||
       params.materialType === 'photo' ||
@@ -4970,7 +5118,7 @@ export class MarkItStore {
           '\n• '
         )
       : '';
-    const derivedBullets =
+    const rawDerivedBullets =
       rawBullets.length > 0
         ? rawBullets
         : normalizedTextForBullets
@@ -4979,11 +5127,25 @@ export class MarkItStore {
             .map((line) => line.trim().replace(/^[•\-\*\d.)]+\s*/, ''))
             .filter(Boolean)
         : [];
-    const isVoiceLog = Boolean(params.isVoiceLog || materialType === 'voice_log' || derivedBullets.length > 0);
+    const extractedDiary = materialTypeRaw === 'assignment'
+      ? { hasDiary: false, diaryBullets: [] as string[], diaryText: '', lessonBullets: rawDerivedBullets, lessonText: cleanTextContent || '', isPureDiary: false }
+      : extractDiaryFromLessonContent(cleanTextContent, rawDerivedBullets, materialTypeRaw === 'diary');
+    const derivedBullets = extractedDiary.isPureDiary ? [] : extractedDiary.lessonBullets;
+    const hasDiary = extractedDiary.hasDiary;
+    const diaryBullets = extractedDiary.diaryBullets;
+    const diaryText = extractedDiary.diaryText || undefined;
+    const materialType: CourseMaterialType =
+      materialTypeRaw === 'assignment'
+        ? 'assignment'
+        : extractedDiary.isPureDiary
+        ? 'diary'
+        : materialTypeRaw;
+    const isVoiceLog = Boolean(params.isVoiceLog || materialType === 'voice_log' || derivedBullets.length > 0 || hasDiary);
 
     const chapterClean = params.chapterOrTopic?.trim() || '';
     const fallbackAutoTitle =
       chapterClean ||
+      (hasDiary && diaryBullets[0] ? `${sc.subjectName} Diary: ${diaryBullets[0].slice(0, 44)}` : '') ||
       (derivedBullets[0] ? `${sc.subjectName}: ${derivedBullets[0].slice(0, 48)}` : '') ||
       `${sc.subjectName} · ${uploadDateKey}`;
     const cleanTitle = (params.title || '').trim().length >= 2 ? (params.title || '').trim() : fallbackAutoTitle;
@@ -5033,7 +5195,7 @@ export class MarkItStore {
         return { error: 'Please enter a valid http:// or https:// course link.' };
       }
       cleanUrl = validated;
-    } else if (materialType === 'voice_log' || materialType === 'notes' || materialType === 'assignment' || materialType === 'photo') {
+    } else if (materialType === 'voice_log' || materialType === 'diary' || materialType === 'notes' || materialType === 'assignment' || materialType === 'photo') {
       if (params.externalUrl && params.externalUrl.trim()) {
         const validated = this.sanitizeCourseExternalUrl(params.externalUrl);
         if (validated) cleanUrl = validated;
@@ -5054,6 +5216,7 @@ export class MarkItStore {
       if (
         materialType !== 'assignment' &&
         derivedBullets.length === 0 &&
+        !hasDiary &&
         !cleanTextContent &&
         !(params.description || '').trim() &&
         !cleanAttachmentDataUrl &&
@@ -5120,8 +5283,14 @@ export class MarkItStore {
       title: cleanTitle,
       chapterOrTopic: chapterClean || undefined,
       description: params.description?.trim() || undefined,
-      textContent: cleanTextContent || (derivedBullets.length > 0 ? derivedBullets.map((b) => `• ${b}`).join('\n') : undefined),
+      textContent:
+        (derivedBullets.length > 0 ? extractedDiary.lessonText : hasDiary ? diaryText : cleanTextContent) ||
+        cleanTextContent ||
+        undefined,
       voiceBullets: derivedBullets.length > 0 ? derivedBullets : undefined,
+      hasDiary: hasDiary || undefined,
+      diaryText,
+      diaryBullets: hasDiary ? diaryBullets : undefined,
       isVoiceLog,
       materialType,
       externalUrl: cleanUrl,
@@ -5182,8 +5351,12 @@ export class MarkItStore {
       ? ` (Substitution today for ${activeSub.permanentTeacherName})`
       : '';
     const typeLabel =
-      materialType === 'voice_log'
-        ? 'Voice Teaching Diary'
+      materialType === 'diary'
+        ? "Today's Diary"
+        : hasDiary
+        ? 'Lesson & Diary'
+        : materialType === 'voice_log'
+        ? 'Voice Teaching Lesson'
         : materialType === 'notes'
         ? 'Lesson Notes'
         : materialType === 'assignment'
@@ -5198,9 +5371,12 @@ export class MarkItStore {
       id: `NTF-${Date.now()}-CRS-ADM`,
       targetUserId: 'admin',
       type: 'system',
+      senderRole: params.isAdmin ? 'admin' : 'teacher',
+      senderLabel: params.isAdmin ? 'Principal' : teacherName,
+      senderId: effectiveTeacherId,
       title: activeSub
         ? `Sub Course Uploaded · ${sc.className} (${sc.subjectName})`
-        : `Course Uploaded · ${sc.className} (${sc.subjectName})`,
+        : `${hasDiary ? "Course & Diary" : "Course"} Uploaded · ${sc.className} (${sc.subjectName})`,
       message: `${teacherName}${subTag} uploaded "${cleanTitle}" (${typeLabel}) on ${uploadDateKey}.`,
       createdAt: `${nowTime} · Today`,
       read: false,
@@ -5211,6 +5387,9 @@ export class MarkItStore {
         id: `NTF-${Date.now()}-CRS-PERM`,
         targetUserId: activeSub.permanentTeacherId,
         type: 'system',
+        senderRole: 'teacher',
+        senderLabel: teacherName,
+        senderId: effectiveTeacherId,
         title: `Substitute Uploaded Course · ${sc.className}`,
         message: `${teacherName} (your substitute) uploaded "${cleanTitle}" in ${sc.subjectName} for ${uploadDateKey}.`,
         createdAt: `${nowTime} · Today`,
@@ -5223,12 +5402,21 @@ export class MarkItStore {
         id: `NTF-${Date.now()}-CRS-${st.id}`,
         targetUserId: st.id,
         type: 'system',
+        senderRole: 'teacher',
+        senderLabel: teacherName,
+        senderId: effectiveTeacherId,
         title: activeSub
           ? `Substitution Course · ${sc.subjectName}`
+          : materialType === 'diary'
+          ? `Today's Diary · ${sc.subjectName}`
+          : hasDiary
+          ? `New ${sc.subjectName} Lesson & Diary`
           : `New ${sc.subjectName} Course Material`,
         message: activeSub
-          ? `Today's substitute teacher ${teacherName} (for ${activeSub.permanentTeacherName}) uploaded "${cleanTitle}" for ${sc.className}.`
-          : `${teacherName} uploaded "${cleanTitle}" for ${sc.className}. Open Courses & Syllabus to view.`,
+          ? `Today's substitute teacher ${teacherName} uploaded "${cleanTitle}" for ${sc.className}.`
+          : hasDiary
+          ? `${teacherName} posted ${sc.subjectName} Diary (${diaryBullets[0]?.slice(0, 60) || cleanTitle}). Tap to open Courses.`
+          : `${teacherName} uploaded "${cleanTitle}" for ${sc.className}. Tap to open Courses.`,
         createdAt: `${nowTime} · Today`,
         read: false,
       });
@@ -7951,39 +8139,29 @@ export class MarkItStore {
       changes.push(`Login ID changed to ${cleanNextId}`);
     }
 
+    const prevName = user.name;
     const cleanName = updates.name?.trim();
     if (cleanName && cleanName.length >= 2 && cleanName !== user.name) {
       user.name = cleanName;
-      changes.push('Name updated');
-      if (user.role === 'student') {
-        this.syncClassRosterForGrade(user.className);
-      } else if (user.role === 'teacher') {
-        const alloc = this.state.teacherAllocations.find(
-          (t) => t.teacherId.toLowerCase() === user.id.toLowerCase()
-        );
-        if (alloc) {
-          alloc.name = cleanName;
-          alloc.initials = initialsOf(cleanName);
-        }
-        const updateTeacherInList = (list: ClassSection[]) => {
-          list.forEach((cls) => {
-            if (cls.teacherId.toLowerCase() === user.id.toLowerCase()) {
-              cls.teacherName = cleanName;
-            }
-          });
-        };
-        updateTeacherInList(this.state.classes);
-        Object.values(this.state.attendanceByDate).forEach(updateTeacherInList);
+      if (
+        updates.nickname === undefined ||
+        (user.nickname && user.nickname.trim().toLowerCase() === prevName.trim().toLowerCase() && updates.nickname.trim().toLowerCase() === prevName.trim().toLowerCase())
+      ) {
+        user.nickname = undefined;
       }
+      changes.push('Name updated');
+      this.syncUserIdentityEverywhere(user);
     }
 
     if (updates.nickname !== undefined) {
       const cleanNick = updates.nickname.trim();
-      user.nickname = cleanNick || undefined;
+      const unchangedDuplicate =
+        cleanName &&
+        cleanName !== prevName &&
+        cleanNick.toLowerCase() === prevName.trim().toLowerCase();
+      user.nickname = unchangedDuplicate ? undefined : cleanNick || undefined;
       changes.push('Nickname updated');
-      if (user.role === 'student') {
-        this.syncClassRosterForGrade(user.className);
-      }
+      this.syncUserIdentityEverywhere(user);
     }
 
     if (updates.bio !== undefined) {
@@ -8028,6 +8206,51 @@ export class MarkItStore {
     return user;
   }
 
+  public syncUserIdentityEverywhere(user: StoredUserRecord) {
+    if (user.role === 'student') {
+      this.syncClassRosterForGrade(user.className);
+      return;
+    }
+    if (user.role === 'teacher') {
+      const uidLower = user.id.toLowerCase();
+      const alloc = this.state.teacherAllocations.find((t) => t.teacherId.toLowerCase() === uidLower);
+      if (alloc) {
+        alloc.name = user.name;
+        alloc.initials = initialsOf(user.name);
+      }
+      const syncTeacherName = (list: ClassSection[]) => {
+        list.forEach((cls) => {
+          if (cls.teacherId.toLowerCase() === uidLower) {
+            cls.teacherName = user.name;
+          }
+        });
+      };
+      syncTeacherName(this.state.classes);
+      Object.values(this.state.attendanceByDate).forEach(syncTeacherName);
+      if (Array.isArray(this.state.enabledSections)) {
+        this.state.enabledSections.forEach((sec) => {
+          if (sec.teacherId.toLowerCase() === uidLower) {
+            sec.teacherName = user.name;
+          }
+        });
+      }
+      if (Array.isArray(this.state.timetableSlots)) {
+        this.state.timetableSlots.forEach((slot) => {
+          if (slot.teacherId.toLowerCase() === uidLower) {
+            slot.teacherName = user.name;
+          }
+        });
+      }
+      if (Array.isArray(this.state.examPapers)) {
+        this.state.examPapers.forEach((p) => {
+          if (p.teacherId.toLowerCase() === uidLower) {
+            p.teacherName = user.name;
+          }
+        });
+      }
+    }
+  }
+
   public completeUserFirstLoginSetup(params: {
     userId: string;
     nickname: string;
@@ -8058,7 +8281,12 @@ export class MarkItStore {
     } else if (isDefaultPlaceholder) {
       user.name = cleanNick;
     }
-    user.nickname = cleanNick;
+    // Only keep nickname separate when it intentionally differs from user.name,
+    // so later Full Name updates are never shadowed by a stale first-login name.
+    user.nickname =
+      cleanFull.length >= 2 && cleanFull.toLowerCase() !== cleanNick.toLowerCase()
+        ? cleanNick
+        : undefined;
     user.passwordHash = hashPassword(cleanPwd);
     user.visiblePassword = cleanPwd;
     if (params.customAnswers) {
@@ -8068,33 +8296,7 @@ export class MarkItStore {
     user.mustSetupProfile = false;
     user.isActive = true;
 
-    if (user.role === 'student') {
-      this.syncClassRosterForGrade(user.className);
-    } else if (user.role === 'teacher') {
-      const alloc = this.state.teacherAllocations.find(
-        (t) => t.teacherId.toLowerCase() === user.id.toLowerCase()
-      );
-      if (alloc) {
-        alloc.name = user.name;
-        alloc.initials = initialsOf(user.name);
-      }
-      const syncTeacherName = (list: ClassSection[]) => {
-        list.forEach((cls) => {
-          if (cls.teacherId.toLowerCase() === user.id.toLowerCase()) {
-            cls.teacherName = user.name;
-          }
-        });
-      };
-      syncTeacherName(this.state.classes);
-      Object.values(this.state.attendanceByDate).forEach(syncTeacherName);
-      if (Array.isArray(this.state.enabledSections)) {
-        this.state.enabledSections.forEach((sec) => {
-          if (sec.teacherId.toLowerCase() === user.id.toLowerCase()) {
-            sec.teacherName = user.name;
-          }
-        });
-      }
-    }
+    this.syncUserIdentityEverywhere(user);
 
     this.addAudit({
       category: 'roster',
@@ -8115,6 +8317,13 @@ export class MarkItStore {
     newPassword: string;
   }): { user: StoredUserRecord } | { error: string } {
     return this.completeUserFirstLoginSetup(params);
+  }
+
+  public getBuiltInFormFields(): BuiltInProfileFieldConfig[] {
+    if (!Array.isArray(this.state.builtInFormFields) || this.state.builtInFormFields.length === 0) {
+      this.state.builtInFormFields = DEFAULT_BUILT_IN_PROFILE_FIELDS.map((f) => ({ ...f }));
+    }
+    return this.state.builtInFormFields;
   }
 
   public getCustomProfileFields(): CustomProfileField[] {
@@ -9534,26 +9743,130 @@ export class MarkItStore {
     return true;
   }
 
+  private buildEntryFromChallan(ch: FeeChallan): FeeChallanEntry[] {
+    if (Array.isArray(ch.entries) && ch.entries.length > 0) {
+      return ch.entries.map((e) => ({ ...e }));
+    }
+    const fixed = ch.fixedLateFine !== undefined ? ch.fixedLateFine : (ch.accumulatedLateFine ? Math.max(0, ch.lateFine - ch.accumulatedLateFine) : ch.lateFine || 0);
+    const tuition = Math.max(0, Number(ch.tuitionFee) || 0);
+    const exam = Math.max(0, Number(ch.examFee) || 0);
+    const other = Math.max(0, Number(ch.otherFee) || 0);
+    const amount = tuition + exam + other + fixed;
+    return [
+      {
+        id: `FE-${ch.id}`,
+        title: ch.title || 'Monthly School Fee',
+        tuitionFee: tuition,
+        examFee: exam,
+        otherFee: other,
+        lateFine: fixed,
+        amount,
+        issueDate: ch.issueDate || getTodayDateKey(),
+        dueDate: ch.dueDate || ch.issueDate || getTodayDateKey(),
+        addedAt: ch.createdAt || ch.issueDate || getTodayDateKey(),
+      },
+    ];
+  }
+
+  private recomputeChallanTotals(ch: FeeChallan, today = getTodayDateKey()) {
+    ch.dailyFineRate = ch.dailyFineRate !== undefined ? ch.dailyFineRate : 50;
+    ch.graceDays = ch.graceDays !== undefined ? ch.graceDays : 5;
+    if (ch.status !== 'Paid') {
+      if (ch.dueDate && today > ch.dueDate) {
+        const daysLate = Math.max(0, diffDaysDateKeys(ch.dueDate, today));
+        ch.daysLate = daysLate;
+        ch.accumulatedLateFine = daysLate * (ch.dailyFineRate || 50);
+      } else {
+        ch.daysLate = 0;
+        ch.accumulatedLateFine = 0;
+      }
+    } else {
+      ch.daysLate = 0;
+      ch.accumulatedLateFine = 0;
+    }
+    ch.lateFine = (ch.fixedLateFine || 0) + (ch.accumulatedLateFine || 0);
+    ch.baseAmount = (ch.tuitionFee || 0) + (ch.examFee || 0) + (ch.otherFee || 0) + (ch.lateFine || 0);
+    ch.scholarshipAmount = Math.round((ch.baseAmount * (ch.scholarshipPercent || 0)) / 100);
+    ch.netAmount = Math.max(0, ch.baseAmount - ch.scholarshipAmount);
+  }
+
   private syncOverdueStatusesOnChallans(challans: FeeChallan[]): FeeChallan[] {
     const today = getTodayDateKey();
-    return challans.map((ch) => {
+    // Auto-merge duplicate non-Paid challans for the same student + same monthLabel
+    const isFullList = challans === this.state.feeChallans;
+    const grouped = new Map<string, FeeChallan>();
+    const mergedList: FeeChallan[] = [];
+    let didMerge = false;
+
+    for (const raw of challans) {
+      const ch = raw;
       ch.dailyFineRate = ch.dailyFineRate !== undefined ? ch.dailyFineRate : 50;
       ch.graceDays = ch.graceDays !== undefined ? ch.graceDays : 5;
-      if (ch.status !== 'Paid') {
-        if (ch.dueDate && today > ch.dueDate) {
-          const daysLate = Math.max(0, diffDaysDateKeys(ch.dueDate, today));
-          ch.daysLate = daysLate;
-          ch.accumulatedLateFine = daysLate * (ch.dailyFineRate || 50);
-          ch.lateFine = (ch.fixedLateFine || 0) + ch.accumulatedLateFine;
-          ch.baseAmount = ch.tuitionFee + ch.examFee + ch.otherFee + ch.lateFine;
-          ch.scholarshipAmount = Math.round((ch.baseAmount * (ch.scholarshipPercent || 0)) / 100);
-          ch.netAmount = Math.max(0, ch.baseAmount - ch.scholarshipAmount);
-          if (ch.status === 'Unpaid') {
-            return { ...ch, status: 'Overdue' as FeeChallanStatus };
+
+      if (ch.status === 'Paid') {
+        mergedList.push(ch);
+        continue;
+      }
+
+      const key = `${(ch.studentId || '').trim().toLowerCase()}::${(ch.monthLabel || ch.issueDate?.slice(0, 7) || '').trim().toLowerCase()}`;
+      const existing = grouped.get(key);
+      if (!existing) {
+        grouped.set(key, ch);
+        mergedList.push(ch);
+      } else {
+        didMerge = true;
+        const prevEntries = this.buildEntryFromChallan(existing);
+        const addEntries = this.buildEntryFromChallan(ch);
+        const seenIds = new Set(prevEntries.map((e) => e.id));
+        for (const e of addEntries) {
+          if (!seenIds.has(e.id)) {
+            prevEntries.push(e);
+            seenIds.add(e.id);
           }
-        } else {
-          ch.daysLate = 0;
-          ch.accumulatedLateFine = 0;
+        }
+        prevEntries.sort((a, b) => (a.addedAtMs || 0) - (b.addedAtMs || 0) || a.issueDate.localeCompare(b.issueDate));
+        existing.entries = prevEntries;
+        existing.tuitionFee = prevEntries.reduce((s, e) => s + (e.tuitionFee || 0), 0);
+        existing.examFee = prevEntries.reduce((s, e) => s + (e.examFee || 0), 0);
+        existing.otherFee = prevEntries.reduce((s, e) => s + (e.otherFee || 0), 0);
+        existing.fixedLateFine = prevEntries.reduce((s, e) => s + (e.lateFine || 0), 0);
+        if (ch.issueDate && (!existing.issueDate || ch.issueDate < existing.issueDate)) {
+          existing.issueDate = ch.issueDate;
+        }
+        if (ch.dueDate && (!existing.dueDate || ch.dueDate > existing.dueDate)) {
+          existing.dueDate = ch.dueDate;
+        }
+        if (ch.status === 'PendingVerification') existing.status = 'PendingVerification';
+        if (!existing.paymentReference && ch.paymentReference) {
+          existing.paymentReference = ch.paymentReference;
+          existing.paymentBankName = ch.paymentBankName;
+        }
+        if (ch.scholarshipPercent > existing.scholarshipPercent) {
+          existing.scholarshipPercent = ch.scholarshipPercent;
+          existing.scholarshipReason = ch.scholarshipReason;
+        }
+        const uniqueTitles = Array.from(new Set(prevEntries.map((e) => e.title).filter(Boolean)));
+        if (uniqueTitles.length > 1) {
+          existing.title = uniqueTitles.slice(0, 2).join(' + ') + (uniqueTitles.length > 2 ? ` (+${uniqueTitles.length - 2})` : '');
+        }
+        this.recomputeChallanTotals(existing, today);
+      }
+    }
+
+    if (didMerge && isFullList) {
+      this.state.feeChallans = mergedList;
+      try {
+        this.save();
+      } catch {
+        // non-fatal during read
+      }
+    }
+
+    return mergedList.map((ch) => {
+      this.recomputeChallanTotals(ch, today);
+      if (ch.status !== 'Paid') {
+        if (ch.dueDate && today > ch.dueDate && ch.status === 'Unpaid') {
+          ch.status = 'Overdue';
         }
       }
       return ch;
@@ -9579,6 +9892,9 @@ export class MarkItStore {
     actorId: string;
   }) {
     if (!this.state.feeChallans) this.state.feeChallans = [];
+    // Ensure any legacy duplicates are merged before adding new fees
+    this.syncOverdueStatusesOnChallans(this.state.feeChallans);
+
     const tuitionFee = Math.max(0, Math.round(Number(params.tuitionFee) || 0));
     const examFee = Math.max(0, Math.round(Number(params.examFee) || 0));
     const otherFee = Math.max(0, Math.round(Number(params.otherFee) || 0));
@@ -9593,6 +9909,8 @@ export class MarkItStore {
     const cleanDue = /^\d{4}-\d{2}-\d{2}$/.test(params.dueDate || '')
       ? params.dueDate
       : addDaysToDateKey(cleanIssue, 10);
+    const cleanMonth = params.monthLabel.trim() || cleanIssue.slice(0, 7);
+    const cleanTitle = params.title.trim() || 'Monthly School Fee';
 
     const targets = this.state.users.filter((u) => {
       if (u.role !== 'student' || u.isActive === false) return false;
@@ -9613,61 +9931,123 @@ export class MarkItStore {
 
     const today = getTodayDateKey();
     const nowTime = formatNowTime();
+    const nowMs = Date.now();
     const monthTag = cleanIssue.slice(0, 7).replace('-', '');
     let seq = this.state.feeChallans.length + 1;
     const created: FeeChallan[] = [];
+    let mergedCount = 0;
 
     for (const stu of targets) {
-      const chNo = `INV-${monthTag}-${String(seq++).padStart(4, '0')}`;
-      const challan: FeeChallan = {
-        id: `FEE-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-        challanNo: chNo,
-        studentId: stu.id,
-        studentName: stu.name || stu.id,
-        guardianName: stu.guardianName || 'Parent / Guardian',
-        className: stu.className,
-        sectionCode: stu.sectionCode || '',
-        title: params.title.trim() || 'Monthly School Fee',
-        monthLabel: params.monthLabel.trim() || cleanIssue.slice(0, 7),
-        issueDate: cleanIssue,
-        dueDate: cleanDue,
+      const entry: FeeChallanEntry = {
+        id: `FE-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+        title: cleanTitle,
         tuitionFee,
         examFee,
         otherFee,
         lateFine: fixedLateFine,
-        fixedLateFine,
-        dailyFineRate,
-        graceDays,
-        daysLate: 0,
-        accumulatedLateFine: 0,
-        baseAmount,
-        scholarshipPercent: 0,
-        scholarshipAmount: 0,
-        netAmount: baseAmount,
-        status: today > cleanDue ? 'Overdue' : 'Unpaid',
-        autoLockOnOverdue: params.autoLockOnOverdue !== false,
-        createdAt: `${nowTime} · ${cleanIssue}`,
+        amount: baseAmount,
+        issueDate: cleanIssue,
+        dueDate: cleanDue,
+        addedAt: `${nowTime} · ${today}`,
+        addedAtMs: nowMs,
+        addedBy: this.staffLabel(params.actorId),
       };
-      this.state.feeChallans.unshift(challan);
-      created.push(challan);
 
-      this.state.notifications.unshift({
-        id: `NTF-${Date.now()}-${seq}`,
-        targetUserId: stu.id,
-        type: 'fee',
-        title: `Fee Challan Issued · Rs. ${baseAmount.toLocaleString()}`,
-        message: `${challan.title} (${challan.challanNo}) issued on ${cleanIssue}. Due Date: ${cleanDue}. Grace period: ${graceDays} days.`,
-        createdAt: `${nowTime} · Today`,
-        read: false,
-      });
+      const existing = this.state.feeChallans.find(
+        (c) =>
+          c.status !== 'Paid' &&
+          c.studentId.toLowerCase() === stu.id.toLowerCase() &&
+          (c.monthLabel || c.issueDate?.slice(0, 7) || '').trim().toLowerCase() === cleanMonth.toLowerCase()
+      );
+
+      if (existing) {
+        mergedCount += 1;
+        const prevEntries = this.buildEntryFromChallan(existing);
+        prevEntries.push(entry);
+        existing.entries = prevEntries;
+        existing.tuitionFee = (existing.tuitionFee || 0) + tuitionFee;
+        existing.examFee = (existing.examFee || 0) + examFee;
+        existing.otherFee = (existing.otherFee || 0) + otherFee;
+        existing.fixedLateFine = (existing.fixedLateFine || 0) + fixedLateFine;
+        existing.dailyFineRate = dailyFineRate;
+        existing.graceDays = graceDays;
+        existing.autoLockOnOverdue = params.autoLockOnOverdue !== false;
+        if (cleanDue > (existing.dueDate || '')) {
+          existing.dueDate = cleanDue;
+        }
+        const uniqueTitles = Array.from(new Set(prevEntries.map((e) => e.title).filter(Boolean)));
+        existing.title =
+          uniqueTitles.length > 1
+            ? uniqueTitles.slice(0, 2).join(' + ') + (uniqueTitles.length > 2 ? ` (+${uniqueTitles.length - 2})` : '')
+            : cleanTitle;
+        this.recomputeChallanTotals(existing, today);
+        if (existing.status === 'Unpaid' && today > existing.dueDate) {
+          existing.status = 'Overdue';
+        }
+        created.push(existing);
+
+        this.state.notifications.unshift({
+          id: `NTF-${Date.now()}-${seq++}`,
+          targetUserId: stu.id,
+          type: 'fee',
+          title: `Fee Updated (+Rs. ${baseAmount.toLocaleString()}) · Total Rs. ${existing.netAmount.toLocaleString()}`,
+          message: `${cleanTitle} (+Rs. ${baseAmount.toLocaleString()}) added to your ${cleanMonth} challan (${existing.challanNo}). Due Date: ${existing.dueDate}.`,
+          createdAt: `${nowTime} · Today`,
+          read: false,
+        });
+      } else {
+        const chNo = `INV-${monthTag}-${String(seq++).padStart(4, '0')}`;
+        const challan: FeeChallan = {
+          id: `FEE-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+          challanNo: chNo,
+          studentId: stu.id,
+          studentName: stu.name || stu.id,
+          guardianName: stu.guardianName || 'Parent / Guardian',
+          className: stu.className,
+          sectionCode: stu.sectionCode || '',
+          title: cleanTitle,
+          monthLabel: cleanMonth,
+          issueDate: cleanIssue,
+          dueDate: cleanDue,
+          tuitionFee,
+          examFee,
+          otherFee,
+          lateFine: fixedLateFine,
+          fixedLateFine,
+          dailyFineRate,
+          graceDays,
+          daysLate: 0,
+          accumulatedLateFine: 0,
+          baseAmount,
+          scholarshipPercent: 0,
+          scholarshipAmount: 0,
+          netAmount: baseAmount,
+          status: today > cleanDue ? 'Overdue' : 'Unpaid',
+          autoLockOnOverdue: params.autoLockOnOverdue !== false,
+          entries: [entry],
+          createdAt: `${nowTime} · ${cleanIssue}`,
+        };
+        this.state.feeChallans.unshift(challan);
+        created.push(challan);
+
+        this.state.notifications.unshift({
+          id: `NTF-${Date.now()}-${seq}`,
+          targetUserId: stu.id,
+          type: 'fee',
+          title: `Fee Challan Issued · Rs. ${baseAmount.toLocaleString()}`,
+          message: `${challan.title} (${challan.challanNo}) issued on ${cleanIssue}. Due Date: ${cleanDue}. Grace period: ${graceDays} days.`,
+          createdAt: `${nowTime} · Today`,
+          read: false,
+        });
+      }
     }
 
     this.state.notifications = this.state.notifications.slice(0, 500);
     this.addAudit({
       category: 'roster',
-      badgeLabel: 'Fees Launched',
+      badgeLabel: mergedCount > 0 ? 'Fees Combined' : 'Fees Launched',
       secondaryBadge: `${created.length} Invoices`,
-      title: `${params.title.trim() || 'Monthly Fee'} Launched`,
+      title: `${cleanTitle} Launched`,
       target:
         params.scope === 'all'
           ? 'Whole School'
@@ -9677,17 +10057,50 @@ export class MarkItStore {
           ? params.sectionCode || 'Section'
           : targets[0].id,
       actor: this.staffLabel(params.actorId),
-      changeSummary: `${created.length} challans issued · Rs. ${baseAmount.toLocaleString()} each · Due ${cleanDue} · Rs. ${dailyFineRate}/day late fine`,
+      changeSummary: `${created.length} challans updated (${mergedCount} combined into existing ${cleanMonth} slips) · +Rs. ${baseAmount.toLocaleString()} each · Due ${cleanDue}`,
       reason: 'Fee launch initiated by Admin',
     });
     this.save();
-    return { createdCount: created.length, sampleChallan: created[0], studentIds: targets.map((t) => t.id) };
+    return {
+      createdCount: created.length - mergedCount,
+      mergedCount,
+      totalAffected: created.length,
+      sampleChallan: created[0],
+      studentIds: targets.map((t) => t.id),
+    };
+  }
+
+  public deleteFeeChallan(challanId: string, actorId: string) {
+    if (!this.state.feeChallans) return null;
+    const idx = this.state.feeChallans.findIndex((c) => c.id === challanId);
+    if (idx === -1) return null;
+    const [removed] = this.state.feeChallans.splice(idx, 1);
+    const stu = this.getUserById(removed.studentId);
+    if (stu) {
+      const stillBlocked = this.getStudentFeeLockStatus(stu, { ignoreManualLockIfPaidAll: true });
+      if (!stillBlocked) {
+        stu.feePortalLocked = false;
+        stu.feeLockReason = undefined;
+      }
+    }
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Fee Deleted',
+      title: `Removed ${removed.challanNo} · ${removed.studentName}`,
+      target: `${removed.studentId} (${removed.className})`,
+      actor: this.staffLabel(actorId),
+      changeSummary: `Deleted Rs. ${removed.netAmount.toLocaleString()} (${removed.monthLabel})`,
+      reason: 'Fee slip removed by Admin',
+    });
+    this.save();
+    return removed;
   }
 
   public updateFeeChallan(
     challanId: string,
     updates: {
       title?: string;
+      monthLabel?: string;
       issueDate?: string;
       dueDate?: string;
       tuitionFee?: number;
@@ -9701,6 +10114,8 @@ export class MarkItStore {
       scholarshipReason?: string;
       status?: FeeChallanStatus;
       autoLockOnOverdue?: boolean;
+      removeEntryId?: string;
+      entries?: FeeChallanEntry[];
     },
     actorId: string, deferSave = false
   ) {
@@ -9708,41 +10123,80 @@ export class MarkItStore {
     const ch = this.state.feeChallans.find((c) => c.id === challanId);
     if (!ch) return null;
 
+    if (updates.removeEntryId) {
+      const currentEntries = this.buildEntryFromChallan(ch);
+      const nextEntries = currentEntries.filter((e) => e.id !== updates.removeEntryId);
+      if (nextEntries.length === 0) {
+        this.deleteFeeChallan(challanId, actorId);
+        return { deleted: true, id: challanId, studentId: ch.studentId, challanNo: ch.challanNo } as unknown as FeeChallan;
+      }
+      ch.entries = nextEntries;
+      ch.tuitionFee = nextEntries.reduce((s, e) => s + (e.tuitionFee || 0), 0);
+      ch.examFee = nextEntries.reduce((s, e) => s + (e.examFee || 0), 0);
+      ch.otherFee = nextEntries.reduce((s, e) => s + (e.otherFee || 0), 0);
+      ch.fixedLateFine = nextEntries.reduce((s, e) => s + (e.lateFine || 0), 0);
+      const dates = nextEntries.map((e) => e.dueDate).filter(Boolean).sort();
+      if (dates.length > 0) ch.dueDate = dates[dates.length - 1];
+      const issues = nextEntries.map((e) => e.issueDate).filter(Boolean).sort();
+      if (issues.length > 0) ch.issueDate = issues[0];
+      const uniqueTitles = Array.from(new Set(nextEntries.map((e) => e.title).filter(Boolean)));
+      ch.title =
+        uniqueTitles.length > 1
+          ? uniqueTitles.slice(0, 2).join(' + ') + (uniqueTitles.length > 2 ? ` (+${uniqueTitles.length - 2})` : '')
+          : uniqueTitles[0] || ch.title;
+    } else if (Array.isArray(updates.entries) && updates.entries.length > 0) {
+      ch.entries = updates.entries.map((e) => ({
+        ...e,
+        tuitionFee: Math.max(0, Math.round(Number(e.tuitionFee) || 0)),
+        examFee: Math.max(0, Math.round(Number(e.examFee) || 0)),
+        otherFee: Math.max(0, Math.round(Number(e.otherFee) || 0)),
+        lateFine: Math.max(0, Math.round(Number(e.lateFine) || 0)),
+        amount:
+          Math.max(0, Math.round(Number(e.tuitionFee) || 0)) +
+          Math.max(0, Math.round(Number(e.examFee) || 0)) +
+          Math.max(0, Math.round(Number(e.otherFee) || 0)) +
+          Math.max(0, Math.round(Number(e.lateFine) || 0)),
+      }));
+      ch.tuitionFee = ch.entries.reduce((s, e) => s + e.tuitionFee, 0);
+      ch.examFee = ch.entries.reduce((s, e) => s + e.examFee, 0);
+      ch.otherFee = ch.entries.reduce((s, e) => s + e.otherFee, 0);
+      ch.fixedLateFine = ch.entries.reduce((s, e) => s + e.lateFine, 0);
+    }
+
     if (updates.title !== undefined && updates.title.trim()) ch.title = updates.title.trim();
+    if (updates.monthLabel !== undefined && updates.monthLabel.trim()) ch.monthLabel = updates.monthLabel.trim();
     if (updates.issueDate && /^\d{4}-\d{2}-\d{2}$/.test(updates.issueDate)) ch.issueDate = updates.issueDate;
     if (updates.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(updates.dueDate)) ch.dueDate = updates.dueDate;
-    if (updates.tuitionFee !== undefined) ch.tuitionFee = Math.max(0, Math.round(Number(updates.tuitionFee) || 0));
-    if (updates.examFee !== undefined) ch.examFee = Math.max(0, Math.round(Number(updates.examFee) || 0));
-    if (updates.otherFee !== undefined) ch.otherFee = Math.max(0, Math.round(Number(updates.otherFee) || 0));
-    if (updates.fixedLateFine !== undefined) ch.fixedLateFine = Math.max(0, Math.round(Number(updates.fixedLateFine) || 0));
+    if (!updates.removeEntryId && !updates.entries) {
+      if (updates.tuitionFee !== undefined) ch.tuitionFee = Math.max(0, Math.round(Number(updates.tuitionFee) || 0));
+      if (updates.examFee !== undefined) ch.examFee = Math.max(0, Math.round(Number(updates.examFee) || 0));
+      if (updates.otherFee !== undefined) ch.otherFee = Math.max(0, Math.round(Number(updates.otherFee) || 0));
+      if (updates.fixedLateFine !== undefined) ch.fixedLateFine = Math.max(0, Math.round(Number(updates.fixedLateFine) || 0));
+      if (updates.lateFine !== undefined && updates.fixedLateFine === undefined) {
+        ch.fixedLateFine = Math.max(0, Math.round(Number(updates.lateFine) || 0));
+      }
+      // If editing a single-entry challan directly, keep its history entry in sync
+      if (Array.isArray(ch.entries) && ch.entries.length === 1) {
+        const e0 = ch.entries[0];
+        e0.title = ch.title;
+        e0.issueDate = ch.issueDate;
+        e0.dueDate = ch.dueDate;
+        e0.tuitionFee = ch.tuitionFee;
+        e0.examFee = ch.examFee;
+        e0.otherFee = ch.otherFee;
+        e0.lateFine = ch.fixedLateFine || 0;
+        e0.amount = e0.tuitionFee + e0.examFee + e0.otherFee + e0.lateFine;
+      }
+    }
     if (updates.dailyFineRate !== undefined) ch.dailyFineRate = Math.max(0, Math.round(Number(updates.dailyFineRate) || 0));
     if (updates.graceDays !== undefined) ch.graceDays = Math.max(0, Math.round(Number(updates.graceDays) || 0));
     if (updates.autoLockOnOverdue !== undefined) ch.autoLockOnOverdue = Boolean(updates.autoLockOnOverdue);
 
     const today = getTodayDateKey();
-    ch.dailyFineRate = ch.dailyFineRate !== undefined ? ch.dailyFineRate : 50;
-    ch.graceDays = ch.graceDays !== undefined ? ch.graceDays : 5;
-    if (ch.dueDate && today > ch.dueDate && ch.status !== 'Paid') {
-      ch.daysLate = Math.max(0, diffDaysDateKeys(ch.dueDate, today));
-      ch.accumulatedLateFine = ch.daysLate * ch.dailyFineRate;
-    } else {
-      ch.daysLate = 0;
-      ch.accumulatedLateFine = 0;
-    }
-
-    if (updates.lateFine !== undefined && updates.fixedLateFine === undefined) {
-      ch.fixedLateFine = Math.max(0, Math.round(Number(updates.lateFine) || 0));
-    }
-    ch.lateFine = (ch.fixedLateFine || 0) + (ch.accumulatedLateFine || 0);
-
-    ch.baseAmount = ch.tuitionFee + ch.examFee + ch.otherFee + ch.lateFine;
     if (updates.scholarshipPercent !== undefined) {
       ch.scholarshipPercent = Math.max(0, Math.min(100, Number(updates.scholarshipPercent) || 0));
       ch.scholarshipReason = updates.scholarshipReason?.trim() || ch.scholarshipReason || 'Merit / Need Scholarship';
     }
-    ch.scholarshipAmount = Math.round((ch.baseAmount * (ch.scholarshipPercent || 0)) / 100);
-    ch.netAmount = Math.max(0, ch.baseAmount - ch.scholarshipAmount);
-
     if (updates.status) {
       ch.status = updates.status;
       if (updates.status === 'Paid') {
@@ -9751,6 +10205,7 @@ export class MarkItStore {
         ch.paidAt = undefined;
       }
     }
+    this.recomputeChallanTotals(ch, today);
 
     const stu = this.getUserById(ch.studentId);
     if (stu && ch.status === 'Paid') {
@@ -9765,7 +10220,7 @@ export class MarkItStore {
     const isScholarship = updates.scholarshipPercent !== undefined && updates.scholarshipPercent > 0;
     this.addAudit({
       category: 'roster',
-      badgeLabel: isScholarship ? `Scholarship ${ch.scholarshipPercent}%` : ch.status === 'Paid' ? 'Fee Paid' : 'Fee Updated',
+      badgeLabel: isScholarship ? `Scholarship ${ch.scholarshipPercent}%` : ch.status === 'Paid' ? 'Fee Paid' : updates.removeEntryId ? 'Entry Removed' : 'Fee Updated',
       title: `${ch.challanNo} · ${ch.studentName}`,
       target: `${ch.studentId} (${ch.className})`,
       actor: this.staffLabel(actorId),

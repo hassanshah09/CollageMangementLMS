@@ -3,8 +3,9 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Pure white monochrome graduation cap & book silhouette for Android notification small icon -->
+    <!-- Pure white MarkIt Campus shield crest with bold 'M' cutout for Android notification small icon -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M12,3L1,9L12,15L21,10.09V17H23V9L12,3ZM5,13.18V17.18L12,21L19,17.18V13.18L12,17L5,13.18Z" />
+        android:fillType="evenOdd"
+        android:pathData="M12,2L4,5.4V11.2C4,16.45 7.41,21.24 12,22.5C16.59,21.24 20,16.45 20,11.2V5.4L12,2ZM7.2,16.2V8.2H9.6L12,12.1L14.4,8.2H16.8V16.2H14.6V11.75L12.6,14.95H11.4L9.4,11.75V16.2H7.2Z" />
 </vector>

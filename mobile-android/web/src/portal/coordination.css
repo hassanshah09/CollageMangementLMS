@@ -1,0 +1,51 @@
+#paper-preview::backdrop {
+  background: #071931bb;
+}
+@media print {
+  @page {
+    size: A4;
+    margin: 0;
+  }
+  body:has(#paper-preview) > :not(#paper-preview),
+  #paper-preview > div {
+    display: none !important;
+  }
+  #paper-preview[open] {
+    position: static !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  #paper-preview canvas {
+    display: block;
+    box-shadow: none;
+    margin: 0;
+    width: 210mm;
+    height: 297mm;
+    break-after: page;
+  }
+  #paper-preview canvas:last-child {
+    break-after: auto;
+  }
+}
+@media screen {
+  body.fee-due::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: 99999;
+    pointer-events: none;
+    background: linear-gradient(
+      90deg,
+      #930016e6,
+      #ed002338 2%,
+      transparent 6%,
+      transparent 94%,
+      #ed002338 98%,
+      #930016e6
+    );
+  }
+}

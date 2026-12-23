@@ -70,3 +70,104 @@ export async function translateLesson(lines: string[], english: boolean) {
     return null;
   }
 }
+
+export interface ExtractedDiaryResult {
+  hasDiary: boolean;
+  diaryBullets: string[];
+  diaryText: string;
+  lessonBullets: string[];
+  lessonText: string;
+  isPureDiary: boolean;
+}
+
+const DIARY_INLINE_CUE_RE =
+  /(?:^|[\s،,.!؟۔\-•:])(?:today['’]?s?\s+diary|today\s+diary|daily\s+diary|class\s+diary|home\s*work|hw|diary|aaj\s+ki\s+diary|aj\s+ki\s+diary|aaj\s+ka\s+kaam|ghar\s+ka\s+kaam|آج\s+کی\s+ڈائری|ڈائری|آج\s+کا\s+کام|ہوم\s+ورک|گھر\s+کا\s+کام)\b\s*[:\-–،.]*\s*/i;
+
+const DIARY_MARKER_LINE_RE =
+  /^(?:today['’]?s?\s+diary|today\s+diary|daily\s+diary|class\s+diary|home\s*work|hw|diary|aaj\s+ki\s+diary|aj\s+ki\s+diary|aaj\s+ka\s+kaam|ghar\s+ka\s+kaam|آج\s+کی\s+ڈائری|ڈائری|آج\s+کا\s+کام|ہوم\s+ورک|گھر\s+کا\s+کام)\s*[:\-–،.]*\s*(.*)$/i;
+
+const LESSON_TAUGHT_LEAD_RE =
+  /^(?:aaj\s+hum(?:ne)?\s+(?:parh|padh|parha|padha|parhaya|padhaya)|today\s+we\s+(?:studied|learned|covered|taught)|آج\s+ہم\s+نے\s+(?:پڑھا|پڑھایا|سیکھا))/i;
+
+const TASK_VERB_HINT_RE =
+  /\b(?:learn|memorize|write|revise|complete|solve|do|practice|read|draw|bring|prepare|page\s*\d+|ex(?:ercise)?\s*\d+|q\s*\d+|yaad|likh|kar(?:na|ni|ne|o|en)|parhna|حل|یاد|لکھ|تیار|صفحہ|مشق|سوال)\b/i;
+
+export function extractDiaryFromLessonContent(
+  text?: string,
+  bullets?: string[],
+  explicitDiaryMode = false
+): ExtractedDiaryResult {
+  const cleanBullets = Array.isArray(bullets)
+    ? bullets.map((b) => String(b || '').trim().replace(/^[•\-\*]\s*/, '')).filter(Boolean)
+    : [];
+  const rawLines =
+    cleanBullets.length > 0
+      ? cleanBullets
+      : String(text || '')
+          .split(/\r?\n|[۔]+/)
+          .map((l) => l.trim().replace(/^[•\-\*\d.)]+\s*/, ''))
+          .filter(Boolean);
+
+  if (rawLines.length === 0) {
+    return {
+      hasDiary: false,
+      diaryBullets: [],
+      diaryText: '',
+      lessonBullets: [],
+      lessonText: '',
+      isPureDiary: false,
+    };
+  }
+
+  const diaryBullets: string[] = [];
+  const lessonBullets: string[] = [];
+  let inDiarySection = explicitDiaryMode;
+
+  for (const line of rawLines) {
+    const markerMatch = DIARY_MARKER_LINE_RE.exec(line);
+    if (markerMatch) {
+      inDiarySection = true;
+      const tail = (markerMatch[1] || '').trim();
+      if (tail) diaryBullets.push(tail);
+      continue;
+    }
+
+    const cueMatch = DIARY_INLINE_CUE_RE.exec(line);
+    if (cueMatch && typeof cueMatch.index === 'number') {
+      inDiarySection = true;
+      const before = line.slice(0, cueMatch.index).trim().replace(/[،,;:\-–]+$/, '').trim();
+      const after = line.slice(cueMatch.index + cueMatch[0].length).trim();
+      if (before && LESSON_TAUGHT_LEAD_RE.test(before)) {
+        lessonBullets.push(before);
+      } else if (before && !explicitDiaryMode) {
+        lessonBullets.push(before);
+      }
+      if (after) diaryBullets.push(after);
+      continue;
+    }
+
+    if (inDiarySection) {
+      diaryBullets.push(line);
+    } else if (TASK_VERB_HINT_RE.test(line) && LESSON_TAUGHT_LEAD_RE.test(rawLines.join(' '))) {
+      diaryBullets.push(line);
+    } else {
+      lessonBullets.push(line);
+    }
+  }
+
+  if (explicitDiaryMode && diaryBullets.length === 0 && lessonBullets.length > 0) {
+    diaryBullets.push(...lessonBullets.splice(0, lessonBullets.length));
+  }
+
+  const hasDiary = diaryBullets.length > 0;
+  const isPureDiary = hasDiary && lessonBullets.length === 0;
+
+  return {
+    hasDiary,
+    diaryBullets,
+    diaryText: diaryBullets.map((b) => `• ${b}`).join('\n'),
+    lessonBullets,
+    lessonText: lessonBullets.map((b) => `• ${b}`).join('\n'),
+    isPureDiary,
+  };
+}

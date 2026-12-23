@@ -1,21 +1,14 @@
 .campus-overlay,
 .campus-shell .fixed.inset-0[class*='backdrop-blur'] {
-  background: radial-gradient(ellipse at 20% 0, #35265f80, transparent 65%), #050b20db;
-  backdrop-filter: blur(11px);
+  background: rgba(4, 10, 24, 0.78);
+  backdrop-filter: blur(12px);
 }
-.install-picker,
-.tour-panel,
-#admin-launch-countdown-modal > div {
+.install-picker {
   color: #f7f9ff;
-  background:
-    radial-gradient(ellipse at 0 0, #38236a80, transparent 50%),
-    radial-gradient(ellipse at 98% 95%, #063e5666, transparent 52%), #101830;
-  border: 1px solid #ffffff26;
-  box-shadow:
-    inset 0 1px #ffffff17,
-    0 26px 110px #02041fb8,
-    0 0 75px #5348de22;
-  border-radius: 28px;
+  background: linear-gradient(155deg, #0d1b3d, #071026);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.55);
+  border-radius: 24px;
   padding: clamp(16px, 3vw, 30px);
   max-height: 94dvh;
   overflow: auto;
@@ -53,8 +46,7 @@
     0 0 0 5px #ffffff10,
     0 6px 23px #947eff33;
 }
-.install-picker h2,
-.tour-panel h2 {
+.install-picker h2 {
   font: 800 24px/1.25 var(--font-display);
   letter-spacing: -0.04em;
 }
@@ -247,70 +239,31 @@
   justify-content: center;
   font-size: 12px;
 }
-.tour-panel {
-  width: min(540px, 100%);
-  display: grid;
-  gap: 20px;
+.ob-stage {
+  background:
+    radial-gradient(ellipse 65% 55% at 15% 15%, rgba(245, 158, 11, 0.14), transparent 60%),
+    radial-gradient(ellipse 60% 50% at 88% 82%, rgba(37, 99, 235, 0.18), transparent 65%),
+    #050d21;
 }
-.tour-top {
-  justify-content: space-between;
-  color: #b9a9ff;
+.ob-card-float {
+  animation: obFloat 5.5s ease-in-out infinite;
 }
-.tour-top button {
-  font-size: 12px;
-  white-space: nowrap;
-  color: #dde7ff;
-  cursor: pointer;
+.ob-slide-in {
+  animation: obSlideIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
-.tour-track {
-  background: #ffffff1a;
-  border-radius: 5px;
-  overflow: hidden;
+@keyframes obFloat {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
 }
-.tour-track i {
-  display: block;
-  height: 4px;
-  background: linear-gradient(90deg, #9774ff, #58e1fa);
+@keyframes obSlideIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
-.tour-steps {
-  display: grid;
-  gap: 10px;
-}
-.tour-steps > div {
-  border-radius: 15px;
-  background: #ffffff09;
-  border-color: #ffffff17;
-  padding: 15px;
-}
-.tour-steps > div > span {
-  background: #916bff30;
-  color: #ceb8ff;
-  width: 40px;
-  height: 40px;
-  border-radius: 13px;
-}
-.tour-steps > div:nth-child(2) > span {
-  background: #0dceb424;
-  color: #4ae8cb;
-}
-.tour-steps > div:nth-child(3) > span {
-  background: #4387ff2b;
-  color: #84baff;
-}
-.tour-panel .font-bold {
-  color: #fff;
-  font-size: 14px;
-}
-.tour-panel button.bg-amber-400,
-#admin-launch-countdown-modal button.bg-amber-400 {
-  color: white;
-  background: linear-gradient(100deg, #7141dd, #3264d6);
-  border-radius: 12px;
-}
-.tour-emblem img {
-  margin: auto;
-  width: 70px;
-  height: 70px;
+@media (prefers-reduced-motion: reduce) {
+  .ob-card-float,
+  .ob-slide-in {
+    animation: none !important;
+  }
 }
 .campus-menu small {
   display: block;
@@ -574,15 +527,10 @@
   .action-strip b {
     margin: auto;
   }
-  .tour-panel {
-    gap: 14px;
-  }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .tour-panel,
-  .install-picker,
-  #admin-launch-countdown-modal > div {
-    animation: panel-in 0.27s ease-out;
+  .install-picker {
+    animation: panel-in 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
   .campus-shell button,
   .platform a {

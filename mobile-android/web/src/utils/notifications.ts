@@ -1,5 +1,5 @@
-import {send} from '../android';
 // Browser / Mobile Web Push (VAPID PushManager) & Audio Alert Helper
+import { bindAndroidAlerts, showAndroidAlert } from '../portal/android';
 
 let swRegistration: ServiceWorkerRegistration | null = null;
 
@@ -19,15 +19,77 @@ function buildUrl(apiBaseUrl: string, path: string): string {
   return clean ? `${clean}${path}` : path;
 }
 
-export async function registerNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> { return null; }
+export async function registerNotificationServiceWorker(): Promise<ServiceWorkerRegistration | null> {
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return null;
+  try {
+    swRegistration = await navigator.serviceWorker.register('/sw.js');
+    return swRegistration;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveSchoolLogoIconUrl(
+  schoolId?: string,
+  customLogo?: string,
+  apiBaseUrl = ''
+): string {
+  if (schoolId && customLogo) {
+    return buildUrl(
+      apiBaseUrl,
+      `/api/device/school-logo?schoolId=${encodeURIComponent(schoolId)}&v=${customLogo.length}`
+    );
+  }
+  return '/assets/markit-logo.jpg';
+}
 
 export async function syncDeviceUserToServiceWorker(
   deviceId: string,
   userId: string,
-  apiBaseUrl = ''
-) { send({type:"bind",deviceId,userId}); }
+  apiBaseUrl = '',
+  schoolLogoUrl = ''
+) {
+  // Always bind native Android APK Alerts service immediately on login/session restore
+  bindAndroidAlerts(userId, deviceId, schoolLogoUrl, apiBaseUrl);
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = swRegistration || (await navigator.serviceWorker.ready);
+    reg?.active?.postMessage({
+      type: 'SET_ACTIVE_DEVICE_USER',
+      deviceId,
+      userId,
+      apiBaseUrl,
+      schoolLogoUrl,
+    });
+    const regAny = reg as ServiceWorkerRegistration & {
+      sync?: { register: (tag: string) => Promise<void> };
+      periodicSync?: { register: (tag: string, opts?: { minInterval: number }) => Promise<void> };
+    };
+    try {
+      await regAny?.periodicSync?.register('markit-notif-periodic', { minInterval: 15 * 60 * 1000 });
+    } catch {
+      // periodicSync unsupported on this browser
+    }
+    try {
+      await regAny?.sync?.register('markit-notif-sync');
+    } catch {
+      // background sync unsupported
+    }
+  } catch {
+    // ignore
+  }
+}
 
-export async function clearDeviceUserInServiceWorker() { send({type:"bind",deviceId:"",userId:""}); }
+export async function clearDeviceUserInServiceWorker() {
+  bindAndroidAlerts('', '');
+  if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    const reg = swRegistration || (await navigator.serviceWorker.ready);
+    reg?.active?.postMessage({ type: 'CLEAR_DEVICE_USER' });
+  } catch {
+    // ignore
+  }
+}
 
 export function getNotificationPermissionState(): NotificationPermission | 'unsupported' {
   if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
@@ -183,8 +245,53 @@ export function playAlertChime() {
   }
 }
 
-export async function triggerDeviceNotification(title: string, body: string, tag?: string) { send({type:"alert",title,body,tag});
+export const LONG_ALERT_VIBRATION = [800, 250, 800, 250, 1000, 250, 800];
+
+export function vibrateAlert() {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(LONG_ALERT_VIBRATION);
+    }
+  } catch {
+    // vibration not supported or blocked
+  }
+}
+
+export async function triggerDeviceNotification(
+  title: string,
+  body: string,
+  tag?: string,
+  iconUrl?: string
+) {
   playAlertChime();
+  vibrateAlert();
+
+  const resolvedTag = tag || `markit-${Date.now()}`;
+  const resolvedIcon = iconUrl && iconUrl.trim() ? iconUrl.trim() : '/assets/markit-logo.jpg';
+  // Also forward immediately to Android APK native Alerts bridge when running inside the app
+  showAndroidAlert(resolvedTag, title, body, resolvedIcon);
+
+  // Forward immediately to Windows Desktop (.exe) Electron bridge if running in desktop app
+  const desktopBridge = (
+    window as unknown as {
+      markitDesktop?: {
+        showNotification?: (payload: {
+          title: string;
+          body: string;
+          icon?: string;
+          tag?: string;
+        }) => Promise<void>;
+      };
+    }
+  ).markitDesktop;
+  if (desktopBridge?.showNotification) {
+    void desktopBridge.showNotification({
+      title,
+      body,
+      icon: resolvedIcon,
+      tag: resolvedTag,
+    });
+  }
 
   if (typeof window === 'undefined' || !('Notification' in window)) return;
   if (Notification.permission !== 'granted') return;
@@ -196,17 +303,19 @@ export async function triggerDeviceNotification(title: string, body: string, tag
     if (swRegistration && typeof swRegistration.showNotification === 'function') {
       await swRegistration.showNotification(title, {
         body,
-        tag: tag || `markit-${Date.now()}`,
-        icon: '/assets/markit-logo.jpg',
-        badge: '/assets/markit-logo.jpg',
-        vibrate: [150, 80, 150],
+        tag: resolvedTag,
+        icon: resolvedIcon,
+        badge: '/assets/notif-badge.png',
+        requireInteraction: true,
+        renotify: true,
+        vibrate: LONG_ALERT_VIBRATION,
       } as NotificationOptions);
       return;
     }
     new Notification(title, {
       body,
-      tag: tag || `markit-${Date.now()}`,
-      icon: '/assets/markit-logo.jpg',
+      tag: resolvedTag,
+      icon: resolvedIcon,
     });
   } catch {
     // fallback silently when restricted in embedded iframe

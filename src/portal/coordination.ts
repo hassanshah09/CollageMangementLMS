@@ -6,8 +6,10 @@ import {
   VP_CORE_GRANTS,
   COORDINATOR_CORE_GRANTS,
   FINANCE_CORE_GRANTS,
+  DEFAULT_BUILT_IN_PROFILE_FIELDS,
   formatPendingElapsed,
   isOver24Hours,
+  type BuiltInProfileFieldConfig,
   type Grant,
   type Account,
   type AcademicRecord,
@@ -17,6 +19,52 @@ import {
   formatUserDisplayName,
   type CustomProfileField,
 } from '../types/markit';
+
+let editingBuiltInFieldId: string | null = null;
+let builderRoleFilter: 'all' | 'teacher' | 'student' = 'all';
+
+export function resolveBuiltInFields(list?: BuiltInProfileFieldConfig[]): BuiltInProfileFieldConfig[] {
+  return Array.isArray(list) && list.length > 0 ? list : DEFAULT_BUILT_IN_PROFILE_FIELDS;
+}
+
+export function isAcademicProfileIncomplete(
+  u: { id: string; name: string; role: string; className?: string },
+  r: AcademicRecord | undefined,
+  opts: { cvMandatory?: boolean; customFields?: CustomProfileField[]; builtInFields?: BuiltInProfileFieldConfig[] } = {}
+): { incomplete: boolean; missingLabels: string[]; missingKeys: Set<string> } {
+  const missingLabels: string[] = [];
+  const missingKeys = new Set<string>();
+  const builtIns = resolveBuiltInFields(opts.builtInFields).filter(
+    (f) => f.enabled && (f.targetRole === 'all' || f.targetRole === u.role)
+  );
+  const valFor = (id: string): string => {
+    if (id === 'name') return String(u.name || '').trim();
+    if (id === 'user_id') return String(u.id || '').trim();
+    if (!r) return '';
+    return String((r as unknown as Record<string, unknown>)[id] || '').trim();
+  };
+  for (const f of builtIns) {
+    if (f.id === 'user_id') continue;
+    if (f.isRequired && !valFor(f.id)) {
+      missingLabels.push(f.label);
+      missingKeys.add(f.id);
+    }
+  }
+  if (opts.cvMandatory && u.role === 'teacher' && !r?.cvName) {
+    missingLabels.push('CV Document');
+    missingKeys.add('cv');
+  }
+  const applicableCustom = (opts.customFields || []).filter(
+    (f) => f.targetRole === 'all' || f.targetRole === u.role
+  );
+  for (const cf of applicableCustom) {
+    if (cf.isRequired && cf.fieldType !== 'file' && !String(r?.custom?.[cf.id] || '').trim()) {
+      missingLabels.push(cf.label);
+      missingKeys.add(`custom_${cf.id}`);
+    }
+  }
+  return { incomplete: missingLabels.length > 0, missingLabels, missingKeys };
+}
 
 const btn =
   'rounded-xl px-4 py-2 bg-[#081A42] hover:bg-[#0B1F4B] text-white font-semibold cursor-pointer text-xs transition';
@@ -182,7 +230,11 @@ function accountCard(roleType: 'coordinator' | 'finance' | 'vice_principal' = 'c
   </details>`;
 }
 
-function renderCustomFieldInputs(fields: CustomProfileField[], saved: Record<string, string>) {
+function renderCustomFieldInputs(
+  fields: CustomProfileField[],
+  saved: Record<string, string>,
+  missingKeys: Set<string>
+) {
   if (!fields.length) return '';
   return `<div class="space-y-3 pt-2 border-t border-slate-100 dark:border-slate-800">
     <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">Additional School Form Fields</p>
@@ -190,36 +242,42 @@ function renderCustomFieldInputs(fields: CustomProfileField[], saved: Record<str
       ${fields
         .map((f) => {
           const val = saved[f.id] || '';
+          const isMissing = missingKeys.has(`custom_${f.id}`);
+          const errBorder = isMissing ? 'border-rose-500 ring-1 ring-rose-400/50 bg-rose-50/40 dark:bg-rose-950/20' : '';
           const reqAttr = f.isRequired && f.fieldType !== 'file' ? 'required' : '';
-          const star = f.isRequired ? ' *' : ' <span class="font-normal text-slate-400">(optional)</span>';
+          const star = f.isRequired
+            ? isMissing
+              ? ' <span class="text-rose-600 font-bold">* Required</span>'
+              : ' <span class="text-rose-600">*</span>'
+            : ' <span class="font-normal text-slate-400">(optional)</span>';
           const nameAttr = `custom_${f.id}`;
           if (f.fieldType === 'textarea') {
-            return `<label class="block sm:col-span-2 text-xs font-semibold text-slate-700 dark:text-slate-200">${e(f.label)}${star}
-              <textarea name="${e(nameAttr)}" data-custom-field="${e(f.id)}" rows="2" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field}">${e(val)}</textarea>
+            return `<label class="block sm:col-span-2 text-xs font-semibold ${isMissing ? 'text-rose-700 dark:text-rose-300' : 'text-slate-700 dark:text-slate-200'}">${e(f.label)}${star}
+              <textarea name="${e(nameAttr)}" data-custom-field="${e(f.id)}" rows="2" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field} ${errBorder}">${e(val)}</textarea>
             </label>`;
           }
           if (f.fieldType === 'select') {
             const opts = f.options || [];
-            return `<label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${e(f.label)}${star}
-              <select name="${e(nameAttr)}" data-custom-field="${e(f.id)}" ${reqAttr} class="${field}">
+            return `<label class="block text-xs font-semibold ${isMissing ? 'text-rose-700 dark:text-rose-300' : 'text-slate-700 dark:text-slate-200'}">${e(f.label)}${star}
+              <select name="${e(nameAttr)}" data-custom-field="${e(f.id)}" ${reqAttr} class="${field} ${errBorder}">
                 <option value="">Select an option…</option>
                 ${opts.map((o) => `<option value="${e(o)}" ${val === o ? 'selected' : ''}>${e(o)}</option>`).join('')}
               </select>
             </label>`;
           }
           if (f.fieldType === 'checkbox') {
-            return `<label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+            return `<label class="flex items-center gap-2.5 p-3 rounded-xl border ${isMissing ? 'border-rose-500 bg-rose-50/40 dark:bg-rose-950/20 text-rose-700 dark:text-rose-300' : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'} text-xs font-semibold cursor-pointer">
               <input type="checkbox" name="${e(nameAttr)}" data-custom-field="${e(f.id)}" data-custom-type="checkbox" ${val === 'Yes' ? 'checked' : ''} ${reqAttr} class="w-4 h-4 accent-[#081A42]">
               <span>${e(f.label)}${star}</span>
             </label>`;
           }
           if (f.fieldType === 'date' || f.fieldType === 'number') {
-            return `<label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${e(f.label)}${star}
-              <input type="${f.fieldType}" name="${e(nameAttr)}" data-custom-field="${e(f.id)}" value="${e(val)}" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field}">
+            return `<label class="block text-xs font-semibold ${isMissing ? 'text-rose-700 dark:text-rose-300' : 'text-slate-700 dark:text-slate-200'}">${e(f.label)}${star}
+              <input type="${f.fieldType}" name="${e(nameAttr)}" data-custom-field="${e(f.id)}" value="${e(val)}" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field} ${errBorder}">
             </label>`;
           }
-          return `<label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${e(f.label)}${star}
-            <input type="text" name="${e(nameAttr)}" data-custom-field="${e(f.id)}" value="${e(val)}" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field}">
+          return `<label class="block text-xs font-semibold ${isMissing ? 'text-rose-700 dark:text-rose-300' : 'text-slate-700 dark:text-slate-200'}">${e(f.label)}${star}
+            <input type="text" name="${e(nameAttr)}" data-custom-field="${e(f.id)}" value="${e(val)}" placeholder="${e(f.placeholder || '')}" ${reqAttr} class="${field} ${errBorder}">
           </label>`;
         })
         .join('')}
@@ -230,75 +288,150 @@ function renderCustomFieldInputs(fields: CustomProfileField[], saved: Record<str
 function record(
   u: { id: string; name: string; role: string; className?: string },
   r: AcademicRecord | undefined,
-  opts: { cvMandatory?: boolean; customFields?: CustomProfileField[] } = {}
+  opts: { cvMandatory?: boolean; customFields?: CustomProfileField[]; builtInFields?: BuiltInProfileFieldConfig[] } = {}
 ) {
   const teacher = u.role === 'teacher';
   const cvRequired = teacher && opts.cvMandatory === true;
+  const activeBuiltIns = resolveBuiltInFields(opts.builtInFields).filter(
+    (f) => f.enabled && (f.targetRole === 'all' || f.targetRole === u.role)
+  );
+  const builtInMap = new Map(activeBuiltIns.map((f) => [f.id, f]));
   const applicableFields = (opts.customFields || []).filter(
     (f) => f.targetRole === 'all' || f.targetRole === u.role
   );
-  return `<form data-desk="record" class="${box} border border-slate-200 dark:border-slate-700/80 rounded-2xl p-5 space-y-4">
+  const completeness = isAcademicProfileIncomplete(u, r, opts);
+  const isMissing = (k: string) => completeness.missingKeys.has(k);
+  const errCls = (k: string) =>
+    isMissing(k)
+      ? 'border-rose-500 ring-1 ring-rose-400/50 bg-rose-50/40 dark:bg-rose-950/20'
+      : '';
+  const lblCls = (k: string) =>
+    isMissing(k) ? 'text-rose-700 dark:text-rose-300' : 'text-slate-700 dark:text-slate-200';
+  const reqTag = (k: string, isReq?: boolean) =>
+    isReq
+      ? isMissing(k)
+        ? ' <span class="text-rose-600 font-bold">* Required</span>'
+        : ' <span class="text-rose-600">*</span>'
+      : ' <span class="font-normal text-slate-400">(optional)</span>';
+
+  const valMap: Record<string, string> = {
+    name: u.name || '',
+    phone: r?.phone || '',
+    cnic: r?.cnic || '',
+    dob: r?.dob || '',
+    city: r?.city || '',
+    address: r?.address || '',
+    qualification: r?.qualification || (!teacher ? u.className || '' : ''),
+    history: r?.history || '',
+    emergencyContact: r?.emergencyContact || '',
+    bloodGroup: r?.bloodGroup || '',
+  };
+
+  const renderBuiltInControl = (cfg: BuiltInProfileFieldConfig) => {
+    if (cfg.id === 'user_id') return '';
+    const k = cfg.id;
+    const reqAttr = cfg.isRequired ? 'required' : '';
+    const val = valMap[k] || '';
+    if (k === 'qualification') {
+      return `<label class="block sm:col-span-2 text-xs font-semibold ${lblCls(k)}">${e(cfg.label)}${reqTag(k, cfg.isRequired)}
+        <textarea class="${field} ${errCls(k)}" name="qualification" rows="2" placeholder="${teacher ? 'e.g. M.Sc Mathematics, B.Ed' : 'e.g. Class 9 Science'}" ${reqAttr} maxlength="1200">${e(val)}</textarea>
+      </label>`;
+    }
+    if (k === 'history') {
+      return `<label class="block sm:col-span-2 text-xs font-semibold ${lblCls(k)}">${e(cfg.label)}${reqTag(k, cfg.isRequired)}
+        <textarea class="${field} ${errCls(k)}" name="history" rows="3" placeholder="e.g. Previous school or university" ${reqAttr} maxlength="2000">${e(val)}</textarea>
+      </label>`;
+    }
+    if (k === 'dob') {
+      return `<label class="block text-xs font-semibold ${lblCls(k)}">${e(cfg.label)}${reqTag(k, cfg.isRequired)}
+        <input class="${field} ${errCls(k)}" name="dob" type="date" value="${e(val)}" ${reqAttr}>
+      </label>`;
+    }
+    if (k === 'bloodGroup') {
+      const groups = ['A+', 'A-', 'B+', 'B-', 'O+', 'O-', 'AB+', 'AB-'];
+      return `<label class="block text-xs font-semibold ${lblCls(k)}">${e(cfg.label)}${reqTag(k, cfg.isRequired)}
+        <select class="${field} ${errCls(k)}" name="bloodGroup" ${reqAttr}>
+          <option value="">Select blood group…</option>
+          ${groups.map((g) => `<option value="${g}" ${val === g ? 'selected' : ''}>${g}</option>`).join('')}
+        </select>
+      </label>`;
+    }
+    const placeholders: Record<string, string> = {
+      name: 'e.g. Muhammad Abbas',
+      phone: 'e.g. 0300-1234567',
+      cnic: 'e.g. 35202-1234567-1',
+      city: 'e.g. Lahore / Rawalpindi',
+      address: 'Street, sector, area',
+      emergencyContact: 'e.g. Parent / Guardian phone',
+    };
+    const inputType = k === 'phone' || k === 'emergencyContact' ? 'tel' : 'text';
+    return `<label class="block text-xs font-semibold ${lblCls(k)}">${e(cfg.label)}${reqTag(k, cfg.isRequired)}
+      <input class="${field} ${errCls(k)}" name="${e(k)}" type="${inputType}" value="${e(val)}" placeholder="${e(placeholders[k] || '')}" ${reqAttr}>
+    </label>`;
+  };
+
+  return `<form data-desk="record" data-record-user="${e(u.id)}" class="${box} border ${completeness.incomplete ? 'border-rose-300 dark:border-rose-800/80' : 'border-slate-200 dark:border-slate-700/80'} rounded-2xl p-4 sm:p-5 space-y-4">
     <input type="hidden" name="id" value="${e(u.id)}">
     <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-700/60">
       <div>
         <h3 class="text-base font-extrabold text-[#081A42] dark:text-white">${teacher ? 'Teacher Academic Profile &amp; CV' : 'Student Academic Profile'}</h3>
         <p class="text-xs text-slate-500 dark:text-slate-400">${e(u.className || u.id)} · ID: <span class="font-mono font-semibold">${e(u.id)}</span></p>
       </div>
-      ${
-        r
-          ? '<span class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 text-[11px] font-bold">Profile Saved</span>'
-          : '<span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-200 text-[11px] font-bold">Incomplete</span>'
-      }
+      <span data-record-badge class="px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+        completeness.incomplete
+          ? 'bg-rose-100 text-rose-800 border border-rose-300 dark:bg-rose-950/70 dark:text-rose-200 dark:border-rose-800'
+          : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+      }">${completeness.incomplete ? 'Incomplete' : 'Profile Complete'}</span>
     </div>
     ${
+      completeness.incomplete
+        ? `<div data-record-incomplete-banner class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-start gap-2">
+            <span class="font-extrabold shrink-0">!</span>
+            <div>
+              <p class="font-bold">Profile Incomplete — Please fill the red-highlighted fields:</p>
+              <p class="text-[11px] mt-0.5">${e(completeness.missingLabels.join(' · '))}</p>
+            </div>
+          </div>`
+        : ''
+    }
+    ${
       teacher
-        ? `<div class="rounded-xl bg-[#081A42]/5 dark:bg-[#0B1F4B]/60 border border-dashed border-[#081A42]/30 dark:border-[#D4BA6C]/40 p-4 space-y-2">
+        ? `<div class="rounded-xl bg-[#081A42]/5 dark:bg-[#0B1F4B]/60 border border-dashed ${isMissing('cv') ? 'border-rose-500 bg-rose-50/40' : 'border-[#081A42]/30 dark:border-[#D4BA6C]/40'} p-4 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">Step 1 · Upload CV ${cvRequired ? '(Required *)' : '(Optional — Auto-fills form)'}</span>
+              <span class="text-xs font-extrabold uppercase tracking-wide ${isMissing('cv') ? 'text-rose-700 dark:text-rose-300' : 'text-[#081A42] dark:text-[#FFBA05]'}">Upload CV ${cvRequired ? '(Required *)' : '(Optional — Auto-fills form)'}</span>
               <span class="text-[11px] text-slate-500 dark:text-slate-400">PDF, DOCX or TXT · up to 8 MB</span>
             </div>
             <input type="file" name="file" class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:bg-[#081A42] file:text-white file:text-xs file:font-bold hover:file:bg-[#0B1F4B] cursor-pointer" accept=".pdf,.txt,.docx" ${cvRequired && !r?.cvName ? 'required' : ''}>
-            <div data-hint class="text-xs text-slate-500 dark:text-slate-400 min-h-[1rem]">Select a CV file to automatically fill Name, Date of Birth, City, Address, Qualification, and Education History.</div>
+            <div data-hint class="text-xs text-slate-500 dark:text-slate-400 min-h-[1rem]">Select a CV file to automatically fill matching details.</div>
             ${r?.cvName ? `<button type="button" class="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 bg-[#0B1F4B] text-white font-semibold cursor-pointer text-xs" data-cv="${e(u.id)}" data-name="${e(r.cvName)}">Download saved CV: ${e(r.cvName)}</button>` : ''}
           </div>`
         : ''
     }
     <div class="space-y-3">
-      <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">${teacher ? 'Step 2 · Personal Details' : 'Step 1 · Personal Details'}</p>
+      <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">Profile Details</p>
       <div class="grid sm:grid-cols-2 gap-3">
-        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Full Name *
-          <input class="${field}" name="name" value="${e(u.name)}" placeholder="e.g. Ayesha Khan" required>
-        </label>
-        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Date of Birth${teacher ? '' : ' *'}
-          <input class="${field}" name="dob" type="date" value="${e(r?.dob || '')}" ${teacher ? '' : 'required'}>
-        </label>
-        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">City / Village
-          <input class="${field}" name="city" value="${e(r?.city || '')}" placeholder="e.g. Rawalpindi">
-        </label>
-        <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Home Address
-          <input class="${field}" name="address" value="${e(r?.address || '')}" placeholder="Street, sector, area">
-        </label>
+        ${activeBuiltIns.map((cfg) => renderBuiltInControl(cfg)).join('')}
+        ${!builtInMap.has('name') ? `<input type="hidden" name="name" value="${e(u.name)}">` : ''}
       </div>
     </div>
-    <div class="space-y-3">
-      <p class="text-xs font-extrabold uppercase tracking-wide text-[#081A42] dark:text-[#FFBA05]">${teacher ? 'Step 3 · Qualifications &amp; Education' : 'Step 2 · Class &amp; Education'}</p>
-      <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${teacher ? 'Qualifications *' : 'Current Class / Qualification *'}
-        <textarea class="${field}" name="qualification" rows="2" placeholder="${teacher ? 'e.g. M.Sc Mathematics, B.Ed' : 'e.g. Class 9 Science'}" required maxlength="1200">${e(r?.qualification || (!teacher ? u.className : ''))}</textarea>
-      </label>
-      <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Previous Education &amp; Institutions <span class="font-normal text-slate-400">(optional)</span>
-        <textarea class="${field}" name="history" rows="3" placeholder="e.g. University of Peshawar (2019–2021)" maxlength="2000">${e(r?.history || '')}</textarea>
-      </label>
-    </div>
-    ${renderCustomFieldInputs(applicableFields, r?.custom || {})}
-    <div class="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-      <button class="rounded-xl px-5 py-2.5 bg-[#081A42] hover:bg-[#0B1F4B] text-white font-bold cursor-pointer text-xs">Save Academic Profile</button>
+    ${renderCustomFieldInputs(applicableFields, r?.custom || {}, completeness.missingKeys)}
+    <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+      <span data-record-autosave-status class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Changes save automatically</span>
+      <button class="rounded-xl px-5 py-2.5 bg-[#081A42] hover:bg-[#0B1F4B] text-white font-bold cursor-pointer text-xs min-h-[40px]">Save Now</button>
     </div>
   </form>`;
 }
 
 function renderFormBuilder(state: PortalState): string {
   const cvMandatory = state.desk?.cvMandatory === true;
-  const fields = state.customProfileFields || [];
+  const allBuiltIns = resolveBuiltInFields(state.desk?.builtInFormFields);
+  const visibleBuiltIns = allBuiltIns.filter(
+    (f) => f.enabled && (builderRoleFilter === 'all' || f.targetRole === 'all' || f.targetRole === builderRoleFilter)
+  );
+  const disabledBuiltInsCount = allBuiltIns.filter((f) => !f.enabled).length;
+  const fields = (state.customProfileFields || []).filter(
+    (f) => builderRoleFilter === 'all' || f.targetRole === 'all' || f.targetRole === builderRoleFilter
+  );
   const typeLabels: Record<string, string> = {
     text: 'Short Text',
     textarea: 'Long Answer',
@@ -308,64 +441,88 @@ function renderFormBuilder(state: PortalState): string {
     checkbox: 'Checkbox',
     file: 'File Upload',
   };
+  const roleLabel = (r: string) => (r === 'teacher' ? 'Teachers Only' : r === 'student' ? 'Students Only' : 'All Users');
 
   return `<div class="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
     <div class="h-2 bg-gradient-to-r from-[#081A42] via-[#13368a] to-[#FFBA05]"></div>
-    <div class="p-5 space-y-5">
+    <div class="p-4 sm:p-5 space-y-5">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 class="text-base font-extrabold text-[#081A42] dark:text-white">Profile Form Builder (Google-Form Style)</h3>
-          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">View default built-in profile fields, choose whether Teacher CV is mandatory, and add custom required or optional questions for Teachers &amp; Students.</p>
+          <h3 class="text-base font-extrabold text-[#081A42] dark:text-white">Profile Form Builder</h3>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Edit, require, reorder, or delete any profile field for Teachers &amp; Students.</p>
         </div>
-        <label class="inline-flex items-center gap-3 px-3.5 py-2 rounded-xl border ${cvMandatory ? 'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 dark:border-emerald-800' : 'border-slate-200 bg-slate-50 dark:bg-slate-800 dark:border-slate-700'} cursor-pointer text-xs font-bold">
-          <input type="checkbox" id="cv-mandatory-toggle" ${cvMandatory ? 'checked' : ''} class="w-4 h-4 accent-[#081A42]">
-          <span class="${cvMandatory ? 'text-emerald-900 dark:text-emerald-200' : 'text-slate-700 dark:text-slate-200'}">CV Mandatory for Teachers: ${cvMandatory ? 'ON' : 'OFF (Optional)'}</span>
-        </label>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
+            <button type="button" data-builder-role-filter="all" class="h-8 px-2.5 rounded-lg font-bold cursor-pointer ${builderRoleFilter === 'all' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">All</button>
+            <button type="button" data-builder-role-filter="teacher" class="h-8 px-2.5 rounded-lg font-bold cursor-pointer ${builderRoleFilter === 'teacher' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Teachers</button>
+            <button type="button" data-builder-role-filter="student" class="h-8 px-2.5 rounded-lg font-bold cursor-pointer ${builderRoleFilter === 'student' ? 'bg-[#081A42] text-[#FFBA05]' : 'text-slate-600 dark:text-slate-300'}">Students</button>
+          </div>
+          <label class="inline-flex items-center gap-2.5 px-3 py-2 rounded-xl border ${cvMandatory ? 'border-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 dark:border-emerald-800' : 'border-slate-200 bg-slate-50 dark:bg-slate-800 dark:border-slate-700'} cursor-pointer text-xs font-bold">
+            <input type="checkbox" id="cv-mandatory-toggle" ${cvMandatory ? 'checked' : ''} class="w-4 h-4 accent-[#081A42]">
+            <span class="${cvMandatory ? 'text-emerald-900 dark:text-emerald-200' : 'text-slate-700 dark:text-slate-200'}">Teacher CV: ${cvMandatory ? 'Required' : 'Optional'}</span>
+          </label>
+        </div>
       </div>
 
-      <!-- Default Built-In Profile Fields Summary (Standard for Teachers & Students) -->
+      <!-- Editable Default Built-In Profile Fields -->
       <div class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700 space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <h4 class="font-display text-xs font-extrabold uppercase tracking-wider text-[#081A42] dark:text-amber-300">Default Built-In Profile Fields (Standard)</h4>
-          <span class="text-[10px] font-bold text-slate-500 bg-white dark:bg-slate-900 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">Always Included in Profile</span>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h4 class="font-display text-xs font-extrabold uppercase tracking-wider text-[#081A42] dark:text-amber-300">Default Profile Fields (${visibleBuiltIns.length})</h4>
+          ${
+            disabledBuiltInsCount > 0
+              ? `<button type="button" data-builtin-restore class="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#081A42] text-[11px] font-bold cursor-pointer">Restore ${disabledBuiltInsCount} Removed Field(s)</button>`
+              : `<span class="text-[11px] font-medium text-slate-500">Tap Edit, Required, or Delete on any field</span>`
+          }
         </div>
-        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 text-xs">
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">1. Full Name</span>
-            <span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 text-[10px] font-bold">Required</span>
-          </div>
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">2. User ID / Email</span>
-            <span class="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300 text-[10px] font-bold">Required</span>
-          </div>
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">3. Phone Number</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
-          </div>
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">4. CNIC / B-Form</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
-          </div>
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">5. Date of Birth</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
-          </div>
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">6. Home Address</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
-          </div>
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">7. Qualification / Grade</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
-          </div>
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">8. Emergency Contact</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
-          </div>
-          <div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center justify-between gap-2">
-            <span class="font-bold text-slate-800 dark:text-white">9. Blood Group</span>
-            <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px] font-bold">Optional</span>
-          </div>
+        <div class="space-y-2">
+          ${visibleBuiltIns
+            .map((bf, idx) => {
+              if (editingBuiltInFieldId === bf.id) {
+                return `<form data-desk="builtin-edit" class="p-3.5 rounded-xl border-2 border-[#081A42] dark:border-[#FFBA05] bg-white dark:bg-slate-900 space-y-2.5 text-xs">
+                  <input type="hidden" name="fieldId" value="${e(bf.id)}">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-extrabold text-[#081A42] dark:text-[#FFBA05]">Editing Field: ${e(bf.label)}</span>
+                    <button type="button" data-builtin-edit-cancel class="ui-btn-secondary ui-btn-sm">Cancel</button>
+                  </div>
+                  <div class="grid sm:grid-cols-2 gap-2.5">
+                    <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Field Label *
+                      <input name="label" required maxlength="120" value="${e(bf.label)}" class="${field}">
+                    </label>
+                    <label class="block text-[11px] font-bold text-slate-600 dark:text-slate-300">Show To
+                      <select name="targetRole" class="${field}">
+                        <option value="all" ${bf.targetRole === 'all' ? 'selected' : ''}>Both Teachers &amp; Students</option>
+                        <option value="teacher" ${bf.targetRole === 'teacher' ? 'selected' : ''}>Teachers Only</option>
+                        <option value="student" ${bf.targetRole === 'student' ? 'selected' : ''}>Students Only</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="flex items-center justify-between gap-2 pt-1">
+                    <label class="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
+                      <input type="checkbox" name="isRequired" ${bf.isRequired ? 'checked' : ''} class="w-4 h-4 accent-[#081A42]"> Required (*)
+                    </label>
+                    <button type="submit" class="${btn}">Save Field</button>
+                  </div>
+                </form>`;
+              }
+              return `<div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div class="min-w-0">
+                  <p class="font-bold text-slate-900 dark:text-white">${idx + 1}. ${e(bf.label)} ${bf.isRequired ? '<span class="text-rose-600">*</span>' : ''}</p>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Built-in · Show To: <strong>${e(roleLabel(bf.targetRole))}</strong></p>
+                </div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button type="button" data-builtin-edit="${e(bf.id)}" class="ui-btn-secondary ui-btn-sm">Edit</button>
+                  <button type="button" data-builtin-move="${e(bf.id)}" data-dir="up" ${idx === 0 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer">↑</button>
+                  <button type="button" data-builtin-move="${e(bf.id)}" data-dir="down" ${idx === visibleBuiltIns.length - 1 ? 'disabled' : ''} class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 cursor-pointer">↓</button>
+                  <button type="button" data-builtin-toggle-req="${e(bf.id)}" class="px-2.5 py-1 rounded-lg font-bold cursor-pointer ${bf.isRequired ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300' : 'bg-slate-100 text-slate-700 dark:bg-slate-700 dark:text-slate-200'}">${bf.isRequired ? 'Required' : 'Optional'}</button>
+                  ${
+                    bf.lockedDelete
+                      ? `<span class="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 text-[10px] font-semibold">Login Key</span>`
+                      : `<button type="button" data-builtin-delete="${e(bf.id)}" class="ui-btn-danger ui-btn-sm">Delete</button>`
+                  }
+                </div>
+              </div>`;
+            })
+            .join('')}
         </div>
       </div>
 
@@ -518,15 +675,18 @@ function queries(s: PortalState, staff: boolean) {
 export function myRecord(s: PortalState, profile: boolean) {
   if (!s.desk || s.isDemoMode || s.currentUser.mustSetupProfile) return '';
   const r = s.desk.records?.[0]?.record;
+  const opts = {
+    cvMandatory: s.desk.cvMandatory,
+    customFields: s.customProfileFields,
+    builtInFields: s.desk.builtInFormFields,
+  };
+  const status = isAcademicProfileIncomplete(s.currentUser, r, opts);
   if (!profile)
-    return r
+    return !status.incomplete
       ? ''
-      : `<button class="w-full text-left rounded-xl bg-red-100 text-red-900 p-3 font-semibold" data-nav-tab="profile">Profile incomplete · Complete your academic record ${s.currentUser.role === 'teacher' && s.desk.cvMandatory ? 'and upload your CV' : ''} →</button>`;
+      : `<button class="w-full text-left rounded-xl bg-rose-100 border border-rose-300 text-rose-900 dark:bg-rose-950/60 dark:border-rose-800 dark:text-rose-200 p-3 font-semibold flex items-center justify-between gap-2 cursor-pointer" data-nav-tab="profile"><span><strong class="text-rose-700 dark:text-rose-300">Profile Incomplete:</strong> Fill ${e(status.missingLabels.slice(0, 3).join(', '))}${status.missingLabels.length > 3 ? ` +${status.missingLabels.length - 3} more` : ''}</span><span class="shrink-0 font-bold">Complete →</span></button>`;
   return (
-    record(s.currentUser, r, {
-      cvMandatory: s.desk.cvMandatory,
-      customFields: s.customProfileFields,
-    }) +
+    record(s.currentUser, r, opts) +
     section(
       'Support requests',
       `<form data-desk="ask" class="space-y-2">${text('Question (use Leave Requests for leave)', 'question', '', 'required maxlength="1500"')}<button class="${btn}">Send request</button></form>` +
@@ -577,10 +737,15 @@ export function desk(s: PortalState, date: string, resets: string) {
     list
       .map(({ u, r }) => {
         const hay = [u.id, u.name, u.nickname || '', u.className || '', u.role].join(' ').toLowerCase();
+        const inc = isAcademicProfileIncomplete(u, r, {
+          cvMandatory: d.cvMandatory,
+          customFields: s.customProfileFields,
+          builtInFields: d.builtInFormFields,
+        });
         return `<div data-person-group="${roleKey}" data-person="${e(hay)}" ${recordsSearchText && !hay.includes(recordsSearchText.toLowerCase()) ? 'hidden' : ''}>
           ${section(
-            `${formatUserDisplayName(u.name, u.nickname, u.id)} · ${u.id} · ${u.className || u.role}${r ? '' : ' · Incomplete'}`,
-            record(u, r, { cvMandatory: d.cvMandatory, customFields: s.customProfileFields })
+            `${formatUserDisplayName(u.name, u.nickname, u.id)} · ${u.id} · ${u.className || u.role}${inc.incomplete ? ' · Incomplete' : ''}`,
+            record(u, r, { cvMandatory: d.cvMandatory, customFields: s.customProfileFields, builtInFields: d.builtInFormFields })
           )}
         </div>`;
       })
@@ -1224,12 +1389,15 @@ export function bindDesk(
 
   document.querySelectorAll<HTMLElement>('[data-form-delete]').forEach((b) => {
     b.onclick = async () => {
+      if (b.dataset.busy === '1') return;
+      b.dataset.busy = '1';
       try {
         if (editingFormFieldId === b.dataset.formDelete) editingFormFieldId = null;
         await send({ action: 'form-delete', fieldId: b.dataset.formDelete });
         await reload();
         toast('Form question removed.');
       } catch (err) {
+        b.dataset.busy = '';
         toast(String(err));
       }
     };
@@ -1251,6 +1419,73 @@ export function bindDesk(
         await reload();
       } catch (err) {
         toast(String(err));
+      }
+    };
+  });
+
+  // Built-In Form Builder Actions
+  document.querySelectorAll<HTMLElement>('[data-builder-role-filter]').forEach((b) => {
+    b.onclick = () => {
+      const val = b.dataset.builderRoleFilter;
+      builderRoleFilter = val === 'teacher' ? 'teacher' : val === 'student' ? 'student' : 'all';
+      void reload();
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-builtin-edit]').forEach((b) => {
+    b.onclick = () => {
+      editingBuiltInFieldId = b.dataset.builtinEdit || null;
+      void reload();
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-builtin-edit-cancel]').forEach((b) => {
+    b.onclick = () => {
+      editingBuiltInFieldId = null;
+      void reload();
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-builtin-delete]').forEach((b) => {
+    b.onclick = async () => {
+      if (b.dataset.busy === '1') return;
+      b.dataset.busy = '1';
+      try {
+        if (editingBuiltInFieldId === b.dataset.builtinDelete) editingBuiltInFieldId = null;
+        await send({ action: 'builtin-delete', fieldId: b.dataset.builtinDelete });
+        await reload();
+        toast('Profile field removed.');
+      } catch (err) {
+        b.dataset.busy = '';
+        toast(err instanceof Error ? err.message : String(err));
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-builtin-toggle-req]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'builtin-toggle-req', fieldId: b.dataset.builtinToggleReq });
+        await reload();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-builtin-move]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'builtin-move', fieldId: b.dataset.builtinMove, dir: b.dataset.dir });
+        await reload();
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
+      }
+    };
+  });
+  document.querySelectorAll<HTMLElement>('[data-builtin-restore]').forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await send({ action: 'builtin-restore' });
+        await reload();
+        toast('Default profile fields restored.');
+      } catch (err) {
+        toast(err instanceof Error ? err.message : String(err));
       }
     };
   });
@@ -1433,12 +1668,13 @@ export function bindDesk(
           custom,
         });
         if (deskAction === 'form-edit') editingFormFieldId = null;
+        if (deskAction === 'builtin-edit') editingBuiltInFieldId = null;
         await reload();
         toast(
           deskAction === 'form-add'
             ? 'Custom form question added!'
-            : deskAction === 'form-edit'
-            ? 'Form question updated!'
+            : deskAction === 'form-edit' || deskAction === 'builtin-edit'
+            ? 'Form field updated!'
             : 'Saved successfully'
         );
       } catch (err) {
@@ -1447,5 +1683,79 @@ export function bindDesk(
         submit.disabled = false;
       }
     };
+
+    // Real-time focus-safe auto-save on Academic Record forms (no full DOM re-render while typing)
+    if (f.dataset.desk === 'record') {
+      let timer: number | null = null;
+      const statusEl = f.querySelector<HTMLElement>('[data-record-autosave-status]');
+      const runAutoSave = async () => {
+        if (timer) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        const data = new FormData(f);
+        data.delete('file');
+        const custom: Record<string, string | boolean> = {};
+        f.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('[data-custom-field]').forEach(
+          (el) => {
+            const fid = el.dataset.customField!;
+            custom[fid] = el instanceof HTMLInputElement && el.type === 'checkbox' ? el.checked : el.value.trim();
+          }
+        );
+        if (statusEl) statusEl.textContent = 'Saving…';
+        try {
+          await send({
+            ...Object.fromEntries(data),
+            action: 'record',
+            autosave: true,
+            custom,
+          });
+          if (statusEl) {
+            statusEl.textContent = 'Saved automatically ✓';
+            statusEl.className = 'text-[11px] font-bold text-emerald-600 dark:text-emerald-400';
+          }
+          // Update profile card display name immediately if on My Profile
+          const newName = String(data.get('name') || '').trim();
+          if (newName.length >= 2) {
+            document.querySelectorAll<HTMLElement>('[data-live-profile-name]').forEach((h) => {
+              if (!f.dataset.recordUser || h.dataset.liveProfileUser === f.dataset.recordUser) {
+                h.textContent = newName;
+              }
+            });
+          }
+        } catch (err) {
+          if (statusEl) {
+            statusEl.textContent = err instanceof Error ? err.message : 'Check required fields';
+            statusEl.className = 'text-[11px] font-bold text-rose-600 dark:text-rose-400';
+          }
+        }
+      };
+
+      const scheduleAutoSave = () => {
+        if (statusEl) {
+          statusEl.textContent = 'Unsaved edits · saving…';
+          statusEl.className = 'text-[11px] font-semibold text-amber-600 dark:text-amber-400';
+        }
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(() => void runAutoSave(), 550);
+      };
+
+      f.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input:not([type="file"]), textarea, select').forEach(
+        (el) => {
+          el.addEventListener('input', () => {
+            if (el.hasAttribute('required')) {
+              const empty = !String((el as HTMLInputElement).value || '').trim();
+              el.classList.toggle('border-rose-500', empty);
+              el.classList.toggle('ring-1', empty);
+              el.classList.toggle('ring-rose-400/50', empty);
+            }
+            scheduleAutoSave();
+          });
+          el.addEventListener('change', () => {
+            void runAutoSave();
+          });
+        }
+      );
+    }
   });
 }

@@ -443,7 +443,7 @@
 @media print {
   @page {
     size: A4 portrait;
-    margin: 12mm;
+    margin: 6mm;
   }
   html,
   body {
@@ -571,21 +571,57 @@ body.markit-scroll-locked {
   touch-action: pan-y;
 }
 
-/* Clean 3-Copy Family Voucher Landscape Print Support */
+/* Clean 3-Copy Family Voucher Single-Page Full-A4 Print Support (B&W Ready) */
+@page voucher-sheet {
+  size: A4 landscape;
+  margin: 5mm;
+}
+
 @media print {
   #printable-family-voucher-3copy,
   #printable-family-voucher-3copy * {
     visibility: visible !important;
   }
   #printable-family-voucher-3copy {
-    position: absolute !important;
-    left: 0 !important;
-    top: 0 !important;
+    page: voucher-sheet;
+    position: fixed !important;
+    inset: 0 !important;
     width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
     background: #ffffff !important;
     color: #000000 !important;
-    padding: 4mm !important;
+    padding: 3mm !important;
+    border: none !important;
+    border-radius: 0 !important;
     box-shadow: none !important;
+    box-sizing: border-box !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: stretch !important;
+    overflow: hidden !important;
+  }
+  #printable-family-voucher-3copy .voucher-3col-grid {
+    display: grid !important;
+    grid-template-columns: 1fr auto 1fr auto 1fr !important;
+    align-items: stretch !important;
+    width: 100% !important;
+    height: 100% !important;
+    gap: 0 !important;
+  }
+  #printable-family-voucher-3copy .voucher-3col-grid > div[aria-hidden="true"] {
+    display: flex !important;
+  }
+  #printable-family-voucher-3copy .voucher-portrait-slip {
+    height: 100% !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    box-shadow: none !important;
+    border-color: #000000 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    filter: grayscale(100%) contrast(1.08);
   }
 }
 
@@ -656,9 +692,73 @@ html.dark .card-3d:hover {
   }
   .sidebar-submenu,
   .popover-elevated,
-  .card-jump-highlight {
+  .card-jump-highlight,
+  .card-deleting {
     animation: none !important;
+    transition: none !important;
   }
 }
+
+/* Smooth, glitch-free card delete collapse */
+.card-deleting {
+  opacity: 0 !important;
+  transform: scale(0.97) translateY(-4px) !important;
+  max-height: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  border-width: 0 !important;
+  overflow: hidden !important;
+  pointer-events: none !important;
+  transition: opacity 0.2s ease, transform 0.2s ease, max-height 0.24s ease, margin 0.24s ease, padding 0.24s ease;
+}
+
+/* Mobile 44px touch targets & elevated 3D tactile feedback */
+@media (max-width: 639px) {
+  .card-surface-3d button:not(.ui-btn-sm):not([data-compact-btn]),
+  .card-surface-3d a.ui-btn-primary,
+  .card-surface-3d a.ui-btn-secondary,
+  .card-surface-3d a.ui-btn-accent {
+    min-height: 44px;
+  }
+  .card-surface-3d:active {
+    transform: scale(0.992);
+  }
+}
+
+/* Mobile drawer spring slide-in */
+@keyframes drawerSlideIn {
+  from {
+    transform: translateX(-100%);
+    opacity: 0.6;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.animate-drawer-slide {
+  animation: drawerSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Audio Guide wave bar animation */
+@keyframes audioWaveBar {
+  0%, 100% { height: 4px; }
+  50% { height: 16px; }
+}
+
+.audio-wave-bar {
+  display: inline-block;
+  width: 3px;
+  height: 12px;
+  background-color: currentColor;
+  border-radius: 9999px;
+  animation: audioWaveBar 0.8s ease-in-out infinite;
+}
+.audio-wave-bar:nth-child(2) { animation-delay: 0.15s; }
+.audio-wave-bar:nth-child(3) { animation-delay: 0.3s; }
+.audio-wave-bar:nth-child(4) { animation-delay: 0.45s; }
 
 
