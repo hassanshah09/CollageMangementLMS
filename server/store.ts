@@ -8,6 +8,8 @@ import {
   type AnnouncementCategory,
   type AutoFeeConfig,
   DEFAULT_AUTO_FEE_CONFIG,
+  type AutoSalaryConfig,
+  DEFAULT_AUTO_SALARY_CONFIG,
   DEFAULT_TEACHER_ATTENDANCE_WINDOW,
   type TeacherAttendanceWindowConfig,
   type TeacherSalaryRecord,
@@ -235,6 +237,7 @@ export interface StoreState {
   workingSchedule?: WorkingScheduleConfig;
   teacherAttendanceWindow?: TeacherAttendanceWindowConfig;
   autoFeeConfig?: AutoFeeConfig;
+  autoSalaryConfig?: AutoSalaryConfig;
   teacherSalaries?: TeacherSalaryRecord[];
   defaultTeacherSalary?: number;
   expenses?: SchoolExpenseRecord[];
@@ -1145,6 +1148,10 @@ export class MarkItStore {
               parsed.autoFeeConfig && typeof parsed.autoFeeConfig === 'object'
                 ? { ...DEFAULT_AUTO_FEE_CONFIG, ...parsed.autoFeeConfig }
                 : { ...DEFAULT_AUTO_FEE_CONFIG },
+            autoSalaryConfig:
+              parsed.autoSalaryConfig && typeof parsed.autoSalaryConfig === 'object'
+                ? { ...DEFAULT_AUTO_SALARY_CONFIG, ...parsed.autoSalaryConfig }
+                : { ...DEFAULT_AUTO_SALARY_CONFIG },
             teacherSalaries: Array.isArray(parsed.teacherSalaries) ? parsed.teacherSalaries : [],
             defaultTeacherSalary:
               typeof parsed.defaultTeacherSalary === 'number' && parsed.defaultTeacherSalary >= 0
@@ -1501,6 +1508,10 @@ export class MarkItStore {
         parsed.autoFeeConfig && typeof parsed.autoFeeConfig === 'object'
           ? { ...DEFAULT_AUTO_FEE_CONFIG, ...parsed.autoFeeConfig }
           : { ...DEFAULT_AUTO_FEE_CONFIG },
+      autoSalaryConfig:
+        parsed.autoSalaryConfig && typeof parsed.autoSalaryConfig === 'object'
+          ? { ...DEFAULT_AUTO_SALARY_CONFIG, ...parsed.autoSalaryConfig }
+          : { ...DEFAULT_AUTO_SALARY_CONFIG },
       teacherSalaries: Array.isArray(parsed.teacherSalaries) ? parsed.teacherSalaries : [],
       defaultTeacherSalary:
         typeof parsed.defaultTeacherSalary === 'number' && parsed.defaultTeacherSalary >= 0
@@ -3241,13 +3252,14 @@ export class MarkItStore {
         if (actor.role !== 'admin' && actor.role !== 'finance' && !this.can(actor, 'fees')) {
           throw Error('Finance or Principal access required.');
         }
-        const title = value('title', 160);
-        const amount = Number(body.amount);
-        if (!title || !Number.isFinite(amount) || amount <= 0) {
-          throw Error('Enter a valid expense title and positive amount.');
-        }
         const catRaw = value('category', 40) as SchoolExpenseCategory;
         const category: SchoolExpenseCategory = SCHOOL_EXPENSE_CATEGORIES.includes(catRaw) ? catRaw : 'Other';
+        const rawTitle = value('title', 160);
+        const title = rawTitle || (category !== 'Other' ? category : '');
+        const amount = Number(body.amount);
+        if (!title || !Number.isFinite(amount) || amount <= 0) {
+          throw Error(category === 'Other' ? 'Enter what was paid and a positive amount.' : 'Enter a valid positive amount.');
+        }
         const pmRaw = value('paymentMode', 20);
         const paymentMode: SchoolExpenseRecord['paymentMode'] =
           pmRaw === 'Bank' || pmRaw === 'Online' || pmRaw === 'Cheque' ? pmRaw : 'Cash';
@@ -3269,6 +3281,39 @@ export class MarkItStore {
         };
         (this.state.expenses ||= []).unshift(rec);
         audit('Expense logged', `${category} · ${title}`, `Rs. ${rec.amount.toLocaleString()} (${paymentMode} · ${dateKey})`);
+        break;
+      }
+      case 'expense-update': {
+        if (actor.role !== 'admin' && actor.role !== 'finance' && !this.can(actor, 'fees')) {
+          throw Error('Finance or Principal access required.');
+        }
+        const expId = value('expenseId', 80);
+        const list = this.state.expenses || [];
+        const targetExp = list.find((x) => x.id === expId);
+        if (!targetExp) throw Error('Expense record not found.');
+        if (actor.role !== 'admin' && targetExp.submittedToPrincipal) {
+          throw Error('Submitted expenses can only be edited by Principal.');
+        }
+        const catRaw = value('category', 40) as SchoolExpenseCategory;
+        const category: SchoolExpenseCategory = SCHOOL_EXPENSE_CATEGORIES.includes(catRaw) ? catRaw : targetExp.category;
+        const rawTitle = value('title', 160);
+        const title = rawTitle || (category !== 'Other' ? category : '');
+        const amount = Number(body.amount);
+        if (!title || !Number.isFinite(amount) || amount <= 0) {
+          throw Error(category === 'Other' ? 'Enter what was paid and a positive amount.' : 'Enter a valid positive amount.');
+        }
+        const pmRaw = value('paymentMode', 20);
+        const paymentMode: SchoolExpenseRecord['paymentMode'] =
+          pmRaw === 'Bank' || pmRaw === 'Online' || pmRaw === 'Cheque' ? pmRaw : 'Cash';
+        const dateKey = this.sanitizeDateKey(value('dateKey', 20) || targetExp.dateKey);
+        const notes = value('notes', 400) || undefined;
+        targetExp.category = category;
+        targetExp.title = title;
+        targetExp.amount = Math.round(amount);
+        targetExp.paymentMode = paymentMode;
+        targetExp.dateKey = dateKey;
+        targetExp.notes = notes;
+        audit('Expense updated', `${category} · ${title}`, `Rs. ${targetExp.amount.toLocaleString()} (${paymentMode} · ${dateKey})`);
         break;
       }
       case 'expense-delete': {
@@ -3442,7 +3487,8 @@ export class MarkItStore {
         if(!['teacher','student'].includes(actor.role)||!question) throw Error('Enter your question.');
         const ticket={id:'Q-'+crypto.randomUUID(),question,opened:Date.now()};
         (actor.tickets ||= []).unshift(ticket);
-        alert={title:'New school query',body:actor.name+' needs assistance.',...this.recipients('requests')};
+        const preview = question.length > 140 ? question.slice(0, 140) + '…' : question;
+        alert={title:`New ${actor.role === 'student' ? 'student' : 'teacher'} query`,body:`${actor.name} (${actor.id}): ${preview}`,...this.recipients('requests')};
         this.routeNotice('requests',{id:ticket.id,targetUserId:'admin',type:'system',senderRole:actor.role==='student'?'student':actor.role==='teacher'?'teacher':'system',senderId:actor.id,title:alert.title,message:alert.body,createdAt:new Date().toISOString(),read:false});
         break;
       }
@@ -3605,6 +3651,7 @@ export class MarkItStore {
     const allChallans = this.syncOverdueStatusesOnChallans(this.state.feeChallans || []);
 
     this.maybeRunAutoFeeGeneration();
+    this.maybeRunAutoSalaryPayment();
     const visibleAnnouncements = this.getAnnouncementsForUser(user);
 
     const allCourses = (this.state.courseMaterials || []).map((m) =>
@@ -3688,6 +3735,7 @@ export class MarkItStore {
         bankAccounts: fees ? this.getBankAccounts(false) : [],
         feeChallans: fees ? allChallans : [],
         autoFeeConfig: fees ? this.getAutoFeeConfig() : undefined,
+        autoSalaryConfig: fees ? this.getAutoSalaryConfig() : undefined,
         teacherSalaries: fees ? this.getTeacherSalaries() : [],
         defaultTeacherSalary: fees ? this.getDefaultTeacherSalary() : undefined,
         teacherAttendanceWindow: attendance ? this.getTeacherAttendanceWindow() : undefined,
@@ -3732,6 +3780,7 @@ export class MarkItStore {
         bankAccounts: this.getBankAccounts(false),
         feeChallans: allChallans,
         autoFeeConfig: this.getAutoFeeConfig(),
+        autoSalaryConfig: this.getAutoSalaryConfig(),
         teacherSalaries: this.getTeacherSalaries(),
         defaultTeacherSalary: this.getDefaultTeacherSalary(),
         teacherAttendanceWindow: this.getTeacherAttendanceWindow(),
@@ -9013,6 +9062,72 @@ export class MarkItStore {
     this.state.autoFeeConfig = { ...cfg, lastGeneratedMonth: targetMonth };
     this.save();
     return 'createdCount' in res ? Number(res.createdCount) || 0 : 0;
+  }
+
+  public getAutoSalaryConfig(): AutoSalaryConfig {
+    return {
+      ...DEFAULT_AUTO_SALARY_CONFIG,
+      ...(this.state.autoSalaryConfig || {}),
+    };
+  }
+
+  public updateAutoSalaryConfig(params: Partial<AutoSalaryConfig> & { actorId: string }): AutoSalaryConfig {
+    const prev = this.getAutoSalaryConfig();
+    const dayOfMonth = Math.max(1, Math.min(28, Math.round(Number(params.dayOfMonth ?? prev.dayOfMonth) || 1)));
+    const pmRaw = params.paymentMode ?? prev.paymentMode;
+    const paymentMode: AutoSalaryConfig['paymentMode'] =
+      pmRaw === 'Cash' || pmRaw === 'Bank' || pmRaw === 'Online' || pmRaw === 'Cheque' ? pmRaw : 'Bank';
+    this.state.autoSalaryConfig = {
+      ...prev,
+      enabled: params.enabled !== undefined ? Boolean(params.enabled) : prev.enabled,
+      dayOfMonth,
+      paymentMode,
+      updatedAt: new Date().toISOString(),
+    };
+    this.addAudit({
+      category: 'roster',
+      badgeLabel: 'Auto-Salary',
+      title: 'Monthly Auto-Pay Teacher Salaries',
+      target: `Day ${dayOfMonth} of every month`,
+      actor: this.staffLabel(params.actorId),
+      changeSummary: `${this.state.autoSalaryConfig.enabled ? 'Enabled' : 'Disabled'} · ${paymentMode}`,
+      reason: 'Updated by Admin',
+    });
+    this.save();
+    return this.getAutoSalaryConfig();
+  }
+
+  public maybeRunAutoSalaryPayment(): number {
+    const cfg = this.getAutoSalaryConfig();
+    if (!cfg.enabled) return 0;
+    const today = getTodayDateKey();
+    const currentDay = Number(today.slice(8, 10));
+    if (currentDay < cfg.dayOfMonth) return 0;
+    const targetMonth = today.slice(0, 7);
+    if (cfg.lastPaidMonth === targetMonth) return 0;
+    const res = this.payAllDueSalaries({
+      monthKey: targetMonth,
+      paymentMode: cfg.paymentMode,
+      recordAsExpense: true,
+      actorId: 'system',
+    });
+    this.state.autoSalaryConfig = { ...cfg, lastPaidMonth: targetMonth };
+    if (res.paidCount > 0) {
+      this.state.notifications.unshift({
+        id: 'N-AUTOSAL-' + targetMonth + '-' + crypto.randomBytes(2).toString('hex').toUpperCase(),
+        targetUserId: 'admin',
+        type: 'system',
+        senderRole: 'system',
+        senderId: 'system',
+        title: `Auto-Paid ${res.paidCount} Teacher Salaries`,
+        message: `Paid Rs. ${res.totalAmount.toLocaleString()} for ${targetMonth} via ${cfg.paymentMode} on day ${cfg.dayOfMonth}.`,
+        createdAt: new Date().toISOString(),
+        read: false,
+      });
+      this.state.notifications = this.state.notifications.slice(0, 600);
+    }
+    this.save();
+    return res.paidCount;
   }
 
   public getDefaultTeacherSalary(): number {

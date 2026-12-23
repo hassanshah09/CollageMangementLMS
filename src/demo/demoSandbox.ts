@@ -1522,6 +1522,48 @@ export async function handleDemoApiRequest(
     return okResp({ ok: true, endedSubstitutions: [] });
   }
 
+  if (pathname === '/api/admin/teacher-attendance-all' && method === 'POST') {
+    const dk = String(body.dateKey || getTodayDateKey());
+    const list = (demo.teacherAttendanceByDate[dk] = demo.teacherAttendanceByDate[dk] || []);
+    const teachers = demo.users.filter((u) => u.role === 'teacher' && u.isActive !== false);
+    const st: 'Present' | 'Late' | 'Absent' =
+      body.status === 'Late' || body.status === 'Absent' ? body.status : 'Present';
+    const timeStr = String(
+      body.clientLocalTime || new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
+    );
+    const nowIso = new Date().toISOString();
+    const nowMs = Date.now();
+    let updatedCount = 0;
+    for (const tch of teachers) {
+      const existing = list.find((r) => r.teacherId.toLowerCase() === tch.id.toLowerCase());
+      if (existing?.acceptedLeaveLocked) continue;
+      if (existing) {
+        existing.status = st;
+        existing.isLate = st === 'Late';
+        existing.checkInTime = timeStr;
+        existing.markedBy = 'admin';
+        existing.markedAt = nowIso;
+        existing.markedAtMs = nowMs;
+      } else {
+        list.push({
+          id: `tatt-${dk}-${tch.id}`,
+          teacherId: tch.id,
+          teacherName: tch.name,
+          teacherInitials: getInitials(tch.name),
+          dateKey: dk,
+          status: st,
+          isLate: st === 'Late',
+          checkInTime: timeStr,
+          markedBy: 'admin',
+          markedAt: nowIso,
+          markedAtMs: nowMs,
+        });
+      }
+      updatedCount += 1;
+    }
+    return okResp({ ok: true, updatedCount });
+  }
+
   if (pathname === '/api/admin/teacher-attendance' && method === 'POST') {
     const dk = String(body.dateKey || getTodayDateKey());
     const list = (demo.teacherAttendanceByDate[dk] = demo.teacherAttendanceByDate[dk] || []);
@@ -2285,6 +2327,10 @@ export async function handleDemoApiRequest(
 
   if (pathname === '/api/admin/auto-fee-config' && method === 'POST') {
     return okResp({ ok: true, autoFeeConfig: body });
+  }
+
+  if (pathname === '/api/admin/auto-salary-config' && method === 'POST') {
+    return okResp({ ok: true, autoSalaryConfig: body });
   }
 
   if (pathname === '/api/admin/salaries/set' && method === 'POST') {

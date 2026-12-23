@@ -8,6 +8,7 @@ import android.webkit.*;
 import android.view.*;
 import android.widget.*;
 import android.print.*;
+import android.provider.MediaStore;
 import android.speech.RecognizerIntent;
 import android.util.Base64;
 import org.json.JSONObject;
@@ -265,7 +266,13 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        web.setDownloadListener((url,ua,cd,type,len)->external(Uri.parse(url)));
+        web.setDownloadListener((url,ua,cd,type,len)->{
+            if(url!=null&&(url.startsWith("blob:")||url.startsWith("data:"))){
+                note("Preparing download...");
+                return;
+            }
+            external(Uri.parse(url));
+        });
         web.loadUrl(BASE+"/");
         web.postDelayed(()->checkPortal(70),220);
         launch.postDelayed(()->{if(!rendered&&!isDestroyed())launch.failure(failureCode);},15000);
@@ -309,9 +316,24 @@ public class MainActivity extends Activity {
             break;
         case "save":
             if(buffer==null||export!=null){note("Please try one file at a time");return;}
-            export=buffer.toByteArray();buffer=null;
-            try{startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(mime).putExtra(Intent.EXTRA_TITLE,name),11);}
-            catch(Exception e){export=null;note("File picker unavailable");}
+            final byte[] dataBytes=buffer.toByteArray();
+            final String fileName=(name==null||name.isEmpty())?"MarkIt":name;
+            final String fileMime=(mime==null||mime.isEmpty())?"application/octet-stream":mime;
+            buffer=null;
+            final boolean isImg=fileMime.startsWith("image/")||fileName.toLowerCase(Locale.US).endsWith(".png")||fileName.toLowerCase(Locale.US).endsWith(".jpg")||fileName.toLowerCase(Locale.US).endsWith(".jpeg");
+            final boolean isPdf="application/pdf".equalsIgnoreCase(fileMime)||fileName.toLowerCase(Locale.US).endsWith(".pdf");
+            if(Build.VERSION.SDK_INT>=29&&(isImg||isPdf)){
+                new Thread(()->{
+                    boolean saved=saveDirectMediaStore(dataBytes,fileName,isImg?(fileMime.startsWith("image/")?fileMime:"image/png"):"application/pdf",isImg);
+                    if(saved){
+                        runOnUiThread(()->note(isImg?"Saved to Gallery (Pictures/MarkIt)":"PDF saved to Downloads (Download/MarkIt)"));
+                    }else{
+                        runOnUiThread(()->openCreateDocumentFallback(dataBytes,fileName,fileMime));
+                    }
+                }).start();
+            }else{
+                openCreateDocumentFallback(dataBytes,fileName,fileMime);
+            }
             break;
         case "admob_config":
             admobAppId=j.optString("appId");
@@ -335,6 +357,42 @@ public class MainActivity extends Activity {
                 web.evaluateJavascript("window.admobRewardResult?.({\"supported\":false})",null);
             }
             break;
+        }
+    }
+    private boolean saveDirectMediaStore(byte[] bytes,String fileName,String fileMime,boolean isImage){
+        if(Build.VERSION.SDK_INT<29)return false;
+        ContentResolver cr=getContentResolver();
+        ContentValues cv=new ContentValues();
+        cv.put(MediaStore.MediaColumns.DISPLAY_NAME,fileName);
+        cv.put(MediaStore.MediaColumns.MIME_TYPE,fileMime);
+        cv.put(MediaStore.MediaColumns.RELATIVE_PATH,(isImage?Environment.DIRECTORY_PICTURES:Environment.DIRECTORY_DOWNLOADS)+"/MarkIt");
+        cv.put(MediaStore.MediaColumns.IS_PENDING,1);
+        Uri collection=isImage?MediaStore.Images.Media.EXTERNAL_CONTENT_URI:MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        Uri uri=null;
+        try{
+            uri=cr.insert(collection,cv);
+            if(uri==null)return false;
+            try(OutputStream out=cr.openOutputStream(uri)){
+                if(out==null)throw new IOException("No output stream");
+                out.write(bytes);
+                out.flush();
+            }
+            cv.clear();
+            cv.put(MediaStore.MediaColumns.IS_PENDING,0);
+            cr.update(uri,cv,null,null);
+            return true;
+        }catch(Exception e){
+            if(uri!=null)try{cr.delete(uri,null,null);}catch(Throwable ignored){}
+            return false;
+        }
+    }
+    private void openCreateDocumentFallback(byte[] bytes,String fileName,String fileMime){
+        export=bytes;
+        try{
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(fileMime).putExtra(Intent.EXTRA_TITLE,fileName),11);
+        }catch(Exception e){
+            export=null;
+            note("File picker unavailable");
         }
     }
     private void voice(String text){web.evaluateJavascript("window.voiceResult?.("+JSONObject.quote(text)+")",null);}

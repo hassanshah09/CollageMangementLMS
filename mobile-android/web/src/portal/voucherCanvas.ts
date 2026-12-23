@@ -569,18 +569,14 @@ export async function renderVoucherCanvas(
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Small scissors markers at top, middle & bottom of side cut line
+      // Single crisp centered scissors marker on the side cut line
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(cutX - 9, outerPadY - 11, 18, 20);
-      ctx.fillRect(cutX - 9, height / 2 - 11, 18, 22);
-      ctx.fillRect(cutX - 9, height - outerPadY - 9, 18, 20);
+      ctx.fillRect(cutX - 10, height / 2 - 12, 20, 24);
 
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 13px sans-serif';
+      ctx.font = 'bold 14px sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('✂', cutX, outerPadY + 4);
       ctx.fillText('✂', cutX, height / 2 + 5);
-      ctx.fillText('✂', cutX, height - outerPadY + 5);
       ctx.restore();
     }
   }

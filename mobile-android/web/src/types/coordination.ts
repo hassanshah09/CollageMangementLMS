@@ -116,7 +116,7 @@ export const SUGGESTED_VP_TASKS_BY_MODULE: Record<
 > = {
   attendance: [
     {
-      title: 'Monitor Daily Roll Call & Teacher Punctuality',
+      title: 'Monitor Attendance & Teacher Punctuality',
       detail: 'Inspect unsubmitted morning class roll calls by 08:30 AM and notify late teachers.',
       scope: 'single',
     },

@@ -21,6 +21,7 @@ import {
   ASSETS,
   AuditLogEvent,
   AutoFeeConfig,
+  AutoSalaryConfig,
   BankProvider,
   calculateSaasSubscriptionQuote,
   ClassInchargeAssignment,
@@ -36,6 +37,7 @@ import {
   DailyTrendPoint,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
   DEFAULT_AUTO_FEE_CONFIG,
+  DEFAULT_AUTO_SALARY_CONFIG,
   DEFAULT_RELATIVE_PASSWORD,
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
@@ -412,6 +414,8 @@ export interface PortalState {
   feeLaunchClassFilter?: string;
   teacherAttendanceWindow?: TeacherAttendanceWindowConfig | null;
   autoFeeConfig?: AutoFeeConfig | null;
+  autoSalaryConfig?: AutoSalaryConfig | null;
+  editingExpenseId?: string | null;
   teacherSalaries?: TeacherSalaryRecord[];
   defaultTeacherSalary?: number;
   salaryMonthFilter?: string;
@@ -1438,33 +1442,30 @@ function renderModuleLaunchPopupModal(state: PortalState): string {
       : 'Web · Desktop EXE · Android APK';
 
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print">
-      <div class="w-full max-w-md card-surface overflow-hidden shadow-2xl border-2 border-amber-400/80 animate-modal-pop">
-        <div class="bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] px-5 py-4 text-white flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <span class="w-9 h-9 rounded-xl bg-amber-400 text-[#071947] flex items-center justify-center shrink-0 font-bold">
+    <div class="campus-overlay fixed inset-0 z-50 grid place-items-center p-3 sm:p-4 no-print">
+      <div role="dialog" aria-modal="true" class="tour-panel w-full max-w-sm p-0 overflow-hidden shadow-2xl border border-amber-400/40 ob-slide-in">
+        <div class="bg-gradient-to-br from-[#0f2b75] via-[#13368a] to-[#081a49] px-5 pt-5 pb-4 text-white flex items-start justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-11 h-11 rounded-2xl bg-amber-400 text-[#071947] flex items-center justify-center shrink-0 shadow-lg">
               ${icon('hxai', 'w-5 h-5')}
             </span>
             <div class="min-w-0">
-              <span class="inline-block px-2 py-0.5 rounded bg-emerald-500 text-white text-[10px] font-extrabold uppercase tracking-wider">New Module Launched · 24h Notice</span>
-              <p class="text-[11px] text-amber-200 font-mono truncate mt-0.5">${esc(scopeLabel)} · ${remainHrs}h ${remainMins}m left</p>
+              <span class="inline-block text-[10px] font-extrabold uppercase tracking-[0.14em] text-amber-300">Just Launched</span>
+              <p class="text-[11px] text-slate-200/90 font-medium truncate mt-0.5">${esc(scopeLabel)} · ${remainHrs}h ${remainMins}m left</p>
             </div>
           </div>
-          <button type="button" data-dismiss-module-launch="${esc(launch.id)}" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0">
+          <button type="button" data-dismiss-module-launch="${esc(launch.id)}" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0" aria-label="Close">
             ${icon('close', 'w-4 h-4')}
           </button>
         </div>
-        <div class="p-5 space-y-4 bg-white dark:bg-slate-900">
-          <div class="space-y-1.5">
-            <p class="text-[11px] font-mono font-bold uppercase tracking-wider text-[#0a2463] dark:text-amber-300">Feature Key: ${esc(launch.moduleKey)}</p>
-            <h3 class="font-display text-lg font-extrabold text-slate-900 dark:text-white leading-snug">${esc(launch.title)}</h3>
-            <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">${esc(launch.description)}</p>
+        <div class="p-5 space-y-4">
+          <div class="space-y-2">
+            <h3 class="font-display text-xl font-extrabold text-white leading-snug">${esc(launch.title)}</h3>
+            <p class="text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">${esc(launch.description)}</p>
           </div>
-          <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
-            This announcement displays once for 24 hours across Web Portal, Desktop EXE, and Android APK.
-          </div>
-          <button type="button" data-dismiss-module-launch="${esc(launch.id)}" class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-xs shadow-md cursor-pointer">
-            Got It — Explore Feature
+          <button type="button" data-dismiss-module-launch="${esc(launch.id)}" class="w-full h-11 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-sm shadow-lg inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors">
+            <span>Check It Out</span>
+            ${icon('chevron-right', 'w-4 h-4')}
           </button>
         </div>
       </div>
@@ -1651,115 +1652,82 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
     UserRole,
     Array<{ badge: string; title: string; subtitle: string; items: Array<{ icon: IconName; title: string; desc: string }> }>
   > = {
-    coordinator:[{badge:'Finance & Coordination',title:'Coordinator portal',subtitle:'Access your assigned modules here.',items:[{icon:'directory',title:'Requests',desc:'Review and resolve requests within 24 hours.'}]}],
-    finance:[{badge:'Finance & Accounts',title:'Finance portal',subtitle:'Manage fees, challans & payment proofs.',items:[{icon:'receipt',title:'Fees & Vouchers',desc:'Verify fee slips and track student dues.'}]}],
-    vice_principal:[{badge:'Vice Principal Desk',title:'Vice Principal portal',subtitle:'Monitor Finance, Coordinators & assigned modules.',items:[{icon:'directory',title:'Staff Monitoring',desc:'Oversee Coordinator & Finance activity, records and reports.'}]}],
+    coordinator: [
+      {
+        badge: 'Coordinator Desk',
+        title: 'You are all set',
+        subtitle: 'Handle daily requests quickly.',
+        items: [{ icon: 'directory', title: 'Requests Queue', desc: 'Review and resolve within 24 hours.' }],
+      },
+    ],
+    finance: [
+      {
+        badge: 'Finance Desk',
+        title: 'Ready to manage fees',
+        subtitle: 'Keep vouchers & dues clear.',
+        items: [{ icon: 'receipt', title: 'Fees & Vouchers', desc: 'Verify slips and track payments.' }],
+      },
+    ],
+    vice_principal: [
+      {
+        badge: 'Vice Principal',
+        title: 'Campus overview ready',
+        subtitle: 'Track staff and school activity.',
+        items: [{ icon: 'directory', title: 'Staff Activity', desc: 'Monitor reports, fees & records.' }],
+      },
+    ],
     admin: [
       {
-        badge: 'Complete School Suite · Attendance, Fees & Courses',
+        badge: 'Quick Start',
         title: `Welcome to ${schoolName}`,
-        subtitle: 'Everything active in one portal: Daily Attendance, Fee Slips (PDF/PNG), and Courses & Syllabus Tracking.',
+        subtitle: 'Run your campus from one place.',
         items: [
-          {
-            icon: 'classes',
-            title: 'Attendance & Leaves Management',
-            desc: 'Take daily roll call per dedicated Class Teacher, approve Leaves (L), and view yearly attendance charts.',
-          },
-          {
-            icon: 'receipt',
-            title: 'Fee Slips (Challans) & PDF / PNG Downloads',
-            desc: 'Launch fees per class or student, apply Scholarships, manage Bank/Easypaisa/JazzCash accounts, and download PDF/PNG fee slips.',
-          },
-          {
-            icon: 'subjects',
-            title: 'Courses & Syllabus + Daily Teacher Upload Tracker',
-            desc: 'Assign classes/subjects (Nursery, Class 1–12) to teachers, view all PDFs & Links, and check how much each teacher uploaded today.',
-          },
+          { icon: 'classes', title: 'Daily Attendance', desc: 'Track classes, leaves & reports.' },
+          { icon: 'receipt', title: 'Fee Slips', desc: 'Generate A4 vouchers & verify payments.' },
+          { icon: 'subjects', title: 'Courses & Exams', desc: 'Share PDFs, links & date sheets.' },
         ],
       },
       {
-        badge: 'Campus Rules & Customization',
-        title: 'Sections, Timetable & Branding',
-        subtitle: 'Manage sections A–C, 08:00 AM Pakistani school schedule, and your custom school logo.',
+        badge: 'Smart Setup',
+        title: 'Tailor your school',
+        subtitle: 'Everything fits your rules.',
         items: [
-          {
-            icon: 'roster',
-            title: '1-Teacher = 1-Class + Swap Incharge',
-            desc: 'Each Class Teacher holds at most one section for attendance, with instant Class Teacher swapping.',
-          },
-          {
-            icon: 'grid',
-            title: 'Sections A, B & C + Targeted Course Access',
-            desc: 'Enable sections per class, assign courses to an entire class or selected students, and safeguard student IDs.',
-          },
-          {
-            icon: 'upload',
-            title: 'Custom School Logo & Announcements',
-            desc: 'Upload your school emblem once in Profile and send instant announcements across mobile & desktop.',
-          },
+          { icon: 'roster', title: 'Class Teachers', desc: 'Assign or swap in one tap.' },
+          { icon: 'grid', title: 'Sections & Schedule', desc: 'Set sections and bell timings.' },
+          { icon: 'upload', title: 'Logo & Alerts', desc: 'Add your emblem & send notices.' },
         ],
       },
     ],
     teacher: [
       {
-        badge: 'Faculty Portal · Attendance, Fees & Courses',
-        title: 'Your Teacher Desk & Course Uploads',
-        subtitle: 'Manage daily attendance, student leaves, and upload PDF/Link courses for your Admin-assigned classes.',
+        badge: 'Teacher Desk',
+        title: 'Ready for class',
+        subtitle: 'Simple daily tools in one view.',
         items: [
-          {
-            icon: 'classes',
-            title: 'Daily Attendance & Automatic Leave (L)',
-            desc: 'Mark daily roll call for your assigned class; approved student leaves automatically appear as Leave (L).',
-          },
-          {
-            icon: 'subjects',
-            title: 'Courses & Syllabus Upload (PDF & Links)',
-            desc: 'Upload PDFs or web links only for subjects assigned by Admin — choose Open Only (view-only) or Open & Download for students.',
-          },
-          {
-            icon: 'receipt',
-            title: 'School Fees, Timetable & Instant Alerts',
-            desc: 'Students receive Fee Slips (PDF/PNG) from Principal while you follow the Pakistani bell timetable.',
-          },
+          { icon: 'classes', title: 'Roll Call', desc: 'Mark attendance in seconds.' },
+          { icon: 'subjects', title: 'Share Lessons', desc: 'Post PDFs & study links.' },
+          { icon: 'calendar', title: 'Leaves & Timing', desc: 'Auto leave updates & timetable.' },
         ],
       },
     ],
     student: [
       {
-        badge: 'Student Portal · Attendance, Fees & Courses',
-        title: `Welcome, ${state.currentUser.name || state.currentUser.nickname}`,
-        subtitle: `${state.currentUser.className || 'Class'}${state.currentUser.sectionCode ? ` · Section ${state.currentUser.sectionCode}` : ''} · All active features unlocked for your class.`,
+        badge: 'Student Portal',
+        title: `Hey, ${state.currentUser.nickname || state.currentUser.name || 'Student'}!`,
+        subtitle: `${state.currentUser.className || 'Your class'}${state.currentUser.sectionCode ? ` · Section ${state.currentUser.sectionCode}` : ''}`,
         items: [
-          {
-            icon: 'subjects',
-            title: 'Class Courses & Syllabus (PDF & Links)',
-            desc: `View PDFs and open study links uploaded by your teachers specifically for ${state.currentUser.className || 'your class'}, on mobile or desktop.`,
-          },
-          {
-            icon: 'receipt',
-            title: 'Fee Slips & Challans (PDF / PNG)',
-            desc: 'Check fee slips (challans), scholarships, and Principal bank accounts — download official Fee Slips as PDF or PNG and submit TRX proof.',
-          },
-          {
-            icon: 'classes',
-            title: 'Daily Attendance & Leave Requests',
-            desc: 'Track your daily attendance history, apply for Today or Next-Day leave, and view your class timetable.',
-          },
+          { icon: 'subjects', title: 'Study Materials', desc: 'Open class PDFs & links anytime.' },
+          { icon: 'receipt', title: 'Fee Vouchers', desc: 'Download slips & upload payment proof.' },
+          { icon: 'classes', title: 'Attendance & Leave', desc: 'Check history & apply for leave.' },
         ],
       },
     ],
     superadmin: [
       {
-        badge: 'Platform Control',
-        title: 'Multi-School Tenant Overview',
-        subtitle: 'Provision isolated schools, monitor capacities, and manage Attendance, Fees & Courses portals.',
-        items: [
-          {
-            icon: 'shield',
-            title: 'Tenant Isolation & Plan Control',
-            desc: 'Lock, extend, or adjust student/teacher quotas per registered campus with WhatsApp support details.',
-          },
-        ],
+        badge: 'Control Hub',
+        title: 'Multi-school overview',
+        subtitle: 'Manage plans & campus portals.',
+        items: [{ icon: 'shield', title: 'Private Workspaces', desc: 'Full isolation & quota control.' }],
       },
     ],
   };
@@ -1770,18 +1738,25 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
   const cur = slides[idx];
 
   return `
-    <div class="campus-overlay fixed inset-0 z-50 grid place-items-center p-3 no-print">
-      <section role="dialog" aria-modal="true" aria-label="Portal tour" class="tour-panel">
-        <div class="tour-top"><span>${esc(cur.badge)}</span><button type="button" data-action="skip-post-onboarding">Skip tour ${icon('close','w-4 h-4')}</button></div>
-        <div class="tour-track" aria-label="Step ${idx+1} of ${slides.length}"><i style="width:${100*(idx+1)/slides.length}%"></i></div>
+    <div class="campus-overlay fixed inset-0 z-50 grid place-items-center p-3 sm:p-4 no-print">
+      <section role="dialog" aria-modal="true" aria-label="Portal tour" class="tour-panel ob-slide-in">
+        <div class="tour-top">
+          <span>${esc(cur.badge)}</span>
+          <button type="button" data-action="skip-post-onboarding">
+            Skip ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+        <div class="tour-track" aria-label="Step ${idx + 1} of ${slides.length}">
+          <i style="width:${(100 * (idx + 1)) / slides.length}%"></i>
+        </div>
 
-        <div class="flex items-center gap-3.5">
-          <div class="w-14 h-14 rounded-2xl bg-white/10 p-1 border border-amber-400/60 overflow-hidden shrink-0">
-            <img src="${esc(brandLogo)}" alt="School Logo" class="w-full h-full object-cover rounded-xl" />
+        <div class="flex items-center gap-3.5 text-left">
+          <div class="tour-emblem shrink-0">
+            <img src="${esc(brandLogo)}" alt="School Logo" class="object-cover" />
           </div>
           <div class="min-w-0">
-            <h2 class="font-display text-xl font-extrabold text-white leading-tight">${esc(cur.title)}</h2>
-            <p class="text-xs text-slate-300 mt-1">${esc(cur.subtitle)}</p>
+            <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight truncate">${esc(cur.title)}</h2>
+            <p class="text-xs sm:text-sm text-slate-300 mt-0.5 truncate">${esc(cur.subtitle)}</p>
           </div>
         </div>
 
@@ -1789,13 +1764,13 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
           ${cur.items
             .map(
               (item) => `
-            <div class="p-3.5 rounded-xl bg-white/8 border border-white/12 flex items-start gap-3">
-              <span class="w-8 h-8 rounded-lg bg-amber-400/15 text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+            <div class="tour-step-item">
+              <span class="tour-step-icon">
                 ${icon(item.icon, 'w-4 h-4')}
               </span>
               <div class="min-w-0">
-                <p class="text-xs font-bold text-white">${esc(item.title)}</p>
-                <p class="text-[11px] text-slate-300 leading-relaxed mt-0.5">${esc(item.desc)}</p>
+                <p class="text-xs sm:text-sm font-bold text-white leading-tight">${esc(item.title)}</p>
+                <p class="text-xs text-slate-300 leading-snug mt-0.5">${esc(item.desc)}</p>
               </div>
             </div>
           `
@@ -1805,23 +1780,27 @@ function renderPostLoginOnboardingModal(state: PortalState): string {
 
         <div class="flex items-center justify-between gap-3 pt-1">
           <div class="flex items-center gap-1.5">
-            ${slides
-              .map(
-                (_, i) =>
-                `<button type="button" aria-label="Step ${i+1}" data-post-onboard-dot="${i}" class="h-2 rounded-full transition-all cursor-pointer ${
-                    i === idx ? 'w-6 bg-amber-400' : 'w-2 bg-white/30'
-                  }"></button>`
-              )
-              .join('')}
+            ${
+              slides.length > 1
+                ? slides
+                    .map(
+                      (_, i) =>
+                        `<button type="button" aria-label="Step ${i + 1}" data-post-onboard-dot="${i}" class="h-2 rounded-full transition-all cursor-pointer ${
+                          i === idx ? 'w-6 bg-amber-400' : 'w-2 bg-white/25 hover:bg-white/45'
+                        }"></button>`
+                    )
+                    .join('')
+                : `<span class="text-[11px] font-medium text-slate-400">Ready when you are</span>`
+            }
           </div>
           <div class="flex items-center gap-2">
             ${
               idx > 0
-                ? `<button type="button" data-action="prev-post-onboarding" class="h-10 px-4 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer">Back</button>`
+                ? `<button type="button" data-action="prev-post-onboarding" class="h-11 px-4 rounded-xl border border-white/15 bg-white/10 hover:bg-white/18 text-white text-xs font-semibold cursor-pointer transition-colors">Back</button>`
                 : ''
             }
-            <button type="button" data-action="${idx < maxIdx ? 'next-post-onboarding' : 'skip-post-onboarding'}" class="h-10 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs inline-flex items-center gap-1.5 cursor-pointer">
-              <span>${idx < maxIdx ? 'Continue' : 'Start Using Portal'}</span>
+            <button type="button" data-action="${idx < maxIdx ? 'next-post-onboarding' : 'skip-post-onboarding'}" class="h-11 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-sm inline-flex items-center gap-1.5 shadow-lg cursor-pointer transition-colors">
+              <span>${idx < maxIdx ? 'Next' : 'Let\'s Go'}</span>
               ${icon('chevron-right', 'w-4 h-4')}
             </button>
           </div>
@@ -1851,86 +1830,70 @@ function renderAdminLaunchPopupModal(state: PortalState): string {
     : null;
 
   return `
-    <div id="admin-launch-countdown-modal" class="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print">
-      <div class="relative w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-3xl bg-gradient-to-br from-[#061333] via-[#0b2563] to-[#081b4b] text-white border-2 border-amber-400/50 shadow-2xl p-5 sm:p-7 space-y-5 animate-enter">
-        <div class="flex items-center justify-between gap-2">
-          <div class="inline-flex items-center gap-2 px-3 py-1 rounded-lg bg-amber-400/15 border border-amber-400/40 text-amber-300 text-[11px] font-display font-bold tracking-wide uppercase">
-            ${icon('hxai', 'w-3.5 h-3.5')}
-            <span>Official Campus Launch Countdown</span>
+    <div id="admin-launch-countdown-modal" class="campus-overlay fixed inset-0 z-[60] grid place-items-center p-3 sm:p-4 no-print">
+      <div role="dialog" aria-modal="true" class="launch-modal relative w-full max-w-md max-h-[92vh] overflow-y-auto rounded-3xl text-white border border-amber-400/35 shadow-2xl p-5 sm:p-6 space-y-5 ob-slide-in">
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <div class="w-11 h-11 rounded-2xl bg-white p-1 shadow-lg overflow-hidden shrink-0">
+              <img src="${esc(brandLogo)}" alt="${esc(schoolName)}" class="w-full h-full object-cover rounded-xl" />
+            </div>
+            <div class="min-w-0">
+              <p class="text-[10px] font-extrabold uppercase tracking-[0.16em] text-amber-300">Grand Launch</p>
+              <h2 class="font-display text-lg font-extrabold text-white truncate">Hi, ${esc(principalName)}</h2>
+            </div>
           </div>
-          <button type="button" data-action="close-admin-launch-popup" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 flex items-center justify-center text-slate-200 hover:text-white cursor-pointer" title="Close">
+          <button type="button" data-action="close-admin-launch-popup" class="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 hover:text-white cursor-pointer shrink-0" aria-label="Close">
             ${icon('close', 'w-4 h-4')}
           </button>
         </div>
 
-        <div class="flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-2xl bg-white/8 border border-amber-300/25">
-          <div class="w-16 h-16 rounded-2xl bg-white p-1 border-2 border-amber-400 shadow-lg overflow-hidden shrink-0">
-            <img src="${esc(brandLogo)}" alt="${esc(schoolName)}" class="w-full h-full object-cover rounded-xl" />
-          </div>
-          <div class="min-w-0 space-y-1">
-            <p class="text-[11px] font-semibold uppercase tracking-wider text-amber-300">Principal Desk</p>
-            <h2 class="font-display text-xl sm:text-2xl font-extrabold text-white leading-tight truncate">Assalam-o-Alaikum, ${esc(principalName)}</h2>
-            <p class="text-xs text-slate-200 truncate">
-              ${esc(schoolName)}${state.currentUser.campusCode ? ` (${esc(state.currentUser.campusCode)})` : ''}${expiresLabel ? ` · Plan Active Till ${esc(expiresLabel)}` : ''}
-            </p>
-          </div>
-        </div>
-
-        <div class="rounded-2xl bg-gradient-to-b from-amber-400/15 to-amber-500/5 border border-amber-400/40 p-4 sm:p-5 space-y-4 text-center">
-          <div class="space-y-1">
-            <p class="text-[11px] font-bold uppercase tracking-widest text-amber-300">Grand Launch Date</p>
-            <p class="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">2 March 2027</p>
-            <p class="text-xs text-slate-300">${esc(parts.formattedDate)}</p>
+        <div class="rounded-2xl bg-gradient-to-b from-amber-400/14 to-white/[0.03] border border-amber-400/30 p-4 sm:p-5 text-center space-y-4">
+          <div>
+            <p class="font-display text-2xl sm:text-3xl font-black tracking-tight text-white">2 March 2027</p>
+            <p class="text-xs text-slate-300 mt-1 truncate">${esc(schoolName)}${expiresLabel ? ` · Active till ${esc(expiresLabel)}` : ''}</p>
           </div>
 
-          <div class="grid grid-cols-4 gap-2 sm:gap-3" data-launch-countdown-grid="${esc(parts.targetDateIso)}">
-            <div class="rounded-2xl bg-[#05102b]/90 border border-amber-400/35 py-3 px-2 shadow-inner">
-              <p data-cd-days class="font-display text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">${pad2(parts.days)}</p>
-              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-0.5">Days Left</p>
+          <div class="grid grid-cols-4 gap-2" data-launch-countdown-grid="${esc(parts.targetDateIso)}">
+            <div class="rounded-2xl bg-[#050f29]/90 border border-white/10 py-3 px-1">
+              <p data-cd-days class="font-display text-xl sm:text-2xl font-black text-amber-300 tabular-nums">${pad2(parts.days)}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-0.5">Days</p>
             </div>
-            <div class="rounded-2xl bg-[#05102b]/90 border border-amber-400/35 py-3 px-2 shadow-inner">
-              <p data-cd-hours class="font-display text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">${pad2(parts.hours)}</p>
-              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-0.5">Hours</p>
+            <div class="rounded-2xl bg-[#050f29]/90 border border-white/10 py-3 px-1">
+              <p data-cd-hours class="font-display text-xl sm:text-2xl font-black text-amber-300 tabular-nums">${pad2(parts.hours)}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-0.5">Hrs</p>
             </div>
-            <div class="rounded-2xl bg-[#05102b]/90 border border-amber-400/35 py-3 px-2 shadow-inner">
-              <p data-cd-mins class="font-display text-2xl sm:text-3xl font-black text-amber-300 tabular-nums">${pad2(parts.minutes)}</p>
-              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-0.5">Minutes</p>
+            <div class="rounded-2xl bg-[#050f29]/90 border border-white/10 py-3 px-1">
+              <p data-cd-mins class="font-display text-xl sm:text-2xl font-black text-amber-300 tabular-nums">${pad2(parts.minutes)}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-0.5">Min</p>
             </div>
-            <div class="rounded-2xl bg-[#05102b]/90 border border-amber-400/35 py-3 px-2 shadow-inner">
-              <p data-cd-secs class="font-display text-2xl sm:text-3xl font-black text-white tabular-nums">${pad2(parts.seconds)}</p>
-              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-300 mt-0.5">Seconds</p>
+            <div class="rounded-2xl bg-[#050f29]/90 border border-white/10 py-3 px-1">
+              <p data-cd-secs class="font-display text-xl sm:text-2xl font-black text-white tabular-nums">${pad2(parts.seconds)}</p>
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-slate-400 mt-0.5">Sec</p>
             </div>
           </div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-          <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-start gap-2.5">
-            <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0">
+        <div class="grid grid-cols-2 gap-2.5 text-left">
+          <div class="p-3 rounded-2xl bg-white/[0.06] border border-white/10 space-y-1">
+            <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-300 inline-flex items-center justify-center">
               ${icon('check-circle', 'w-4 h-4')}
             </span>
-            <div>
-              <p class="font-bold text-white">Live Right Now</p>
-              <p class="text-[11px] text-slate-300 mt-0.5">Attendance, Fee Slips (PDF/PNG), Staff, Students, Courses &amp; Timetable.</p>
-            </div>
+            <p class="text-xs font-bold text-white">Live Now</p>
+            <p class="text-[11px] text-slate-300 leading-snug">Attendance, fees, courses &amp; staff.</p>
           </div>
-          <div class="p-3 rounded-xl bg-white/8 border border-white/12 flex items-start gap-2.5">
-            <span class="w-7 h-7 rounded-lg bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+          <div class="p-3 rounded-2xl bg-white/[0.06] border border-white/10 space-y-1">
+            <span class="w-7 h-7 rounded-lg bg-amber-400/20 text-amber-300 inline-flex items-center justify-center">
               ${icon('calendar', 'w-4 h-4')}
             </span>
-            <div>
-              <p class="font-bold text-white">Unlocking on 2 March 2027</p>
-              <p class="text-[11px] text-slate-300 mt-0.5">Full Academic Board Rollout, Final Exams &amp; Smart Report Cards suite.</p>
-            </div>
+            <p class="text-xs font-bold text-white">Mar 2027</p>
+            <p class="text-[11px] text-slate-300 leading-snug">Full exams &amp; smart report cards.</p>
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <p class="text-[11px] text-slate-300">Shown on Principal login until 2 March 2027 launch.</p>
-          <button type="button" data-action="close-admin-launch-popup" class="h-11 px-6 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-xs inline-flex items-center gap-2 shadow-lg cursor-pointer">
-            <span>Enter Principal Portal</span>
-            ${icon('chevron-right', 'w-4 h-4')}
-          </button>
-        </div>
+        <button type="button" data-action="close-admin-launch-popup" class="w-full h-12 rounded-2xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-lg cursor-pointer transition-colors">
+          <span>Enter Dashboard</span>
+          ${icon('chevron-right', 'w-4 h-4')}
+        </button>
       </div>
     </div>
   `;
@@ -2155,24 +2118,82 @@ function renderFamilyInvoiceModal(state: PortalState): string {
           </div>
         </div>
 
-        <div id="printable-family-voucher-3copy" class="bg-white text-slate-950 rounded-2xl border border-slate-300 shadow-2xl p-2.5 sm:p-3">
-          <div class="voucher-3col-grid grid grid-cols-1 lg:grid-cols-[1fr_auto_1fr_auto_1fr] items-stretch gap-3 lg:gap-0">
+        <div id="printable-family-voucher-3copy" class="bg-white text-slate-950 rounded-2xl border border-slate-300 shadow-2xl p-2 sm:p-3 overflow-x-auto">
+          <div class="voucher-3col-grid grid grid-cols-[minmax(285px,1fr)_auto_minmax(285px,1fr)_auto_minmax(285px,1fr)] items-stretch gap-0 min-w-[890px]">
             ${copies
               .map((label, idx) =>
                 idx < 2
                   ? `${renderSingleVoucherColumn(label)}
-                     <div class="hidden lg:flex flex-col items-center justify-between px-2 py-1 select-none" aria-hidden="true">
-                       <span class="text-[11px] font-bold text-slate-800 leading-none">✂</span>
-                       <div class="flex-1 border-l-[1.5px] border-dashed border-slate-500 my-1"></div>
-                       <span class="text-[11px] font-bold text-slate-800 leading-none">✂</span>
-                       <div class="flex-1 border-l-[1.5px] border-dashed border-slate-500 my-1"></div>
-                       <span class="text-[11px] font-bold text-slate-800 leading-none">✂</span>
+                     <div class="flex flex-col items-center justify-center w-5 py-1 select-none" aria-hidden="true">
+                       <div class="flex-1 border-l border-dashed border-slate-500"></div>
+                       <span class="my-1 text-[11px] font-bold text-slate-700 leading-none">✂</span>
+                       <div class="flex-1 border-l border-dashed border-slate-500"></div>
                      </div>`
                   : renderSingleVoucherColumn(label)
               )
               .join('')}
           </div>
         </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderEditExpenseModal(state: PortalState): string {
+  if (!state.editingExpenseId) return '';
+  const ex = (state.desk?.expenses || []).find((item) => item.id === state.editingExpenseId);
+  if (!ex) return '';
+  const isOther = ex.category === 'Other';
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 no-print">
+      <div class="w-full max-w-md max-h-[92vh] overflow-y-auto card-surface p-5 sm:p-6 space-y-4 animate-enter">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Edit Expense</h3>
+            <p class="text-xs text-slate-500">${esc(ex.title)} · ${esc(ex.dateKey)}</p>
+          </div>
+          <button type="button" data-action="close-edit-expense-modal" class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500 cursor-pointer">${icon('close', 'w-4 h-4')}</button>
+        </div>
+        <form id="edit-expense-form" data-expense-id="${esc(ex.id)}" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[11px] font-semibold mb-1">Category</label>
+              <select name="category" class="ui-input w-full">
+                ${SCHOOL_EXPENSE_CATEGORIES.map((c) => `<option value="${esc(c)}" ${c === ex.category ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold mb-1">Amount (Rs.) *</label>
+              <input name="amount" type="number" min="1" required value="${Number(ex.amount) || 0}" class="ui-input w-full font-mono" />
+            </div>
+          </div>
+          <div data-expense-title-wrap class="${isOther ? '' : 'hidden'}">
+            <label class="block text-[11px] font-semibold mb-1">What was paid? *</label>
+            <input name="title" ${isOther ? 'required' : ''} value="${esc(ex.title)}" placeholder="e.g. Gate lock repair" class="ui-input w-full" />
+          </div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div>
+              <label class="block text-[11px] font-semibold mb-1">Date</label>
+              <input name="dateKey" type="date" value="${esc(ex.dateKey)}" required class="ui-input w-full font-mono" />
+            </div>
+            <div>
+              <label class="block text-[11px] font-semibold mb-1">Payment Mode</label>
+              <select name="paymentMode" class="ui-input w-full">
+                ${(['Cash', 'Bank', 'Online', 'Cheque'] as const).map((m) => `<option value="${m}" ${m === ex.paymentMode ? 'selected' : ''}>${m}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold mb-1">Receipt # / Note</label>
+            <input name="notes" value="${esc(ex.notes || '')}" placeholder="Receipt # or short note (optional)" class="ui-input w-full" />
+          </div>
+          <div class="flex items-center justify-end gap-2 pt-1">
+            <button type="button" data-action="close-edit-expense-modal" class="ui-btn-secondary">Cancel</button>
+            <button type="submit" ${state.busyAction === 'finance-expense-update' ? 'disabled' : ''} class="ui-btn-primary">
+              ${busyBtnContent(state, 'finance-expense-update', 'Save Changes')}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   `;
@@ -2350,38 +2371,75 @@ function renderFirstLoginSetupModal(state: PortalState): string {
   }
   const schoolLogo = state.currentUser.schoolLogo || state.schoolLogo || ASSETS.logo;
   const isTeacher = role === 'teacher';
+  const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'Campus';
+  const contextLine = isTeacher
+    ? schoolName
+    : `${state.currentUser.className || schoolName}${state.currentUser.sectionCode ? ` · Section ${state.currentUser.sectionCode}` : ''}`;
+
   return `
-    <div class="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print">
-      <div role="dialog" aria-modal="true" aria-labelledby="setup-title" class="account-setup w-full max-w-md max-h-[92vh] overflow-y-auto card-surface shadow-2xl animate-enter">
-        <div class="h-1.5 bg-gradient-to-r from-[#0a2463] via-amber-400 to-[#13368a]"></div>
-        <div class="p-6 space-y-4">
-          <div class="flex items-center gap-3">
-            <div class="w-12 h-12 rounded-2xl bg-[#091d4a] p-0.5 border border-amber-400/60 overflow-hidden shrink-0">
-              <img src="${esc(schoolLogo)}" alt="School Logo" class="w-full h-full object-cover rounded-xl" />
+    <div class="campus-overlay fixed inset-0 z-50 grid place-items-center p-3 sm:p-4 no-print">
+      <div role="dialog" aria-modal="true" aria-labelledby="setup-title" class="account-setup w-full max-w-md max-h-[92vh] overflow-y-auto card-surface shadow-2xl ob-slide-in">
+        <div class="account-setup-hero">
+          <div class="flex items-center gap-3.5 relative z-10">
+            <div class="account-setup-logo">
+              <img src="${esc(schoolLogo)}" alt="${esc(schoolName)}" class="w-full h-full object-cover rounded-xl" />
             </div>
-            <div>
-              <span class="px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300 text-[10px] font-bold uppercase tracking-wider">First-Time ${isTeacher ? 'Teacher' : 'Student'} Setup</span>
-              <h3 id="setup-title" class="font-display text-lg font-bold text-slate-900 dark:text-white mt-0.5">Set up your account</h3>
+            <div class="min-w-0">
+              <span class="text-[10px] font-extrabold uppercase tracking-[0.16em] text-amber-300">${isTeacher ? 'Teacher Account' : 'Student Account'}</span>
+              <h3 id="setup-title" class="font-display text-xl font-extrabold text-white leading-tight mt-0.5">Welcome aboard!</h3>
+              <p class="text-xs text-slate-200/90 mt-0.5 truncate">${esc(contextLine)}</p>
             </div>
           </div>
-          <p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-            Confirm your name and set a private password for <strong>${esc(state.currentUser.id)}</strong>.
+          <div class="account-setup-id relative z-10">
+            <span class="text-[10px] uppercase tracking-wider text-slate-300 font-semibold">Your ID</span>
+            <span class="font-mono text-xs font-bold text-amber-300 tracking-wide">${esc(state.currentUser.id)}</span>
+          </div>
+        </div>
+
+        <div class="p-5 sm:p-6 space-y-4">
+          <p class="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-snug">
+            Quick setup — pick your name and lock in a private password.
           </p>
-          <form id="first-login-setup-form" class="space-y-3">
-            <div>
-              <label for="setup-nickname" class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">${isTeacher ? 'Full Name / Title *' : 'Full Name / Nickname *'}</label>
-              <input id="setup-nickname" name="nickname" required minlength="2" value="${esc(state.currentUser.nickname || state.currentUser.name || '')}" placeholder="${isTeacher ? 'e.g. Sir Bilal Mahmood' : 'e.g. Ali Raza'}" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+
+          <form id="first-login-setup-form" class="space-y-3.5">
+            <div class="space-y-1.5">
+              <label for="setup-nickname" class="block text-xs font-semibold text-slate-700 dark:text-slate-200">${isTeacher ? 'Display Name / Title' : 'Your Name / Nickname'}</label>
+              <div class="setup-field">
+                <span class="setup-field-icon">${icon('profile', 'w-4 h-4')}</span>
+                <input id="setup-nickname" name="nickname" required minlength="2" value="${esc(state.currentUser.nickname || state.currentUser.name || '')}" placeholder="${isTeacher ? 'e.g. Sir Bilal' : 'e.g. Ali Raza'}" class="setup-input" />
+              </div>
             </div>
-            <div>
-              <label for="setup-newPassword" class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">New password (at least 6 characters) *</label>
-              <input id="setup-newPassword" name="newPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Create strong password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+
+            <div class="space-y-1.5">
+              <label for="setup-newPassword" class="block text-xs font-semibold text-slate-700 dark:text-slate-200">New Password</label>
+              <div class="setup-field">
+                <span class="setup-field-icon">${icon('lock', 'w-4 h-4')}</span>
+                <input id="setup-newPassword" name="newPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="At least 6 characters" class="setup-input setup-input-has-eye" />
+                <button type="button" data-toggle-setup-pwd="new" class="setup-eye-btn" aria-label="Show password">
+                  ${icon('eye', 'w-4 h-4')}
+                </button>
+              </div>
+              <div class="flex items-center gap-1.5 pt-0.5" aria-hidden="true">
+                <span data-setup-bar="1" class="setup-strength-bar"></span>
+                <span data-setup-bar="2" class="setup-strength-bar"></span>
+                <span data-setup-bar="3" class="setup-strength-bar"></span>
+              </div>
             </div>
-            <div>
-              <label for="setup-confirmPassword" class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">Confirm password *</label>
-              <input id="setup-confirmPassword" name="confirmPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Re-enter password" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm" />
+
+            <div class="space-y-1.5">
+              <label for="setup-confirmPassword" class="block text-xs font-semibold text-slate-700 dark:text-slate-200">Confirm Password</label>
+              <div class="setup-field">
+                <span class="setup-field-icon">${icon('shield', 'w-4 h-4')}</span>
+                <input id="setup-confirmPassword" name="confirmPassword" type="password" required minlength="6" autocomplete="new-password" placeholder="Re-enter your password" class="setup-input setup-input-has-eye" />
+                <button type="button" data-toggle-setup-pwd="confirm" class="setup-eye-btn" aria-label="Show confirm password">
+                  ${icon('eye', 'w-4 h-4')}
+                </button>
+              </div>
+              <p id="setup-pwd-hint" class="text-[11px] font-medium text-slate-500 dark:text-slate-400 min-h-[16px]">Min 6 characters. Keep it private.</p>
             </div>
-            <button type="submit" ${state.busyAction === 'student-first-login' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-sm cursor-pointer">
-              ${busyBtnContent(state, 'student-first-login', 'Save &amp; Verify Account')}
+
+            <button type="submit" ${state.busyAction === 'student-first-login' ? 'disabled' : ''} class="setup-submit-btn w-full h-12 rounded-2xl font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-all mt-1">
+              ${busyBtnContent(state, 'student-first-login', `<span>Activate My Account</span> ${icon('chevron-right', 'w-4 h-4')}`)}
             </button>
           </form>
         </div>
@@ -2814,91 +2872,43 @@ export function renderSplashScreen(state: PortalState): string {
 
   const slides = [
     {
-      badge: 'Welcome to MarkIt',
-      title: 'Smart School Attendance',
-      subtitle: 'Complete daily attendance, leave tracking & campus management platform.',
+      badge: 'Welcome',
+      title: 'School life, simplified.',
+      subtitle: 'Attendance, fees & classes in one fast app.',
       items: [
-        {
-          icon: 'classes',
-          title: 'Live Day-by-Day Attendance',
-          desc: 'Class teachers mark Present, Absent or Leave in seconds with instant updates.',
-        },
-        {
-          icon: 'roster',
-          title: 'Class Teachers & Student Lists',
-          desc: 'Daily attendance lists assigned clearly to each class.',
-        },
-        {
-          icon: 'chart',
-          title: 'Yearly Reports & Attendance Chart',
-          desc: 'Clear monthly attendance view, day counts, and individual student progress.',
-        },
+        { icon: 'classes', title: '1-Tap Attendance', desc: 'Present, Absent or Leave in seconds.' },
+        { icon: 'roster', title: 'Class Rosters', desc: 'Clear teacher & student lists.' },
+        { icon: 'chart', title: 'Instant Reports', desc: 'Monthly trends at a glance.' },
       ],
     },
     {
-      badge: 'Attendance & Leaves',
-      title: 'Automated Leave Approval',
-      subtitle: 'Students apply for Today or Tomorrow, and approved leaves mark Leave (L).',
+      badge: 'Leaves',
+      title: 'Smart leave tracking.',
+      subtitle: 'No paper slips. No manual updates.',
       items: [
-        {
-          icon: 'leave',
-          title: 'Annual Student Quota Limits',
-          desc: 'Track yearly leave usage with policy limits (Sick, Family, Urgent).',
-        },
-        {
-          icon: 'check-circle',
-          title: 'Auto-Leave (L) on Approval',
-          desc: 'Accepted leave automatically updates attendance and marks student as Leave (L).',
-        },
-        {
-          icon: 'alert',
-          title: 'Instant Absence Alerts',
-          desc: 'Parents & students receive instant notifications if marked absent.',
-        },
+        { icon: 'leave', title: 'Quick Requests', desc: 'Apply for today or tomorrow.' },
+        { icon: 'check-circle', title: 'Auto Marked (L)', desc: 'Approved leaves sync automatically.' },
+        { icon: 'bell', title: 'Instant Alerts', desc: 'Parents notified right away.' },
       ],
     },
     {
-      badge: 'Multi-School Isolation',
-      title: 'Dedicated Campus Portals',
-      subtitle: 'Each school operates privately with its own Admin, Faculty & Students.',
+      badge: 'All-in-One',
+      title: 'Fees, courses & exams.',
+      subtitle: 'Everything your school runs daily.',
       items: [
-        {
-          icon: 'shield',
-          title: 'Zero Data Cross-Talk',
-          desc: 'Complete database isolation between different registered schools.',
-        },
-        {
-          icon: 'lock',
-          title: 'Time Plans & Whole-School Lock',
-          desc: 'Monthly, Yearly, and Lifetime access plans with 1-click lock protection.',
-        },
-        {
-          icon: 'users',
-          title: 'User Capacity Control',
-          desc: 'Enforce custom student and teacher capacity limits per school portal.',
-        },
+        { icon: 'receipt', title: 'A4 Fee Vouchers', desc: '3-copy bank challans, print ready.' },
+        { icon: 'subjects', title: 'PDFs & Study Links', desc: 'Share lessons directly to class.' },
+        { icon: 'calendar', title: 'Timetables & Exams', desc: 'Date sheets & marks in one spot.' },
       ],
     },
     {
-      badge: 'Roadmap & Future',
-      title: 'Milestone Modules Coming Soon',
-      subtitle: 'Exciting new features unlocking in upcoming releases for all schools.',
+      badge: 'Private & Fast',
+      title: 'Built for your campus.',
+      subtitle: 'Your data stays completely yours.',
       items: [
-        {
-          icon: 'subjects',
-          title: 'Courses & Syllabus Tracker',
-          desc: 'Term study outlines, chapters, worksheets, and teacher notes uploads.',
-        },
-        {
-          icon: 'audit',
-          title: 'Fee Slips (Challans)',
-          desc: 'Monthly fee slips (challans), receipts, and automated dues reminders.',
-        },
-        {
-          icon: 'chart',
-          title: 'Exams, Reports & Timetables',
-          desc: 'Report card generation, term exam grading, and campus bell timetable.',
-        },
+        { icon: 'shield', title: 'Private Workspace', desc: 'Each school is fully isolated.' },
+        { icon: 'lock', title: 'Safe Access', desc: 'Role-based login for everyone.' },
+        { icon: 'monitor', title: 'Every Device', desc: 'Web, Desktop & Android ready.' },
       ],
     },
   ];
@@ -2906,31 +2916,38 @@ export function renderSplashScreen(state: PortalState): string {
   const current = slides[slide];
 
   return `
-    <div class="campus-overlay min-h-screen p-3 grid place-items-center">
-      <div class="tour-panel text-center">
-        <div class="w-full flex items-center justify-between text-xs px-1">
-          <span class="text-amber-300 font-semibold uppercase tracking-wider text-[11px]">${esc(current.badge)}</span>
-          <button type="button" data-action="skip-splash" class="text-slate-300 hover:text-white font-medium cursor-pointer">Skip to Login &rarr;</button>
+    <div class="campus-overlay ob-stage min-h-screen p-3 sm:p-4 grid place-items-center">
+      <div class="tour-panel text-center ob-slide-in">
+        <div class="tour-top">
+          <span>${esc(current.badge)}</span>
+          <button type="button" data-action="skip-splash">Skip &rarr;</button>
         </div>
 
-        <div class="tour-emblem"><img src="${ASSETS.logo}" alt="MarkIt"></div>
+        <div class="tour-track" aria-label="Slide ${slide + 1} of 4">
+          <i style="width:${(100 * (slide + 1)) / 4}%"></i>
+        </div>
 
-        <div class="space-y-1">
-          <h1 class="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-white">${esc(current.title)}</h1>
-          <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">${esc(current.subtitle)}</p>
+        <div class="flex flex-col items-center gap-3 pt-1">
+          <div class="tour-emblem ob-card-float">
+            <img src="${ASSETS.logo}" alt="MarkIt" class="object-cover" />
+          </div>
+          <div class="space-y-1">
+            <h1 class="font-display text-2xl sm:text-[28px] font-black tracking-tight text-white leading-tight">${esc(current.title)}</h1>
+            <p class="text-sm text-slate-300">${esc(current.subtitle)}</p>
+          </div>
         </div>
 
         <div class="tour-steps text-left">
           ${current.items
             .map(
               (item) => `
-            <div class="p-3.5 rounded-2xl bg-white/8 border border-white/12 flex items-start gap-3">
-              <span class="w-8 h-8 rounded-xl bg-amber-400/15 text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+            <div class="tour-step-item">
+              <span class="tour-step-icon">
                 ${icon(item.icon as any, 'w-4 h-4')}
               </span>
               <div class="min-w-0">
-                <p class="text-xs font-bold text-white">${esc(item.title)}</p>
-                <p class="text-[11px] text-slate-300 leading-normal mt-0.5">${esc(item.desc)}</p>
+                <p class="text-xs sm:text-sm font-bold text-white leading-tight">${esc(item.title)}</p>
+                <p class="text-xs text-slate-300 leading-snug mt-0.5">${esc(item.desc)}</p>
               </div>
             </div>
           `
@@ -2938,8 +2955,7 @@ export function renderSplashScreen(state: PortalState): string {
             .join('')}
         </div>
 
-        <!-- Step Dots Indicator -->
-        <div class="flex items-center justify-center gap-2 pt-1">
+        <div class="flex items-center justify-center gap-2 pt-0.5">
           ${[0, 1, 2, 3]
             .map(
               (i) => `
@@ -2948,7 +2964,7 @@ export function renderSplashScreen(state: PortalState): string {
               data-onboarding-dot="${i}"
               aria-label="Go to slide ${i + 1}"
               class="h-2 rounded-full transition-all cursor-pointer ${
-                i === slide ? 'w-6 bg-amber-400' : 'w-2 bg-white/30 hover:bg-white/50'
+                i === slide ? 'w-7 bg-amber-400' : 'w-2 bg-white/25 hover:bg-white/45'
               }"
             ></button>
           `
@@ -2956,11 +2972,10 @@ export function renderSplashScreen(state: PortalState): string {
             .join('')}
         </div>
 
-        <!-- Carousel Actions -->
         <div class="w-full flex items-center gap-2.5 pt-1">
           ${
             slide > 0
-              ? `<button type="button" data-action="prev-onboarding" class="h-11 px-4 rounded-xl border border-white/20 bg-white/10 hover:bg-white/20 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
+              ? `<button type="button" data-action="prev-onboarding" class="h-12 px-4 rounded-2xl border border-white/15 bg-white/10 hover:bg-white/18 text-white font-semibold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer">
                   ${icon('arrow-left', 'w-4 h-4')}
                   <span>Back</span>
                 </button>`
@@ -2969,9 +2984,9 @@ export function renderSplashScreen(state: PortalState): string {
           <button
             type="button"
             data-action="${slide < 3 ? 'next-onboarding' : 'skip-splash'}"
-            class="flex-1 h-11 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition-colors cursor-pointer"
+            class="flex-1 h-12 rounded-2xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-extrabold text-sm inline-flex items-center justify-center gap-2 shadow-lg transition-colors cursor-pointer"
           >
-            <span>${slide < 3 ? 'Continue' : 'Get Started'}</span>
+            <span>${slide < 3 ? 'Next' : 'Get Started'}</span>
             ${icon('chevron-right', 'w-4 h-4')}
           </button>
         </div>
@@ -5713,7 +5728,7 @@ function getNavItems(
       items.push({ id: 'coordination', label: 'Staff & Tasks', shortLabel: 'Staff', iconName: 'directory' });
     }
     if (hasMod('attendance')) {
-      items.push({ id: 'registry', label: 'Daily Roll Call', shortLabel: 'Attendance', iconName: 'classes' });
+      items.push({ id: 'registry', label: 'Attendance', shortLabel: 'Attendance', iconName: 'classes' });
     }
     if (hasMod('exams')) {
       items.push({ id: 'exams', label: 'Exams & DateSheet', shortLabel: 'Exams', iconName: 'schedule' });
@@ -5793,12 +5808,12 @@ function getNavItems(
 function getNavBadge(
   state: PortalState,
   tabId: string
-): { count: number; toneClass: string } | null {
+): { count: number; toneClass: string; title?: string } | null {
   const role = state.currentUser.role;
   const unreadCount = state.notifications.filter((n) => !n.read).length;
 
   if (tabId === 'alerts' && unreadCount > 0) {
-    return { count: unreadCount, toneClass: 'bg-amber-400 text-[#071947]' };
+    return { count: unreadCount, toneClass: 'bg-amber-400 text-[#071947]', title: `${unreadCount} unread notification(s)` };
   }
   if (role === 'superadmin') {
     if (tabId === 'customers') {
@@ -5812,25 +5827,47 @@ function getNavBadge(
       const n =
         (state.desk?.tickets || []).filter((t) => !t.reply).length +
         state.passwordResetRequests.filter((r) => r.status === 'Pending').length;
-      if (n > 0) return { count: n, toneClass: 'bg-sky-400 text-[#071947]' };
+      if (n > 0) return { count: n, toneClass: 'bg-sky-400 text-[#071947]', title: `${n} open query/reset request(s)` };
     }
     if (tabId === 'registry') {
       const n = state.classes.filter((c) => c.status !== 'marked').length;
-      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]' };
+      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]', title: `${n} unmarked class(es) today` };
     }
     if (tabId === 'exams') {
       const n = (state.examResultSubmissions || []).filter((s) => s.status === 'pending_approval').length;
-      if (n > 0) return { count: n, toneClass: 'bg-sky-400 text-[#071947]' };
+      if (n > 0) return { count: n, toneClass: 'bg-sky-400 text-[#071947]', title: `${n} exam result(s) awaiting approval` };
     }
     if (tabId === 'fees') {
       const proofs = state.feeChallans.filter((c) => c.status === 'PendingVerification').length;
       const overdue = state.feeChallans.filter((c) => c.status === 'Overdue').length;
-      const n = proofs + overdue;
-      if (n > 0) return { count: n, toneClass: proofs > 0 ? 'bg-emerald-400 text-[#071947]' : 'bg-amber-400 text-[#071947]' };
+      const autoSal = state.autoSalaryConfig || DEFAULT_AUTO_SALARY_CONFIG;
+      const currentMonth = getTodayDateKey().slice(0, 7);
+      const activeTeachers = state.directory.filter((u) => u.role === 'teacher' && u.isActive !== false);
+      const paidTeacherIds = new Set(
+        (state.teacherSalaries || [])
+          .filter((r) => r.monthKey === currentMonth && r.status === 'paid')
+          .map((r) => r.teacherId.toLowerCase())
+      );
+      const unpaidSalaries = !autoSal.enabled
+        ? activeTeachers.filter((t) => !paidTeacherIds.has(t.id.toLowerCase())).length
+        : 0;
+      const n = proofs + overdue + unpaidSalaries;
+      if (n > 0) {
+        const isUrgent = unpaidSalaries > 0 || overdue > 0;
+        const parts: string[] = [];
+        if (unpaidSalaries > 0) parts.push(`${unpaidSalaries} pending teacher salary/salaries`);
+        if (overdue > 0) parts.push(`${overdue} overdue fee(s)`);
+        if (proofs > 0) parts.push(`${proofs} fee proof(s) to verify`);
+        return {
+          count: n,
+          toneClass: isUrgent ? 'bg-rose-600 text-white' : 'bg-emerald-400 text-[#071947]',
+          title: parts.join(' · '),
+        };
+      }
     }
     if (tabId === 'reports') {
       const n = state.leaveRequests.filter((l) => l.status === 'Pending').length;
-      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]' };
+      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]', title: `${n} pending leave request(s)` };
     }
     return null;
   }
@@ -6400,7 +6437,7 @@ export function renderAppShell(state: PortalState): string {
                       ${(() => {
                         const badge = getNavBadge(state, item.id);
                         return badge
-                          ? `<span class="px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-extrabold ${badge.toneClass} tabular-nums shadow-xs shrink-0">${badge.count}</span>`
+                          ? `<span title="${esc(badge.title || '')}" class="px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-extrabold ${badge.toneClass} tabular-nums shadow-xs shrink-0">${badge.count}</span>`
                           : '';
                       })()}
                     </button>
@@ -6600,6 +6637,7 @@ export function renderAppShell(state: PortalState): string {
       ${renderFamilyInvoiceModal(state)}
       ${renderScholarshipModal(state)}
       ${renderEditFeeModal(state)}
+      ${renderEditExpenseModal(state)}
       ${renderTimetableModal(state)}
       ${renderClassLockModal(state)}
       ${renderRejectTrxModal(state)}
@@ -6966,6 +7004,11 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
           </div>
           <div class="flex items-center gap-2 flex-wrap">
             ${
+              teachers.length > 0
+                ? `<button type="button" data-admin-teacher-att-all="Present" ${state.busyAction === 'mark-all-teachers-present' ? 'disabled' : ''} class="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer">${busyBtnContent(state, 'mark-all-teachers-present', '✓ Present All')}</button>`
+                : ''
+            }
+            ${
               unmarkedCount > 0
                 ? `<button type="button" data-action="remind-unmarked-teachers" ${state.busyAction === 'remind-teachers' ? 'disabled' : ''} class="ui-btn-accent ui-btn-sm">${busyBtnContent(state, 'remind-teachers', `Remind Unmarked (${unmarkedCount})`)}</button>`
                 : ''
@@ -6980,11 +7023,11 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
         <form id="teacher-att-window-form" class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 flex flex-wrap items-end gap-2.5 text-xs">
           <div>
             <label class="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">Start Time</label>
-            <input name="startTime" type="time" value="${esc(attWin.startTime)}" required class="ui-input h-9 px-2.5 font-mono w-28" />
+            <input name="startTime" type="time" value="${esc(attWin.startTime)}" required class="ui-input h-9 px-2.5 font-mono w-36 sm:w-40" />
           </div>
           <div>
             <label class="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 mb-1">End Time</label>
-            <input name="endTime" type="time" value="${esc(attWin.endTime)}" required class="ui-input h-9 px-2.5 font-mono w-28" />
+            <input name="endTime" type="time" value="${esc(attWin.endTime)}" required class="ui-input h-9 px-2.5 font-mono w-36 sm:w-40" />
           </div>
           <label class="inline-flex items-center gap-2 h-9 px-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
             <input name="reminderEnabled" type="checkbox" ${attWin.reminderEnabled ? 'checked' : ''} class="w-4 h-4 rounded" />
@@ -7063,9 +7106,21 @@ function renderAdminTeacherAttendanceAndSubs(state: PortalState): string {
                         }
                       </div>
                       <div class="flex items-center gap-1.5 shrink-0 flex-wrap">
-                        <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Present" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold cursor-pointer">Present</button>
-                        <button type="button" data-admin-late-alert="${esc(t.id)}" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-[11px] font-semibold cursor-pointer">Late</button>
-                        <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Absent" ${isLeaveLocked ? 'disabled' : ''} class="h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer">Absent</button>
+                        <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Present" ${isLeaveLocked ? 'disabled' : ''} aria-pressed="${statusText === 'Present' ? 'true' : 'false'}" class="h-8 px-2.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer transition-all ${
+                          statusText === 'Present'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-300 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-700 opacity-75'
+                            : 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                        }">${statusText === 'Present' ? '✓ Present' : 'Present'}</button>
+                        <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Late" data-also-late-alert="1" ${isLeaveLocked ? 'disabled' : ''} aria-pressed="${statusText === 'Late' ? 'true' : 'false'}" class="h-8 px-2.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer transition-all ${
+                          statusText === 'Late'
+                            ? 'bg-amber-50 text-amber-800 border border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-700 opacity-75'
+                            : 'bg-amber-500 hover:bg-amber-600 text-white shadow-xs'
+                        }">${statusText === 'Late' ? '✓ Late' : 'Late'}</button>
+                        <button type="button" data-admin-teacher-att="${esc(t.id)}" data-att-status="Absent" ${isLeaveLocked ? 'disabled' : ''} aria-pressed="${statusText === 'Absent' ? 'true' : 'false'}" class="h-8 px-2.5 rounded-lg disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-semibold cursor-pointer transition-all ${
+                          statusText === 'Absent'
+                            ? 'bg-rose-50 text-rose-700 border border-rose-300 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-700 opacity-75'
+                            : 'bg-rose-600 hover:bg-rose-700 text-white shadow-xs'
+                        }">${statusText === 'Absent' ? '✓ Absent' : 'Absent'}</button>
                         <button type="button" data-admin-open-alert="${esc(t.id)}" data-admin-open-alert-name="${esc(displayName)}" class="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Send Alert">
                           ${icon('bell-ring', 'w-3 h-3')}
                           <span>Alert</span>
@@ -8317,7 +8372,6 @@ function renderAdminContent(state: PortalState): string {
         <button type="button" data-nav-tab="reports" class="ui-subnav-btn ui-subnav-btn-idle">Leaves &amp; Backup</button>
         <button type="button" data-nav-tab="announcements" class="ui-subnav-btn ui-subnav-btn-active">Announcements &amp; Tours</button>
         <button type="button" data-nav-tab="profile" class="ui-subnav-btn ui-subnav-btn-idle">School Profile &amp; Logo</button>
-        <button type="button" data-nav-tab="modules" class="ui-subnav-btn ui-subnav-btn-idle">More Features</button>
       </div>
       `:""}
 
@@ -8897,6 +8951,7 @@ function renderAdminContent(state: PortalState): string {
     const maxBarVal = Math.max(1000, ...monthRows.flatMap(([, v]) => [v.income, v.expense]));
 
     const autoFee = state.autoFeeConfig || DEFAULT_AUTO_FEE_CONFIG;
+    const autoSalary = state.autoSalaryConfig || DEFAULT_AUTO_SALARY_CONFIG;
 
     return `
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -8912,7 +8967,7 @@ function renderAdminContent(state: PortalState): string {
 
       <div class="ui-subnav">
         <button type="button" data-finance-subtab="challans" class="ui-subnav-btn ${financeTab === 'challans' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Fee Slips (Challans)</button>
-        <button type="button" data-finance-subtab="salaries" class="ui-subnav-btn ${financeTab === 'salaries' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Teacher Salaries${unpaidTeachersCount > 0 ? ` (${unpaidTeachersCount})` : ''}</button>
+        <button type="button" data-finance-subtab="salaries" class="ui-subnav-btn ${financeTab === 'salaries' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'} inline-flex items-center gap-1.5">Teacher Salaries${unpaidTeachersCount > 0 ? `<span class="px-1.5 py-0.5 min-w-[18px] text-center rounded-full text-[10px] font-extrabold ${!autoSalary.enabled ? 'bg-rose-600 text-white' : 'bg-amber-400 text-[#071947]'}">${unpaidTeachersCount}</span>` : ''}</button>
         <button type="button" data-finance-subtab="expenses" class="ui-subnav-btn ${financeTab === 'expenses' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Expenses &amp; Budget</button>
         <button type="button" data-finance-subtab="setup" class="ui-subnav-btn ${financeTab === 'setup' ? 'ui-subnav-btn-active' : 'ui-subnav-btn-idle'}">Banks &amp; Auto-Fee</button>
       </div>
@@ -9182,27 +9237,58 @@ function renderAdminContent(state: PortalState): string {
           ? `<div class="space-y-5">
               ${
                 unpaidTeachersCount > 0
-                  ? `<div class="card-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-amber-50/70 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/70">
+                  ? `<div class="card-surface p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-rose-50/90 dark:bg-rose-950/35 border-rose-300 dark:border-rose-800/80">
                       <div>
-                        <p class="text-sm font-bold text-amber-950 dark:text-amber-200">${unpaidTeachersCount} teacher salary/salaries pending for ${esc(salaryMonth)}</p>
-                        <p class="text-xs text-amber-800/90 dark:text-amber-300/80 tabular-nums">Total pending payout: <strong>Rs. ${totalPendingSalary.toLocaleString()}</strong></p>
+                        <p class="text-sm font-bold text-rose-900 dark:text-rose-200">${unpaidTeachersCount} teacher salary/salaries pending for ${esc(salaryMonth)}${!autoSalary.enabled ? ' · Auto-Pay is OFF' : ''}</p>
+                        <p class="text-xs text-rose-800/90 dark:text-rose-300/85 tabular-nums">Total pending payout: <strong>Rs. ${totalPendingSalary.toLocaleString()}</strong></p>
                       </div>
-                      <button type="button" data-pay-all-salaries="${esc(salaryMonth)}" ${state.busyAction === 'pay-all-salaries' ? 'disabled' : ''} class="ui-btn-primary shrink-0">
+                      <button type="button" data-pay-all-salaries="${esc(salaryMonth)}" ${state.busyAction === 'pay-all-salaries' ? 'disabled' : ''} class="ui-btn-danger shrink-0">
                         ${busyBtnContent(state, 'pay-all-salaries', `Pay All Pending (${unpaidTeachersCount})`)}
                       </button>
                     </div>`
                   : ''
               }
               <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                <form id="default-salary-form" class="lg:col-span-4 card-surface p-5 space-y-3 h-fit">
-                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Default Monthly Salary</h3>
-                  <p class="ui-help-line">Used when a teacher does not have a custom salary set yet.</p>
-                  <input name="defaultSalary" type="number" min="0" value="${defaultSalary}" required class="ui-input w-full font-mono" />
-                  <input type="hidden" name="monthFilter" value="${esc(salaryMonth)}" />
-                  <button type="submit" ${state.busyAction === 'save-default-salary' ? 'disabled' : ''} class="ui-btn-primary w-full">
-                    ${busyBtnContent(state, 'save-default-salary', 'Save Default Salary')}
-                  </button>
-                </form>
+                <div class="lg:col-span-4 space-y-4">
+                  <form id="default-salary-form" class="card-surface p-5 space-y-3 h-fit">
+                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Default Monthly Salary</h3>
+                    <p class="ui-help-line">Used when a teacher does not have a custom salary set yet.</p>
+                    <input name="defaultSalary" type="number" min="0" value="${defaultSalary}" required class="ui-input w-full font-mono" />
+                    <input type="hidden" name="monthFilter" value="${esc(salaryMonth)}" />
+                    <button type="submit" ${state.busyAction === 'save-default-salary' ? 'disabled' : ''} class="ui-btn-primary w-full">
+                      ${busyBtnContent(state, 'save-default-salary', 'Save Default Salary')}
+                    </button>
+                  </form>
+
+                  <form id="auto-salary-config-form" class="card-surface p-5 space-y-3 h-fit">
+                    <div class="flex items-start justify-between gap-2">
+                      <div>
+                        <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Auto-Pay Teacher Salaries</h3>
+                        <p class="ui-help-line">Automatically mark and log monthly salaries on your chosen date.</p>
+                      </div>
+                    </div>
+                    <label class="flex items-center gap-2.5 text-xs font-semibold text-slate-800 dark:text-slate-100 cursor-pointer p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                      <input type="checkbox" name="enabled" ${autoSalary.enabled ? 'checked' : ''} class="w-4 h-4 rounded" />
+                      <span>Automatically pay salaries every month</span>
+                    </label>
+                    <div class="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Pay Day (1–28)</label>
+                        <input name="dayOfMonth" type="number" min="1" max="28" value="${autoSalary.dayOfMonth}" required class="ui-input w-full font-mono" />
+                      </div>
+                      <div>
+                        <label class="block text-[11px] font-semibold mb-1">Payment Mode</label>
+                        <select name="paymentMode" class="ui-input w-full">
+                          ${(['Bank', 'Cash', 'Online', 'Cheque'] as const).map((m) => `<option value="${m}" ${m === autoSalary.paymentMode ? 'selected' : ''}>${m}</option>`).join('')}
+                        </select>
+                      </div>
+                    </div>
+                    ${autoSalary.lastPaidMonth ? `<p class="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">Last auto-paid month: ${esc(autoSalary.lastPaidMonth)}</p>` : ''}
+                    <button type="submit" ${state.busyAction === 'save-auto-salary' ? 'disabled' : ''} class="ui-btn-primary w-full">
+                      ${busyBtnContent(state, 'save-auto-salary', 'Save Auto-Pay Settings')}
+                    </button>
+                  </form>
+                </div>
 
                 <div class="lg:col-span-8 card-surface p-5 space-y-3">
                   <div class="flex flex-wrap items-center justify-between gap-2">
@@ -9273,7 +9359,14 @@ function renderAdminContent(state: PortalState): string {
 
               <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
                 <form id="finance-expense-form" class="lg:col-span-5 card-surface p-5 space-y-3 h-fit">
-                  <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Add School Expense</h3>
+                  <div class="flex items-center justify-between gap-2">
+                    <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Add School Expense</h3>
+                    <label class="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 text-[11px] font-semibold cursor-pointer">
+                      ${icon('upload', 'w-3.5 h-3.5 text-[#0a2463] dark:text-amber-300')}
+                      <span>Scan Receipt</span>
+                      <input type="file" accept="image/*,.pdf" data-extract-expense-receipt class="hidden" />
+                    </label>
+                  </div>
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label class="block text-[11px] font-semibold mb-1">Category</label>
@@ -9286,7 +9379,10 @@ function renderAdminContent(state: PortalState): string {
                       <input name="amount" type="number" min="1" required placeholder="e.g. 12000" class="ui-input w-full font-mono" />
                     </div>
                   </div>
-                  <input name="title" required placeholder="What was paid? (e.g. Electricity Bill)" class="ui-input w-full" />
+                  <div data-expense-title-wrap class="hidden">
+                    <label class="block text-[11px] font-semibold mb-1">What was paid? *</label>
+                    <input name="title" placeholder="Describe the expense (e.g. Generator fuel)" class="ui-input w-full" />
+                  </div>
                   <div class="grid grid-cols-2 gap-2.5">
                     <input name="dateKey" type="date" value="${esc(todayKey)}" required class="ui-input font-mono" />
                     <select name="paymentMode" class="ui-input">
@@ -9313,13 +9409,14 @@ function renderAdminContent(state: PortalState): string {
                       : `<div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-[420px] overflow-y-auto pr-1">
                           ${expenses
                             .map(
-                              (ex) => `<div class="py-3 flex items-center justify-between gap-2 text-xs">
+                              (ex) => `<div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                                 <div class="min-w-0">
-                                  <p class="font-semibold text-slate-900 dark:text-white truncate">${esc(ex.title)} <span class="font-normal text-slate-400">· ${esc(ex.category)}</span></p>
+                                  <p class="font-semibold text-slate-900 dark:text-white truncate">${esc(ex.title)}${ex.title !== ex.category ? ` <span class="font-normal text-slate-400">· ${esc(ex.category)}</span>` : ''}</p>
                                   <p class="text-[11px] text-slate-500">${esc(ex.dateKey)} · ${esc(ex.paymentMode)}${ex.notes ? ` · ${esc(ex.notes)}` : ''}</p>
                                 </div>
-                                <div class="flex items-center gap-2 shrink-0">
-                                  <strong class="font-mono text-rose-700 dark:text-rose-400 tabular-nums">Rs. ${Number(ex.amount).toLocaleString()}</strong>
+                                <div class="flex items-center gap-1.5 shrink-0">
+                                  <strong class="font-mono text-rose-700 dark:text-rose-400 tabular-nums mr-1">Rs. ${Number(ex.amount).toLocaleString()}</strong>
+                                  <button type="button" data-open-edit-expense="${esc(ex.id)}" class="ui-btn-secondary ui-btn-sm">${icon('file-text', 'w-3.5 h-3.5')}<span>Edit</span></button>
                                   <button type="button" data-finance-expense-delete="${esc(ex.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Delete</span></button>
                                 </div>
                               </div>`
@@ -11496,13 +11593,13 @@ function renderTeacherContent(state: PortalState): string {
 
   if (state.teacherTab === 'hxai') {
     if (!state.hxaiAccess?.enabled) {
-      return renderLockedModulesGrid(state.currentUser.role, state);
+      return `<div class="card-surface p-6 text-center text-xs text-slate-500">This tool is not enabled for your school.</div>`;
     }
     return renderHxAIAssistantScreen(state);
   }
 
   if (state.teacherTab === 'modules') {
-    return renderLockedModulesGrid(state.currentUser.role, state);
+    return `<div class="card-surface p-6 text-center text-xs text-slate-500">No extra features assigned right now.</div>`;
   }
 
   if (state.teacherTab === 'profile') {
@@ -12209,7 +12306,12 @@ function renderStudentContent(state: PortalState): string {
                     </div>
 
                     ${
-                      ch.status !== 'Paid'
+                      ch.status === 'PendingVerification'
+                        ? `<div class="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs text-blue-700 dark:text-blue-300 font-semibold">
+                            ${icon('check-circle', 'w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0')}
+                            <span>Payment proof submitted · Waiting for Principal verification.</span>
+                          </div>`
+                        : ch.status !== 'Paid'
                         ? `<form data-submit-fee-proof="${esc(ch.id)}" class="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
                             <div class="flex flex-wrap items-center gap-2 text-xs">
                               <label class="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 font-semibold cursor-pointer">
@@ -12221,18 +12323,18 @@ function renderStudentContent(state: PortalState): string {
                             </div>
                             <input type="hidden" name="paymentProofMode" value="manual_trx" />
                             <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center">
-                              <input name="customBankName" value="${esc(ch.paymentBankName || activeBanks[0]?.bankName || '')}" placeholder="Bank / Wallet Name (any bank)" list="banks-dl-${esc(ch.id)}" class="sm:col-span-4 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                              <input name="customBankName" value="${esc(activeBanks[0]?.bankName || '')}" placeholder="Bank / Wallet Name (any bank)" list="banks-dl-${esc(ch.id)}" class="sm:col-span-4 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
                               <datalist id="banks-dl-${esc(ch.id)}">
                                 ${activeBanks.map((b) => `<option value="${esc(b.bankName)}"></option>`).join('')}
                               </datalist>
-                              <input name="paymentReference" required value="${esc(ch.paymentReference || '')}" placeholder="Transaction / Receipt ID (TRX)..." class="sm:col-span-5 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+                              <input name="paymentReference" required value="" placeholder="Transaction / Receipt ID (TRX)..." class="sm:col-span-5 h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
                               <button type="submit" class="sm:col-span-3 h-10 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-bold text-xs cursor-pointer">
                                 Submit Proof
                               </button>
                             </div>
                           </form>`
                         : ch.paymentReference
-                        ? `<p class="text-xs font-mono text-emerald-700 dark:text-emerald-300 pt-2 border-t border-slate-100 dark:border-slate-800">Payment Verified · ${esc(ch.paymentBankName || '')} · TRX #${esc(ch.paymentReference)}${ch.receiptDeletedAt ? ' · Receipt image deleted after scan' : ''}</p>`
+                        ? `<p class="text-xs font-mono text-emerald-700 dark:text-emerald-300 pt-2 border-t border-slate-100 dark:border-slate-800">Payment Verified${ch.paymentBankName ? ` · ${esc(ch.paymentBankName)}` : ''}</p>`
                         : ''
                     }
                   </div>`;
@@ -12335,13 +12437,13 @@ function renderStudentContent(state: PortalState): string {
 
   if (state.studentTab === 'hxai') {
     if (!state.hxaiAccess?.enabled) {
-      return renderLockedModulesGrid(state.currentUser.role, state);
+      return `<div class="card-surface p-6 text-center text-xs text-slate-500">This tool is not enabled for your school.</div>`;
     }
     return renderHxAIAssistantScreen(state);
   }
 
   if (state.studentTab === 'modules') {
-    return renderLockedModulesGrid(state.currentUser.role, state);
+    return `<div class="card-surface p-6 text-center text-xs text-slate-500">No extra features assigned right now.</div>`;
   }
 
   if (state.studentTab === 'profile') {
@@ -12409,6 +12511,26 @@ function renderStudentContent(state: PortalState): string {
         .join('');
     })()}
     <div class="school-day-foot"><span>${present} present &nbsp; · &nbsp; ${absent} absent &nbsp; · &nbsp; ${leave} on leave</span><button type="button" data-nav-tab="leave">Leave balance &nbsp; ${Math.max(0,maxLeaves-usedLeaves)} / ${maxLeaves}</button></div>
+    ${!state.isDemoMode ? `<div class="card-surface p-4 sm:p-5 space-y-3 border border-slate-200 dark:border-slate-700/80">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white">Ask Principal / Send Query</h3>
+          <p class="text-[11px] text-slate-500 dark:text-slate-400">Have a question about fees, classes, or exams? Message the Principal directly and get a reply here.</p>
+        </div>
+        ${(state.desk?.tickets || []).filter((t) => Boolean(t.reply)).length > 0 ? `<button type="button" data-nav-tab="profile" class="text-xs font-bold text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer">View replies →</button>` : ''}
+      </div>
+      <form data-desk="ask" class="flex flex-col sm:flex-row gap-2">
+        <input name="question" required maxlength="1500" placeholder="Write your question for the Principal..." class="ui-input flex-1 min-w-0" />
+        <button type="submit" class="ui-btn-primary shrink-0">Send Query</button>
+      </form>
+      ${(state.desk?.tickets || []).slice(0, 2).map((t) => `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold text-slate-800 dark:text-slate-100 truncate">${esc(t.question)}</span>
+          <span class="px-2 py-0.5 rounded text-[10px] font-bold shrink-0 ${t.reply ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300' : 'bg-amber-100 text-amber-900 dark:bg-amber-950/60 dark:text-amber-300'}">${t.reply ? 'Answered' : 'Pending'}</span>
+        </div>
+        ${t.reply ? `<p class="text-[11px] text-emerald-800 dark:text-emerald-300"><strong>${esc(t.by || 'Principal')}:</strong> ${esc(t.reply)}</p>` : ''}
+      </div>`).join('')}
+    </div>` : ''}
     <div class="card-surface p-5 space-y-3">
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div>

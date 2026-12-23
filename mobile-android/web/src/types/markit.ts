@@ -2305,6 +2305,20 @@ export const DEFAULT_AUTO_FEE_CONFIG: AutoFeeConfig = {
   autoLockOnOverdue: true,
 };
 
+export interface AutoSalaryConfig {
+  enabled: boolean;
+  dayOfMonth: number; // 1..28
+  paymentMode: 'Cash' | 'Bank' | 'Online' | 'Cheque';
+  lastPaidMonth?: string; // 'YYYY-MM'
+  updatedAt?: string;
+}
+
+export const DEFAULT_AUTO_SALARY_CONFIG: AutoSalaryConfig = {
+  enabled: false,
+  dayOfMonth: 1,
+  paymentMode: 'Bank',
+};
+
 export interface TeacherSalaryRecord {
   id: string;
   teacherId: string;

@@ -55,7 +55,7 @@ export function bindTeachers(
     }
     form.dataset.editId = (obj as { id: string }).id;
     form.querySelector('button[type=submit]')!.textContent = 'Save changes';
-    form.scrollIntoView({ behavior: 'smooth' });
+    form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
   bind('edit-assignment', (id) => {
     const m = s.courseMaterials.find((m) => m.id === id)!;

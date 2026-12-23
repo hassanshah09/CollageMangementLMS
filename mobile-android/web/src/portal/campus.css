@@ -240,28 +240,62 @@
   font-size: 12px;
 }
 .ob-stage {
+  position: relative;
+  overflow: hidden;
   background:
-    radial-gradient(ellipse 65% 55% at 15% 15%, rgba(245, 158, 11, 0.14), transparent 60%),
-    radial-gradient(ellipse 60% 50% at 88% 82%, rgba(37, 99, 235, 0.18), transparent 65%),
+    radial-gradient(ellipse 65% 55% at 15% 15%, rgba(245, 158, 11, 0.16), transparent 60%),
+    radial-gradient(ellipse 60% 50% at 88% 82%, rgba(37, 99, 235, 0.2), transparent 65%),
     #050d21;
+}
+.ob-stage::before {
+  content: '';
+  position: fixed;
+  inset: -20%;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(circle at 25% 30%, rgba(251, 191, 36, 0.11), transparent 40%),
+    radial-gradient(circle at 75% 70%, rgba(56, 189, 248, 0.12), transparent 42%);
+  animation: obAurora 14s ease-in-out infinite alternate;
+  will-change: transform, opacity;
+}
+.ob-stage > * {
+  position: relative;
+  z-index: 1;
 }
 .ob-card-float {
   animation: obFloat 5.5s ease-in-out infinite;
 }
 .ob-slide-in {
-  animation: obSlideIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: obSlideIn 0.36s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes obAurora {
+  0% { transform: translate3d(-2%, -1%, 0) scale(1); opacity: 0.85; }
+  100% { transform: translate3d(2%, 2%, 0) scale(1.06); opacity: 1; }
 }
 @keyframes obFloat {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-6px); }
 }
 @keyframes obSlideIn {
-  from { opacity: 0; transform: translateY(10px) scale(0.985); }
+  from { opacity: 0; transform: translateY(14px) scale(0.975); }
   to { opacity: 1; transform: translateY(0) scale(1); }
 }
+@keyframes obStepRise {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes obShimmer {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
 @media (prefers-reduced-motion: reduce) {
+  .ob-stage::before,
   .ob-card-float,
-  .ob-slide-in {
+  .ob-slide-in,
+  .tour-emblem img,
+  .tour-step-item,
+  .tour-track i {
     animation: none !important;
   }
 }
@@ -648,18 +682,164 @@ html:not(.dark) .course-mast button[aria-selected=true],html:not(.dark) .course-
 .fixed.inset-0 > .card-surface.max-w-md {max-width:min(100%,30rem)}
 .fixed.inset-0 > .card-surface.max-w-lg {max-width:min(100%,32rem)}
 .fixed.inset-0 > .card-surface.account-setup {
-  width:100%;max-width:min(100%,480px);max-height:calc(100dvh - 32px);
-  margin:auto;padding:0;border-radius:22px;overscroll-behavior:contain;
+  width:100%;max-width:min(100%,440px);max-height:calc(100dvh - 28px);
+  margin:auto;padding:0;border-radius:26px;overflow-y:auto;overscroll-behavior:contain;
+  border:1px solid rgba(148,163,184,0.22);
 }
-.account-setup > .p-6 {padding:clamp(16px,4vw,26px)}
-.account-setup #setup-title {font-size:clamp(18px,4vw,22px);line-height:1.25;margin-top:5px}
-.account-setup form input {min-height:44px}
-.account-setup form button[type=submit] {
-  background:linear-gradient(115deg,#2158c7,#4338ca);
-  color:white;box-shadow:0 5px 14px #1d4ed829;
+.dark .fixed.inset-0 > .card-surface.account-setup {
+  background:#0d1830;border-color:rgba(148,163,184,0.18);
 }
-.account-setup form button:hover {filter:brightness(1.09)}
+.account-setup-hero {
+  position:relative;overflow:hidden;
+  padding:22px 22px 18px;
+  display:flex;flex-direction:column;gap:14px;
+  background:
+    radial-gradient(ellipse 90% 80% at 92% 0%, rgba(251,191,36,0.22), transparent 62%),
+    radial-gradient(ellipse 70% 70% at 8% 100%, rgba(56,189,248,0.18), transparent 60%),
+    linear-gradient(145deg, #0b2259 0%, #102a6e 55%, #07163b 100%);
+}
+.account-setup-logo {
+  width:52px;height:52px;border-radius:16px;background:#fff;padding:3px;flex-shrink:0;
+  box-shadow:0 8px 24px rgba(0,0,0,0.3),0 0 0 3px rgba(251,191,36,0.35);
+}
+.account-setup-id {
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:9px 13px;border-radius:12px;
+  background:rgba(255,255,255,0.08);
+  border:1px solid rgba(255,255,255,0.12);
+}
+.setup-field {position:relative;display:flex;align-items:center}
+.setup-field-icon {
+  position:absolute;left:13px;display:flex;align-items:center;justify-content:center;
+  color:#64748b;pointer-events:none;
+}
+.dark .setup-field-icon {color:#94a3b8}
+.setup-input {
+  width:100%;height:46px;padding:0 14px 0 40px;border-radius:14px;
+  border:1.5px solid #e2e8f0;background:#f8fafc;color:#0f172a;
+  font-size:14px;font-weight:500;outline:none;
+  transition:border-color 0.16s ease,background-color 0.16s ease,box-shadow 0.16s ease;
+}
+.setup-input-has-eye {padding-right:44px}
+.setup-input::placeholder {color:#94a3b8;font-weight:400}
+.setup-input:focus {
+  border-color:#1d4ed8;background:#ffffff;
+  box-shadow:0 0 0 3px rgba(29,78,216,0.14);
+}
+.dark .setup-input {
+  border-color:#263759;background:#081124;color:#f1f5f9;
+}
+.dark .setup-input::placeholder {color:#64748b}
+.dark .setup-input:focus {
+  border-color:#fbbf24;background:#0b1730;
+  box-shadow:0 0 0 3px rgba(251,191,36,0.16);
+}
+.setup-eye-btn {
+  position:absolute;right:6px;width:36px;height:36px;border-radius:10px;
+  display:flex;align-items:center;justify-content:center;
+  color:#64748b;cursor:pointer;background:transparent;border:0;
+  transition:background-color 0.15s ease,color 0.15s ease;
+}
+.setup-eye-btn:hover {background:rgba(100,116,139,0.12);color:#0f172a}
+.dark .setup-eye-btn {color:#94a3b8}
+.dark .setup-eye-btn:hover {background:rgba(255,255,255,0.08);color:#f8fafc}
+.setup-strength-bar {
+  flex:1;height:4px;border-radius:99px;background:#e2e8f0;
+  transition:background-color 0.2s ease;
+}
+.dark .setup-strength-bar {background:#1e293b}
+.setup-strength-bar[data-level="weak"] {background:#f43f5e}
+.setup-strength-bar[data-level="good"] {background:#f59e0b}
+.setup-strength-bar[data-level="strong"] {background:#10b981}
+.setup-submit-btn {
+  background:linear-gradient(120deg,#0a2463 0%,#1d4ed8 58%,#1e40af 100%);
+  color:#fff;
+  box-shadow:0 10px 22px rgba(29,78,216,0.28);
+}
+.dark .setup-submit-btn {
+  background:linear-gradient(120deg,#fbbf24 0%,#f59e0b 100%);
+  color:#071947;
+  box-shadow:0 10px 22px rgba(245,158,11,0.25);
+}
+.setup-submit-btn:hover:not(:disabled) {filter:brightness(1.08);transform:translateY(-1px)}
+.setup-submit-btn:active:not(:disabled) {transform:translateY(0)}
+.setup-submit-btn:disabled {opacity:0.65;cursor:not-allowed}
+.account-setup #setup-title {font-size:clamp(20px,4.5vw,24px);line-height:1.15;margin-top:2px}
 @media(max-width:600px){.account-setup form input[name]{font-size:16px!important}}
+
+/* Polished onboarding carousel, post-login tour & launch countdown modals */
+.tour-panel {
+  width:min(440px,100%);
+  max-height:calc(100dvh - 28px);
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  display:flex;flex-direction:column;gap:18px;
+  padding:clamp(20px,4vw,26px);
+  border-radius:28px;
+  color:#f8fafc;
+  background:
+    radial-gradient(ellipse 90% 60% at 85% 0%, rgba(251,191,36,0.14), transparent 60%),
+    radial-gradient(ellipse 80% 55% at 10% 100%, rgba(56,189,248,0.12), transparent 60%),
+    linear-gradient(160deg,#0c1f4a 0%,#081430 60%,#050d21 100%);
+  border:1px solid rgba(255,255,255,0.14);
+  box-shadow:0 28px 80px rgba(0,0,0,0.58);
+}
+.tour-top {
+  width:100%;justify-content:space-between;gap:12px;
+}
+.tour-top > span {
+  color:#fcd34d;letter-spacing:0.15em;
+}
+.tour-top button {
+  color:#cbd5e1;font-size:12px;font-weight:600;gap:5px;
+  padding:6px 10px;border-radius:10px;cursor:pointer;
+  background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);
+  transition:background-color 0.15s ease,color 0.15s ease;
+}
+.tour-top button:hover {background:rgba(255,255,255,0.14);color:#fff}
+.tour-track {
+  width:100%;height:5px;border-radius:99px;overflow:hidden;
+  background:rgba(255,255,255,0.1);
+}
+.tour-track i {
+  display:block;height:100%;border-radius:99px;
+  background:linear-gradient(90deg,#fbbf24,#fde68a,#f59e0b,#fbbf24);
+  background-size:200% 100%;
+  animation:obShimmer 3.2s linear infinite;
+  transition:width 0.42s cubic-bezier(0.16,1,0.3,1);
+}
+.tour-emblem img {
+  width:60px;height:60px;border-radius:18px;padding:3px;
+  animation:obFloat 4.2s ease-in-out infinite;
+}
+.tour-steps {
+  width:100%;display:flex;flex-direction:column;gap:9px;
+}
+.tour-step-item {
+  display:flex;align-items:center;gap:12px;
+  padding:12px 14px;border-radius:16px;
+  background:rgba(255,255,255,0.06);
+  border:1px solid rgba(255,255,255,0.09);
+  animation:obStepRise 0.34s cubic-bezier(0.16,1,0.3,1) both;
+  transition:transform 0.18s ease,background-color 0.18s ease,border-color 0.18s ease;
+}
+.tour-step-item:nth-child(2){animation-delay:0.06s}
+.tour-step-item:nth-child(3){animation-delay:0.12s}
+.tour-step-item:nth-child(4){animation-delay:0.18s}
+.tour-step-item:hover{transform:translateX(3px);background:rgba(255,255,255,0.1);border-color:rgba(251,191,36,0.3)}
+.tour-step-icon {
+  width:38px;height:38px;border-radius:12px;flex-shrink:0;
+  display:flex;align-items:center;justify-content:center;
+  background:rgba(251,191,36,0.16);color:#fcd34d;
+  border:1px solid rgba(251,191,36,0.22);
+}
+.launch-modal {
+  background:
+    radial-gradient(ellipse 90% 55% at 88% 0%, rgba(251,191,36,0.18), transparent 60%),
+    radial-gradient(ellipse 75% 55% at 8% 100%, rgba(37,99,235,0.2), transparent 60%),
+    linear-gradient(155deg,#0c2154 0%,#081739 58%,#050d22 100%);
+  overscroll-behavior:contain;
+}
 
 /* Keep native browser filenames, accessibility and camera selection. */
 input[type=file]:not(.hidden):not([hidden]):not(.sr-only) {
@@ -681,5 +861,5 @@ label:has(> input[type=file].hidden):is(.inline-flex,.flex) {
 }
 input[type=file]::file-selector-button {padding:10px 15px!important;margin-inline-end:12px!important}
 input[type=file]:hover::file-selector-button {filter:brightness(1.13)}
-input[type=file]:focus-visible,.account-setup :focus-visible {outline:3px solid #569fff;outline-offset:3px}
+input[type=file]:focus-visible,.account-setup :focus-visible,.tour-panel :focus-visible,.launch-modal :focus-visible {outline:3px solid #569fff;outline-offset:2px}
 input[type=file]:disabled {opacity:.6;cursor:not-allowed}

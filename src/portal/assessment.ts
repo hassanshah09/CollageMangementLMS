@@ -73,7 +73,7 @@ export function bindAssessments() {
         (text.value.trim() ? '\n' : '') +
         (parseQuestions(text.value).length + 1) +
         '. ';
-      text.focus();
+      text.focus({ preventScroll: true });
     };
   if (!box) return;
   const input = (sel: string) => box.querySelector<HTMLInputElement>('[' + sel + ']')!;

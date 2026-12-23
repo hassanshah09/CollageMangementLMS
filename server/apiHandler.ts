@@ -4470,6 +4470,43 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     return jsonResponse(result, 200, cors);
   }
 
+  if (method === 'POST' && path === '/api/admin/teacher-attendance-all') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = requireRole(auth.userRecord, ['admin'], cors);
+    if (roleErr) return roleErr;
+    const { dateKey, status, clientLocalTime } = await readJsonBody<{
+      dateKey?: string;
+      status?: TeacherAttendanceStatus;
+      clientLocalTime?: string;
+    }>(req);
+    const safeStatus: TeacherAttendanceStatus =
+      status === 'Present' || status === 'Late' || status === 'Absent' ? status : 'Present';
+    const teachers = auth.store
+      .getUsers()
+      .filter((u) => u.role === 'teacher' && u.isActive !== false);
+    let updatedCount = 0;
+    for (const t of teachers) {
+      const result = auth.store.markTeacherAttendance({
+        teacherId: t.id,
+        dateKey,
+        status: safeStatus,
+        checkInTime: clientLocalTime,
+        markedBy: 'admin',
+        actorId: auth.userRecord.id,
+        actorName: auth.userRecord.name,
+      });
+      if ('error' in result) continue;
+      updatedCount += 1;
+    }
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'teacher:attendance',
+      message: `${updatedCount} teacher(s) marked ${safeStatus}${dateKey ? ` for ${dateKey}` : ''}`,
+    });
+    return jsonResponse({ ok: true, updatedCount }, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/admin/teacher-late-alert') {
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
@@ -5764,6 +5801,23 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     }>(req);
     const cfg = auth.store.updateAutoFeeConfig({ ...body, actorId: auth.userRecord.id });
     return jsonResponse({ ok: true, autoFeeConfig: cfg }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/admin/auto-salary-config') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = auth.store.can(auth.userRecord, 'fees')
+      ? null
+      : jsonResponse({ error: 'Module not assigned.' }, 403, cors);
+    if (roleErr) return roleErr;
+    const body = await readJsonBody<{
+      enabled?: boolean;
+      dayOfMonth?: number;
+      paymentMode?: 'Cash' | 'Bank' | 'Online' | 'Cheque';
+    }>(req);
+    const cfg = auth.store.updateAutoSalaryConfig({ ...body, actorId: auth.userRecord.id });
+    return jsonResponse({ ok: true, autoSalaryConfig: cfg }, 200, cors);
   }
 
   // ==================== MULTI-CAMPUS HEAD BRANCH MANAGEMENT ====================

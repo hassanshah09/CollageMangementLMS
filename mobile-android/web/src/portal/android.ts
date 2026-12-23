@@ -219,17 +219,39 @@ window.addEventListener('message', (event) => {
     },
     true,
   );
+  function inferMime(fileName: string, rawMime: string): string {
+    if (rawMime && rawMime !== 'application/octet-stream') return rawMime;
+    const lower = (fileName || '').toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    return rawMime || 'application/octet-stream';
+  }
   async function save(link: HTMLAnchorElement) {
     try {
-      const blob = await (await fetch(link.href)).blob();
-      if (blob.size > 32 * 1024 * 1024) throw Error();
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result).split(',')[1]);
-        reader.onerror = reject;
-        reader.readAsDataURL(blob);
-      });
-      send({ type: 'file', name: link.download || 'MarkIt', mime: blob.type || 'application/octet-stream' });
+      const fileName = link.download || 'MarkIt';
+      let data = '';
+      let mime = '';
+      if (link.href.startsWith('data:')) {
+        const commaIdx = link.href.indexOf(',');
+        if (commaIdx === -1) throw Error('Invalid data URL');
+        const header = link.href.slice(5, commaIdx);
+        mime = header.split(';')[0] || '';
+        const payload = link.href.slice(commaIdx + 1);
+        data = /;base64/i.test(header) ? payload : btoa(decodeURIComponent(payload));
+        if (data.length > 44 * 1024 * 1024) throw Error('Too large');
+      } else {
+        const blob = await (await fetch(link.href)).blob();
+        if (blob.size > 32 * 1024 * 1024) throw Error('Too large');
+        mime = blob.type || '';
+        data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+      }
+      send({ type: 'file', name: fileName, mime: inferMime(fileName, mime) });
       for (let i = 0; i < data.length; i += 65536) send({ type: 'part', data: data.slice(i, i + 65536) });
       send({ type: 'save' });
     } catch {

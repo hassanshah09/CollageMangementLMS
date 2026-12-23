@@ -421,6 +421,8 @@ const state: PortalState = {
   feeLaunchClassFilter: 'All',
   teacherAttendanceWindow: null,
   autoFeeConfig: null,
+  autoSalaryConfig: null,
+  editingExpenseId: null,
   teacherSalaries: [],
   defaultTeacherSalary: 35000,
   salaryMonthFilter: getTodayDateKey().slice(0, 7),
@@ -2944,6 +2946,9 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   if (w.autoFeeConfig !== undefined) {
     state.autoFeeConfig = w.autoFeeConfig || null;
   }
+  if (w.autoSalaryConfig !== undefined) {
+    state.autoSalaryConfig = w.autoSalaryConfig || null;
+  }
   if (w.teacherSalaries !== undefined) {
     state.teacherSalaries = w.teacherSalaries || [];
   }
@@ -3809,9 +3814,12 @@ function render() {
   restoreScrollNow();
   if (isSameView) {
     minHeightReleaseRaf = window.requestAnimationFrame(() => {
-      minHeightReleaseRaf = null;
       restoreScrollNow();
-      root.style.minHeight = '';
+      minHeightReleaseRaf = window.requestAnimationFrame(() => {
+        minHeightReleaseRaf = null;
+        restoreScrollNow();
+        root.style.minHeight = '';
+      });
     });
   }
 
@@ -3831,7 +3839,7 @@ function render() {
       try {
         nextInput.focus({ preventScroll: true });
       } catch {
-        nextInput.focus();
+        // ignore browsers without preventScroll support
       }
       if (selStart !== null && 'setSelectionRange' in nextInput) {
         try {
@@ -4184,7 +4192,64 @@ function bindEvents() {
     }
   });
 
-  document.getElementById('first-login-setup-form')?.addEventListener('submit', async (e) => {
+  const setupFormEl = document.getElementById('first-login-setup-form');
+  if (setupFormEl) {
+    const newPwdEl = document.getElementById('setup-newPassword') as HTMLInputElement | null;
+    const confirmPwdEl = document.getElementById('setup-confirmPassword') as HTMLInputElement | null;
+    const hintEl = document.getElementById('setup-pwd-hint');
+    const bar1 = setupFormEl.querySelector<HTMLElement>('[data-setup-bar="1"]');
+    const bar2 = setupFormEl.querySelector<HTMLElement>('[data-setup-bar="2"]');
+    const bar3 = setupFormEl.querySelector<HTMLElement>('[data-setup-bar="3"]');
+
+    const eyeSvg = '<svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const eyeOffSvg = '<svg viewBox="0 0 24 24" class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/></svg>';
+
+    setupFormEl.querySelectorAll<HTMLButtonElement>('[data-toggle-setup-pwd]').forEach((btn) => {
+      btn.onclick = () => {
+        const target = btn.dataset.toggleSetupPwd === 'confirm' ? confirmPwdEl : newPwdEl;
+        if (!target) return;
+        const show = target.type === 'password';
+        target.type = show ? 'text' : 'password';
+        btn.innerHTML = show ? eyeOffSvg : eyeSvg;
+        btn.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+        target.focus({ preventScroll: true });
+      };
+    });
+
+    const updateStrengthAndMatch = () => {
+      const p1 = newPwdEl?.value || '';
+      const p2 = confirmPwdEl?.value || '';
+      let score = 0;
+      if (p1.length >= 6) score += 1;
+      if (p1.length >= 8 && (/[A-Za-z]/.test(p1) && /\d/.test(p1))) score += 1;
+      if (p1.length >= 10 && /[^A-Za-z0-9]/.test(p1)) score += 1;
+      const lvl = score === 3 ? 'strong' : score === 2 ? 'good' : p1.length > 0 ? 'weak' : '';
+      if (bar1) bar1.dataset.level = score >= 1 ? lvl : (p1.length > 0 ? 'weak' : '');
+      if (bar2) bar2.dataset.level = score >= 2 ? lvl : '';
+      if (bar3) bar3.dataset.level = score >= 3 ? lvl : '';
+      if (!hintEl) return;
+      if (!p1 && !p2) {
+        hintEl.textContent = 'Min 6 characters. Keep it private.';
+        hintEl.className = 'text-[11px] font-medium text-slate-500 dark:text-slate-400 min-h-[16px]';
+      } else if (p1.length > 0 && p1.length < 6) {
+        hintEl.textContent = `${6 - p1.length} more character${6 - p1.length === 1 ? '' : 's'} needed.`;
+        hintEl.className = 'text-[11px] font-semibold text-amber-600 dark:text-amber-400 min-h-[16px]';
+      } else if (p2.length > 0 && p1 !== p2) {
+        hintEl.textContent = 'Passwords do not match yet.';
+        hintEl.className = 'text-[11px] font-semibold text-rose-600 dark:text-rose-400 min-h-[16px]';
+      } else if (p2.length >= 6 && p1 === p2) {
+        hintEl.textContent = score >= 3 ? 'Strong password — ready to go!' : 'Passwords match — ready to activate!';
+        hintEl.className = 'text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 min-h-[16px]';
+      } else {
+        hintEl.textContent = score >= 3 ? 'Strong password! Now confirm it.' : score === 2 ? 'Good password! Now confirm it.' : 'Add numbers or symbols to make it stronger.';
+        hintEl.className = 'text-[11px] font-medium text-slate-500 dark:text-slate-400 min-h-[16px]';
+      }
+    };
+    newPwdEl?.addEventListener('input', updateStrengthAndMatch);
+    confirmPwdEl?.addEventListener('input', updateStrengthAndMatch);
+  }
+
+  setupFormEl?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (state.busyAction === 'student-first-login') return;
     const fd = new FormData(e.target as HTMLFormElement);
@@ -4812,7 +4877,6 @@ function bindEvents() {
           }
         });
       }
-      window.scrollTo(0, 0);
     };
   });
 
@@ -5560,7 +5624,6 @@ function bindEvents() {
       state.createSchoolPlanType = req.planType;
       state.superAdminTab = 'create';
       render();
-      window.scrollTo(0, 0);
     };
   });
 
@@ -6886,7 +6949,7 @@ function bindEvents() {
       const input = document.getElementById('create-subject-name-input') as HTMLInputElement | null;
       if (input && subName) {
         input.value = subName;
-        input.focus();
+        input.focus({ preventScroll: true });
       }
     };
   });
@@ -7097,7 +7160,7 @@ function bindEvents() {
   const jumpToCard = (targetId: string) => {
     const el = document.getElementById(targetId);
     if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     el.classList.remove('card-jump-highlight');
     void el.offsetWidth;
     el.classList.add('card-jump-highlight');
@@ -7244,6 +7307,31 @@ function bindEvents() {
     }
   });
 
+  document.getElementById('auto-salary-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const enabled = form.querySelector<HTMLInputElement>('input[name="enabled"]')?.checked ?? false;
+    state.busyAction = 'save-auto-salary';
+    render();
+    const res = await api('/api/admin/auto-salary-config', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled,
+        dayOfMonth: Number(fd.get('dayOfMonth') || 1),
+        paymentMode: String(fd.get('paymentMode') || 'Bank'),
+      }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      await reloadWorkspace();
+      showToast('Automatic teacher salary settings saved!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not save auto-pay salary settings');
+    }
+  });
+
   document.getElementById('default-salary-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target as HTMLFormElement);
@@ -7322,33 +7410,155 @@ function bindEvents() {
     };
   });
 
-  document.getElementById('finance-expense-form')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (state.busyAction === 'finance-expense-add') return;
-    const fd = new FormData(e.target as HTMLFormElement);
-    state.busyAction = 'finance-expense-add';
-    render();
-    const res = await api('/api/coordination', {
-      method: 'POST',
-      body: JSON.stringify({
-        action: 'expense-add',
-        category: String(fd.get('category') || 'Other'),
-        title: String(fd.get('title') || '').trim(),
-        amount: Number(fd.get('amount') || 0),
-        dateKey: String(fd.get('dateKey') || getTodayDateKey()),
-        paymentMode: String(fd.get('paymentMode') || 'Cash'),
-        notes: String(fd.get('notes') || '').trim() || undefined,
-      }),
+  const syncExpenseTitleField = (form: HTMLFormElement | null) => {
+    if (!form) return;
+    const catSel = form.querySelector<HTMLSelectElement>('select[name="category"]');
+    const wrap = form.querySelector<HTMLElement>('[data-expense-title-wrap]');
+    const titleInp = form.querySelector<HTMLInputElement>('input[name="title"]');
+    if (!catSel || !wrap || !titleInp) return;
+    const isOther = catSel.value === 'Other';
+    wrap.classList.toggle('hidden', !isOther);
+    titleInp.required = isOther;
+  };
+
+  const expenseAddForm = document.getElementById('finance-expense-form') as HTMLFormElement | null;
+  if (expenseAddForm) {
+    syncExpenseTitleField(expenseAddForm);
+    expenseAddForm.querySelector<HTMLSelectElement>('select[name="category"]')?.addEventListener('change', () => {
+      syncExpenseTitleField(expenseAddForm);
     });
-    state.busyAction = null;
-    if (res.ok) {
-      await reloadWorkspace();
-      showToast('Expense recorded!');
-    } else {
+    expenseAddForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.busyAction === 'finance-expense-add') return;
+      const fd = new FormData(expenseAddForm);
+      const category = String(fd.get('category') || 'Other');
+      const rawTitle = String(fd.get('title') || '').trim();
+      const title = category === 'Other' ? rawTitle : rawTitle || category;
+      if (!title) {
+        showToast('Please enter what was paid.');
+        return;
+      }
+      state.busyAction = 'finance-expense-add';
       render();
-      showToast(res.data?.error || 'Could not add expense');
-    }
+      const res = await api('/api/coordination', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'expense-add',
+          category,
+          title,
+          amount: Number(fd.get('amount') || 0),
+          dateKey: String(fd.get('dateKey') || getTodayDateKey()),
+          paymentMode: String(fd.get('paymentMode') || 'Cash'),
+          notes: String(fd.get('notes') || '').trim() || undefined,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Expense recorded!');
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not add expense');
+      }
+    });
+  }
+
+  document.querySelectorAll<HTMLInputElement>('[data-extract-expense-receipt]').forEach((input) => {
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const form = input.closest('form');
+      try {
+        showToast('Scanning receipt...');
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('Could not read file'));
+          reader.readAsDataURL(file);
+        });
+        const res = await api('/api/payments/extract-receipt', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl, mimeType: file.type, fileName: file.name }),
+        });
+        if (res.ok && form) {
+          const notesInp = form.querySelector<HTMLInputElement>('input[name="notes"]');
+          const modeSel = form.querySelector<HTMLSelectElement>('select[name="paymentMode"]');
+          const parts: string[] = [];
+          if (res.data?.bankName) parts.push(String(res.data.bankName));
+          if (res.data?.transactionId) parts.push(`TRX #${res.data.transactionId}`);
+          if (notesInp && parts.length > 0) notesInp.value = parts.join(' · ');
+          if (modeSel && res.data?.bankName) modeSel.value = 'Online';
+          showToast(parts.length > 0 ? 'Receipt details filled automatically!' : 'Receipt scanned — enter amount & details if needed.');
+        } else {
+          showToast(res.data?.error || 'Could not read receipt.');
+        }
+      } catch {
+        showToast('Could not scan receipt file.');
+      } finally {
+        input.value = '';
+      }
+    };
   });
+
+  document.querySelectorAll<HTMLElement>('[data-open-edit-expense]').forEach((el) => {
+    el.onclick = () => {
+      state.editingExpenseId = el.dataset.openEditExpense || null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="close-edit-expense-modal"]').forEach((el) => {
+    el.onclick = () => {
+      state.editingExpenseId = null;
+      render();
+    };
+  });
+
+  const editExpenseForm = document.getElementById('edit-expense-form') as HTMLFormElement | null;
+  if (editExpenseForm) {
+    syncExpenseTitleField(editExpenseForm);
+    editExpenseForm.querySelector<HTMLSelectElement>('select[name="category"]')?.addEventListener('change', () => {
+      syncExpenseTitleField(editExpenseForm);
+    });
+    editExpenseForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.busyAction === 'finance-expense-update') return;
+      const expenseId = editExpenseForm.dataset.expenseId;
+      if (!expenseId) return;
+      const fd = new FormData(editExpenseForm);
+      const category = String(fd.get('category') || 'Other');
+      const rawTitle = String(fd.get('title') || '').trim();
+      const title = category === 'Other' ? rawTitle : category;
+      if (!title) {
+        showToast('Please enter what was paid.');
+        return;
+      }
+      state.busyAction = 'finance-expense-update';
+      render();
+      const res = await api('/api/coordination', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'expense-update',
+          expenseId,
+          category,
+          title,
+          amount: Number(fd.get('amount') || 0),
+          dateKey: String(fd.get('dateKey') || getTodayDateKey()),
+          paymentMode: String(fd.get('paymentMode') || 'Cash'),
+          notes: String(fd.get('notes') || '').trim() || undefined,
+        }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        state.editingExpenseId = null;
+        await reloadWorkspace();
+        showToast('Expense updated!');
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not update expense');
+      }
+    });
+  }
 
   document.querySelectorAll<HTMLElement>('[data-finance-expense-delete]').forEach((el) => {
     el.onclick = async () => {
@@ -7657,7 +7867,6 @@ function bindEvents() {
         }
       }
       render();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
     };
   });
 
@@ -8152,7 +8361,7 @@ function bindEvents() {
         const input = document.getElementById('leave-custom-reason-input') as HTMLInputElement | null;
         if (wrap) {
           wrap.classList.remove('hidden');
-          input?.focus();
+          input?.focus({ preventScroll: true });
           return;
         }
       }
@@ -8167,7 +8376,7 @@ function bindEvents() {
       const customReason = input?.value?.trim();
       if (!customReason) {
         showToast('Please enter a custom leave reason.');
-        input?.focus();
+        input?.focus({ preventScroll: true });
         return;
       }
       await submitStudentLeaveReason(studentId, customReason);
@@ -9267,7 +9476,7 @@ function bindEvents() {
       );
       if (ta) {
         ta.value = preset;
-        ta.focus();
+        ta.focus({ preventScroll: true });
       }
     };
   });
@@ -9708,7 +9917,7 @@ function bindEvents() {
       );
       if (input) {
         input.value = suggestion;
-        input.focus();
+        input.focus({ preventScroll: true });
       }
     };
   });
@@ -9723,7 +9932,7 @@ function bindEvents() {
         ta.value = suggestion;
         const preview = document.querySelector<HTMLElement>('[data-recharge-preview-msg]');
         if (preview) preview.textContent = suggestion;
-        ta.focus();
+        ta.focus({ preventScroll: true });
       }
     };
   });
@@ -12037,10 +12246,33 @@ function bindEvents() {
     };
   });
 
+  document.querySelectorAll<HTMLElement>('[data-admin-teacher-att-all]').forEach((el) => {
+    el.onclick = async () => {
+      if (state.busyAction === 'mark-all-teachers-present') return;
+      const status = el.dataset.adminTeacherAttAll || 'Present';
+      state.busyAction = 'mark-all-teachers-present';
+      render();
+      const clientLocalTime = getClientLocalTime();
+      const res = await api('/api/admin/teacher-attendance-all', {
+        method: 'POST',
+        body: JSON.stringify({ dateKey: state.selectedDate, status, clientLocalTime }),
+      });
+      state.busyAction = null;
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast(`Marked ${res.data?.updatedCount ?? 'all'} teacher(s) ${status}!`);
+      } else {
+        render();
+        showToast(res.data?.error || 'Could not mark all teachers');
+      }
+    };
+  });
+
   document.querySelectorAll<HTMLElement>('[data-admin-teacher-att]').forEach((el) => {
     el.onclick = async () => {
       const teacherId = el.dataset.adminTeacherAtt;
       const status = el.dataset.attStatus;
+      const alsoLateAlert = el.dataset.alsoLateAlert === '1';
       if (!teacherId || !status) return;
       const existing = state.teacherAttendance.find(
         (r) => r.teacherId.toLowerCase() === teacherId.toLowerCase() && r.dateKey === state.selectedDate
@@ -12055,8 +12287,14 @@ function bindEvents() {
         body: JSON.stringify({ teacherId, dateKey: state.selectedDate, status, clientLocalTime }),
       });
       if (res.ok) {
+        if (alsoLateAlert) {
+          void api('/api/admin/teacher-late-alert', {
+            method: 'POST',
+            body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType: 'attendance' }),
+          });
+        }
         await reloadWorkspace();
-        showToast(`Teacher attendance saved: ${status}`);
+        showToast(alsoLateAlert ? 'Marked Late & alert sent!' : `Teacher attendance saved: ${status}`);
       } else {
         showToast(res.data?.error || 'Could not update teacher attendance');
       }
@@ -13867,7 +14105,7 @@ function bindEvents() {
           transcriptInput.value = val.slice(0, lineStart) + replacement + val.slice(lineEnd);
           state.ocrTranscript = transcriptInput.value;
           const nextPos = lineStart + replacement.length;
-          transcriptInput.focus();
+          transcriptInput.focus({ preventScroll: true });
           transcriptInput.setSelectionRange(nextPos, nextPos);
           textareaSugBox?.classList.add('hidden');
         },
@@ -13920,7 +14158,7 @@ function bindEvents() {
           quickPreviewEl.textContent = `✓ Selected: ${stu.name} (${stu.id}) · ${stu.className}`;
           quickPreviewEl.className = 'text-[11px] font-semibold text-emerald-700 dark:text-emerald-300';
           quickSugBox?.classList.add('hidden');
-          document.getElementById('quick-mark')?.focus();
+          document.getElementById('quick-mark')?.focus({ preventScroll: true });
         },
         q ? `Suggestions for "${q}"` : `Students in ${cls || 'Class'}`
       );
@@ -14068,7 +14306,7 @@ function bindEvents() {
     render();
     const scanned = document.querySelector<HTMLTextAreaElement>('#teacher-ocr-scan-form [name=rawText]');
     if (scanned) scanned.value = detected;
-    document.querySelector('#marks-word')?.scrollIntoView({ block: 'center' });
+    document.querySelector('#marks-word')?.scrollIntoView({ block: 'nearest' });
   });
 
   document.getElementById('marks-word')?.addEventListener('click',async()=>{
@@ -14450,7 +14688,7 @@ async function bootstrap() {
         const idInput = document.querySelector<HTMLInputElement>('[data-action="login-user-id"]');
         if (idInput) idInput.value = 'Hassan@9';
         const pwdInput = document.querySelector<HTMLInputElement>('[data-action="login-password"]');
-        pwdInput?.focus();
+        pwdInput?.focus({ preventScroll: true });
       }
     }
   });
@@ -14555,7 +14793,6 @@ async function bootstrap() {
       state.studentTab = tab as StudentTab;
     }
     render();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('message', (ev) => {
@@ -14779,7 +15016,6 @@ function interpretAppQuery(raw: string): {
     else if (role === 'student') state.studentTab = studentTab;
     extra?.();
     render();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Confirm previous related suggestion ("yes", "haan", "ji", "open it", "دکھا دو", "کھول دو")
@@ -15119,7 +15355,7 @@ function openHxAIQuickChatPopup() {
   };
 
   renderMessages();
-  inputEl.focus();
+  inputEl.focus({ preventScroll: true });
 
   overlay.querySelector('#hxq-close')?.addEventListener('click', closePopup);
   overlay.querySelector('#hxq-open-full')?.addEventListener('click', () => {
