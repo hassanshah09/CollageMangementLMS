@@ -1,0 +1,21 @@
+{
+  "applicationId": "com.markitcampus",
+  "name": "MarkIt",
+  "appVersion": "1.0.0",
+  "versionName": "1.0.0",
+  "versionCode": 3,
+  "filename": "MarkIt.apk",
+  "downloadUrl": "/downloads/MarkIt.apk",
+  "sizeBytes": 2578281,
+  "sha256": "e3a36759e11b34b386a65e2ee5a56ad724fe0b65f6684c069a9827310b824483",
+  "minimumAndroid": "8.0",
+  "backendUrl": "https://collagemangementlms.65912.workers.dev/",
+  "desktopFilename": "MarkIt-Setup-x64.exe",
+  "desktopUrl": "/downloads/MarkIt-Setup-x64.exe",
+  "desktopAvailable": true,
+  "desktopVersion": "1.1.0",
+  "desktopExeUrl": "/downloads/MarkIt-Setup-x64.exe",
+  "desktopSizeBytes": 517638,
+  "desktopSha256": "c8d138462c62ea7024dcf87a0cebb77e55e9893b6782721036aa167d43e4bcf6",
+  "desktopWizardTheme": "dark-gui-wpf-noconsole"
+}

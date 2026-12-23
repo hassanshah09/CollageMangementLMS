@@ -46,6 +46,14 @@ export function resolveEffectiveApiBase(apiBaseUrl = ''): string {
   return '';
 }
 
+export function logoVersionTag(customLogo?: string): string {
+  const raw = (customLogo || '').trim();
+  if (!raw) return '0';
+  const head = raw.slice(12, 24).replace(/[^a-zA-Z0-9]/g, '');
+  const tail = raw.slice(-12).replace(/[^a-zA-Z0-9]/g, '');
+  return `${raw.length}-${head}-${tail}`;
+}
+
 export function resolveSchoolLogoIconUrl(
   schoolId?: string,
   customLogo?: string,
@@ -56,7 +64,7 @@ export function resolveSchoolLogoIconUrl(
     const raw = customLogo!.trim();
     return buildUrl(
       base,
-      `/api/device/school-logo?schoolId=${encodeURIComponent(schoolId)}&v=${raw.length}`
+      `/api/device/school-logo?schoolId=${encodeURIComponent(schoolId)}&v=${logoVersionTag(raw)}`
     );
   }
   return '/assets/markit-logo.jpg';
@@ -76,7 +84,7 @@ export function resolveAndroidNotificationLogo(
   if (schoolId) {
     return buildUrl(
       base,
-      `/api/device/school-logo?schoolId=${encodeURIComponent(schoolId)}&v=${raw.length}`
+      `/api/device/school-logo?schoolId=${encodeURIComponent(schoolId)}&v=${logoVersionTag(raw)}`
     );
   }
   if (/^https?:\/\//i.test(raw)) return raw;

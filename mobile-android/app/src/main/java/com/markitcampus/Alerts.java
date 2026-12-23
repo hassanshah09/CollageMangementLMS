@@ -6,8 +6,10 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
+import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Shader;
+import android.graphics.drawable.Icon;
 import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -27,6 +29,16 @@ public class Alerts extends JobService {
     static final long[] LONG_VIBRATION=new long[]{0, 600, 200, 600, 200, 800, 200, 600};
     private static String cachedLogoUrl="";
     private static Bitmap cachedLogoBmp=null;
+    private static Bitmap cachedSmallMaskBmp=null;
+
+    private static final class LogoBundle {
+        final Bitmap largeIcon;
+        final Bitmap smallMask;
+        LogoBundle(Bitmap largeIcon,Bitmap smallMask){
+            this.largeIcon=largeIcon;
+            this.smallMask=smallMask;
+        }
+    }
 
     static SharedPreferences prefs(Context c){return c.getSharedPreferences("alerts",0);}
 
@@ -43,6 +55,52 @@ public class Alerts extends JobService {
         if("/assets/markit-logo.jpg".equals(clean)||clean.endsWith("/assets/markit-logo.jpg"))return true;
         if(clean.startsWith("data:image/svg"))return true;
         return false;
+    }
+
+    private static void clearCustomLogoCache(Context c){
+        synchronized(Alerts.class){
+            cachedLogoUrl="";
+            cachedLogoBmp=null;
+            cachedSmallMaskBmp=null;
+        }
+        try{
+            File rawFile=new File(c.getFilesDir(),"school_notif_raw.png");
+            if(rawFile.exists())rawFile.delete();
+            File sigFile=new File(c.getFilesDir(),"school_notif_sig.txt");
+            if(sigFile.exists())sigFile.delete();
+        }catch(Exception ignored){}
+    }
+
+    private static void saveRawLogoToDisk(Context c,String resolved,Bitmap bmp){
+        if(bmp==null||resolved==null||resolved.isEmpty())return;
+        try{
+            File rawFile=new File(c.getFilesDir(),"school_notif_raw.png");
+            try(FileOutputStream fos=new FileOutputStream(rawFile)){
+                bmp.compress(Bitmap.CompressFormat.PNG,100,fos);
+            }
+            File sigFile=new File(c.getFilesDir(),"school_notif_sig.txt");
+            try(FileOutputStream fos=new FileOutputStream(sigFile)){
+                fos.write(resolved.getBytes("UTF-8"));
+            }
+        }catch(Exception ignored){}
+    }
+
+    private static Bitmap loadRawLogoFromDisk(Context c,String expectedResolved){
+        try{
+            File sigFile=new File(c.getFilesDir(),"school_notif_sig.txt");
+            File rawFile=new File(c.getFilesDir(),"school_notif_raw.png");
+            if(!sigFile.exists()||!rawFile.exists())return null;
+            byte[] sigBytes=new byte[(int)Math.min(sigFile.length(),524288)];
+            try(FileInputStream fis=new FileInputStream(sigFile)){
+                int read=fis.read(sigBytes);
+                if(read<=0)return null;
+                String savedSig=new String(sigBytes,0,read,"UTF-8");
+                if(!expectedResolved.equals(savedSig))return null;
+            }
+            return BitmapFactory.decodeFile(rawFile.getAbsolutePath());
+        }catch(Exception ignored){
+            return null;
+        }
     }
 
     static void ensureChannel(Context c){
@@ -101,7 +159,76 @@ public class Alerts extends JobService {
         return out;
     }
 
+    private static Bitmap buildCustomSmallMask(Bitmap src){
+        if(src==null)return null;
+        try{
+            int sampleSize=72;
+            Bitmap sample=Bitmap.createScaledBitmap(src,sampleSize,sampleSize,true);
+            int[] px=new int[sampleSize*sampleSize];
+            sample.getPixels(px,0,sampleSize,0,0,sampleSize,sampleSize);
+            int transparentCount=0,borderLightCount=0,borderTotal=0;
+            for(int y=0;y<sampleSize;y++){
+                for(int x=0;x<sampleSize;x++){
+                    int c=px[y*sampleSize+x];
+                    int a=Color.alpha(c);
+                    if(a<96)transparentCount++;
+                    if(x<4||x>=sampleSize-4||y<4||y>=sampleSize-4){
+                        borderTotal++;
+                        int lum=(Color.red(c)*299+Color.green(c)*587+Color.blue(c)*114)/1000;
+                        if(a<96||lum>=225)borderLightCount++;
+                    }
+                }
+            }
+            boolean hasAlphaBg=transparentCount>(px.length*0.12f);
+            boolean hasLightBg=!hasAlphaBg&&borderTotal>0&&borderLightCount>(borderTotal*0.45f);
+            if(!hasAlphaBg&&!hasLightBg)return null;
+
+            int fgCount=0;
+            for(int i=0;i<px.length;i++){
+                int c=px[i];
+                int a=Color.alpha(c);
+                if(hasAlphaBg){
+                    if(a>=96){
+                        px[i]=Color.argb(a,255,255,255);
+                        fgCount++;
+                    }else{
+                        px[i]=0;
+                    }
+                }else{
+                    int r=Color.red(c),g=Color.green(c),b=Color.blue(c);
+                    int lum=(r*299+g*587+b*114)/1000;
+                    int maxC=Math.max(r,Math.max(g,b));
+                    int minC=Math.min(r,Math.min(g,b));
+                    int sat=maxC-minC;
+                    if(a>=96&&(lum<=210||sat>=38)){
+                        px[i]=0xFFFFFFFF;
+                        fgCount++;
+                    }else{
+                        px[i]=0;
+                    }
+                }
+            }
+            float fgRatio=(float)fgCount/(float)px.length;
+            if(fgRatio<0.06f||fgRatio>0.82f)return null;
+
+            Bitmap rawMask=Bitmap.createBitmap(sampleSize,sampleSize,Bitmap.Config.ARGB_8888);
+            rawMask.setPixels(px,0,sampleSize,0,0,sampleSize,sampleSize);
+            int outSize=96;
+            Bitmap padded=Bitmap.createBitmap(outSize,outSize,Bitmap.Config.ARGB_8888);
+            Canvas canvas=new Canvas(padded);
+            Bitmap scaled=Bitmap.createScaledBitmap(rawMask,outSize-12,outSize-12,true);
+            canvas.drawBitmap(scaled,6,6,null);
+            return padded;
+        }catch(Throwable ignored){
+            return null;
+        }
+    }
+
     static Bitmap getDefaultLogoBitmap(Context c){
+        try{
+            Bitmap raw=BitmapFactory.decodeResource(c.getResources(),R.drawable.markit_logo);
+            if(raw!=null)return toCircularBadge(raw);
+        }catch(Throwable ignored){}
         try{
             android.graphics.drawable.Drawable appIcon=c.getApplicationInfo().loadIcon(c.getPackageManager());
             if(appIcon!=null){
@@ -113,18 +240,17 @@ public class Alerts extends JobService {
                 return out;
             }
         }catch(Throwable ignored){}
-        Bitmap raw=BitmapFactory.decodeResource(c.getResources(),R.drawable.markit_logo);
-        return toCircularBadge(raw);
+        return null;
     }
 
-    static Bitmap loadSchoolLogoBitmap(Context c,String logoInput){
+    static LogoBundle loadSchoolLogoBundle(Context c,String logoInput){
         Bitmap fallback=getDefaultLogoBitmap(c);
         String explicit=logoInput!=null?logoInput.trim():"";
         if(isDefaultLogoUrl(explicit)){
             explicit=prefs(c).getString("logo","");
         }
         if(isDefaultLogoUrl(explicit)){
-            return fallback;
+            return new LogoBundle(fallback,null);
         }
         String raw=explicit.trim();
         String base=resolvedBase(c);
@@ -132,10 +258,13 @@ public class Alerts extends JobService {
             ?raw
             :base+(raw.startsWith("/")?"":"/")+raw;
         synchronized(Alerts.class){
-            if(resolved.equals(cachedLogoUrl)&&cachedLogoBmp!=null&&!cachedLogoBmp.isRecycled())return cachedLogoBmp;
+            if(resolved.equals(cachedLogoUrl)&&cachedLogoBmp!=null&&!cachedLogoBmp.isRecycled()){
+                Bitmap sm=(cachedSmallMaskBmp!=null&&!cachedSmallMaskBmp.isRecycled())?cachedSmallMaskBmp:null;
+                return new LogoBundle(cachedLogoBmp,sm);
+            }
         }
+        Bitmap bmp=null;
         try{
-            Bitmap bmp=null;
             if(resolved.startsWith("data:image/")){
                 int comma=resolved.indexOf(',');
                 if(comma>0){
@@ -177,15 +306,25 @@ public class Alerts extends JobService {
                     }finally{if(conn!=null)conn.disconnect();}
                 }
             }
-            if(bmp!=null){
-                Bitmap badge=toCircularBadge(bmp);
-                if(badge!=null){
-                    synchronized(Alerts.class){cachedLogoUrl=resolved;cachedLogoBmp=badge;}
-                    return badge;
-                }
-            }
         }catch(Exception ignored){}
-        return fallback;
+        if(bmp==null){
+            bmp=loadRawLogoFromDisk(c,resolved);
+        }else{
+            saveRawLogoToDisk(c,resolved,bmp);
+        }
+        if(bmp!=null){
+            Bitmap badge=toCircularBadge(bmp);
+            Bitmap smallMask=buildCustomSmallMask(bmp);
+            if(badge!=null){
+                synchronized(Alerts.class){
+                    cachedLogoUrl=resolved;
+                    cachedLogoBmp=badge;
+                    cachedSmallMaskBmp=smallMask;
+                }
+                return new LogoBundle(badge,smallMask);
+            }
+        }
+        return new LogoBundle(fallback,null);
     }
 
     static synchronized void bind(Context c,String user,String device){
@@ -207,7 +346,7 @@ public class Alerts extends JobService {
             NotificationManager nm=c.getSystemService(NotificationManager.class);
             if(nm!=null)nm.cancelAll();
             ed=p.edit().clear().putString("user",cleanUser).putString("device",cleanDev);
-            synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
+            clearCustomLogoCache(c);
         }else{
             ed=p.edit();
         }
@@ -217,11 +356,11 @@ public class Alerts extends JobService {
         if(hasLogoArg){
             if(isDefaultLogoUrl(cleanLogo)){
                 ed.remove("logo");
-                synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
+                clearCustomLogoCache(c);
             }else{
                 ed.putString("logo",cleanLogo);
                 if(!cleanLogo.equals(prevLogo)){
-                    synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
+                    clearCustomLogoCache(c);
                 }
             }
         }
@@ -234,7 +373,7 @@ public class Alerts extends JobService {
         }else{
             if(!isDefaultLogoUrl(p.getString("logo",""))){
                 final String warmLogo=p.getString("logo","");
-                new Thread(()->loadSchoolLogoBitmap(c,warmLogo)).start();
+                new Thread(()->loadSchoolLogoBundle(c,warmLogo)).start();
             }
             if(js.getPendingJob(22)==null) js.schedule(new JobInfo.Builder(22,new ComponentName(c,Alerts.class))
                 .setPeriodic(900000).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
@@ -266,11 +405,9 @@ public class Alerts extends JobService {
         PendingIntent open=PendingIntent.getActivity(c,0,
             new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE);
-        Bitmap largeIcon=loadSchoolLogoBitmap(c,logoUrl);
+        LogoBundle bundle=loadSchoolLogoBundle(c,logoUrl);
         Notification.Builder nb=new Notification.Builder(c,CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notif_markit)
             .setColor(0xFF0A2463)
-            .setLargeIcon(largeIcon)
             .setContentIntent(open)
             .setAutoCancel(true)
             .setContentTitle(title)
@@ -278,6 +415,14 @@ public class Alerts extends JobService {
             .setCategory(Notification.CATEGORY_EVENT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setStyle(new Notification.BigTextStyle().bigText(message));
+        if(bundle.largeIcon!=null){
+            nb.setLargeIcon(bundle.largeIcon);
+        }
+        if(bundle.smallMask!=null){
+            nb.setSmallIcon(Icon.createWithBitmap(bundle.smallMask));
+        }else{
+            nb.setSmallIcon(R.drawable.ic_notif_markit);
+        }
         nm.notify(tag,1,nb.build());
         triggerStrongVibration(c);
         seen.add(tag);
@@ -303,11 +448,11 @@ public class Alerts extends JobService {
                 String serverLogo=obj.optString("schoolLogoUrl","");
                 if(!hasCustom||isDefaultLogoUrl(serverLogo)){
                     if(p.contains("logo"))p.edit().remove("logo").apply();
-                    synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
+                    clearCustomLogoCache(c);
                     serverLogo="";
                 }else if(!serverLogo.equals(p.getString("logo",""))){
                     p.edit().putString("logo",serverLogo).apply();
-                    synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
+                    clearCustomLogoCache(c);
                 }
                 JSONArray list=obj.optJSONArray("notifications");
                 if(obj.optBoolean("authorized")&&list!=null)for(int i=0;i<list.length()&&!Thread.interrupted();i++){

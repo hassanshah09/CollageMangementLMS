@@ -3,9 +3,8 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Pure white MarkIt Campus shield crest with bold 'M' cutout for Android notification small icon -->
+    <!-- Pure white MarkIt Campus Graduation Cap + Open Book silhouette for Android status bar -->
     <path
         android:fillColor="#FFFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M12,2L4,5.4V11.2C4,16.45 7.41,21.24 12,22.5C16.59,21.24 20,16.45 20,11.2V5.4L12,2ZM7.2,16.2V8.2H9.6L12,12.1L14.4,8.2H16.8V16.2H14.6V11.75L12.6,14.95H11.4L9.4,11.75V16.2H7.2Z" />
+        android:pathData="M12,3L1.5,8.4L12,13.8L20.4,9.48V15.5H22.2V8.4L12,3ZM5.3,12.15V16.1C5.3,18.45 8.3,20.3 12,20.3C15.7,20.3 18.7,18.45 18.7,16.1V12.15L12,15.6L5.3,12.15Z" />
 </vector>
