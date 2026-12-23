@@ -1,5 +1,6 @@
 import type { HxAIDocumentExport, HxAITablePayload } from '../types/markit';
 import { triggerXlsxDownload } from './xlsxExport';
+import { saveBlobToDevice } from '../portal/fileSave';
 
 function sanitizeFileBase(raw?: string): string {
   const clean = (raw || 'HxAI-MarkIt-Document')
@@ -20,14 +21,7 @@ function escapeHtml(val: unknown): string {
 }
 
 function downloadBlob(blob: Blob, fileName: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  window.setTimeout(() => URL.revokeObjectURL(url), 1800);
+  void saveBlobToDevice(blob, fileName, blob.type);
 }
 
 export function buildDocumentFromTableOrText(params: {

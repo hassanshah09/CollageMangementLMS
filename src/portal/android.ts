@@ -185,6 +185,75 @@ export function cancelAndroidVoice() {
   callback = undefined;
 }
 
+function inferFileMime(fileName: string, rawMime: string): string {
+  const clean = (rawMime || '').split(';')[0].trim();
+  if (clean && clean !== 'application/octet-stream') return clean;
+  const lower = (fileName || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  return clean || 'application/octet-stream';
+}
+
+export function hasNativeSaveBridge(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as any;
+  return Boolean(win.AndroidSaveBridge?.beginSave && win.AndroidSaveBridge?.commitSave) || Boolean(port);
+}
+
+export function saveBase64ToAndroidNative(
+  base64Data: string,
+  fileName: string,
+  rawMime = ''
+): boolean {
+  if (typeof window === 'undefined' || !base64Data) return false;
+  const cleanName = (fileName || 'MarkIt.png').replace(/[\\/:*?"<>|]/g, '_');
+  const mime = inferFileMime(cleanName, rawMime);
+  const commaIdx = base64Data.indexOf(',');
+  const payload = commaIdx >= 0 ? base64Data.slice(commaIdx + 1) : base64Data;
+  if (!payload || payload.length > 44 * 1024 * 1024) return false;
+
+  const win = window as any;
+  const bridge = win.AndroidSaveBridge;
+  if (bridge && typeof bridge.beginSave === 'function' && typeof bridge.appendSaveChunk === 'function' && typeof bridge.commitSave === 'function') {
+    try {
+      if (bridge.beginSave(cleanName, mime)) {
+        let ok = true;
+        for (let i = 0; i < payload.length; i += 65536) {
+          if (!bridge.appendSaveChunk(payload.slice(i, i + 65536))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok && bridge.commitSave()) return true;
+      }
+    } catch {
+      // fall through to WebMessagePort
+    }
+  }
+  if (bridge && typeof bridge.saveBase64 === 'function' && payload.length < 3 * 1024 * 1024) {
+    try {
+      if (bridge.saveBase64(cleanName, mime, payload)) return true;
+    } catch {
+      // fall through
+    }
+  }
+  if (port) {
+    try {
+      port.postMessage(JSON.stringify({ type: 'file', name: cleanName, mime }));
+      for (let i = 0; i < payload.length; i += 65536) {
+        port.postMessage(JSON.stringify({ type: 'part', data: payload.slice(i, i + 65536) }));
+      }
+      port.postMessage(JSON.stringify({ type: 'save' }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 window.addEventListener('message', (event) => {
   if (event.data !== 'campus-port' || event.source || !event.ports.length || port || window.top !== window)
     return;
@@ -219,17 +288,9 @@ window.addEventListener('message', (event) => {
     },
     true,
   );
-  function inferMime(fileName: string, rawMime: string): string {
-    if (rawMime && rawMime !== 'application/octet-stream') return rawMime;
-    const lower = (fileName || '').toLowerCase();
-    if (lower.endsWith('.png')) return 'image/png';
-    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-    if (lower.endsWith('.pdf')) return 'application/pdf';
-    return rawMime || 'application/octet-stream';
-  }
   async function save(link: HTMLAnchorElement) {
     try {
-      const fileName = link.download || 'MarkIt';
+      const fileName = link.download || 'MarkIt.png';
       let data = '';
       let mime = '';
       if (link.href.startsWith('data:')) {
@@ -251,9 +312,9 @@ window.addEventListener('message', (event) => {
           reader.readAsDataURL(blob);
         });
       }
-      send({ type: 'file', name: fileName, mime: inferMime(fileName, mime) });
-      for (let i = 0; i < data.length; i += 65536) send({ type: 'part', data: data.slice(i, i + 65536) });
-      send({ type: 'save' });
+      if (!saveBase64ToAndroidNative(data, fileName, mime)) {
+        throw Error('Bridge unavailable');
+      }
     } catch {
       alert('Could not export file. Maximum size is 32 MB.');
     }

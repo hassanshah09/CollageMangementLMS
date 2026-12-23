@@ -1,4 +1,5 @@
 import type { CompressedFilePayload } from '../types/markit';
+import { saveBlobToDevice } from '../portal/fileSave';
 
 const MAX_ORIGINAL_BYTES = 5 * 1024 * 1024; // 5 MB raw input cap
 const MAX_COMPRESSED_BYTES = 240 * 1024; // ~240 KB stored payload cap
@@ -198,10 +199,5 @@ export async function decompressFileToBlob(payload: CompressedFilePayload): Prom
 
 export async function downloadCompressedFileOriginal(payload: CompressedFilePayload): Promise<void> {
   const blob = await decompressFileToBlob(payload);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = payload.name || 'document';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
+  await saveBlobToDevice(blob, payload.name || 'document', payload.mime);
 }

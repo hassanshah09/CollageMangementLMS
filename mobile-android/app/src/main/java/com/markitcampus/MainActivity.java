@@ -8,6 +8,7 @@ import android.webkit.*;
 import android.view.*;
 import android.widget.*;
 import android.print.*;
+import android.media.MediaScannerConnection;
 import android.provider.MediaStore;
 import android.speech.RecognizerIntent;
 import android.util.Base64;
@@ -39,6 +40,10 @@ public class MainActivity extends Activity {
     private ByteArrayOutputStream buffer;
     private String name,mime;
     private byte[] export;
+    private byte[] pendingLegacyBytes;
+    private String pendingLegacyName,pendingLegacyMime;
+    private ByteArrayOutputStream jsSaveBuffer;
+    private String jsSaveName,jsSaveMime;
     private static final String BASE=Alerts.BASE;
     private String admobAppId="",admobBannerId="",admobAppOpenId="";
     private boolean admobEnabled=false,admobBlockAdult=true;
@@ -115,6 +120,61 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+        web.addJavascriptInterface(new Object(){
+            @JavascriptInterface
+            public boolean beginSave(String fileName,String fileMime){
+                try{
+                    jsSaveBuffer=new ByteArrayOutputStream();
+                    jsSaveName=sanitizeSaveName(fileName);
+                    jsSaveMime=(fileMime==null||fileMime.isEmpty())?"application/octet-stream":fileMime.split(";")[0].trim();
+                    return true;
+                }catch(Exception e){
+                    jsSaveBuffer=null;
+                    return false;
+                }
+            }
+            @JavascriptInterface
+            public boolean appendSaveChunk(String base64Chunk){
+                try{
+                    if(jsSaveBuffer==null||base64Chunk==null)return false;
+                    byte[] decoded=Base64.decode(base64Chunk,Base64.DEFAULT);
+                    if(jsSaveBuffer.size()+decoded.length>33554432){jsSaveBuffer=null;return false;}
+                    jsSaveBuffer.write(decoded);
+                    return true;
+                }catch(Exception e){
+                    jsSaveBuffer=null;
+                    return false;
+                }
+            }
+            @JavascriptInterface
+            public boolean commitSave(){
+                final ByteArrayOutputStream buf=jsSaveBuffer;
+                final String fName=jsSaveName;
+                final String fMime=jsSaveMime;
+                jsSaveBuffer=null;
+                if(buf==null||buf.size()==0)return false;
+                final byte[] bytes=buf.toByteArray();
+                runOnUiThread(()->persistExportBytes(bytes,fName,fMime));
+                return true;
+            }
+            @JavascriptInterface
+            public boolean saveBase64(String fileName,String fileMime,String base64Data){
+                try{
+                    if(base64Data==null||base64Data.isEmpty())return false;
+                    String clean=base64Data;
+                    int comma=clean.indexOf(',');
+                    if(comma>=0)clean=clean.substring(comma+1);
+                    final byte[] bytes=Base64.decode(clean,Base64.DEFAULT);
+                    if(bytes.length==0||bytes.length>33554432)return false;
+                    final String fName=sanitizeSaveName(fileName);
+                    final String fMime=(fileMime==null||fileMime.isEmpty())?"application/octet-stream":fileMime.split(";")[0].trim();
+                    runOnUiThread(()->persistExportBytes(bytes,fName,fMime));
+                    return true;
+                }catch(Exception e){
+                    return false;
+                }
+            }
+        },"AndroidSaveBridge");
         web.setWebViewClient(new WebViewClient(){
             private String resolveMimeType(String path,boolean mainFrame,String contentType){
                 if(mainFrame||"/".equals(path)||"/login".equals(path)||"/demo".equals(path)||"/subscribe".equals(path))
@@ -194,7 +254,12 @@ public class MainActivity extends Activity {
                     return false;
                 }
                 if(!r.isForMainFrame())return false;
-                if(Arrays.asList("/","/login","/demo","/subscribe").contains(uri.getPath()))return false;
+                String p=uri.getPath();
+                if(p!=null&&p.startsWith("/api/export/download/")){
+                    downloadWithManager(uri,null,null);
+                    return true;
+                }
+                if(Arrays.asList("/","/login","/demo","/subscribe").contains(p))return false;
                 if(r.hasGesture())external(uri);
                 return true;
             }
@@ -234,7 +299,12 @@ public class MainActivity extends Activity {
                     private boolean dispatch(Uri target){
                         if(target==null||handled[0])return true;
                         handled[0]=true;
-                        external(target);
+                        String tp=target.getPath();
+                        if(home(target)&&tp!=null&&tp.startsWith("/api/export/download/")){
+                            downloadWithManager(target,null,null);
+                        }else{
+                            external(target);
+                        }
                         popup.post(()->{try{popup.destroy();}catch(Throwable ignored){}});
                         return true;
                     }
@@ -268,7 +338,11 @@ public class MainActivity extends Activity {
         });
         web.setDownloadListener((url,ua,cd,type,len)->{
             if(url!=null&&(url.startsWith("blob:")||url.startsWith("data:"))){
-                note("Preparing download...");
+                note("Saving file...");
+                return;
+            }
+            if(url!=null&&(url.startsWith("https://")||url.startsWith("http://"))){
+                downloadWithManager(Uri.parse(url),cd,type);
                 return;
             }
             external(Uri.parse(url));
@@ -315,25 +389,12 @@ public class MainActivity extends Activity {
             }
             break;
         case "save":
-            if(buffer==null||export!=null){note("Please try one file at a time");return;}
+            if(buffer==null){note("Please try one file at a time");return;}
             final byte[] dataBytes=buffer.toByteArray();
-            final String fileName=(name==null||name.isEmpty())?"MarkIt":name;
+            final String fileName=sanitizeSaveName(name);
             final String fileMime=(mime==null||mime.isEmpty())?"application/octet-stream":mime;
             buffer=null;
-            final boolean isImg=fileMime.startsWith("image/")||fileName.toLowerCase(Locale.US).endsWith(".png")||fileName.toLowerCase(Locale.US).endsWith(".jpg")||fileName.toLowerCase(Locale.US).endsWith(".jpeg");
-            final boolean isPdf="application/pdf".equalsIgnoreCase(fileMime)||fileName.toLowerCase(Locale.US).endsWith(".pdf");
-            if(Build.VERSION.SDK_INT>=29&&(isImg||isPdf)){
-                new Thread(()->{
-                    boolean saved=saveDirectMediaStore(dataBytes,fileName,isImg?(fileMime.startsWith("image/")?fileMime:"image/png"):"application/pdf",isImg);
-                    if(saved){
-                        runOnUiThread(()->note(isImg?"Saved to Gallery (Pictures/MarkIt)":"PDF saved to Downloads (Download/MarkIt)"));
-                    }else{
-                        runOnUiThread(()->openCreateDocumentFallback(dataBytes,fileName,fileMime));
-                    }
-                }).start();
-            }else{
-                openCreateDocumentFallback(dataBytes,fileName,fileMime);
-            }
+            persistExportBytes(dataBytes,fileName,fileMime);
             break;
         case "admob_config":
             admobAppId=j.optString("appId");
@@ -359,15 +420,74 @@ public class MainActivity extends Activity {
             break;
         }
     }
-    private boolean saveDirectMediaStore(byte[] bytes,String fileName,String fileMime,boolean isImage){
-        if(Build.VERSION.SDK_INT<29)return false;
+    private String sanitizeSaveName(String raw){
+        String clean=(raw==null||raw.trim().isEmpty())?"MarkIt.png":raw.trim().replaceAll("[\\\\/:*?\"<>|]","_");
+        return clean.isEmpty()?"MarkIt.png":clean;
+    }
+    private boolean isImageFile(String fileName,String fileMime){
+        String lower=fileName.toLowerCase(Locale.US);
+        return fileMime.startsWith("image/")||lower.endsWith(".png")||lower.endsWith(".jpg")||lower.endsWith(".jpeg")||lower.endsWith(".webp");
+    }
+    private void persistExportBytes(byte[] dataBytes,String rawName,String rawMime){
+        final String fileName=sanitizeSaveName(rawName);
+        final String lower=fileName.toLowerCase(Locale.US);
+        final boolean isImg=isImageFile(fileName,rawMime);
+        final boolean isPdf="application/pdf".equalsIgnoreCase(rawMime)||lower.endsWith(".pdf");
+        final String fileMime=isImg?(rawMime.startsWith("image/")?rawMime:(lower.endsWith(".jpg")||lower.endsWith(".jpeg")?"image/jpeg":"image/png")):(isPdf?"application/pdf":(rawMime==null||rawMime.isEmpty()?"application/octet-stream":rawMime));
+        if(Build.VERSION.SDK_INT>=29){
+            new Thread(()->{
+                String savedLoc=saveDirectMediaStore(dataBytes,fileName,fileMime,isImg);
+                if(savedLoc!=null){
+                    final String msg=(isImg?"Saved to Gallery: ":"Saved to Downloads: ")+savedLoc;
+                    runOnUiThread(()->note(msg));
+                }else{
+                    runOnUiThread(()->openCreateDocumentFallback(dataBytes,fileName,fileMime));
+                }
+            }).start();
+            return;
+        }
+        if(checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE")==0){
+            new Thread(()->{
+                String savedLoc=saveLegacyPublicDir(dataBytes,fileName,fileMime,isImg);
+                if(savedLoc!=null){
+                    final String msg=(isImg?"Saved to Gallery: ":"Saved to Downloads: ")+savedLoc;
+                    runOnUiThread(()->note(msg));
+                }else{
+                    runOnUiThread(()->openCreateDocumentFallback(dataBytes,fileName,fileMime));
+                }
+            }).start();
+        }else{
+            pendingLegacyBytes=dataBytes;
+            pendingLegacyName=fileName;
+            pendingLegacyMime=fileMime;
+            requestPermissions(new String[]{"android.permission.WRITE_EXTERNAL_STORAGE"},42);
+        }
+    }
+    private String saveDirectMediaStore(byte[] bytes,String fileName,String fileMime,boolean isImage){
+        if(Build.VERSION.SDK_INT<29)return null;
         ContentResolver cr=getContentResolver();
+        long nowSec=System.currentTimeMillis()/1000L;
+        // Attempt 1: Pictures/MarkIt for images (shows in Gallery) or Download/MarkIt for docs
+        String primaryDir=(isImage?Environment.DIRECTORY_PICTURES:Environment.DIRECTORY_DOWNLOADS)+"/MarkIt";
+        Uri primaryCol=isImage?MediaStore.Images.Media.EXTERNAL_CONTENT_URI:MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+        if(writeMediaStoreEntry(cr,primaryCol,primaryDir,fileName,fileMime,bytes,nowSec)){
+            return primaryDir+"/"+fileName;
+        }
+        // Attempt 2: Always fallback to Download/MarkIt (universally writable on all OEMs)
+        String dlDir=Environment.DIRECTORY_DOWNLOADS+"/MarkIt";
+        if(writeMediaStoreEntry(cr,MediaStore.Downloads.EXTERNAL_CONTENT_URI,dlDir,fileName,fileMime,bytes,nowSec)){
+            return dlDir+"/"+fileName;
+        }
+        return null;
+    }
+    private boolean writeMediaStoreEntry(ContentResolver cr,Uri collection,String relativePath,String fileName,String fileMime,byte[] bytes,long nowSec){
         ContentValues cv=new ContentValues();
         cv.put(MediaStore.MediaColumns.DISPLAY_NAME,fileName);
         cv.put(MediaStore.MediaColumns.MIME_TYPE,fileMime);
-        cv.put(MediaStore.MediaColumns.RELATIVE_PATH,(isImage?Environment.DIRECTORY_PICTURES:Environment.DIRECTORY_DOWNLOADS)+"/MarkIt");
+        cv.put(MediaStore.MediaColumns.RELATIVE_PATH,relativePath);
+        cv.put(MediaStore.MediaColumns.DATE_ADDED,nowSec);
+        cv.put(MediaStore.MediaColumns.DATE_MODIFIED,nowSec);
         cv.put(MediaStore.MediaColumns.IS_PENDING,1);
-        Uri collection=isImage?MediaStore.Images.Media.EXTERNAL_CONTENT_URI:MediaStore.Downloads.EXTERNAL_CONTENT_URI;
         Uri uri=null;
         try{
             uri=cr.insert(collection,cv);
@@ -380,10 +500,72 @@ public class MainActivity extends Activity {
             cv.clear();
             cv.put(MediaStore.MediaColumns.IS_PENDING,0);
             cr.update(uri,cv,null,null);
+            try{
+                File target=new File(Environment.getExternalStorageDirectory(),relativePath+"/"+fileName);
+                MediaScannerConnection.scanFile(this,new String[]{target.getAbsolutePath()},new String[]{fileMime},null);
+            }catch(Throwable ignored){}
             return true;
         }catch(Exception e){
             if(uri!=null)try{cr.delete(uri,null,null);}catch(Throwable ignored){}
             return false;
+        }
+    }
+    private String saveLegacyPublicDir(byte[] bytes,String fileName,String fileMime,boolean isImage){
+        try{
+            File baseDir=Environment.getExternalStoragePublicDirectory(isImage?Environment.DIRECTORY_PICTURES:Environment.DIRECTORY_DOWNLOADS);
+            File dir=new File(baseDir,"MarkIt");
+            if(!dir.exists()&&!dir.mkdirs())return null;
+            File outFile=new File(dir,fileName);
+            try(FileOutputStream fos=new FileOutputStream(outFile)){
+                fos.write(bytes);
+                fos.flush();
+            }
+            MediaScannerConnection.scanFile(this,new String[]{outFile.getAbsolutePath()},new String[]{fileMime},null);
+            return (isImage?"Pictures":"Download")+"/MarkIt/"+fileName;
+        }catch(Exception e){
+            return null;
+        }
+    }
+    private void downloadWithManager(Uri uri,String contentDisposition,String mimeType){
+        try{
+            String guessed=URLUtil.guessFileName(uri.toString(),contentDisposition,mimeType);
+            String fName=sanitizeSaveName(guessed);
+            DownloadManager.Request req=new DownloadManager.Request(uri);
+            if(mimeType!=null&&!mimeType.isEmpty())req.setMimeType(mimeType);
+            req.setTitle(fName);
+            req.setDescription("Downloading from MarkIt...");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            String cookies=CookieManager.getInstance().getCookie(uri.toString());
+            if(cookies!=null)req.addRequestHeader("Cookie",cookies);
+            req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,fName);
+            DownloadManager dm=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);
+            if(dm!=null){
+                dm.enqueue(req);
+                note("Downloading to Downloads: "+fName);
+                return;
+            }
+        }catch(Exception ignored){}
+        external(uri);
+    }
+    public void onRequestPermissionsResult(int code,String[] perms,int[] grants){
+        super.onRequestPermissionsResult(code,perms,grants);
+        if(code==42&&pendingLegacyBytes!=null){
+            final byte[] bytes=pendingLegacyBytes;
+            final String fName=pendingLegacyName;
+            final String fMime=pendingLegacyMime;
+            pendingLegacyBytes=null;
+            pendingLegacyName=null;
+            pendingLegacyMime=null;
+            if(grants.length>0&&grants[0]==0){
+                final boolean isImg=isImageFile(fName,fMime);
+                new Thread(()->{
+                    String loc=saveLegacyPublicDir(bytes,fName,fMime,isImg);
+                    if(loc!=null)runOnUiThread(()->note("Saved: "+loc));
+                    else runOnUiThread(()->openCreateDocumentFallback(bytes,fName,fMime));
+                }).start();
+            }else{
+                openCreateDocumentFallback(bytes,fName,fMime);
+            }
         }
     }
     private void openCreateDocumentFallback(byte[] bytes,String fileName,String fileMime){

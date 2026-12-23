@@ -1,4 +1,5 @@
 import { type FeeChallan, type SchoolBankAccount } from '../types/markit';
+import { saveBlobToDevice, saveCanvasAsPngToDevice } from './fileSave';
 
 function loadImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -655,14 +656,8 @@ export async function downloadVoucherAsPng(
 ) {
   const canvas = await renderVoucherCanvas(challan, schoolName, schoolLogoUrl, bankAccounts, options);
   if (!canvas) return;
-  const dataUrl = canvas.toDataURL('image/png');
   const safeNo = challan.challanNo.replace(/[^A-Za-z0-9_-]/g, '_');
-  const link = document.createElement('a');
-  link.href = dataUrl;
-  link.download = `Fee_Voucher_3Copy_${safeNo}.png`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  await saveCanvasAsPngToDevice(canvas, `Fee_Voucher_3Copy_${safeNo}.png`);
 }
 
 export async function downloadVoucherAsPdf(
@@ -675,15 +670,6 @@ export async function downloadVoucherAsPdf(
   const canvas = await renderVoucherCanvas(challan, schoolName, schoolLogoUrl, bankAccounts, options);
   if (!canvas) return;
   const pdfBlob = canvasToPdfBlob(canvas);
-  const blobUrl = URL.createObjectURL(pdfBlob);
   const safeNo = challan.challanNo.replace(/[^A-Za-z0-9_-]/g, '_');
-  const link = document.createElement('a');
-  link.href = blobUrl;
-  link.download = `Fee_Voucher_3Copy_${safeNo}.pdf`;
-  document.body.appendChild(link);
-  link.click();
-  setTimeout(() => {
-    document.body.removeChild(link);
-    URL.revokeObjectURL(blobUrl);
-  }, 1000);
+  await saveBlobToDevice(pdfBlob, `Fee_Voucher_3Copy_${safeNo}.pdf`, 'application/pdf');
 }

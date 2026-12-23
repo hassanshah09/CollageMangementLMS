@@ -461,6 +461,11 @@ function requireRole(
   return null;
 }
 
+const tempExportFiles = new Map<
+  string,
+  { buf: Buffer; name: string; mime: string; expiresAt: number }
+>();
+
 export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
   try{return await runMarkItApi(req,ctx)}catch(error){
     if(error instanceof Error&&error.message.startsWith('Storage limit reached.'))return jsonResponse({error:error.message},507,buildCorsHeaders(req.headers.get('origin')||'',ctx.allowedOriginsEnv,ctx.appUrlEnv,ctx.requestOrigin||new URL(req.url).origin));
@@ -516,6 +521,80 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       200,
       cors
     );
+  }
+
+  // Ephemeral HTTPS attachment export tickets so mobile browsers & Android WebView
+  // can save PNG/PDF/documents directly to Downloads without blob:/data: limits.
+  if (method === 'POST' && path === '/api/export/ticket') {
+    try {
+      const body = (await req.json().catch(() => null)) as {
+        fileName?: string;
+        mime?: string;
+        base64?: string;
+      } | null;
+      const rawB64 = String(body?.base64 || '').replace(/^data:[^;]+;base64,/i, '');
+      if (!rawB64 || rawB64.length > 14 * 1024 * 1024) {
+        return jsonResponse({ error: 'Invalid or oversized export file' }, 400, cors);
+      }
+      const allowedMimes = new Set([
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'application/pdf',
+        'application/octet-stream',
+      ]);
+      const rawMime = String(body?.mime || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+      const mime = allowedMimes.has(rawMime) ? rawMime : 'application/octet-stream';
+      const safeName =
+        String(body?.fileName || 'MarkIt-Export.png')
+          .replace(/[\\/:*?"<>|\r\n]/g, '_')
+          .slice(0, 120) || 'MarkIt-Export.png';
+      const buf = Buffer.from(rawB64, 'base64');
+      if (buf.length === 0 || buf.length > 10 * 1024 * 1024) {
+        return jsonResponse({ error: 'Export file exceeds 10 MB limit' }, 400, cors);
+      }
+      const now = Date.now();
+      for (const [k, v] of tempExportFiles.entries()) {
+        if (v.expiresAt <= now) tempExportFiles.delete(k);
+      }
+      while (tempExportFiles.size >= 30) {
+        const oldest = tempExportFiles.keys().next().value;
+        if (!oldest) break;
+        tempExportFiles.delete(oldest);
+      }
+      const token = crypto.randomBytes(18).toString('base64url');
+      tempExportFiles.set(token, {
+        buf,
+        name: safeName,
+        mime,
+        expiresAt: now + 3 * 60 * 1000,
+      });
+      return jsonResponse({ ok: true, token, url: `/api/export/download/${token}` }, 200, cors);
+    } catch {
+      return jsonResponse({ error: 'Could not prepare export download' }, 400, cors);
+    }
+  }
+
+  const exportDlMatch = /^\/api\/export\/download\/([A-Za-z0-9_-]{12,64})$/.exec(path);
+  if (method === 'GET' && exportDlMatch) {
+    const token = exportDlMatch[1];
+    const entry = tempExportFiles.get(token);
+    if (!entry || entry.expiresAt <= Date.now()) {
+      tempExportFiles.delete(token);
+      return jsonResponse({ error: 'Download link expired. Please tap Download again.' }, 404, cors);
+    }
+    const safeName = entry.name.replace(/["\\]/g, '_');
+    return new Response(new Uint8Array(entry.buf), {
+      status: 200,
+      headers: {
+        'Content-Type': entry.mime,
+        'Content-Disposition': `attachment; filename="${safeName}"`,
+        'Content-Length': String(entry.buf.byteLength),
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'no-store',
+        ...cors,
+      },
+    });
   }
 
   if (method === 'GET' && path === '/api/auth/status') {
