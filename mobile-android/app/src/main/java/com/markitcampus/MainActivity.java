@@ -36,6 +36,7 @@ public class MainActivity extends Activity {
             });
     }
     private WebMessagePort channel;
+    private final java.util.concurrent.ExecutorService alertsExecutor=java.util.concurrent.Executors.newSingleThreadExecutor();
     private ValueCallback<Uri[]> picker;
     private ByteArrayOutputStream buffer;
     private String name,mime;
@@ -175,6 +176,30 @@ public class MainActivity extends Activity {
                 }
             }
         },"AndroidSaveBridge");
+        web.addJavascriptInterface(new Object(){
+            @JavascriptInterface
+            public void bind(String userId,String deviceId,String logoUrl,String baseUrl){
+                final Context appCtx=getApplicationContext();
+                alertsExecutor.execute(()->{
+                    try{
+                        Alerts.bind(appCtx,userId,deviceId,logoUrl,baseUrl);
+                        if(userId!=null&&!userId.trim().isEmpty()&&Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0){
+                            runOnUiThread(()->requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},41));
+                        }
+                    }catch(Throwable ignored){}
+                });
+            }
+            @JavascriptInterface
+            public void show(String tag,String title,String body,String logoUrl){
+                final Context appCtx=getApplicationContext();
+                alertsExecutor.execute(()->{
+                    try{
+                        String activeUser=Alerts.prefs(appCtx).getString("user","");
+                        Alerts.show(appCtx,activeUser,tag,title,body,logoUrl);
+                    }catch(Throwable ignored){}
+                });
+            }
+        },"AndroidAlertsBridge");
         web.setWebViewClient(new WebViewClient(){
             private String resolveMimeType(String path,boolean mainFrame,String contentType){
                 if(mainFrame||"/".equals(path)||"/login".equals(path)||"/demo".equals(path)||"/subscribe".equals(path))
@@ -355,18 +380,23 @@ public class MainActivity extends Activity {
         switch(j.getString("type")){
         case "connected": android.util.Log.i("MarkIt","Live status and pricing received");break;
         case "bind":
-            String u=j.optString("userId");
-            Alerts.bind(this,u,j.optString("deviceId"),j.optString("logo"),j.optString("baseUrl"));
+            final String u=j.optString("userId");
+            final String devId=j.optString("deviceId");
+            final String bindLogo=j.optString("logo");
+            final String bindBase=j.optString("baseUrl");
+            alertsExecutor.execute(()->Alerts.bind(getApplicationContext(),u,devId,bindLogo,bindBase));
             if(!u.isEmpty()&&Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0)
                 requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},41);
             break;
         case "alert":
-            final String alertUser=Alerts.prefs(this).getString("user","");
             final String alertTag=j.optString("tag");
             final String alertTitle=j.optString("title");
             final String alertBody=j.optString("body");
             final String alertLogo=j.optString("logo");
-            new Thread(()->Alerts.show(getApplicationContext(),alertUser,alertTag,alertTitle,alertBody,alertLogo)).start();
+            alertsExecutor.execute(()->{
+                String alertUser=Alerts.prefs(getApplicationContext()).getString("user","");
+                Alerts.show(getApplicationContext(),alertUser,alertTag,alertTitle,alertBody,alertLogo);
+            });
             break;
         case "print":
             getSystemService(PrintManager.class).print("MarkIt",web.createPrintDocumentAdapter("MarkIt"),new PrintAttributes.Builder().setMediaSize(PrintAttributes.MediaSize.ISO_A4).build());
@@ -606,5 +636,5 @@ public class MainActivity extends Activity {
             else moveTaskToBack(true);
         });
     }
-    protected void onDestroy(){if(channel!=null)channel.close();web.destroy();super.onDestroy();}
+    protected void onDestroy(){alertsExecutor.shutdownNow();if(channel!=null)channel.close();web.destroy();super.onDestroy();}
 }

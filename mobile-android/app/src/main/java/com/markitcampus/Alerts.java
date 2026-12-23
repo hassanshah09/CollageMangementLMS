@@ -32,8 +32,17 @@ public class Alerts extends JobService {
 
     static String resolvedBase(Context c){
         String saved=prefs(c).getString("base","");
-        if(saved!=null&&saved.startsWith("https://"))return saved.replaceAll("/+$","");
+        if(saved!=null&&(saved.startsWith("https://")||saved.startsWith("http://")))return saved.replaceAll("/+$","");
         return BASE;
+    }
+
+    static boolean isDefaultLogoUrl(String raw){
+        if(raw==null)return true;
+        String clean=raw.trim();
+        if(clean.isEmpty())return true;
+        if("/assets/markit-logo.jpg".equals(clean)||clean.endsWith("/assets/markit-logo.jpg"))return true;
+        if(clean.startsWith("data:image/svg"))return true;
+        return false;
     }
 
     static void ensureChannel(Context c){
@@ -93,16 +102,33 @@ public class Alerts extends JobService {
     }
 
     static Bitmap getDefaultLogoBitmap(Context c){
+        try{
+            android.graphics.drawable.Drawable appIcon=c.getApplicationInfo().loadIcon(c.getPackageManager());
+            if(appIcon!=null){
+                int size=192;
+                Bitmap out=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888);
+                Canvas canvas=new Canvas(out);
+                appIcon.setBounds(0,0,size,size);
+                appIcon.draw(canvas);
+                return out;
+            }
+        }catch(Throwable ignored){}
         Bitmap raw=BitmapFactory.decodeResource(c.getResources(),R.drawable.markit_logo);
         return toCircularBadge(raw);
     }
 
     static Bitmap loadSchoolLogoBitmap(Context c,String logoInput){
         Bitmap fallback=getDefaultLogoBitmap(c);
-        String raw=logoInput!=null&&!logoInput.trim().isEmpty()?logoInput.trim():prefs(c).getString("logo","");
-        if(raw==null||raw.isEmpty()||"/assets/markit-logo.jpg".equals(raw)||raw.endsWith("/assets/markit-logo.jpg"))return fallback;
+        String explicit=logoInput!=null?logoInput.trim():"";
+        if(isDefaultLogoUrl(explicit)){
+            explicit=prefs(c).getString("logo","");
+        }
+        if(isDefaultLogoUrl(explicit)){
+            return fallback;
+        }
+        String raw=explicit.trim();
         String base=resolvedBase(c);
-        String resolved=raw.startsWith("data:image/")||raw.startsWith("https://")
+        String resolved=raw.startsWith("data:image/")||raw.startsWith("https://")||raw.startsWith("http://")
             ?raw
             :base+(raw.startsWith("/")?"":"/")+raw;
         synchronized(Alerts.class){
@@ -116,24 +142,26 @@ public class Alerts extends JobService {
                     byte[] bytes=Base64.decode(resolved.substring(comma+1),Base64.DEFAULT);
                     bmp=BitmapFactory.decodeByteArray(bytes,0,bytes.length);
                 }
-            }else if(resolved.startsWith("https://")){
+            }else if(resolved.startsWith("https://")||resolved.startsWith("http://")){
                 String targetUrl=resolved;
-                for(int hop=0;hop<3;hop++){
+                for(int hop=0;hop<4;hop++){
                     HttpURLConnection conn=null;
                     try{
                         conn=(HttpURLConnection)new URL(targetUrl).openConnection();
                         conn.setInstanceFollowRedirects(true);
-                        conn.setConnectTimeout(5000);conn.setReadTimeout(7000);
+                        conn.setRequestProperty("Accept","image/*,*/*;q=0.8");
+                        conn.setConnectTimeout(6000);conn.setReadTimeout(8000);
                         int code=conn.getResponseCode();
                         if(code>=300&&code<400){
                             String loc=conn.getHeaderField("Location");
                             if(loc==null||loc.isEmpty())break;
                             if(loc.startsWith("/"))targetUrl=base+loc;
-                            else if(loc.startsWith("https://"))targetUrl=loc;
+                            else if(loc.startsWith("https://")||loc.startsWith("http://"))targetUrl=loc;
                             else break;
                             continue;
                         }
                         if(code==200){
+                            if(isDefaultLogoUrl(targetUrl))break;
                             ByteArrayOutputStream out=new ByteArrayOutputStream();
                             byte[] buf=new byte[8192];int n;
                             try(InputStream in=conn.getInputStream()){
@@ -169,25 +197,45 @@ public class Alerts extends JobService {
         ensureChannel(c);
         String cleanUser=user==null?"":user.trim();
         String cleanDev=device==null?"":device.trim();
-        if(!cleanUser.equals(p.getString("user","")) || !cleanDev.equals(p.getString("device",""))){
+        String cleanBase=base==null?"":base.trim().replaceAll("/+$","");
+        String prevLogo=p.getString("logo","");
+        boolean hasLogoArg=logo!=null;
+        String cleanLogo=logo==null?"":logo.trim();
+        boolean sameUser=cleanUser.equals(p.getString("user","")) && cleanDev.equals(p.getString("device",""));
+        SharedPreferences.Editor ed;
+        if(!sameUser){
             NotificationManager nm=c.getSystemService(NotificationManager.class);
             if(nm!=null)nm.cancelAll();
-            SharedPreferences.Editor ed=p.edit().clear().putString("user",cleanUser).putString("device",cleanDev);
-            if(logo!=null&&!logo.trim().isEmpty())ed.putString("logo",logo.trim());
-            if(base!=null&&base.trim().startsWith("https://"))ed.putString("base",base.trim());
-            ed.apply();
+            ed=p.edit().clear().putString("user",cleanUser).putString("device",cleanDev);
+            synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
         }else{
-            SharedPreferences.Editor ed=p.edit();
-            if(logo!=null&&!logo.trim().isEmpty())ed.putString("logo",logo.trim());
-            if(base!=null&&base.trim().startsWith("https://"))ed.putString("base",base.trim());
-            ed.apply();
+            ed=p.edit();
         }
+        if(cleanBase.startsWith("https://")||cleanBase.startsWith("http://")){
+            ed.putString("base",cleanBase);
+        }
+        if(hasLogoArg){
+            if(isDefaultLogoUrl(cleanLogo)){
+                ed.remove("logo");
+                synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
+            }else{
+                ed.putString("logo",cleanLogo);
+                if(!cleanLogo.equals(prevLogo)){
+                    synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
+                }
+            }
+        }
+        ed.apply();
         JobScheduler js=c.getSystemService(JobScheduler.class);
         if(js==null)return;
         if(cleanUser.isEmpty()){
             js.cancel(22);
             js.cancel(23);
         }else{
+            if(!isDefaultLogoUrl(p.getString("logo",""))){
+                final String warmLogo=p.getString("logo","");
+                new Thread(()->loadSchoolLogoBitmap(c,warmLogo)).start();
+            }
             if(js.getPendingJob(22)==null) js.schedule(new JobInfo.Builder(22,new ComponentName(c,Alerts.class))
                 .setPeriodic(900000).setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).build());
             scheduleQuickFollowUp(js,c);
@@ -251,9 +299,15 @@ public class Alerts extends JobService {
                 StringBuilder data=new StringBuilder();
                 for(String line;(line=r.readLine())!=null;)data.append(line);
                 JSONObject obj=new JSONObject(data.toString());
+                boolean hasCustom=obj.optBoolean("hasCustomLogo",false);
                 String serverLogo=obj.optString("schoolLogoUrl","");
-                if(!serverLogo.isEmpty()&&!serverLogo.equals(p.getString("logo",""))){
+                if(!hasCustom||isDefaultLogoUrl(serverLogo)){
+                    if(p.contains("logo"))p.edit().remove("logo").apply();
+                    synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
+                    serverLogo="";
+                }else if(!serverLogo.equals(p.getString("logo",""))){
                     p.edit().putString("logo",serverLogo).apply();
+                    synchronized(Alerts.class){cachedLogoUrl="";cachedLogoBmp=null;}
                 }
                 JSONArray list=obj.optJSONArray("notifications");
                 if(obj.optBoolean("authorized")&&list!=null)for(int i=0;i<list.length()&&!Thread.interrupted();i++){

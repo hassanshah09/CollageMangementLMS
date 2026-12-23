@@ -6240,12 +6240,12 @@ function renderNotificationDrawer(state: PortalState): string {
 
   return `
     <div role="dialog" aria-modal="true" aria-label="Notifications" class="fixed inset-0 z-50 flex justify-end overscroll-none">
-      <div data-action="close-notif-panel" class="fixed inset-0 bg-slate-950/55 backdrop-blur-xs touch-none"></div>
-      <div class="relative z-10 w-full max-w-md h-full bg-white dark:bg-[#0f172a] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col animate-enter">
+      <div data-action="close-notif-panel" class="fixed inset-0 bg-slate-950/60 touch-none"></div>
+      <div class="relative z-10 w-full max-w-md h-full bg-white dark:bg-[#0f172a] border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col">
         <div class="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 space-y-3">
           <div class="flex items-center justify-between gap-2">
             <div>
-              <h3 class="font-display text-base font-bold text-slate-900 dark:text-white">Notifications (${unread.length} unread)</h3>
+              <h3 data-notif-unread-heading class="font-display text-base font-bold text-slate-900 dark:text-white">Notifications (${unread.length} unread)</h3>
               <p class="text-[11px] text-slate-500 dark:text-slate-400">Signed in as: <span class="font-mono font-semibold">${esc(state.currentUser.id)}</span></p>
             </div>
             <div class="flex items-center gap-2">
@@ -6266,12 +6266,12 @@ function renderNotificationDrawer(state: PortalState): string {
               ? `<div class="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs">
                   ${
                     isTeacher
-                      ? `<button type="button" data-notif-tab="admin" class="h-8 px-3 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'admin' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Principal Alerts <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('admin')}</span></button>
-                         <button type="button" data-notif-tab="student" class="h-8 px-3 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Student Alerts <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>`
-                      : `<button type="button" data-notif-tab="all" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'all' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">All <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('all')}</span></button>
-                         <button type="button" data-notif-tab="teacher" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'teacher' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Teacher <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('teacher')}</span></button>
-                         <button type="button" data-notif-tab="student" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Student <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>
-                         <button type="button" data-notif-tab="queries" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'queries' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Queries <span class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('queries')}</span></button>`
+                      ? `<button type="button" data-notif-tab="admin" class="h-8 px-3 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'admin' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Principal Alerts <span data-notif-tab-count="admin" class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('admin')}</span></button>
+                         <button type="button" data-notif-tab="student" class="h-8 px-3 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#081A42] text-[#FFBA05]' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Student Alerts <span data-notif-tab-count="student" class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>`
+                      : `<button type="button" data-notif-tab="all" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'all' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">All <span data-notif-tab-count="all" class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('all')}</span></button>
+                         <button type="button" data-notif-tab="teacher" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'teacher' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Teacher <span data-notif-tab-count="teacher" class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('teacher')}</span></button>
+                         <button type="button" data-notif-tab="student" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'student' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">From Student <span data-notif-tab-count="student" class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('student')}</span></button>
+                         <button type="button" data-notif-tab="queries" class="h-7 px-2.5 rounded-lg font-bold shrink-0 cursor-pointer inline-flex items-center gap-1.5 ${activeTab === 'queries' ? 'bg-[#0a2463] text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">Queries <span data-notif-tab-count="queries" class="px-1.5 py-0.2 rounded bg-white/20 text-[10px] tabular-nums">${countForTab('queries')}</span></button>`
                   }
                 </div>`
               : ''
@@ -6283,7 +6283,7 @@ function renderNotificationDrawer(state: PortalState): string {
             <input name="notifSearchId" data-notif-search-id type="text" value="${esc(state.notifSearchId || '')}" placeholder="Search by ID (e.g. S001, T002)..." class="w-full h-9 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white" />
           </div>
         </div>
-        <div class="flex-1 overflow-y-auto markit-drawer-scroll divide-y divide-slate-100 dark:divide-slate-800">
+        <div data-scroll-box="notif-drawer" data-notif-list-body="drawer" class="flex-1 overflow-y-auto markit-drawer-scroll divide-y divide-slate-100 dark:divide-slate-800">
           ${
             filteredNotifs.length === 0
               ? `<div class="p-10 text-center text-xs text-slate-500">No notifications match your filter or search ID.</div>`
@@ -7016,7 +7016,7 @@ export function renderAppShell(state: PortalState): string {
               <span class="hidden sm:inline">Alerts</span>
               ${
                 unreadCount > 0
-                  ? `<span class="px-1.5 rounded-full bg-rose-600 text-white text-xs">${unreadCount>9?'9+':unreadCount}</span>`
+                  ? `<span data-notif-unread-badge class="px-1.5 rounded-full bg-rose-600 text-white text-xs">${unreadCount>9?'9+':unreadCount}</span>`
                   : ''
               }
             </button>`
@@ -11919,7 +11919,7 @@ function renderTeacherContent(state: PortalState): string {
             </div>`
           : ''
       }
-      <div class="card-surface overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
+      <div data-notif-list-body="teacher" class="card-surface overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
         ${
           shownAlerts.length === 0
             ? `<div class="p-8 text-center text-xs text-slate-500">No ${teacherTabMode === 'student' ? 'student' : 'admin'} alerts yet.</div>`

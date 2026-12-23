@@ -35,8 +35,27 @@ export function bindAndroidAlerts(
   logoUrl = '',
   baseUrl = ''
 ): boolean {
-  pendingBind = { userId, deviceId, logoUrl, baseUrl };
-  return post({ type: 'bind', userId, deviceId, logo: logoUrl, baseUrl });
+  const effectiveBase =
+    baseUrl && /^https?:\/\//i.test(baseUrl)
+      ? baseUrl.replace(/\/+$/, '')
+      : typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
+      ? window.location.origin
+      : '';
+  pendingBind = { userId, deviceId, logoUrl, baseUrl: effectiveBase };
+  const win = typeof window !== 'undefined' ? (window as any) : null;
+  let handled = false;
+  if (typeof win?.AndroidAlertsBridge?.bind === 'function') {
+    try {
+      win.AndroidAlertsBridge.bind(userId, deviceId, logoUrl, effectiveBase);
+      handled = true;
+    } catch {
+      // fall through to WebMessagePort
+    }
+  }
+  if (post({ type: 'bind', userId, deviceId, logo: logoUrl, baseUrl: effectiveBase })) {
+    handled = true;
+  }
+  return handled;
 }
 
 export function showAndroidAlert(
@@ -46,6 +65,15 @@ export function showAndroidAlert(
   logoUrl = '',
   vibrate: number[] = [800, 250, 800, 250, 1000, 250, 800]
 ): boolean {
+  const win = typeof window !== 'undefined' ? (window as any) : null;
+  if (typeof win?.AndroidAlertsBridge?.show === 'function') {
+    try {
+      win.AndroidAlertsBridge.show(tag, title, body, logoUrl);
+      return true;
+    } catch {
+      // fall through to WebMessagePort
+    }
+  }
   return post({ type: 'alert', tag, title, body, logo: logoUrl, vibrate, priority: 'high' });
 }
 

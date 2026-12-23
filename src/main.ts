@@ -2,6 +2,7 @@ import {compressPhotoSilently} from './portal/photos';
 import {bindAssessments,manualQuiz,openQuiz,readReference} from './portal/assessment';
 import {extractDiaryFromLessonContent,lessonPoints,translateLesson} from './portal/lesson';
 import {
+  bindAndroidAlerts,
   startAndroidVoice,
   cancelAndroidVoice,
   isNativeAppWrapper,
@@ -94,8 +95,11 @@ import {
 import {
   clearDeviceUserInServiceWorker,
   getNotificationPermissionState,
+  isCustomSchoolLogo,
   registerNotificationServiceWorker,
   requestPushPermission,
+  resolveAndroidNotificationLogo,
+  resolveEffectiveApiBase,
   resolveSchoolLogoIconUrl,
   subscribeToWebPush,
   syncDeviceUserToServiceWorker,
@@ -3004,12 +3008,22 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   if (typeof w.defaultTeacherSalary === 'number') {
     state.defaultTeacherSalary = w.defaultTeacherSalary;
   }
+  const prevLogo = state.schoolLogo;
   const resolvedLogo = w.schoolLogo ?? payload.user.schoolLogo ?? undefined;
   state.schoolLogo = resolvedLogo;
   if (resolvedLogo) {
     try { localStorage.setItem('markit_custom_school_logo', resolvedLogo); } catch {}
   } else {
     try { localStorage.removeItem('markit_custom_school_logo'); } catch {}
+  }
+  if (!state.isDemoMode && payload.user.role !== 'superadmin' && !isCoordinationStaffRole(payload.user.role) && prevLogo !== resolvedLogo) {
+    const effectiveBase = resolveEffectiveApiBase(getConfiguredApiBaseUrl());
+    const androidLogo = resolveAndroidNotificationLogo(
+      payload.user.schoolId,
+      resolvedLogo,
+      effectiveBase
+    );
+    bindAndroidAlerts(payload.user.id, state.deviceId, androidLogo, effectiveBase);
   }
   if (w.platformLaunchDate) state.platformLaunchDate = w.platformLaunchDate;
   if (w.yearAnalytics) {
@@ -3342,13 +3356,26 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
     alertedNotifIds.clear();
   }
   localStorage.setItem(STORAGE_ACTIVE_USER_KEY, userId);
-  const apiBase = getConfiguredApiBaseUrl();
+  const apiBase = resolveEffectiveApiBase(getConfiguredApiBaseUrl());
+  const rawLogo =
+    state.schoolLogo || state.currentUser.schoolLogo || state.rememberedLogin?.schoolLogo;
   const schoolLogoUrl = resolveSchoolLogoIconUrl(
     state.currentUser.schoolId || state.rememberedLogin?.schoolId,
-    state.schoolLogo || state.currentUser.schoolLogo || state.rememberedLogin?.schoolLogo,
+    rawLogo,
     apiBase
   );
-  await syncDeviceUserToServiceWorker(state.deviceId, userId, apiBase, schoolLogoUrl);
+  const androidLogoUrl = resolveAndroidNotificationLogo(
+    state.currentUser.schoolId || state.rememberedLogin?.schoolId,
+    rawLogo,
+    apiBase
+  );
+  await syncDeviceUserToServiceWorker(
+    state.deviceId,
+    userId,
+    apiBase,
+    schoolLogoUrl,
+    androidLogoUrl
+  );
   const desktopBridge = (window as unknown as {
     markitDesktop?: {
       registerDeviceNotifications?: (payload: {
@@ -3406,13 +3433,24 @@ async function pollDeviceNotifications() {
     : localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId || '';
   if (!currentTarget || currentTarget.toLowerCase() !== activeId.toLowerCase()) return;
 
-  const serverLogo = typeof res.data?.schoolLogoUrl === 'string' && res.data.schoolLogoUrl
-    ? (res.data.schoolLogoUrl.startsWith('/') ? buildApiUrl(res.data.schoolLogoUrl) : res.data.schoolLogoUrl)
-    : resolveSchoolLogoIconUrl(
-        state.currentUser.schoolId || state.rememberedLogin?.schoolId,
-        state.schoolLogo || state.rememberedLogin?.schoolLogo,
-        getConfiguredApiBaseUrl()
-      );
+  const effectiveBase = resolveEffectiveApiBase(getConfiguredApiBaseUrl());
+  const rawLocalLogo = state.schoolLogo || state.currentUser.schoolLogo || state.rememberedLogin?.schoolLogo;
+  const serverHasCustom =
+    typeof res.data?.hasCustomLogo === 'boolean'
+      ? res.data.hasCustomLogo
+      : isCustomSchoolLogo(res.data?.schoolLogoUrl);
+  const serverLogo =
+    serverHasCustom && typeof res.data?.schoolLogoUrl === 'string' && res.data.schoolLogoUrl
+      ? res.data.schoolLogoUrl.startsWith('/')
+        ? `${effectiveBase}${res.data.schoolLogoUrl}`
+        : res.data.schoolLogoUrl
+      : serverHasCustom
+      ? resolveAndroidNotificationLogo(
+          state.currentUser.schoolId || state.rememberedLogin?.schoolId,
+          rawLocalLogo,
+          effectiveBase
+        )
+      : '';
 
   const list = Array.isArray(res.data.notifications) ? res.data.notifications : [];
   for (const n of list) {
@@ -3501,7 +3539,7 @@ function connectWs() {
           const shouldAlert =
             (!hasRoleTarget && !hasUserTargets) || roleMatch || userMatch;
           if (shouldAlert) {
-            const wsLogoIcon = resolveSchoolLogoIconUrl(
+            const wsLogoIcon = resolveAndroidNotificationLogo(
               state.currentUser.schoolId,
               state.schoolLogo || state.currentUser.schoolLogo,
               getConfiguredApiBaseUrl()
@@ -6154,11 +6192,11 @@ function bindEvents() {
         render();
       };
     } else if (act === 'mark-all-read') {
-      el.onclick = async () => {
-        await api('/api/notifications/read', { method: 'POST' });
+      el.onclick = () => {
         state.notifications = state.notifications.map((n) => ({ ...n, read: true }));
         render();
         showToast('All notifications marked as read');
+        void api('/api/notifications/read', { method: 'POST' });
       };
     } else if (act === 'sync-offline-now') {
       el.onclick = () => {
@@ -7855,47 +7893,119 @@ function bindEvents() {
     };
   });
 
-  const deleteNotificationWithSlide = async (id: string) => {
-    if (!id) return;
-    const row = document.querySelector<HTMLElement>(`[data-notif-row="${CSS.escape(id)}"]`);
-    if (row?.dataset.deleting === '1') return;
-    if (row) row.dataset.deleting = '1';
-    const card = document.querySelector<HTMLElement>(`[data-notif-swipe-card="${CSS.escape(id)}"]`);
-    if (card) {
-      card.style.transition = 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease';
-      card.style.transform = 'translateX(-112%)';
-      card.style.opacity = '0';
+  const syncNotifHeaderCountersInPlace = () => {
+    const unreadTotal = state.notifications.filter((n) => !n.read).length;
+    const heading = document.querySelector<HTMLElement>('[data-notif-unread-heading]');
+    if (heading) heading.textContent = `Notifications (${unreadTotal} unread)`;
+    const markAllBtn = document.querySelector<HTMLElement>('[data-action="mark-all-read"]');
+    if (markAllBtn && unreadTotal === 0) {
+      markAllBtn.style.display = 'none';
     }
-    if (row) {
-      row.classList.add('is-deleting');
-    }
-    window.setTimeout(() => {
-      const savedScrollY = window.scrollY;
-      state.notifications = state.notifications.filter((n) => n.id !== id);
-      if (state.isAuthenticated && !state.isDemoMode) {
-        try {
-          const cached = loadCachedWorkspaceForRememberedUser();
-          if (cached?.workspace) {
-            cached.workspace.notifications = state.notifications;
-            cacheWorkspaceLocally(cached);
-          }
-        } catch {
-          // ignore
-        }
+    const badge = document.querySelector<HTMLElement>('[data-notif-unread-badge]');
+    if (badge) {
+      if (unreadTotal <= 0) {
+        badge.remove();
+      } else {
+        badge.textContent = unreadTotal > 9 ? '9+' : String(unreadTotal);
       }
-      render();
-      window.scrollTo(0, savedScrollY);
-    }, 240);
-    await api(`/api/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    }
+    document.querySelectorAll<HTMLElement>('[data-notif-tab-count]').forEach((cntEl) => {
+      const tab = cntEl.dataset.notifTabCount || '';
+      const role = state.currentUser.role;
+      let count = state.notifications.length;
+      if (role === 'teacher') {
+        const isStu = (n: (typeof state.notifications)[number]) => {
+          const sr = String((n as any).senderRole || '').toLowerCase();
+          if (sr === 'student') return true;
+          if (sr === 'admin' || sr === 'coordinator' || sr === 'vice_principal' || sr === 'finance') return false;
+          const t = `${n.title || ''} ${n.message || ''}`.toLowerCase();
+          return t.includes('student') || t.includes('assignment submission') || t.includes('submitted work');
+        };
+        count = state.notifications.filter((n) => (tab === 'student' ? isStu(n) : !isStu(n))).length;
+      } else if (tab !== 'all') {
+        count = state.notifications.filter((n) => {
+          const titleLower = (n.title || '').toLowerCase();
+          const msgLower = (n.message || '').toLowerCase();
+          if (tab === 'teacher') return titleLower.includes('teacher') || msgLower.includes('teacher') || (n as any).senderRole === 'teacher';
+          if (tab === 'student') return titleLower.includes('student') || msgLower.includes('student') || (n as any).senderRole === 'student';
+          if (tab === 'queries') return titleLower.includes('query') || titleLower.includes('support') || titleLower.includes('fee') || titleLower.includes('leave') || msgLower.includes('query') || msgLower.includes('question') || titleLower.includes('attendance');
+          return true;
+        }).length;
+      }
+      cntEl.textContent = String(count);
+    });
+  };
+
+  const deleteNotificationWithSlide = (id: string) => {
+    if (!id) return;
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(`[data-notif-row="${CSS.escape(id)}"]`));
+    if (rows.some((r) => r.dataset.deleting === '1')) return;
+
+    state.notifications = state.notifications.filter((n) => n.id !== id);
+    if (state.isAuthenticated && !state.isDemoMode) {
+      try {
+        const cached = loadCachedWorkspaceForRememberedUser();
+        if (cached?.workspace) {
+          cached.workspace.notifications = state.notifications;
+          cacheWorkspaceLocally(cached);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    syncNotifHeaderCountersInPlace();
+
+    if (rows.length === 0) {
+      void api(`/api/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      return;
+    }
+
+    rows.forEach((row) => {
+      row.dataset.deleting = '1';
+      const card = row.querySelector<HTMLElement>('[data-notif-swipe-card]');
+      const startH = row.getBoundingClientRect().height || row.offsetHeight;
+      row.style.height = `${startH}px`;
+      row.style.overflow = 'hidden';
+      void row.offsetHeight;
+      row.classList.add('is-deleting');
+      if (card) {
+        card.style.transition = 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease';
+        card.style.transform = 'translate3d(-108%, 0, 0)';
+        card.style.opacity = '0';
+      }
+      window.requestAnimationFrame(() => {
+        row.style.height = '0px';
+        row.style.opacity = '0';
+        row.style.borderBottomWidth = '0px';
+      });
+      window.setTimeout(() => {
+        const parentBody = row.parentElement;
+        row.remove();
+        if (parentBody && parentBody.querySelectorAll('[data-notif-row]').length === 0) {
+          const isTeacherList = parentBody.dataset.notifListBody === 'teacher';
+          parentBody.innerHTML = `<div class="${isTeacherList ? 'p-8' : 'p-10'} text-center text-xs text-slate-500">No notifications here right now.</div>`;
+        }
+      }, 235);
+    });
+
+    void api(`/api/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
   };
 
   document.querySelectorAll<HTMLElement>('[data-mark-notif-read]').forEach((el) => {
-    el.onclick = async (e) => {
+    el.onclick = (e) => {
       e.stopPropagation();
-      const id = el.dataset.markNotifRead!;
-      await api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
+      const id = el.dataset.markNotifRead;
+      if (!id) return;
       state.notifications = state.notifications.map((n) => (n.id === id ? { ...n, read: true } : n));
-      render();
+      const row = el.closest<HTMLElement>('[data-notif-row]');
+      if (row) {
+        row.querySelectorAll<HTMLElement>('.bg-amber-500').forEach((dot) => dot.remove());
+        el.outerHTML = '<span class="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold">Read</span>';
+      } else {
+        render();
+      }
+      syncNotifHeaderCountersInPlace();
+      void api(`/api/notifications/${encodeURIComponent(id)}/read`, { method: 'POST' });
     };
   });
 
@@ -7903,7 +8013,7 @@ function bindEvents() {
     el.onclick = (e) => {
       e.stopPropagation();
       const id = el.dataset.deleteNotif!;
-      void deleteNotificationWithSlide(id);
+      deleteNotificationWithSlide(id);
     };
   });
 
@@ -7915,8 +8025,11 @@ function bindEvents() {
     let deltaX = 0;
     let dragging = false;
     let horizontalLocked = false;
+    let lastTouchMs = 0;
 
     const onStart = (x: number, y: number) => {
+      const row = card.closest<HTMLElement>('.notif-swipe-row');
+      if (row?.dataset.deleting === '1') return;
       startX = x;
       startY = y;
       deltaX = 0;
@@ -7930,12 +8043,12 @@ function bindEvents() {
       const dx = x - startX;
       const dy = y - startY;
       if (!horizontalLocked) {
-        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
           dragging = false;
           card.classList.remove('is-dragging');
           return;
         }
-        if (dx < -8 && Math.abs(dx) > Math.abs(dy)) {
+        if (dx < -10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
           horizontalLocked = true;
           card.closest('.notif-swipe-row')?.classList.add('is-swiping');
         }
@@ -7943,8 +8056,7 @@ function bindEvents() {
       if (horizontalLocked) {
         preventDefault?.();
         deltaX = Math.min(0, dx);
-        card.style.transform = `translateX(${deltaX}px)`;
-        card.style.opacity = String(Math.max(0.35, 1 + deltaX / 240));
+        card.style.transform = `translate3d(${deltaX}px, 0, 0)`;
       }
     };
 
@@ -7952,11 +8064,11 @@ function bindEvents() {
       if (!dragging) return;
       dragging = false;
       card.classList.remove('is-dragging');
-      const row = card.closest('.notif-swipe-row');
+      const row = card.closest<HTMLElement>('.notif-swipe-row');
+      if (row?.dataset.deleting === '1') return;
       if (deltaX <= -72) {
         card.dataset.swiped = '1';
-        row?.classList.add('is-deleting');
-        void deleteNotificationWithSlide(id);
+        deleteNotificationWithSlide(id);
       } else {
         if (Math.abs(deltaX) > 10) {
           card.dataset.swiped = '1';
@@ -7965,7 +8077,6 @@ function bindEvents() {
           }, 260);
         }
         card.style.transform = '';
-        card.style.opacity = '';
         row?.classList.remove('is-swiping');
       }
     };
@@ -7973,6 +8084,7 @@ function bindEvents() {
     card.addEventListener(
       'touchstart',
       (e) => {
+        lastTouchMs = Date.now();
         if ((e.target as HTMLElement)?.closest('button')) return;
         const t = e.touches[0];
         if (t) onStart(t.clientX, t.clientY);
@@ -7983,14 +8095,20 @@ function bindEvents() {
       'touchmove',
       (e) => {
         const t = e.touches[0];
-        if (t) onMove(t.clientX, t.clientY, () => e.preventDefault());
+        if (t) onMove(t.clientX, t.clientY, () => {
+          if (e.cancelable) e.preventDefault();
+        });
       },
       { passive: false }
     );
-    card.addEventListener('touchend', onEnd);
+    card.addEventListener('touchend', () => {
+      lastTouchMs = Date.now();
+      onEnd();
+    });
     card.addEventListener('touchcancel', onEnd);
 
     card.addEventListener('mousedown', (e) => {
+      if (Date.now() - lastTouchMs < 650) return;
       if (e.button !== 0 || (e.target as HTMLElement)?.closest('button')) return;
       onStart(e.clientX, e.clientY);
       const handleWinMove = (me: MouseEvent) => onMove(me.clientX, me.clientY);
@@ -8076,7 +8194,7 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-action="test-device-push"]').forEach((el) => {
     el.onclick = async () => {
-      const logoIcon = resolveSchoolLogoIconUrl(
+      const logoIcon = resolveAndroidNotificationLogo(
         state.currentUser.schoolId,
         state.schoolLogo || state.currentUser.schoolLogo,
         getConfiguredApiBaseUrl()
@@ -15246,7 +15364,12 @@ async function bootstrap() {
           ? `Your class is starting NOW (${slot.startTime})${slot.room ? ` · Room ${slot.room}` : ''}.`
           : `Starts in ${diff} min (${slot.startTime})${slot.room ? ` · Room ${slot.room}` : ''}.`;
         showToast(`${title} — ${body}`);
-        void triggerDeviceNotification(title, body, alertKey, state.schoolLogo || state.currentUser.schoolLogo);
+        const classAlertLogo = resolveAndroidNotificationLogo(
+          state.currentUser.schoolId,
+          state.schoolLogo || state.currentUser.schoolLogo,
+          getConfiguredApiBaseUrl()
+        );
+        void triggerDeviceNotification(title, body, alertKey, classAlertLogo);
       }
     }
   };
@@ -15346,16 +15469,23 @@ async function bootstrap() {
     const lastUserId =
       localStorage.getItem(STORAGE_ACTIVE_USER_KEY) || state.rememberedLogin?.userId || '';
     if (lastUserId) {
+      const effectiveBase = resolveEffectiveApiBase(getConfiguredApiBaseUrl());
       const rememberedLogo = resolveSchoolLogoIconUrl(
         state.rememberedLogin?.schoolId,
         state.rememberedLogin?.schoolLogo,
-        getConfiguredApiBaseUrl()
+        effectiveBase
+      );
+      const rememberedAndroidLogo = resolveAndroidNotificationLogo(
+        state.rememberedLogin?.schoolId,
+        state.rememberedLogin?.schoolLogo,
+        effectiveBase
       );
       void syncDeviceUserToServiceWorker(
         state.deviceId,
         lastUserId,
-        getConfiguredApiBaseUrl(),
-        rememberedLogo
+        effectiveBase,
+        rememberedLogo,
+        rememberedAndroidLogo
       );
       const desktopBridge = (window as unknown as {
         markitDesktop?: {

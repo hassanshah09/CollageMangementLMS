@@ -3422,8 +3422,11 @@ export class MarkItMultiTenantManager {
     }, undefined, undefined, { includeYearAnalytics: false });
     const unread = (ws.notifications || []).filter((n) => !n.read).slice(0, 20);
     const effectiveLogo = (store.getSchoolLogo() || tenant.logoUrl || '').trim();
+    const logoTag = effectiveLogo
+      ? `${effectiveLogo.length}-${effectiveLogo.slice(12, 24).replace(/[^a-zA-Z0-9]/g, '')}-${effectiveLogo.slice(-12).replace(/[^a-zA-Z0-9]/g, '')}`
+      : '';
     const schoolLogoUrl = effectiveLogo
-      ? `/api/device/school-logo?schoolId=${encodeURIComponent(tenant.id)}&v=${effectiveLogo.length}`
+      ? `/api/device/school-logo?schoolId=${encodeURIComponent(tenant.id)}&v=${logoTag}`
       : '/assets/markit-logo.jpg';
     return {
       authorized: true,

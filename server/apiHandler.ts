@@ -5644,6 +5644,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const tenant = resolvedSchoolId ? manager.getSchoolById(resolvedSchoolId) : null;
     const schoolStore = tenant ? manager.getSchoolStore(tenant.id) : null;
     const rawLogo = (schoolStore?.getSchoolLogo() || tenant?.logoUrl || '').trim();
+    const hasVersion = Boolean(url.searchParams.get('v'));
+    const cacheHeader = hasVersion ? 'public, max-age=300' : 'no-store';
     if (rawLogo.startsWith('data:image/')) {
       const m = /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/.exec(rawLogo);
       if (m) {
@@ -5653,7 +5655,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
             status: 200,
             headers: {
               'Content-Type': m[1],
-              'Cache-Control': 'public, max-age=300',
+              'Cache-Control': cacheHeader,
               ...cors,
             },
           });
@@ -5661,15 +5663,15 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
           // fall through to default logo
         }
       }
-    } else if (/^https:\/\//i.test(rawLogo)) {
+    } else if (/^https?:\/\//i.test(rawLogo)) {
       return new Response(null, {
         status: 302,
-        headers: { Location: rawLogo, 'Cache-Control': 'public, max-age=300', ...cors },
+        headers: { Location: rawLogo, 'Cache-Control': cacheHeader, ...cors },
       });
     }
     return new Response(null, {
       status: 302,
-      headers: { Location: `${url.origin}/assets/markit-logo.jpg`, 'Cache-Control': 'public, max-age=300', ...cors },
+      headers: { Location: `${url.origin}/assets/markit-logo.jpg`, 'Cache-Control': 'no-store', ...cors },
     });
   }
 

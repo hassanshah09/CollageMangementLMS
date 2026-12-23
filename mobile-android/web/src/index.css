@@ -366,6 +366,7 @@
   position: relative;
   overflow: hidden;
   touch-action: pan-y;
+  contain: layout style;
   background-color: transparent;
 }
 
@@ -384,7 +385,7 @@
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
-  transition: opacity 0.15s ease;
+  transition: opacity 0.14s ease;
 }
 
 .notif-swipe-row.is-swiping .notif-swipe-backdrop,
@@ -397,8 +398,8 @@
   position: relative;
   z-index: 2;
   background-color: #ffffff !important;
-  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
-  will-change: transform;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 :is(.dark) .notif-swipe-card {
@@ -406,18 +407,18 @@
 }
 
 .notif-swipe-card.is-dragging {
+  will-change: transform;
   transition: none !important;
 }
 
 .notif-swipe-row.is-deleting {
-  max-height: 0 !important;
-  opacity: 0;
-  padding-top: 0 !important;
-  padding-bottom: 0 !important;
-  margin-top: 0 !important;
-  margin-bottom: 0 !important;
-  border-width: 0 !important;
-  transition: max-height 0.26s ease, opacity 0.2s ease, padding 0.26s ease;
+  pointer-events: none !important;
+  transition: height 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, border-width 0.2s ease;
+}
+
+.notif-swipe-row.is-deleting .notif-swipe-card {
+  will-change: transform;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 }
 
 /* Subtle scrollbar */

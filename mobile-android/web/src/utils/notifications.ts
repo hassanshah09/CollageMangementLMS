@@ -29,28 +29,76 @@ export async function registerNotificationServiceWorker(): Promise<ServiceWorker
   }
 }
 
+export function isCustomSchoolLogo(customLogo?: string): boolean {
+  const raw = (customLogo || '').trim();
+  if (!raw) return false;
+  if (raw === '/assets/markit-logo.jpg' || raw.endsWith('/assets/markit-logo.jpg')) return false;
+  if (/^data:image\/svg/i.test(raw)) return false;
+  return true;
+}
+
+export function resolveEffectiveApiBase(apiBaseUrl = ''): string {
+  const clean = apiBaseUrl.trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(clean)) return clean;
+  if (typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)) {
+    return window.location.origin;
+  }
+  return '';
+}
+
 export function resolveSchoolLogoIconUrl(
   schoolId?: string,
   customLogo?: string,
   apiBaseUrl = ''
 ): string {
-  if (schoolId && customLogo) {
+  const base = resolveEffectiveApiBase(apiBaseUrl);
+  if (schoolId && isCustomSchoolLogo(customLogo)) {
+    const raw = customLogo!.trim();
     return buildUrl(
-      apiBaseUrl,
-      `/api/device/school-logo?schoolId=${encodeURIComponent(schoolId)}&v=${customLogo.length}`
+      base,
+      `/api/device/school-logo?schoolId=${encodeURIComponent(schoolId)}&v=${raw.length}`
     );
   }
   return '/assets/markit-logo.jpg';
+}
+
+export function resolveAndroidNotificationLogo(
+  schoolId?: string,
+  customLogo?: string,
+  apiBaseUrl = ''
+): string {
+  if (!isCustomSchoolLogo(customLogo)) return '';
+  const raw = customLogo!.trim();
+  if (raw.startsWith('data:image/') && raw.length <= 380_000) {
+    return raw;
+  }
+  const base = resolveEffectiveApiBase(apiBaseUrl);
+  if (schoolId) {
+    return buildUrl(
+      base,
+      `/api/device/school-logo?schoolId=${encodeURIComponent(schoolId)}&v=${raw.length}`
+    );
+  }
+  if (/^https?:\/\//i.test(raw)) return raw;
+  return raw.startsWith('/') ? buildUrl(base, raw) : '';
 }
 
 export async function syncDeviceUserToServiceWorker(
   deviceId: string,
   userId: string,
   apiBaseUrl = '',
-  schoolLogoUrl = ''
+  schoolLogoUrl = '',
+  androidLogoUrl?: string
 ) {
+  const effectiveBase = resolveEffectiveApiBase(apiBaseUrl);
+  const forAndroid =
+    androidLogoUrl !== undefined
+      ? androidLogoUrl
+      : isCustomSchoolLogo(schoolLogoUrl)
+      ? schoolLogoUrl
+      : '';
   // Always bind native Android APK Alerts service immediately on login/session restore
-  bindAndroidAlerts(userId, deviceId, schoolLogoUrl, apiBaseUrl);
+  bindAndroidAlerts(userId, deviceId, forAndroid, effectiveBase);
   if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
   try {
     const reg = swRegistration || (await navigator.serviceWorker.ready);
@@ -267,9 +315,11 @@ export async function triggerDeviceNotification(
   vibrateAlert();
 
   const resolvedTag = tag || `markit-${Date.now()}`;
-  const resolvedIcon = iconUrl && iconUrl.trim() ? iconUrl.trim() : '/assets/markit-logo.jpg';
-  // Also forward immediately to Android APK native Alerts bridge when running inside the app
-  showAndroidAlert(resolvedTag, title, body, resolvedIcon);
+  const hasCustom = isCustomSchoolLogo(iconUrl);
+  const resolvedIcon = hasCustom ? iconUrl!.trim() : '/assets/markit-logo.jpg';
+  const androidIcon = hasCustom ? iconUrl!.trim() : '';
+  // Forward immediately to Android APK native Alerts bridge when running inside the app
+  showAndroidAlert(resolvedTag, title, body, androidIcon);
 
   // Forward immediately to Windows Desktop (.exe) Electron bridge if running in desktop app
   const desktopBridge = (
