@@ -2876,6 +2876,15 @@ async function api(path: string, opts: RequestInit = {}) {
   }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    'X-Client-Time': getClientLocalTime(),
+    'X-Client-Date': getTodayDateKey(),
+    'X-Client-Timezone': (() => {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Karachi';
+      } catch {
+        return 'Asia/Karachi';
+      }
+    })(),
     ...((opts.headers as Record<string, string>) || {}),
   };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
@@ -3018,7 +3027,7 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   } else {
     try { localStorage.removeItem('markit_custom_school_logo'); } catch {}
   }
-  if (!state.isDemoMode && payload.user.role !== 'superadmin' && !isCoordinationStaffRole(payload.user.role) && prevLogo !== resolvedLogo) {
+  if (!state.isDemoMode && payload.user.role !== 'superadmin' && prevLogo !== resolvedLogo) {
     const effectiveBase = resolveEffectiveApiBase(getConfiguredApiBaseUrl());
     const androidLogo = resolveAndroidNotificationLogo(
       payload.user.schoolId,
@@ -3371,6 +3380,15 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
     rawLogo,
     apiBase
   );
+  if (authToken && state.isOnline) {
+    await api('/api/device/register', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId: state.deviceId }),
+    });
+    if (getNotificationPermissionState() === 'granted') {
+      void subscribeToWebPush(apiBase, authToken, state.deviceId);
+    }
+  }
   await syncDeviceUserToServiceWorker(
     state.deviceId,
     userId,
@@ -3394,15 +3412,6 @@ async function bindActiveDeviceUser(userId: string, role?: string) {
     apiBaseUrl: apiBase,
     schoolLogoUrl,
   });
-  if (authToken && state.isOnline) {
-    await api('/api/device/register', {
-      method: 'POST',
-      body: JSON.stringify({ deviceId: state.deviceId }),
-    });
-    if (getNotificationPermissionState() === 'granted') {
-      void subscribeToWebPush(apiBase, authToken, state.deviceId);
-    }
-  }
 }
 
 const STORAGE_NOTIF_PROMPTED_KEY = 'markit_notif_prompted';
@@ -8188,8 +8197,10 @@ function bindEvents() {
       render();
       showToast(
         res.ok
-          ? 'Device notifications & vibration enabled!'
-          : res.error || 'Could not enable browser push.'
+          ? res.permission === 'granted'
+            ? 'Device notifications & vibration enabled!'
+            : 'Please tap Allow on the Android notification prompt.'
+          : res.error || 'Could not enable push notifications.'
       );
     };
   });
@@ -8201,17 +8212,22 @@ function bindEvents() {
         state.schoolLogo || state.currentUser.schoolLogo,
         getConfiguredApiBaseUrl()
       );
+      const clientLocalTime = getClientLocalTime();
       await triggerDeviceNotification(
         `${state.currentUser.schoolName || state.currentUser.campusName || 'School'} · Test Alert`,
-        'Alerts, school logo icon & vibration are active on this device.',
+        `Alerts, school logo icon & vibration are active (${clientLocalTime}).`,
         `markit-test-${Date.now()}`,
         logoIcon
       );
       if (authToken && state.isOnline && !state.isDemoMode) {
-        void api('/api/push/test', {
+        const res = await api('/api/push/test', {
           method: 'POST',
-          body: JSON.stringify({ deviceId: state.deviceId }),
+          body: JSON.stringify({ deviceId: state.deviceId, clientLocalTime }),
         });
+        if (!res.ok) {
+          showToast(res.data?.error || 'Could not send server test notification.');
+          return;
+        }
       }
       showToast('Test notification sent with vibration & school logo!');
     };
@@ -11489,40 +11505,56 @@ function bindEvents() {
       return;
     }
     const localBullets = splitSpokenTextToBulletsLocal(clean);
-    if(!localBullets.length || localBullets.length>20 || clean.length>4000){
-      render();showToast('Use 1–20 points and up to 4,000 characters.');return false;
+    if (!localBullets.length || localBullets.length > 20 || clean.length > 4000) {
+      render();
+      showToast('Use 1–20 points and up to 4,000 characters.');
+      return false;
     }
     const language = state.voiceLogLang;
     state.busyAction = 'voice-bullets';
     render();
     const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
-    const offlinePoints=lessonPoints(localBullets,language==='en-US');
-    const res = !state.isOnline||offlinePoints?.every(p=>p.startsWith('Today we learned about ')||p.startsWith('طلبہ نے ')) ? {ok:false,data:null} : await api('/api/teacher/voice-bullets', {
-      method: 'POST',
-      body: JSON.stringify({
-        transcript:localBullets.join('\n'),
-        lang:state.voiceLogLang,
-        subjectName: selectedSub?.subjectName,
-        className: selectedSub?.className,
-      }),
-    });
+    let aiBullets: string[] | null = null;
+    let chapterHint: string | undefined = undefined;
+    try {
+      const res = state.isOnline
+        ? await api('/api/teacher/voice-bullets', {
+            method: 'POST',
+            body: JSON.stringify({
+              transcript: localBullets.join('\n'),
+              lang: state.voiceLogLang,
+              subjectName: selectedSub?.subjectName,
+              className: selectedSub?.className,
+            }),
+          })
+        : { ok: false, data: null };
+      if (res.ok && res.data?.usedAi && Array.isArray(res.data.bullets) && res.data.bullets.length > 0) {
+        aiBullets = res.data.bullets;
+        chapterHint = typeof res.data.chapterOrTopic === 'string' ? res.data.chapterOrTopic : undefined;
+      }
+    } catch {
+      // fallback
+    }
     state.busyAction = null;
-    if(state.voiceLogTranscript.trim()!==clean || language!==state.voiceLogLang){render();return false;}
-    const ai=res.ok&&res.data?.usedAi&&res.data.bullets?.length;
-    const points=ai?res.data.bullets:await translateLesson(localBullets,language==='en-US');
-    if(state.voiceLogTranscript.trim()!==clean||language!==state.voiceLogLang)return false;
-    if(points){
-      state.voiceLogTranscript=points.map((s:string)=>'• '+s.replace(/^•\s*/, '')).join('\n');
-      formattedDiary=state.voiceLogLang+state.voiceLogTranscript;
+    if (state.voiceLogTranscript.trim() !== clean || language !== state.voiceLogLang) {
       render();
-      const topic=document.querySelector<HTMLInputElement>('#teacher-upload-course-form input[name="chapterOrTopic"]');
-      if(topic && !topic.value.trim() && ai && res.data.chapterOrTopic){
-        topic.value = String(res.data.chapterOrTopic).slice(0, 45).trim();
+      return false;
+    }
+    const offlinePoints = lessonPoints(localBullets, language === 'en-US');
+    const points = aiBullets || offlinePoints || localBullets;
+    if (points && points.length > 0) {
+      state.voiceLogTranscript = points.map((s: string) => '• ' + s.replace(/^•\s*/, '')).join('\n');
+      formattedDiary = state.voiceLogLang + state.voiceLogTranscript;
+      render();
+      const topic = document.querySelector<HTMLInputElement>('#teacher-upload-course-form input[name="chapterOrTopic"]');
+      if (topic && !topic.value.trim() && chapterHint) {
+        topic.value = String(chapterHint).slice(0, 45).trim();
       }
       return true;
     }
     render();
-    showToast('Translation unavailable for this wording. Original notes retained for editing.');return false;
+    showToast('Original notes retained for editing.');
+    return false;
   };
 
   document.querySelectorAll<HTMLElement>('[data-action="convert-voice-bullets"]').forEach((btn) => {
@@ -12040,6 +12072,7 @@ function bindEvents() {
 
     state.busyAction = 'upload-course';
     render();
+    const clientLocalTime = getClientLocalTime();
     const res = await api('/api/courses', {
       method: 'POST',
       body: JSON.stringify({
@@ -12052,6 +12085,7 @@ function bindEvents() {
         diaryText: diaryExtract.diaryText || undefined,
         diaryBullets: diaryExtract.diaryBullets.length > 0 ? diaryExtract.diaryBullets : undefined,
         uploadDateKey,
+        clientLocalTime,
         materialType,
         pdfDataUrl: state.courseDraftPdfDataUrl || undefined,
         pdfFileName: state.courseDraftPdfName || undefined,
@@ -13174,7 +13208,7 @@ function bindEvents() {
         if (alsoLateAlert) {
           void api('/api/admin/teacher-late-alert', {
             method: 'POST',
-            body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType: 'attendance' }),
+            body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType: 'attendance', clientLocalTime }),
           });
         }
         await reloadWorkspace();
@@ -13189,17 +13223,18 @@ function bindEvents() {
     el.onclick = async () => {
       const teacherId = el.dataset.adminLateAlert;
       if (!teacherId) return;
+      const clientLocalTime = getClientLocalTime();
       const res = await api('/api/admin/teacher-late-alert', {
         method: 'POST',
-        body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType: 'attendance' }),
+        body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType: 'attendance', clientLocalTime }),
       });
       if (res.ok) {
         await reloadWorkspace();
-        const pushCount = Number(res.data?.pushSubscribers || 0);
+        const pushCount = Number(res.data?.pushSubscribers || 0) + Number(res.data?.boundDevices || 0);
         showToast(
           pushCount > 0
-            ? `Late Alert sent with long vibration (${pushCount} push device${pushCount === 1 ? '' : 's'})!`
-            : `Late Alert saved inside teacher's portal (0 browser push devices registered yet — teacher sees it on open/sync).`
+            ? `Late Alert sent with long vibration (${pushCount} registered device${pushCount === 1 ? '' : 's'})!`
+            : `Late Alert saved inside teacher's portal (teacher sees it on open/sync).`
         );
       } else {
         showToast(res.data?.error || 'Could not send Late Teacher alert');
@@ -13223,38 +13258,38 @@ function bindEvents() {
               <h3 class="font-display text-base font-extrabold text-[#081A42] dark:text-[#FFBA05]">Send Alert to Teacher</h3>
               <p class="text-xs text-slate-600 dark:text-slate-300 mt-0.5">${escapeHtml(teacherName || '')} <span class="font-mono">(${escapeHtml(teacherId)})</span></p>
             </div>
-            <button type="button" data-close-talert class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 font-bold cursor-pointer">&times;</button>
+            <button type="button" data-close-talert class="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-bold cursor-pointer">&times;</button>
           </div>
           <form id="admin-teacher-alert-form" class="space-y-3">
             <div class="grid grid-cols-1 gap-2 text-xs">
               <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                <input type="radio" name="alertType" value="class" checked class="accent-[#081A42]">
-                <div><strong class="block text-slate-900 dark:text-white">Class / Period Reminder</strong><span class="text-[11px] text-slate-500">Remind teacher to start their scheduled lecture</span></div>
+                <input type="radio" name="alertType" value="class" checked class="accent-[#081A42] dark:accent-[#FFBA05]">
+                <div><strong class="block text-slate-900 dark:text-white">Class / Period Reminder</strong><span class="text-[11px] text-slate-500 dark:text-slate-300">Remind teacher to start their scheduled lecture</span></div>
               </label>
               <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                <input type="radio" name="alertType" value="duty" class="accent-[#081A42]">
-                <div><strong class="block text-slate-900 dark:text-white">Exam Duty Reminder</strong><span class="text-[11px] text-slate-500">Remind invigilator to report to exam hall/room</span></div>
+                <input type="radio" name="alertType" value="duty" class="accent-[#081A42] dark:accent-[#FFBA05]">
+                <div><strong class="block text-slate-900 dark:text-white">Exam Duty Reminder</strong><span class="text-[11px] text-slate-500 dark:text-slate-300">Remind invigilator to report to exam hall/room</span></div>
               </label>
               <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                <input type="radio" name="alertType" value="attendance" class="accent-[#081A42]">
-                <div><strong class="block text-slate-900 dark:text-white">Attendance / Late Alert</strong><span class="text-[11px] text-slate-500">Marks teacher Late &amp; sends urgent push alert</span></div>
+                <input type="radio" name="alertType" value="attendance" class="accent-[#081A42] dark:accent-[#FFBA05]">
+                <div><strong class="block text-slate-900 dark:text-white">Attendance / Late Alert</strong><span class="text-[11px] text-slate-500 dark:text-slate-300">Marks teacher Late &amp; sends urgent push alert</span></div>
               </label>
               <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                <input type="radio" name="alertType" value="office" class="accent-[#081A42]">
-                <div><strong class="block text-slate-900 dark:text-white">Come to the Principal&apos;s Office</strong><span class="text-[11px] text-slate-500">Ask teacher to report immediately to the Principal&apos;s Office</span></div>
+                <input type="radio" name="alertType" value="office" class="accent-[#081A42] dark:accent-[#FFBA05]">
+                <div><strong class="block text-slate-900 dark:text-white">Come to the Principal&apos;s Office</strong><span class="text-[11px] text-slate-500 dark:text-slate-300">Ask teacher to report immediately to the Principal&apos;s Office</span></div>
               </label>
               <label class="flex items-center gap-2.5 p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/60">
-                <input type="radio" name="alertType" value="custom" class="accent-[#081A42]">
-                <div><strong class="block text-slate-900 dark:text-white">Custom Principal Alert</strong><span class="text-[11px] text-slate-500">Send a custom high-vibration notice</span></div>
+                <input type="radio" name="alertType" value="custom" class="accent-[#081A42] dark:accent-[#FFBA05]">
+                <div><strong class="block text-slate-900 dark:text-white">Custom Principal Alert</strong><span class="text-[11px] text-slate-500 dark:text-slate-300">Send a custom high-vibration notice</span></div>
               </label>
             </div>
             <div>
               <label class="block text-[11px] font-bold text-slate-700 dark:text-slate-200 mb-1">Optional Message / Room / Subject Note</label>
-              <textarea name="note" rows="2" placeholder="e.g. Please start Grade 9 Mathematics in Room 4 now." class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"></textarea>
+              <textarea name="note" rows="2" placeholder="e.g. Please start Grade 9 Mathematics in Room 4 now." class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 text-xs"></textarea>
             </div>
             <div class="flex items-center justify-end gap-2 pt-1">
-              <button type="button" data-close-talert class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer">Cancel</button>
-              <button type="submit" class="h-9 px-5 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] text-[#FFBA05] text-xs font-extrabold cursor-pointer">Send Alert Now</button>
+              <button type="button" data-close-talert class="h-9 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer">Cancel</button>
+              <button type="submit" class="h-9 px-5 rounded-xl bg-[#081A42] hover:bg-[#0B1F4B] dark:bg-[#FFBA05] dark:hover:bg-amber-400 text-[#FFBA05] dark:text-[#081A42] text-xs font-extrabold cursor-pointer">Send Alert Now</button>
             </div>
           </form>
         </div>
@@ -13272,18 +13307,19 @@ function bindEvents() {
         const note = String(fd.get('note') || '').trim() || undefined;
         const submitBtn = modal.querySelector<HTMLButtonElement>('button[type=submit]');
         if (submitBtn) submitBtn.disabled = true;
+        const clientLocalTime = getClientLocalTime();
         const res = await api('/api/admin/teacher-late-alert', {
           method: 'POST',
-          body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType, note }),
+          body: JSON.stringify({ teacherId, dateKey: state.selectedDate, alertType, note, clientLocalTime }),
         });
         modal.remove();
         if (res.ok) {
           await reloadWorkspace();
-          const pushCount = Number(res.data?.pushSubscribers || 0);
+          const pushCount = Number(res.data?.pushSubscribers || 0) + Number(res.data?.boundDevices || 0);
           showToast(
             pushCount > 0
-              ? `Alert sent to ${teacherName} with long vibration (${pushCount} push device${pushCount === 1 ? '' : 's'})!`
-              : `Alert saved for ${teacherName} (0 browser push devices registered — teacher will receive it on open/sync).`
+              ? `Alert sent to ${teacherName} with long vibration (${pushCount} registered device${pushCount === 1 ? '' : 's'})!`
+              : `Alert saved for ${teacherName} (teacher will receive it on open/sync).`
           );
         } else {
           showToast(res.data?.error || 'Could not send alert');
@@ -15731,7 +15767,8 @@ async function bootstrap() {
     state.showSplash = false;
     state.sessionRestoring = false;
     if (state.isAuthenticated) {
-      void bindActiveDeviceUser(state.currentUser.id, state.currentUser.role);
+      const uid = state.currentUser.id;
+      const role = state.currentUser.role;
       if (state.currentUser.role === 'admin' && !state.yearAnalytics) {
         void fetchYearAnalytics();
       }
@@ -15740,7 +15777,7 @@ async function bootstrap() {
       }
       connectWs();
       void flushOfflineQueue();
-      void pollDeviceNotifications();
+      void bindActiveDeviceUser(uid, role).then(() => pollDeviceNotifications());
       const params = new URLSearchParams(location.search);
       const nt = params.get('notifTitle');
       const nb = params.get('notifBody');
@@ -16295,6 +16332,17 @@ async function checkDeviceLockStatus() {
   } catch {
     // Non-blocking check
   }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('markit-android-notif-perm', (ev) => {
+    const granted = Boolean((ev as CustomEvent<{ granted?: boolean }>).detail?.granted);
+    if (granted) {
+      void pollDeviceNotifications();
+      showToast('Android push notifications & school logo alerts active!');
+    }
+    render();
+  });
 }
 
 void bootstrap().then(() => {

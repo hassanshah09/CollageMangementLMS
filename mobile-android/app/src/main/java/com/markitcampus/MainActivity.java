@@ -201,6 +201,44 @@ public class MainActivity extends Activity {
                 });
             }
             @JavascriptInterface
+            public boolean areNotificationsEnabled(){
+                try{
+                    NotificationManager nm=getSystemService(NotificationManager.class);
+                    boolean channelOk=nm==null||nm.areNotificationsEnabled();
+                    boolean permOk=Build.VERSION.SDK_INT<33||checkSelfPermission("android.permission.POST_NOTIFICATIONS")==0;
+                    return channelOk&&permOk;
+                }catch(Throwable t){
+                    return false;
+                }
+            }
+            @JavascriptInterface
+            public void requestNotificationPermission(){
+                final Context appCtx=getApplicationContext();
+                runOnUiThread(()->{
+                    if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=0){
+                        SharedPreferences uiPrefs=getSharedPreferences("markit_ui",0);
+                        boolean askedBefore=uiPrefs.getBoolean("askedNotifPerm",false);
+                        if(askedBefore&&!shouldShowRequestPermissionRationale("android.permission.POST_NOTIFICATIONS")){
+                            openAppNotificationSettings();
+                        }else{
+                            uiPrefs.edit().putBoolean("askedNotifPerm",true).apply();
+                            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},41);
+                        }
+                        return;
+                    }
+                    NotificationManager nm=getSystemService(NotificationManager.class);
+                    if(nm!=null&&!nm.areNotificationsEnabled()){
+                        openAppNotificationSettings();
+                        return;
+                    }
+                    Alerts.ensureChannel(appCtx);
+                    if(!Alerts.prefs(appCtx).getString("user","").isEmpty()){
+                        new Thread(()->Alerts.fetchAndShow(appCtx)).start();
+                    }
+                    web.evaluateJavascript("window.dispatchEvent(new CustomEvent('markit-android-notif-perm',{detail:{granted:true}}))",null);
+                });
+            }
+            @JavascriptInterface
             public void startVoice(String lang){
                 final String targetLang=(lang==null||lang.trim().isEmpty())?"en-US":lang.trim();
                 runOnUiThread(()->{
@@ -604,9 +642,28 @@ public class MainActivity extends Activity {
         }catch(Exception ignored){}
         external(uri);
     }
+    private void openAppNotificationSettings(){
+        try{
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
+        }catch(Exception e){
+            try{
+                startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName())));
+            }catch(Exception ignored){}
+        }
+    }
     public void onRequestPermissionsResult(int code,String[] perms,int[] grants){
         super.onRequestPermissionsResult(code,perms,grants);
-        if(code==42&&pendingLegacyBytes!=null){
+        if(code==41){
+            boolean granted=grants.length>0&&grants[0]==0;
+            if(granted){
+                Alerts.ensureChannel(getApplicationContext());
+                if(!Alerts.prefs(this).getString("user","").isEmpty()){
+                    new Thread(()->Alerts.fetchAndShow(getApplicationContext())).start();
+                }
+            }
+            web.evaluateJavascript("window.dispatchEvent(new CustomEvent('markit-android-notif-perm',{detail:{granted:"+granted+"}}))",null);
+        }else if(code==42&&pendingLegacyBytes!=null){
             final byte[] bytes=pendingLegacyBytes;
             final String fName=pendingLegacyName;
             final String fMime=pendingLegacyMime;

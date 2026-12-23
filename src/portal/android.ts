@@ -77,6 +77,42 @@ export function showAndroidAlert(
   return post({ type: 'alert', tag, title, body, logo: logoUrl, vibrate, priority: 'high' });
 }
 
+export function areAndroidNotificationsEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as any;
+  if (typeof win.AndroidAlertsBridge?.areNotificationsEnabled === 'function') {
+    try {
+      return Boolean(win.AndroidAlertsBridge.areNotificationsEnabled());
+    } catch {
+      // fall through
+    }
+  }
+  return false;
+}
+
+export function requestAndroidNotificationPermission(): boolean {
+  if (typeof window === 'undefined') return false;
+  const win = window as any;
+  if (typeof win.AndroidAlertsBridge?.requestNotificationPermission === 'function') {
+    try {
+      win.AndroidAlertsBridge.requestNotificationPermission();
+      return true;
+    } catch {
+      // fall through
+    }
+  }
+  if (pendingBind) {
+    bindAndroidAlerts(
+      pendingBind.userId,
+      pendingBind.deviceId,
+      pendingBind.logoUrl,
+      pendingBind.baseUrl
+    );
+    return true;
+  }
+  return false;
+}
+
 export function requestAndroidRewardedAd(
   appIdRaw: string,
   rewardedUnitIdsRaw: string,

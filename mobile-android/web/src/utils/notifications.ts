@@ -1,5 +1,11 @@
 // Browser / Mobile Web Push (VAPID PushManager) & Audio Alert Helper
-import { bindAndroidAlerts, showAndroidAlert } from '../portal/android';
+import {
+  areAndroidNotificationsEnabled,
+  bindAndroidAlerts,
+  isAndroidApp,
+  requestAndroidNotificationPermission,
+  showAndroidAlert,
+} from '../portal/android';
 
 let swRegistration: ServiceWorkerRegistration | null = null;
 
@@ -148,13 +154,24 @@ export async function clearDeviceUserInServiceWorker() {
 }
 
 export function getNotificationPermissionState(): NotificationPermission | 'unsupported' {
-  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  if (typeof window === 'undefined') return 'unsupported';
+  if (isAndroidApp()) {
+    const win = window as any;
+    if (typeof win.AndroidAlertsBridge?.areNotificationsEnabled === 'function') {
+      return areAndroidNotificationsEnabled() ? 'granted' : 'default';
+    }
+    return 'granted';
+  }
+  if (!('Notification' in window)) return 'unsupported';
   return Notification.permission;
 }
 
 export async function hasActivePushSubscription(): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  if (isAndroidApp()) {
+    return getNotificationPermissionState() === 'granted';
+  }
   if (
-    typeof window === 'undefined' ||
     !('Notification' in window) ||
     Notification.permission !== 'granted' ||
     !('serviceWorker' in navigator) ||
@@ -177,7 +194,21 @@ export async function subscribeToWebPush(
   authToken: string | null,
   deviceId: string
 ): Promise<{ ok: boolean; permission: NotificationPermission | 'unsupported'; error?: string }> {
-  if (typeof window === 'undefined' || !('Notification' in window)) {
+  if (typeof window === 'undefined') {
+    return { ok: false, permission: 'unsupported', error: 'Notifications are not supported here.' };
+  }
+  if (isAndroidApp()) {
+    const alreadyGranted = getNotificationPermissionState() === 'granted';
+    if (!alreadyGranted) {
+      requestAndroidNotificationPermission();
+    }
+    const perm = getNotificationPermissionState();
+    return {
+      ok: true,
+      permission: perm === 'unsupported' ? 'default' : perm,
+    };
+  }
+  if (!('Notification' in window)) {
     return { ok: false, permission: 'unsupported', error: 'Notifications are not supported in this browser.' };
   }
   let permission: NotificationPermission = Notification.permission;
@@ -267,7 +298,15 @@ export async function unsubscribeFromWebPush(apiBaseUrl: string, deviceId: strin
 }
 
 export async function requestPushPermission(): Promise<NotificationPermission | 'unsupported'> {
-  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  if (typeof window === 'undefined') return 'unsupported';
+  if (isAndroidApp()) {
+    const granted = getNotificationPermissionState() === 'granted';
+    if (!granted) {
+      requestAndroidNotificationPermission();
+    }
+    return getNotificationPermissionState();
+  }
+  if (!('Notification' in window)) return 'unsupported';
   if (Notification.permission === 'granted') return 'granted';
   try {
     const res = await Notification.requestPermission();

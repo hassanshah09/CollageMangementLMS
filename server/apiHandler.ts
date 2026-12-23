@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   type AnnouncementAudience,
   type AnnouncementCategory,
@@ -24,6 +25,8 @@ import {
   getTodayDateKey,
   GRADE_CATALOG,
   isCoordinationStaffRole,
+  registerServerTimeContextReader,
+  type ServerTimeContext,
   type HxAIConfig,
   type HxAIEngineMode,
   type HxAIPendingAction,
@@ -308,7 +311,8 @@ export function buildCorsHeaders(
       'Access-Control-Allow-Origin': origin,
       Vary: 'Origin',
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Gmail-Authorization, X-Gmail-Sender',
+      'Access-Control-Allow-Headers':
+        'Content-Type, Authorization, X-Gmail-Authorization, X-Gmail-Sender, X-MarkIt-Device-Id, X-Client-Time, X-Client-Date, X-Client-Timezone',
     };
   }
   return {};
@@ -470,11 +474,51 @@ const tempExportFiles = new Map<
   { buf: Buffer; name: string; mime: string; expiresAt: number }
 >();
 
-export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
-  try{return await runMarkItApi(req,ctx)}catch(error){
-    if(error instanceof Error&&error.message.startsWith('Storage limit reached.'))return jsonResponse({error:error.message},507,buildCorsHeaders(req.headers.get('origin')||'',ctx.allowedOriginsEnv,ctx.appUrlEnv,ctx.requestOrigin||new URL(req.url).origin));
-    throw error;
+const requestTimeStorage = new AsyncLocalStorage<ServerTimeContext>();
+registerServerTimeContextReader(() => requestTimeStorage.getStore());
+
+function extractRequestTimeContext(req: Request): ServerTimeContext {
+  const rawTz = (req.headers.get('x-client-timezone') || '').trim().slice(0, 80);
+  let timeZone = 'Asia/Karachi';
+  if (rawTz) {
+    try {
+      Intl.DateTimeFormat(undefined, { timeZone: rawTz });
+      timeZone = rawTz;
+    } catch {
+      // ignore invalid timezone header
+    }
   }
+  const rawTime = (req.headers.get('x-client-time') || '').trim();
+  const localTime =
+    rawTime && /^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\s?[AP]M)?$/i.test(rawTime)
+      ? rawTime.slice(0, 16)
+      : undefined;
+  const rawDate = (req.headers.get('x-client-date') || '').trim();
+  const dateKey = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : undefined;
+  return { timeZone, localTime, dateKey };
+}
+
+export async function handleMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
+  const timeCtx = extractRequestTimeContext(req);
+  return requestTimeStorage.run(timeCtx, async () => {
+    try {
+      return await runMarkItApi(req, ctx);
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Storage limit reached.')) {
+        return jsonResponse(
+          { error: error.message },
+          507,
+          buildCorsHeaders(
+            req.headers.get('origin') || '',
+            ctx.allowedOriginsEnv,
+            ctx.appUrlEnv,
+            ctx.requestOrigin || new URL(req.url).origin
+          )
+        );
+      }
+      throw error;
+    }
+  });
 }
 async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | null> {
   const {
@@ -3905,6 +3949,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       pdfAccessMode?: CoursePdfAccessMode;
       targetStudentIds?: string[];
       uploadDateKey?: string;
+      clientLocalTime?: string;
       isAssignment?: boolean;
       similarityLimit?:number;
       aiLimit?:number;
@@ -3955,6 +4000,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       pdfAccessMode: body.pdfAccessMode === 'open_only' ? 'open_only' : 'open_and_download',
       targetStudentIds: body.targetStudentIds,
       uploadDateKey: body.uploadDateKey,
+      clientLocalTime: body.clientLocalTime,
       isAssignment: body.isAssignment || materialType === 'assignment',
       similarityLimit:body.similarityLimit,
       aiLimit:body.aiLimit,
@@ -4713,14 +4759,15 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
-    const roleErr = requireRole(auth.userRecord, ['admin', 'vice_principal'], cors);
+    const roleErr = requireRole(auth.userRecord, ['admin', 'vice_principal', 'coordinator'], cors);
     if (roleErr) return roleErr;
-    const { teacherId, dateKey, note, alertType, title } = await readJsonBody<{
+    const { teacherId, dateKey, note, alertType, title, clientLocalTime } = await readJsonBody<{
       teacherId?: string;
       dateKey?: string;
       note?: string;
       alertType?: 'attendance' | 'class' | 'duty' | 'office' | 'custom';
       title?: string;
+      clientLocalTime?: string;
     }>(req);
     if (!teacherId) {
       return jsonResponse({ error: 'teacherId is required.' }, 400, cors);
@@ -4735,6 +4782,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       note,
       title,
       alertType: safeType,
+      clientLocalTime,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
     });
@@ -4744,10 +4792,16 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const pushTitle = result.alertTitle || `Teacher Alert · ${result.record.teacherName}`;
     const pushBody =
       result.alertBody || result.record.note || 'Please check in with Admin immediately.';
-    const pushTag = `teacher-alert-${safeType}-${result.record.teacherId}-${Date.now()}`;
+    const pushTag = result.notification?.id
+      ? `markit-${result.record.teacherId}-${result.notification.id}`
+      : `teacher-alert-${safeType}-${result.record.teacherId}-${Date.now()}`;
     const matchingSubs = auth.store.getMatchingPushSubscriptions({
       targetUserIds: [result.record.teacherId],
     });
+    const boundDevices = manager.countBoundDevicesForUser(
+      auth.tenant.id,
+      result.record.teacherId
+    );
     // Live WS delivery to connected clients + background Web Push delivery
     broadcastForSchool(
       auth.tenant.id,
@@ -4767,6 +4821,7 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       {
         ...result,
         pushSubscribers: matchingSubs.length,
+        boundDevices,
         notificationCreated: true,
       },
       200,
@@ -6291,14 +6346,34 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     const auth = authenticateRequest(req, manager, cors);
     if (auth instanceof Response) return auth;
     if (auth.kind !== 'school') {
-      return jsonResponse({ ok: true, sent: 0, failed: 0, total: 0 }, 200, cors);
+      return jsonResponse({ ok: true, sent: 0, failed: 0, total: 0, boundDevices: 0 }, 200, cors);
     }
-    const result = await deliverWebPushForAlert(manager, auth.store, {
-      title: 'MarkIt Push Active',
-      body: `Web Push alerts are enabled for ${auth.userRecord.name} (${auth.userRecord.id}).`,
+    const body = await readJsonBody<{ deviceId?: string; clientLocalTime?: string }>(req);
+    const testNotif = auth.store.createTestNotificationForUser(
+      auth.userRecord,
+      body.clientLocalTime
+    );
+    const pushAlert: PushAlertPayload = {
+      title: testNotif.title,
+      body: testNotif.message,
+      tag: `markit-${auth.userRecord.id}-${testNotif.id}`,
       targetUserIds: [auth.userRecord.id],
-    });
-    return jsonResponse({ ok: true, ...result }, 200, cors);
+    };
+    ctx.broadcastWorkspaceSync(
+      auth.tenant.id,
+      { kind: 'push:test', message: 'Test notification sent' },
+      pushAlert
+    );
+    const result = await deliverWebPushForAlert(manager, auth.store, pushAlert);
+    const boundDevices = manager.countBoundDevicesForUser(
+      auth.tenant.id,
+      auth.userRecord.id
+    );
+    return jsonResponse(
+      { ok: true, ...result, boundDevices, notificationId: testNotif.id },
+      200,
+      cors
+    );
   }
 
   // ==================== HxAI INTELLIGENT ASSISTANT ROUTES ====================

@@ -222,7 +222,7 @@ export class MarkItDurableObject {
       const userRecord = store.getUserById(session.userId);
       if (!userRecord || (userRecord.role==='coordinator' && userRecord.isActive===false)) continue;
       const matchedPush = doesPushMatchUser(pushAlert, userRecord)
-        ? { title: pushAlert!.title, body: pushAlert!.body }
+        ? { title: pushAlert!.title, body: pushAlert!.body, tag: pushAlert!.tag }
         : null;
       try {
         ws.send(

@@ -118,7 +118,7 @@ function broadcastWorkspaceSync(
     const userRecord = store.getUserById(session.userId);
     if (!userRecord) continue;
     const matchedPush = doesPushMatchUser(pushAlert, userRecord)
-      ? { title: pushAlert!.title, body: pushAlert!.body }
+      ? { title: pushAlert!.title, body: pushAlert!.body, tag: pushAlert!.tag }
       : null;
     try {
       ws.send(

@@ -25,7 +25,7 @@ import org.json.*;
 
 public class Alerts extends JobService {
     static final String BASE="https://collagemangementlms.65912.workers.dev";
-    static final String CHANNEL_ID="school_alerts_v3";
+    static final String CHANNEL_ID="school_alerts_v4";
     static final long[] LONG_VIBRATION=new long[]{0, 600, 200, 600, 200, 800, 200, 600};
     private static String cachedLogoUrl="";
     private static Bitmap cachedLogoBmp=null;
@@ -166,7 +166,11 @@ public class Alerts extends JobService {
             Bitmap sample=Bitmap.createScaledBitmap(src,sampleSize,sampleSize,true);
             int[] px=new int[sampleSize*sampleSize];
             sample.getPixels(px,0,sampleSize,0,0,sampleSize,sampleSize);
-            int transparentCount=0,borderLightCount=0,borderTotal=0;
+
+            int transparentCount=0;
+            long borderR=0,borderG=0,borderB=0;
+            int borderOpaqueCount=0;
+            int borderTotal=0;
             for(int y=0;y<sampleSize;y++){
                 for(int x=0;x<sampleSize;x++){
                     int c=px[y*sampleSize+x];
@@ -174,45 +178,125 @@ public class Alerts extends JobService {
                     if(a<96)transparentCount++;
                     if(x<4||x>=sampleSize-4||y<4||y>=sampleSize-4){
                         borderTotal++;
-                        int lum=(Color.red(c)*299+Color.green(c)*587+Color.blue(c)*114)/1000;
-                        if(a<96||lum>=225)borderLightCount++;
+                        if(a>=96){
+                            borderR+=Color.red(c);
+                            borderG+=Color.green(c);
+                            borderB+=Color.blue(c);
+                            borderOpaqueCount++;
+                        }
                     }
                 }
             }
-            boolean hasAlphaBg=transparentCount>(px.length*0.12f);
-            boolean hasLightBg=!hasAlphaBg&&borderTotal>0&&borderLightCount>(borderTotal*0.45f);
-            if(!hasAlphaBg&&!hasLightBg)return null;
 
+            boolean hasAlphaBg=transparentCount>(px.length*0.10f);
+            int[] outPx=new int[px.length];
             int fgCount=0;
-            for(int i=0;i<px.length;i++){
-                int c=px[i];
-                int a=Color.alpha(c);
-                if(hasAlphaBg){
-                    if(a>=96){
-                        px[i]=Color.argb(a,255,255,255);
+
+            if(hasAlphaBg){
+                for(int i=0;i<px.length;i++){
+                    int a=Color.alpha(px[i]);
+                    if(a>=80){
+                        outPx[i]=Color.argb(a,255,255,255);
                         fgCount++;
                     }else{
-                        px[i]=0;
+                        outPx[i]=0;
                     }
-                }else{
-                    int r=Color.red(c),g=Color.green(c),b=Color.blue(c);
-                    int lum=(r*299+g*587+b*114)/1000;
-                    int maxC=Math.max(r,Math.max(g,b));
-                    int minC=Math.min(r,Math.min(g,b));
-                    int sat=maxC-minC;
-                    if(a>=96&&(lum<=210||sat>=38)){
-                        px[i]=0xFFFFFFFF;
-                        fgCount++;
-                    }else{
-                        px[i]=0;
+                }
+            }else if(borderOpaqueCount>0){
+                int bgR=(int)(borderR/borderOpaqueCount);
+                int bgG=(int)(borderG/borderOpaqueCount);
+                int bgB=(int)(borderB/borderOpaqueCount);
+                int bgLum=(bgR*299+bgG*587+bgB*114)/1000;
+                int borderMatchCount=0;
+                for(int y=0;y<sampleSize;y++){
+                    for(int x=0;x<sampleSize;x++){
+                        if(x<4||x>=sampleSize-4||y<4||y>=sampleSize-4){
+                            int c=px[y*sampleSize+x];
+                            int diff=Math.abs(Color.red(c)-bgR)+Math.abs(Color.green(c)-bgG)+Math.abs(Color.blue(c)-bgB);
+                            if(diff<85)borderMatchCount++;
+                        }
+                    }
+                }
+                boolean uniformBorder=borderTotal>0&&borderMatchCount>(borderTotal*0.45f);
+                if(uniformBorder){
+                    for(int i=0;i<px.length;i++){
+                        int c=px[i];
+                        int a=Color.alpha(c);
+                        int r=Color.red(c),g=Color.green(c),b=Color.blue(c);
+                        int diff=Math.abs(r-bgR)+Math.abs(g-bgG)+Math.abs(b-bgB);
+                        int lum=(r*299+g*587+b*114)/1000;
+                        if(a>=96&&(diff>=72||Math.abs(lum-bgLum)>=34)){
+                            outPx[i]=0xFFFFFFFF;
+                            fgCount++;
+                        }else{
+                            outPx[i]=0;
+                        }
                     }
                 }
             }
-            float fgRatio=(float)fgCount/(float)px.length;
-            if(fgRatio<0.06f||fgRatio>0.82f)return null;
 
+            float fgRatio=(float)fgCount/(float)px.length;
+            // Fallback for full-bleed circular/colored crests without a plain outer background:
+            // carve a clean crest silhouette using inner contrast inside a circular status-bar frame.
+            if(fgRatio<0.06f||fgRatio>0.82f){
+                fgCount=0;
+                long lumSum=0;
+                int innerTotal=0;
+                float center=(sampleSize-1)/2f;
+                float maxR=sampleSize*0.44f;
+                float ringInner=sampleSize*0.39f;
+                for(int y=0;y<sampleSize;y++){
+                    for(int x=0;x<sampleSize;x++){
+                        float dist=(float)Math.hypot(x-center,y-center);
+                        if(dist<=ringInner){
+                            int c=px[y*sampleSize+x];
+                            int lum=(Color.red(c)*299+Color.green(c)*587+Color.blue(c)*114)/1000;
+                            lumSum+=lum;
+                            innerTotal++;
+                        }
+                    }
+                }
+                int meanLum=innerTotal>0?(int)(lumSum/innerTotal):128;
+                int lightOnDark=0,darkOnLight=0;
+                for(int y=0;y<sampleSize;y++){
+                    for(int x=0;x<sampleSize;x++){
+                        float dist=(float)Math.hypot(x-center,y-center);
+                        if(dist<=ringInner){
+                            int c=px[y*sampleSize+x];
+                            int lum=(Color.red(c)*299+Color.green(c)*587+Color.blue(c)*114)/1000;
+                            if(lum>=meanLum+18)lightOnDark++;
+                            else if(lum<=meanLum-18)darkOnLight++;
+                        }
+                    }
+                }
+                boolean pickLight=lightOnDark>=darkOnLight;
+                for(int y=0;y<sampleSize;y++){
+                    for(int x=0;x<sampleSize;x++){
+                        int idx=y*sampleSize+x;
+                        float dist=(float)Math.hypot(x-center,y-center);
+                        if(dist>maxR){
+                            outPx[idx]=0;
+                        }else if(dist>=ringInner){
+                            outPx[idx]=0xFFFFFFFF;
+                            fgCount++;
+                        }else{
+                            int c=px[idx];
+                            int lum=(Color.red(c)*299+Color.green(c)*587+Color.blue(c)*114)/1000;
+                            boolean on=pickLight?(lum>=meanLum+12):(lum<=meanLum-12);
+                            if(on){
+                                outPx[idx]=0xFFFFFFFF;
+                                fgCount++;
+                            }else{
+                                outPx[idx]=0;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if(fgCount==0)return null;
             Bitmap rawMask=Bitmap.createBitmap(sampleSize,sampleSize,Bitmap.Config.ARGB_8888);
-            rawMask.setPixels(px,0,sampleSize,0,0,sampleSize,sampleSize);
+            rawMask.setPixels(outPx,0,sampleSize,0,0,sampleSize,sampleSize);
             int outSize=96;
             Bitmap padded=Bitmap.createBitmap(outSize,outSize,Bitmap.Config.ARGB_8888);
             Canvas canvas=new Canvas(padded);
@@ -419,7 +503,11 @@ public class Alerts extends JobService {
             nb.setLargeIcon(bundle.largeIcon);
         }
         if(bundle.smallMask!=null){
-            nb.setSmallIcon(Icon.createWithBitmap(bundle.smallMask));
+            try{
+                nb.setSmallIcon(Icon.createWithBitmap(bundle.smallMask));
+            }catch(Throwable ignored){
+                nb.setSmallIcon(R.drawable.ic_notif_markit);
+            }
         }else{
             nb.setSmallIcon(R.drawable.ic_notif_markit);
         }

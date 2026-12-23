@@ -14,6 +14,8 @@ import {
 import {renderStudentPerformanceHub,renderTestSeriesView} from './testSeries';
 import type {TestSeriesSchedule} from '../types/markit';
 import {formatByteSize} from '../utils/fileCodec';
+import {getNotificationPermissionState} from '../utils/notifications';
+import {isAndroidApp} from './android';
 import {
   ALL_SCHOOL_MODULE_KEYS,
   addDaysToDateKey,
@@ -11138,8 +11140,7 @@ function renderTeacherUrgentAlertBanner(state: PortalState): string {
     .slice(0, 3);
   if (urgentAlerts.length === 0) return '';
 
-  const showPushBtn =
-    typeof Notification !== 'undefined' && Notification.permission === 'default';
+  const showPushBtn = !isAndroidApp() && getNotificationPermissionState() === 'default';
 
   return `
     <div class="space-y-2">
@@ -13313,9 +13314,9 @@ function renderPasswordProfile(state: PortalState): string {
         </div>
         <div class="flex items-center gap-2 shrink-0">
           ${
-            typeof Notification !== 'undefined' && Notification.permission !== 'granted'
+            !isAndroidApp() && getNotificationPermissionState() !== 'granted'
               ? `<button type="button" data-action="enable-device-push" class="h-8 px-3 rounded-lg bg-[#0a2463] text-amber-300 font-bold text-[11px] cursor-pointer">Enable Push</button>`
-              : `<button type="button" data-action="test-device-push" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 font-semibold text-[11px] cursor-pointer">Test Alert</button>`
+              : `<button type="button" data-action="test-device-push" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-[11px] cursor-pointer">Test Alert</button>`
           }
           <span class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-mono text-[11px]">Active</span>
         </div>

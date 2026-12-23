@@ -63,6 +63,7 @@ import {
   FIREBASE_10K_QUOTA_LIMITS,
   formatSchoolUserId,
   getGradeBlockBounds,
+  getServerTimeContext,
   getTodayDateKey,
   GRADE_CATALOG,
   isCoordinationStaffRole,
@@ -437,11 +438,27 @@ function formatShortWeekday(dateKey: string): string {
 }
 
 export function formatNowTime(): string {
-  return new Date().toLocaleTimeString('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-  });
+  const ctx = getServerTimeContext();
+  const ctxLocal = typeof ctx?.localTime === 'string' ? ctx.localTime.trim() : '';
+  if (ctxLocal && /^[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:\s?[AP]M)?$/i.test(ctxLocal)) {
+    return ctxLocal.slice(0, 16);
+  }
+  const tz = ctx?.timeZone || 'Asia/Karachi';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: tz,
+    }).format(new Date());
+  } catch {
+    return new Intl.DateTimeFormat('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: 'Asia/Karachi',
+    }).format(new Date());
+  }
 }
 
 export function resolveSubmissionTime(clientLocalTime?: string): string {
@@ -2959,7 +2976,7 @@ export class MarkItStore {
   ) {
     const notifId = `NTF-ABSENT-${dateKey}-${studentId.toLowerCase()}`;
     if (this.state.notifications.some((n) => n.id === notifId)) return;
-    const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+    const nowTime = formatNowTime();
     this.state.notifications.unshift({
       id: notifId,
       targetUserId: studentId,
@@ -3213,7 +3230,7 @@ export class MarkItStore {
           (u) => u.role === 'teacher' && u.isActive !== false && u.id.toLowerCase() === teacherId.toLowerCase()
         );
         if (!teacher) throw Error('Teacher not found.');
-        const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+        const nowTime = formatNowTime();
         const today = getTodayDateKey();
         const defaultTitle =
           preset === 'office'
@@ -5127,6 +5144,7 @@ export class MarkItStore {
     pdfAccessMode?: CoursePdfAccessMode;
     targetStudentIds?: string[];
     uploadDateKey?: string;
+    clientLocalTime?: string;
     isAssignment?: boolean;
     similarityLimit?:number;
     aiLimit?:number;
@@ -5320,7 +5338,7 @@ export class MarkItStore {
         ? sc.targetStudentIds
         : undefined;
 
-    const nowTime = formatNowTime();
+    const nowTime = resolveSubmissionTime(params.clientLocalTime);
     const previous=this.state.courseMaterials?.find(m=>m.id===params.editId);
     if(params.editId&&(!previous||previous.teacherId!==params.actorId||previous.subjectClassId!==sc.id||!previous.isAssignment||materialType!=='assignment'))
       return {error:'Only the uploading teacher can edit this assignment in its original class.'};
@@ -7488,6 +7506,7 @@ export class MarkItStore {
     note?: string;
     alertType?: 'attendance' | 'class' | 'duty' | 'office' | 'custom';
     title?: string;
+    clientLocalTime?: string;
   }) {
     const actorUser = this.state.users.find((u) => u.id.toLowerCase() === params.actorId.toLowerCase());
     const senderRole: UserNotification['senderRole'] =
@@ -7508,7 +7527,7 @@ export class MarkItStore {
         return { error: 'Teacher not found.' };
       }
       const key = this.sanitizeDateKey(params.dateKey);
-      const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+      const nowTime = resolveSubmissionTime(params.clientLocalTime);
       const defaultTitle =
         alertType === 'class'
           ? `Class / Period Reminder · ${teacher.name}`
@@ -7568,16 +7587,21 @@ export class MarkItStore {
       dateKey: params.dateKey,
       status: 'Late',
       note: params.note || 'Marked Late — please report to class and submit attendance immediately',
+      checkInTime: params.clientLocalTime,
       markedBy: 'admin',
       actorId: params.actorId,
       actorName: params.actorName,
     });
     if ('error' in res) return res;
+    const createdNotif = this.state.notifications.find(
+      (n) => n.targetUserId.toLowerCase() === res.record.teacherId.toLowerCase()
+    );
     return {
       ...res,
       alertType: 'attendance' as const,
       alertTitle: `Late Teacher Alert · ${res.record.teacherName}`,
       alertBody: res.record.note || 'You have been marked Late by Admin. Please check in and update your class.',
+      notification: createdNotif,
     };
   }
 
@@ -9681,7 +9705,7 @@ export class MarkItStore {
       params.status && ['Scheduled', 'Completed', 'Cancelled'].includes(params.status)
         ? params.status
         : 'Scheduled';
-    const nowTime = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    const nowTime = formatNowTime();
 
     let exam = params.id ? this.state.examSchedules.find((e) => e.id === params.id) : undefined;
     if (exam) {
@@ -9797,7 +9821,7 @@ export class MarkItStore {
   ): { exam: ExamScheduleItem; recipientIds: string[] } | { error: string } {
     const exam = (this.state.examSchedules || []).find((e) => e.id === examId);
     if (!exam) return { error: 'Exam schedule not found.' };
-    const nowTime = new Date().toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+    const nowTime = formatNowTime();
     exam.lastAlertSentAt = `${nowTime} · ${getTodayDateKey()}`;
 
     const recipientIds: string[] = [];
@@ -11706,5 +11730,26 @@ export class MarkItStore {
       courseWise,
       progressWise,
     };
+  }
+
+  public createTestNotificationForUser(
+    user: { id: string; name: string },
+    clientLocalTime?: string
+  ): UserNotification {
+    const nowTime = resolveSubmissionTime(clientLocalTime);
+    const todayKey = getTodayDateKey();
+    const notif: UserNotification = {
+      id: `NTF-${Date.now()}-TEST-${user.id}`,
+      targetUserId: user.id,
+      type: 'system',
+      title: 'MarkIt Push Active',
+      message: `Notifications, school logo icon & alerts are active for ${user.name} (${nowTime} · ${todayKey}).`,
+      createdAt: `${nowTime} · ${todayKey}`,
+      read: false,
+    };
+    this.state.notifications.unshift(notif);
+    this.state.notifications = this.state.notifications.slice(0, 500);
+    this.save();
+    return notif;
   }
 }

@@ -1645,28 +1645,95 @@ export interface DailyTrendPoint {
   totalClasses: number;
 }
 
-export function getTodayDateKey(): string {
+export interface ServerTimeContext {
+  timeZone?: string;
+  localTime?: string;
+  dateKey?: string;
+}
+
+let serverTimeContextReader: (() => ServerTimeContext | undefined) | null = null;
+
+export function registerServerTimeContextReader(
+  reader: () => ServerTimeContext | undefined
+) {
+  serverTimeContextReader = reader;
+}
+
+export function getServerTimeContext(): ServerTimeContext | undefined {
+  return serverTimeContextReader ? serverTimeContextReader() : undefined;
+}
+
+export function getActiveTimeZone(): string {
+  if (typeof window !== 'undefined') {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Karachi';
+    } catch {
+      return 'Asia/Karachi';
+    }
+  }
+  const ctxTz = getServerTimeContext()?.timeZone;
+  if (ctxTz) {
+    try {
+      Intl.DateTimeFormat(undefined, { timeZone: ctxTz });
+      return ctxTz;
+    } catch {
+      // fall through
+    }
+  }
+  return 'Asia/Karachi';
+}
+
+export function getTodayDateKey(explicitTimeZone?: string): string {
   const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+  if (typeof window !== 'undefined' && !explicitTimeZone) {
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const ctxDate = !explicitTimeZone ? getServerTimeContext()?.dateKey : undefined;
+  if (ctxDate && /^\d{4}-\d{2}-\d{2}$/.test(ctxDate)) {
+    return ctxDate;
+  }
+  const tz = explicitTimeZone || getActiveTimeZone();
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(now);
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // fall through
+  }
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(now.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
 
 export function addDaysToDateKey(dateKey: string, deltaDays: number): string {
-  const dt = new Date(`${dateKey}T12:00:00`);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!m) return getTodayDateKey();
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
   if (Number.isNaN(dt.getTime())) return getTodayDateKey();
-  dt.setDate(dt.getDate() + deltaDays);
-  const y = dt.getFullYear();
-  const m = String(dt.getMonth() + 1).padStart(2, '0');
-  const d = String(dt.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  const y = dt.getUTCFullYear();
+  const mo = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(dt.getUTCDate()).padStart(2, '0');
+  return `${y}-${mo}-${d}`;
 }
 
 export function diffDaysDateKeys(fromKey: string, toKey: string): number {
-  const dt1 = new Date(`${fromKey}T12:00:00`).getTime();
-  const dt2 = new Date(`${toKey}T12:00:00`).getTime();
-  if (Number.isNaN(dt1) || Number.isNaN(dt2)) return 0;
+  const m1 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(fromKey);
+  const m2 = /^(\d{4})-(\d{2})-(\d{2})$/.exec(toKey);
+  if (!m1 || !m2) return 0;
+  const dt1 = Date.UTC(Number(m1[1]), Number(m1[2]) - 1, Number(m1[3]));
+  const dt2 = Date.UTC(Number(m2[1]), Number(m2[2]) - 1, Number(m2[3]));
   return Math.round((dt2 - dt1) / (1000 * 60 * 60 * 24));
 }
 

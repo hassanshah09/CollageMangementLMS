@@ -3388,6 +3388,18 @@ export class MarkItMultiTenantManager {
     this.saveGlobalSessions();
   }
 
+  public countBoundDevicesForUser(schoolId: string, userId: string): number {
+    const target = userId.trim().toLowerCase();
+    if (!schoolId || !target) return 0;
+    let count = 0;
+    for (const binding of Object.values(this.sessionsState.deviceBindings)) {
+      if (binding.schoolId === schoolId && binding.userId.toLowerCase() === target) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   public getDeviceNotifications(deviceId: string, userId: string) {
     const cleanDev = deviceId.trim().slice(0, 128);
     const binding = this.sessionsState.deviceBindings[cleanDev];
