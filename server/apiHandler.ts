@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import {
   type AnnouncementAudience,
   type AnnouncementCategory,
+  type CompressedFilePayload,
+  type DataFormField,
   type AttendanceStatus,
   type BankProvider,
   type TourFormField,
@@ -851,6 +853,17 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
   }
 
 
+  if (method === 'GET' && path === '/api/auth/device-lock-status') {
+    const urlObj = new URL(req.url, 'http://localhost');
+    const devRaw = (urlObj.searchParams.get('deviceId') || req.headers.get('x-markit-device-id') || '').trim();
+    const fwdIp = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim();
+    const deviceLockKey = devRaw
+      ? `dev:${devRaw.slice(0, 80)}`
+      : `ip:${crypto.createHash('sha256').update(fwdIp || 'unknown').digest('hex').slice(0, 20)}`;
+    const lockInfo = manager.checkDeviceLoginLock(deviceLockKey);
+    return jsonResponse(lockInfo, 200, cors);
+  }
+
   if (method === 'POST' && path === '/api/auth/login') {
     const body = await readJsonBody<{
       userId?: string;
@@ -860,8 +873,30 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       deviceId?: string;
     }>(req);
     const { userId, password, schoolId, dateKey, deviceId } = body;
+    const cleanDevHeader = (typeof deviceId === 'string' ? deviceId : req.headers.get('x-markit-device-id') || '').trim();
+    const fwdIp = (req.headers.get('x-forwarded-for') || '').split(',')[0].trim();
+    const maskedIp = fwdIp ? fwdIp.split('.').slice(0, 2).join('.') + '.*.*' : 'Device';
+    const deviceLockKey = cleanDevHeader
+      ? `dev:${cleanDevHeader.slice(0, 80)}`
+      : `ip:${crypto.createHash('sha256').update(fwdIp || 'unknown').digest('hex').slice(0, 20)}`;
+
+    const preLock = manager.checkDeviceLoginLock(deviceLockKey);
+    if (preLock.locked) {
+      const hrs = Math.max(1, Math.ceil((preLock.remainingMs || 3600_000) / 3600_000));
+      return jsonResponse(
+        {
+          error: `Too many failed login attempts. This device is locked for ${preLock.lockHours} hours (try again in about ${hrs}h).`,
+          deviceLocked: true,
+          lockedUntilMs: preLock.lockedUntilMs,
+          remainingMs: preLock.remainingMs,
+        },
+        429,
+        cors
+      );
+    }
+
     if (!userId || !password || typeof userId !== 'string' || typeof password !== 'string') {
-      return jsonResponse({ error: 'Email or User ID and password are required.' }, 400, cors);
+      return jsonResponse({ error: 'Please enter both your ID and password.' }, 400, cors);
     }
 
     const result = await manager.authenticateLoginAsync({
@@ -871,12 +906,31 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     });
 
     if (result.kind === 'invalid') {
+      const attempt = manager.recordFailedLoginAttempt(deviceLockKey, userId, maskedIp);
+      if (attempt.locked) {
+        return jsonResponse(
+          {
+            error: `Too many failed login attempts. This device is locked for ${attempt.lockHours} hours.`,
+            deviceLocked: true,
+            lockedUntilMs: attempt.lockedUntilMs,
+            remainingMs: attempt.remainingMs,
+          },
+          429,
+          cors
+        );
+      }
       return jsonResponse(
-        { error: 'Incorrect Email/User ID or password. Check with Admin or tap Forgot Password.' },
+        {
+          error: `Invalid ID or password.${attempt.remainingAttempts > 0 && attempt.remainingAttempts <= 3 ? ` ${attempt.remainingAttempts} attempt${attempt.remainingAttempts === 1 ? '' : 's'} left before 24h lock.` : ''}`,
+          remainingAttempts: attempt.remainingAttempts,
+          maxAttempts: attempt.maxAttempts,
+        },
         401,
         cors
       );
     }
+
+    manager.clearFailedLoginAttempts(deviceLockKey);
 
     if (result.kind === 'otp_required') {
       return jsonResponse(
@@ -1930,9 +1984,35 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
     if (auth instanceof Response) return auth;
     const roleErr = requireRole(auth.userRecord, ['superadmin'], cors);
     if (roleErr) return roleErr;
-    const body = await readJsonBody<{ otpBypassEnabled?: boolean }>(req);
-    const enabled = manager.setOtpBypassEnabled(Boolean(body.otpBypassEnabled));
-    return jsonResponse({ ok: true, otpBypassEnabled: enabled, overview: manager.getSuperAdminOverview() }, 200, cors);
+    const body = await readJsonBody<{
+      otpBypassEnabled?: boolean;
+      loginLockoutConfig?: { enabled?: boolean; maxAttempts?: number; lockHours?: number };
+      unlockDeviceKey?: string;
+      unlockAllDevices?: boolean;
+    }>(req);
+    let enabled = manager.getOtpBypassEnabled();
+    if (body.otpBypassEnabled !== undefined) {
+      enabled = manager.setOtpBypassEnabled(Boolean(body.otpBypassEnabled));
+    }
+    if (body.loginLockoutConfig) {
+      manager.updateLoginLockoutConfig(body.loginLockoutConfig);
+    }
+    if (body.unlockDeviceKey) {
+      manager.unlockLoginDevice(String(body.unlockDeviceKey));
+    }
+    if (body.unlockAllDevices) {
+      manager.unlockAllLoginDevices();
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        otpBypassEnabled: enabled,
+        loginLockoutConfig: manager.getLoginLockoutConfig(),
+        overview: manager.getSuperAdminOverview(),
+      },
+      200,
+      cors
+    );
   }
 
   const demoApproveMatch = /^\/api\/superadmin\/demo-requests\/([^/]+)\/approve$/.exec(path);
@@ -5585,6 +5665,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       tourAccountTitle,
       tourAccountNumber,
       tourIban,
+      formFields,
+      formDeadline,
       showAsPopup,
     } = await readJsonBody<{
       title?: string;
@@ -5604,6 +5686,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       tourAccountTitle?: string;
       tourAccountNumber?: string;
       tourIban?: string;
+      formFields?: DataFormField[];
+      formDeadline?: string;
       showAsPopup?: boolean;
     }>(req);
     const validAudiences: AnnouncementAudience[] = [
@@ -5634,6 +5718,8 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       tourAccountTitle: typeof tourAccountTitle === 'string' ? tourAccountTitle : undefined,
       tourAccountNumber: typeof tourAccountNumber === 'string' ? tourAccountNumber : undefined,
       tourIban: typeof tourIban === 'string' ? tourIban : undefined,
+      formFields: Array.isArray(formFields) ? formFields : undefined,
+      formDeadline: typeof formDeadline === 'string' ? formDeadline : undefined,
       showAsPopup: showAsPopup !== false,
       actorId: auth.userRecord.id,
       actorName: auth.userRecord.name,
@@ -5961,6 +6047,42 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: 'Announcement not found.' }, 404, cors);
     }
     return jsonResponse({ ok: true, announcement: updated }, 200, cors);
+  }
+
+  const formSubmitMatch = /^\/api\/forms\/([^/]+)\/submit$/.exec(path);
+  if (method === 'POST' && formSubmitMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    if (auth.userRecord.role !== 'student' && auth.userRecord.role !== 'teacher') {
+      return jsonResponse({ error: 'Only students and teachers can submit forms.' }, 403, cors);
+    }
+    const annId = decodeURIComponent(formSubmitMatch[1]);
+    const body = await readJsonBody<{
+      answers?: Record<string, string>;
+      files?: Record<string, CompressedFilePayload>;
+    }>(req);
+    const res = auth.store.submitDataForm(annId, auth.userRecord.id, body.answers || {}, body.files || {});
+    if ('error' in res) return jsonResponse({ error: res.error }, 400, cors);
+    broadcastForSchool(auth.tenant.id, auth.store, {
+      kind: 'announcement',
+      message: `${auth.userRecord.name} submitted a form response.`,
+    });
+    return jsonResponse({ ok: true, submission: res.submission }, 200, cors);
+  }
+
+  const formDelMatch = /^\/api\/admin\/forms\/submissions\/([^/]+)$/.exec(path);
+  if (method === 'DELETE' && formDelMatch) {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    if (auth.kind !== 'school') return jsonResponse({ error: 'Forbidden' }, 403, cors);
+    const roleErr = auth.store.can(auth.userRecord, 'announcements')
+      ? null
+      : jsonResponse({ error: 'Module not assigned.' }, 403, cors);
+    if (roleErr) return roleErr;
+    const subId = decodeURIComponent(formDelMatch[1]);
+    const ok = auth.store.deleteFormSubmission(subId);
+    return jsonResponse({ ok }, ok ? 200 : 404, cors);
   }
 
   const delAnnMatch = /^\/api\/admin\/announcements\/([^/]+)$/.exec(path);

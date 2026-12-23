@@ -10,6 +10,10 @@ import {
   DEFAULT_AUTO_FEE_CONFIG,
   type AutoSalaryConfig,
   DEFAULT_AUTO_SALARY_CONFIG,
+  type CompressedFilePayload,
+  type DataFormField,
+  type FormFieldType,
+  type FormSubmissionRecord,
   DEFAULT_TEACHER_ATTENDANCE_WINDOW,
   type TeacherAttendanceWindowConfig,
   type TeacherSalaryRecord,
@@ -242,6 +246,7 @@ export interface StoreState {
   defaultTeacherSalary?: number;
   expenses?: SchoolExpenseRecord[];
   tourRegistrations?: TourRegistration[];
+  formSubmissions?: FormSubmissionRecord[];
 }
 
 export interface StorePersistence {
@@ -1153,6 +1158,7 @@ export class MarkItStore {
                 ? { ...DEFAULT_AUTO_SALARY_CONFIG, ...parsed.autoSalaryConfig }
                 : { ...DEFAULT_AUTO_SALARY_CONFIG },
             teacherSalaries: Array.isArray(parsed.teacherSalaries) ? parsed.teacherSalaries : [],
+            formSubmissions: Array.isArray(parsed.formSubmissions) ? parsed.formSubmissions : [],
             defaultTeacherSalary:
               typeof parsed.defaultTeacherSalary === 'number' && parsed.defaultTeacherSalary >= 0
                 ? parsed.defaultTeacherSalary
@@ -1513,6 +1519,7 @@ export class MarkItStore {
           ? { ...DEFAULT_AUTO_SALARY_CONFIG, ...parsed.autoSalaryConfig }
           : { ...DEFAULT_AUTO_SALARY_CONFIG },
       teacherSalaries: Array.isArray(parsed.teacherSalaries) ? parsed.teacherSalaries : [],
+      formSubmissions: Array.isArray(parsed.formSubmissions) ? parsed.formSubmissions : [],
       defaultTeacherSalary:
         typeof parsed.defaultTeacherSalary === 'number' && parsed.defaultTeacherSalary >= 0
           ? parsed.defaultTeacherSalary
@@ -3741,6 +3748,7 @@ export class MarkItStore {
         teacherAttendanceWindow: attendance ? this.getTeacherAttendanceWindow() : undefined,
         announcements: allowed('announcements') ? this.getAnnouncementsForRole('admin') : [],
         tourRegistrations: allowed('announcements') ? this.getTourRegistrations() : [],
+        formSubmissions: allowed('announcements') ? this.getFormSubmissions() : [],
         passwordResetRequests: allowed('requests') ? this.state.passwordResetRequests.filter(r=>r.status==='Pending'&&
           ['student','teacher'].includes(r.userRole)).map(r=>({...r,issuedPassword:undefined})) : [],
         examResultSubmissions: allowed('results') ? this.getExamResultSubmissions() : [],
@@ -3798,6 +3806,7 @@ export class MarkItStore {
         notifications: baseNotifications,
         announcements: visibleAnnouncements,
         tourRegistrations: this.getTourRegistrations(),
+        formSubmissions: this.getFormSubmissions(),
         directory: this.state.users
           .filter((u) => u.role === 'student' || u.role === 'teacher')
           .map((u) => this.toPublicUser(u, true)),
@@ -3938,6 +3947,7 @@ export class MarkItStore {
         broadcastSentAt: this.state.broadcastSentAt,
         notifications: baseNotifications,
         announcements: visibleAnnouncements,
+        formSubmissions: this.getFormSubmissions(user.id),
         directory: this.state.users
           .filter((u) => (u.role === 'student' || u.role === 'teacher') && u.isActive !== false)
           .map((u) => this.toPublicUser(u, false)),
@@ -4039,6 +4049,7 @@ export class MarkItStore {
       notifications: baseNotifications,
       announcements: visibleAnnouncements,
       tourRegistrations: this.getTourRegistrations(user.id),
+      formSubmissions: this.getFormSubmissions(user.id),
       directory: [],
       customProfileFields: this.getCustomProfileFields(),
     };
@@ -8793,6 +8804,8 @@ export class MarkItStore {
     tourAccountTitle?: string;
     tourAccountNumber?: string;
     tourIban?: string;
+    formFields?: DataFormField[];
+    formDeadline?: string;
     showAsPopup: boolean;
     actorId: string;
     actorName: string;
@@ -8829,9 +8842,41 @@ export class MarkItStore {
               .filter((f) => f.label.length > 0)
           : defaultTourFields
         : undefined;
+    const validFormTypes: FormFieldType[] = ['text', 'textarea', 'tel', 'number', 'date', 'select', 'photo', 'file'];
+    const cleanFormFields: DataFormField[] | undefined =
+      params.category === 'form'
+        ? Array.isArray(params.formFields) && params.formFields.length > 0
+          ? params.formFields
+              .map((f, idx) => {
+                const type: FormFieldType = validFormTypes.includes(f.type) ? f.type : 'text';
+                const opts =
+                  type === 'select' && Array.isArray(f.options)
+                    ? f.options.map((o) => String(o || '').trim()).filter(Boolean).slice(0, 30)
+                    : undefined;
+                return {
+                  id: String(f.id || `f_${idx + 1}`).replace(/[^a-zA-Z0-9_]/g, '_').slice(0, 48) || `f_${idx + 1}`,
+                  label: String(f.label || '').trim().slice(0, 140),
+                  type,
+                  required: Boolean(f.required),
+                  ...(opts && opts.length > 0 ? { options: opts } : {}),
+                  ...(f.acceptHint ? { acceptHint: String(f.acceptHint).slice(0, 80) } : {}),
+                };
+              })
+              .filter((f) => f.label.length > 0)
+          : []
+        : undefined;
+    if (params.category === 'form' && (!cleanFormFields || cleanFormFields.length === 0)) {
+      return { error: 'Add at least one form field before publishing.' };
+    }
     const ann: SchoolAnnouncement = {
       id: `ANN-${Date.now()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-      title: cleanTitle || (params.category === 'tour' ? 'School Tour / Trip Notice' : 'Important School Notice'),
+      title:
+        cleanTitle ||
+        (params.category === 'tour'
+          ? 'School Tour / Trip Notice'
+          : params.category === 'form'
+          ? 'Required Documents / Information Form'
+          : 'Important School Notice'),
       message: cleanMsg || cleanTitle,
       imageUrl: cleanImg || undefined,
       category: params.category || 'general',
@@ -8851,6 +8896,8 @@ export class MarkItStore {
       tourAccountTitle: params.tourUseCustomAccount ? params.tourAccountTitle?.trim() || undefined : undefined,
       tourAccountNumber: params.tourUseCustomAccount ? params.tourAccountNumber?.trim() || undefined : undefined,
       tourIban: params.tourUseCustomAccount ? params.tourIban?.trim() || undefined : undefined,
+      formFields: cleanFormFields,
+      formDeadline: params.category === 'form' && params.formDeadline ? String(params.formDeadline).trim().slice(0, 20) : undefined,
       showAsPopup: params.showAsPopup !== false,
       createdBy: params.actorId,
       createdByName: params.actorName || 'Principal',
@@ -10507,6 +10554,101 @@ export class MarkItStore {
     const list = Array.isArray(this.state.tourRegistrations) ? this.state.tourRegistrations : [];
     if (!studentId) return list;
     return list.filter((r) => r.studentId.toLowerCase() === studentId.toLowerCase());
+  }
+
+  public getFormSubmissions(userId?: string): FormSubmissionRecord[] {
+    const list = Array.isArray(this.state.formSubmissions) ? this.state.formSubmissions : [];
+    if (!userId) return list;
+    return list.filter((s) => s.userId.toLowerCase() === userId.toLowerCase());
+  }
+
+  public submitDataForm(
+    announcementId: string,
+    userId: string,
+    answers: Record<string, string>,
+    files: Record<string, CompressedFilePayload>
+  ): { submission: FormSubmissionRecord } | { error: string } {
+    const ann = (this.state.announcements || []).find((a) => a.id === announcementId && a.category === 'form');
+    if (!ann) return { error: 'Form notice not found.' };
+    const usr = this.getUserById(userId);
+    if (!usr || (usr.role !== 'student' && usr.role !== 'teacher')) {
+      return { error: 'Student or teacher account required.' };
+    }
+    const cleanAnswers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(answers || {})) {
+      cleanAnswers[String(k).slice(0, 60)] = String(v ?? '').trim().slice(0, 1200);
+    }
+    const cleanFiles: Record<string, CompressedFilePayload> = {};
+    for (const [k, payload] of Object.entries(files || {})) {
+      if (!payload || typeof payload !== 'object' || typeof payload.data !== 'string') continue;
+      if (payload.data.length > 360_000) {
+        return { error: `File "${payload.name || k}" is too large even after compression.` };
+      }
+      const enc = payload.encoding === 'gzip' || payload.encoding === 'image' ? payload.encoding : 'none';
+      cleanFiles[String(k).slice(0, 60)] = {
+        name: String(payload.name || 'document').slice(0, 140),
+        mime: String(payload.mime || 'application/octet-stream').slice(0, 100),
+        encoding: enc,
+        data: payload.data,
+        originalSize: Math.max(0, Number(payload.originalSize) || 0),
+        compressedSize: Math.max(0, Number(payload.compressedSize) || 0),
+      };
+    }
+    const fields = ann.formFields || [];
+    for (const f of fields) {
+      if (!f.required) continue;
+      if (f.type === 'photo' || f.type === 'file') {
+        if (!cleanFiles[f.id]) return { error: `Please upload required file: ${f.label}` };
+      } else {
+        if (!cleanAnswers[f.id]) return { error: `Please fill required field: ${f.label}` };
+      }
+    }
+    if (!Array.isArray(this.state.formSubmissions)) this.state.formSubmissions = [];
+    const nowStr = `${formatNowTime()} · ${getTodayDateKey()}`;
+    const existing = this.state.formSubmissions.find(
+      (s) => s.announcementId === announcementId && s.userId.toLowerCase() === userId.toLowerCase()
+    );
+    if (existing) {
+      existing.answers = cleanAnswers;
+      existing.files = { ...(existing.files || {}), ...cleanFiles };
+      existing.updatedAt = nowStr;
+      this.save();
+      return { submission: existing };
+    }
+    const sub: FormSubmissionRecord = {
+      id: `FRM-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+      announcementId,
+      userId: usr.id,
+      userName: usr.name,
+      userRole: usr.role,
+      className: usr.className,
+      sectionCode: usr.sectionCode,
+      answers: cleanAnswers,
+      files: cleanFiles,
+      createdAt: nowStr,
+      createdAtMs: Date.now(),
+    };
+    this.state.formSubmissions.unshift(sub);
+    this.routeNotice('announcements', {
+      id: `NTF-${Date.now()}-FRMSUB`,
+      targetUserId: 'admin',
+      type: 'announcement',
+      title: `Form Submitted · ${usr.name}`,
+      message: `${usr.name} (${usr.className || usr.role}) submitted "${ann.title}".`,
+      createdAt: `${formatNowTime()} · Today`,
+      read: false,
+    });
+    this.save();
+    return { submission: sub };
+  }
+
+  public deleteFormSubmission(submissionId: string): boolean {
+    const list = this.state.formSubmissions || [];
+    const next = list.filter((s) => s.id !== submissionId);
+    if (next.length === list.length) return false;
+    this.state.formSubmissions = next;
+    this.save();
+    return true;
   }
 
   public registerForTour(

@@ -1522,6 +1522,10 @@ export async function handleDemoApiRequest(
     return okResp({ ok: true, endedSubstitutions: [] });
   }
 
+  if (pathname === '/api/auth/device-lock-status' && method === 'GET') {
+    return okResp({ locked: false, attempts: 0, maxAttempts: 5, lockHours: 24 });
+  }
+
   if (pathname === '/api/admin/teacher-attendance-all' && method === 'POST') {
     const dk = String(body.dateKey || getTodayDateKey());
     const list = (demo.teacherAttendanceByDate[dk] = demo.teacherAttendanceByDate[dk] || []);
@@ -2299,6 +2303,8 @@ export async function handleDemoApiRequest(
       tourDate: body.tourDate,
       tourDestination: body.tourDestination,
       tourFee: body.tourFee,
+      formFields: body.formFields,
+      formDeadline: body.formDeadline,
       showAsPopup: body.showAsPopup !== false,
       createdBy: me.id,
       createdByName: me.name,
@@ -2308,6 +2314,23 @@ export async function handleDemoApiRequest(
       acknowledgedBy: [],
     });
     return okResp({ ok: true });
+  }
+
+  if (/^\/api\/forms\/[^/]+\/submit$/.test(pathname) && method === 'POST') {
+    return okResp({
+      ok: true,
+      submission: {
+        id: `demo-sub-${Date.now()}`,
+        announcementId: pathname.split('/')[3],
+        userId: me.id,
+        userName: me.name,
+        userRole: me.role === 'teacher' ? 'teacher' : 'student',
+        answers: body.answers || {},
+        files: body.files || {},
+        createdAt: getTodayDateKey(),
+        createdAtMs: Date.now(),
+      },
+    });
   }
 
   if (pathname === '/api/admin/teacher-attendance-window' && method === 'POST') {

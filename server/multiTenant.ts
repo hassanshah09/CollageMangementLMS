@@ -107,6 +107,22 @@ interface TenantRegistryState {
   whatsappLogs?: DispatchWhatsAppLog[];
   adminOtps?: Record<string, PendingAdminOtp>;
   otpBypassEnabled?: boolean;
+  loginLockoutConfig?: {
+    enabled: boolean;
+    maxAttempts: number;
+    lockHours: number;
+  };
+  loginDeviceLocks?: Record<
+    string,
+    {
+      deviceKey: string;
+      attempts: number;
+      lastAttemptAtMs: number;
+      lastUserId?: string;
+      lockedUntilMs?: number;
+      ipHint?: string;
+    }
+  >;
   vapidKeys?: VapidKeyPair;
   purgedLegacyAdmin?: boolean;
   superAdminCustomized?: boolean;
@@ -476,6 +492,18 @@ export class MarkItMultiTenantManager {
             demoRequests: Array.isArray(parsedReg.demoRequests) ? parsedReg.demoRequests : [],
             whatsappLogs: Array.isArray(parsedReg.whatsappLogs) ? parsedReg.whatsappLogs : [],
             otpBypassEnabled: Boolean(parsedReg.otpBypassEnabled),
+            loginLockoutConfig:
+              parsedReg.loginLockoutConfig && typeof parsedReg.loginLockoutConfig === 'object'
+                ? {
+                    enabled: parsedReg.loginLockoutConfig.enabled !== false,
+                    maxAttempts: Math.max(3, Math.min(20, Number(parsedReg.loginLockoutConfig.maxAttempts) || 5)),
+                    lockHours: Math.max(1, Math.min(168, Number(parsedReg.loginLockoutConfig.lockHours) || 24)),
+                  }
+                : { enabled: true, maxAttempts: 5, lockHours: 24 },
+            loginDeviceLocks:
+              parsedReg.loginDeviceLocks && typeof parsedReg.loginDeviceLocks === 'object'
+                ? parsedReg.loginDeviceLocks
+                : {},
             customerRequests: Array.isArray(parsedReg.customerRequests)
               ? parsedReg.customerRequests
               : [],
@@ -1197,6 +1225,168 @@ export class MarkItMultiTenantManager {
     this.registry.otpBypassEnabled = Boolean(enabled);
     this.saveRegistry();
     return this.registry.otpBypassEnabled;
+  }
+
+  public getLoginLockoutConfig(): { enabled: boolean; maxAttempts: number; lockHours: number } {
+    const cfg = this.registry.loginLockoutConfig;
+    return {
+      enabled: cfg?.enabled !== false,
+      maxAttempts: Math.max(3, Math.min(20, Number(cfg?.maxAttempts) || 5)),
+      lockHours: Math.max(1, Math.min(168, Number(cfg?.lockHours) || 24)),
+    };
+  }
+
+  public updateLoginLockoutConfig(partial: {
+    enabled?: boolean;
+    maxAttempts?: number;
+    lockHours?: number;
+  }): { enabled: boolean; maxAttempts: number; lockHours: number } {
+    const prev = this.getLoginLockoutConfig();
+    this.registry.loginLockoutConfig = {
+      enabled: partial.enabled !== undefined ? Boolean(partial.enabled) : prev.enabled,
+      maxAttempts:
+        partial.maxAttempts !== undefined
+          ? Math.max(3, Math.min(20, Math.round(Number(partial.maxAttempts) || prev.maxAttempts)))
+          : prev.maxAttempts,
+      lockHours:
+        partial.lockHours !== undefined
+          ? Math.max(1, Math.min(168, Math.round(Number(partial.lockHours) || prev.lockHours)))
+          : prev.lockHours,
+    };
+    this.saveRegistry();
+    return this.getLoginLockoutConfig();
+  }
+
+  private pruneExpiredLoginLocks(): boolean {
+    const locks = (this.registry.loginDeviceLocks ||= {});
+    const cfg = this.getLoginLockoutConfig();
+    const now = Date.now();
+    const windowMs = cfg.lockHours * 3600_000;
+    let changed = false;
+    for (const [key, rec] of Object.entries(locks)) {
+      const lockExpired = typeof rec.lockedUntilMs === 'number' && rec.lockedUntilMs <= now;
+      const windowExpired = now - (rec.lastAttemptAtMs || 0) > windowMs;
+      if (lockExpired || (!rec.lockedUntilMs && windowExpired)) {
+        delete locks[key];
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  public checkDeviceLoginLock(deviceKey: string): {
+    locked: boolean;
+    lockedUntilMs?: number;
+    remainingMs?: number;
+    attempts: number;
+    maxAttempts: number;
+    lockHours: number;
+  } {
+    const cfg = this.getLoginLockoutConfig();
+    if (!cfg.enabled || !deviceKey) {
+      return { locked: false, attempts: 0, maxAttempts: cfg.maxAttempts, lockHours: cfg.lockHours };
+    }
+    if (this.pruneExpiredLoginLocks()) this.saveRegistry();
+    const rec = (this.registry.loginDeviceLocks || {})[deviceKey];
+    const now = Date.now();
+    if (rec?.lockedUntilMs && rec.lockedUntilMs > now) {
+      return {
+        locked: true,
+        lockedUntilMs: rec.lockedUntilMs,
+        remainingMs: rec.lockedUntilMs - now,
+        attempts: rec.attempts,
+        maxAttempts: cfg.maxAttempts,
+        lockHours: cfg.lockHours,
+      };
+    }
+    return {
+      locked: false,
+      attempts: rec?.attempts || 0,
+      maxAttempts: cfg.maxAttempts,
+      lockHours: cfg.lockHours,
+    };
+  }
+
+  public recordFailedLoginAttempt(
+    deviceKey: string,
+    userId: string,
+    ipHint?: string
+  ): {
+    locked: boolean;
+    lockedUntilMs?: number;
+    remainingMs?: number;
+    attempts: number;
+    remainingAttempts: number;
+    maxAttempts: number;
+    lockHours: number;
+  } {
+    const cfg = this.getLoginLockoutConfig();
+    if (!cfg.enabled || !deviceKey) {
+      return {
+        locked: false,
+        attempts: 0,
+        remainingAttempts: cfg.maxAttempts,
+        maxAttempts: cfg.maxAttempts,
+        lockHours: cfg.lockHours,
+      };
+    }
+    this.pruneExpiredLoginLocks();
+    const locks = (this.registry.loginDeviceLocks ||= {});
+    const now = Date.now();
+    const existing = locks[deviceKey];
+    const attempts = (existing?.attempts || 0) + 1;
+    const isNowLocked = attempts >= cfg.maxAttempts;
+    const lockedUntilMs = isNowLocked ? now + cfg.lockHours * 3600_000 : existing?.lockedUntilMs;
+    locks[deviceKey] = {
+      deviceKey,
+      attempts,
+      lastAttemptAtMs: now,
+      lastUserId: userId.slice(0, 80),
+      lockedUntilMs,
+      ipHint: ipHint ? ipHint.slice(0, 48) : existing?.ipHint,
+    };
+    this.saveRegistry();
+    return {
+      locked: Boolean(lockedUntilMs && lockedUntilMs > now),
+      lockedUntilMs,
+      remainingMs: lockedUntilMs && lockedUntilMs > now ? lockedUntilMs - now : undefined,
+      attempts,
+      remainingAttempts: Math.max(0, cfg.maxAttempts - attempts),
+      maxAttempts: cfg.maxAttempts,
+      lockHours: cfg.lockHours,
+    };
+  }
+
+  public clearFailedLoginAttempts(deviceKey: string): void {
+    if (!deviceKey) return;
+    const locks = this.registry.loginDeviceLocks;
+    if (locks && locks[deviceKey]) {
+      delete locks[deviceKey];
+      this.saveRegistry();
+    }
+  }
+
+  public listLockedDevices() {
+    if (this.pruneExpiredLoginLocks()) this.saveRegistry();
+    const locks = this.registry.loginDeviceLocks || {};
+    return Object.values(locks).sort((a, b) => (b.lockedUntilMs || b.lastAttemptAtMs) - (a.lockedUntilMs || a.lastAttemptAtMs));
+  }
+
+  public unlockLoginDevice(deviceKey: string): boolean {
+    const locks = this.registry.loginDeviceLocks;
+    if (!locks || !locks[deviceKey]) return false;
+    delete locks[deviceKey];
+    this.saveRegistry();
+    return true;
+  }
+
+  public unlockAllLoginDevices(): number {
+    const locks = this.registry.loginDeviceLocks;
+    if (!locks) return 0;
+    const count = Object.keys(locks).length;
+    this.registry.loginDeviceLocks = {};
+    this.saveRegistry();
+    return count;
   }
 
   private sanitizeDemoRequest(r: StoredDemoAccessRequest): DemoAccessRequest {
@@ -2711,6 +2901,8 @@ export class MarkItMultiTenantManager {
       emailLogs: this.getEmailLogs().slice(0, 40),
       whatsappLogs: this.getWhatsAppLogs().slice(0, 60),
       otpBypassEnabled: this.getOtpBypassEnabled(),
+      loginLockoutConfig: this.getLoginLockoutConfig(),
+      lockedDevices: this.listLockedDevices(),
       brevoStatus: getBrevoStatus(),
       adsterraConfig: this.getAdsterraConfig(),
       vouchers: this.getVouchers(),

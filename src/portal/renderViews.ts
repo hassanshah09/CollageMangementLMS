@@ -13,6 +13,7 @@ import {
 } from './checkingToolkit';
 import {renderStudentPerformanceHub,renderTestSeriesView} from './testSeries';
 import type {TestSeriesSchedule} from '../types/markit';
+import {formatByteSize} from '../utils/fileCodec';
 import {
   ALL_SCHOOL_MODULE_KEYS,
   addDaysToDateKey,
@@ -22,6 +23,11 @@ import {
   AuditLogEvent,
   AutoFeeConfig,
   AutoSalaryConfig,
+  CompressedFilePayload,
+  DataFormField,
+  DEFAULT_DATA_FORM_PRESETS,
+  FormFieldType,
+  FormSubmissionRecord,
   BankProvider,
   calculateSaasSubscriptionQuote,
   ClassInchargeAssignment,
@@ -283,6 +289,12 @@ export interface PortalState {
   setupAdminName: string;
   setupAdminPassword: string;
   loginError: string | null;
+  deviceLoginLock?: {
+    locked: boolean;
+    lockedUntilMs?: number;
+    remainingMs?: number;
+    message?: string;
+  } | null;
   schoolLockNotice: {
     schoolName: string;
     message: string;
@@ -447,9 +459,16 @@ export interface PortalState {
   announcementDraftTourAccNumber?: string;
   announcementDraftTourIban?: string;
   announcementDraftTourFields?: TourFormField[];
+  announcementDraftFormFields?: DataFormField[];
+  announcementDraftFormDeadline?: string;
   tourRegistrations?: TourRegistration[];
+  formSubmissions?: FormSubmissionRecord[];
   activeTourModalAnnId?: string | null;
   activeTourModalStep?: 1 | 2;
+  activeFormModalAnnId?: string | null;
+  activeFormDraftFiles?: Record<string, CompressedFilePayload>;
+  activeFormCompressingField?: string | null;
+  viewFormSubmissionsAnnId?: string | null;
   headBranches?: SchoolTenant[];
   headMaxCampuses?: number;
   adminNewUserRole: 'student' | 'teacher';
@@ -1467,6 +1486,182 @@ function renderModuleLaunchPopupModal(state: PortalState): string {
             <span>Check It Out</span>
             ${icon('chevron-right', 'w-4 h-4')}
           </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderDataFormModal(state: PortalState): string {
+  if (!state.activeFormModalAnnId) return '';
+  const ann = (state.announcements || []).find((a) => a.id === state.activeFormModalAnnId);
+  if (!ann) return '';
+  const fields: DataFormField[] = ann.formFields || [];
+  const existing = (state.formSubmissions || []).find(
+    (s) =>
+      s.announcementId === ann.id &&
+      s.userId.toLowerCase() === (state.currentUser?.id || '').toLowerCase()
+  );
+  const draftFiles = state.activeFormDraftFiles || {};
+  const logoSrc = state.schoolLogo || state.currentUser.schoolLogo || ASSETS.logo;
+  const schoolName = state.currentUser.schoolName || state.currentUser.campusName || 'Campus';
+  const compressingField = state.activeFormCompressingField || null;
+
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print overflow-y-auto">
+      <div class="w-full max-w-lg my-auto card-surface overflow-hidden shadow-2xl border-2 border-[#0a2463]/40 dark:border-amber-400/60 animate-modal-pop">
+        <div class="bg-gradient-to-r from-[#091d4a] via-[#13368a] to-[#0a2463] px-5 py-4 text-white flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <img src="${esc(logoSrc)}" alt="${esc(schoolName)}" class="w-10 h-10 rounded-xl object-contain bg-white p-1 shrink-0" />
+            <div class="min-w-0">
+              <p class="text-[10px] font-bold uppercase tracking-wider text-amber-300">${existing ? 'Update Submitted Form' : 'Required Information / Document Form'}</p>
+              <h3 class="font-display text-base font-extrabold truncate">${esc(ann.title)}</h3>
+              <p class="text-[11px] text-slate-200 truncate">${esc(schoolName)}${ann.formDeadline ? ` · Deadline: ${esc(ann.formDeadline)}` : ''}</p>
+            </div>
+          </div>
+          <button type="button" data-close-form-modal class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0" aria-label="Close">
+            ${icon('close', 'w-4 h-4')}
+          </button>
+        </div>
+
+        <form id="user-data-form-submit" data-form-ann-id="${esc(ann.id)}" class="p-5 space-y-4 bg-white dark:bg-slate-900 max-h-[75vh] overflow-y-auto text-xs">
+          ${ann.message ? `<p class="text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700">${esc(ann.message)}</p>` : ''}
+          <p class="text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">Photos &amp; PDFs are compressed automatically when uploaded so your upload stays fast and light, and are restored in original quality when opened by the school.</p>
+
+          ${fields
+            .map((f) => {
+              const savedVal = existing?.answers?.[f.id] ?? '';
+              const activeFile = draftFiles[f.id] || existing?.files?.[f.id];
+              const isBusy = compressingField === f.id;
+              if (f.type === 'photo' || f.type === 'file') {
+                return `<div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-bold text-slate-800 dark:text-slate-100">${esc(f.label)}${f.required ? ' <span class="text-rose-500">*</span>' : ''}</span>
+                    <span class="text-[10px] font-semibold text-slate-500">${f.type === 'photo' ? 'Photo' : 'PDF / Image'}</span>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-2">
+                    <label class="ui-btn-secondary ui-btn-sm cursor-pointer">
+                      ${icon('upload', 'w-3.5 h-3.5 text-[#0a2463] dark:text-amber-300')}
+                      <span>${isBusy ? 'Compressing...' : activeFile ? 'Replace File' : f.type === 'photo' ? 'Upload Photo' : 'Upload File'}</span>
+                      <input type="file" accept="${f.type === 'photo' ? 'image/*' : 'image/*,.pdf'}" data-form-file-input="${esc(f.id)}" data-form-file-kind="${f.type}" class="hidden" ${isBusy ? 'disabled' : ''} />
+                    </label>
+                    ${activeFile ? `<span class="text-[11px] text-emerald-700 dark:text-emerald-400 font-semibold">${esc(activeFile.name)} · ${formatByteSize(activeFile.originalSize)} → ${formatByteSize(activeFile.compressedSize)}</span>` : ''}
+                  </div>
+                  ${
+                    activeFile && activeFile.encoding === 'image' && activeFile.data.startsWith('data:')
+                      ? `<img src="${esc(activeFile.data)}" alt="${esc(f.label)}" class="w-24 h-24 object-cover rounded-lg border border-slate-300 dark:border-slate-600 bg-white" />`
+                      : ''
+                  }
+                </div>`;
+              }
+              if (f.type === 'textarea') {
+                return `<label class="block space-y-1">
+                  <span class="font-semibold text-slate-700 dark:text-slate-200">${esc(f.label)}${f.required ? ' <span class="text-rose-500">*</span>' : ''}</span>
+                  <textarea name="df_${esc(f.id)}" rows="2" ${f.required ? 'required' : ''} class="w-full p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">${esc(savedVal)}</textarea>
+                </label>`;
+              }
+              if (f.type === 'select') {
+                return `<label class="block space-y-1">
+                  <span class="font-semibold text-slate-700 dark:text-slate-200">${esc(f.label)}${f.required ? ' <span class="text-rose-500">*</span>' : ''}</span>
+                  <select name="df_${esc(f.id)}" ${f.required ? 'required' : ''} class="ui-input w-full">
+                    <option value="">Select an option...</option>
+                    ${(f.options || []).map((opt) => `<option value="${esc(opt)}" ${opt === savedVal ? 'selected' : ''}>${esc(opt)}</option>`).join('')}
+                  </select>
+                </label>`;
+              }
+              const inputType = f.type === 'tel' ? 'tel' : f.type === 'number' ? 'number' : f.type === 'date' ? 'date' : 'text';
+              return `<label class="block space-y-1">
+                <span class="font-semibold text-slate-700 dark:text-slate-200">${esc(f.label)}${f.required ? ' <span class="text-rose-500">*</span>' : ''}</span>
+                <input type="${inputType}" name="df_${esc(f.id)}" value="${esc(savedVal)}" ${f.required ? 'required' : ''} class="ui-input w-full ${f.type === 'date' ? 'font-mono' : ''}" />
+              </label>`;
+            })
+            .join('')}
+
+          <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+            <button type="button" data-close-form-modal class="ui-btn-secondary">Cancel</button>
+            <button type="submit" ${state.busyAction === 'submit-data-form' || compressingField ? 'disabled' : ''} class="ui-btn-primary">
+              ${busyBtnContent(state, 'submit-data-form', existing ? 'Update Submission' : 'Submit Form')}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  `;
+}
+
+function renderFormSubmissionsModal(state: PortalState): string {
+  if (!state.viewFormSubmissionsAnnId) return '';
+  const ann = (state.announcements || []).find((a) => a.id === state.viewFormSubmissionsAnnId);
+  if (!ann) return '';
+  const subs = (state.formSubmissions || []).filter((s) => s.announcementId === ann.id);
+  const fields: DataFormField[] = ann.formFields || [];
+  const fieldById = new Map(fields.map((f) => [f.id, f]));
+
+  return `
+    <div class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 no-print overflow-y-auto">
+      <div class="w-full max-w-3xl my-auto card-surface overflow-hidden shadow-2xl border border-slate-300 dark:border-slate-700 animate-modal-pop">
+        <div class="bg-[#091d4a] px-5 py-4 text-white flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <p class="text-[10px] font-bold uppercase tracking-wider text-amber-300">Form Submissions (${subs.length})</p>
+            <h3 class="font-display text-base font-extrabold truncate">${esc(ann.title)}</h3>
+          </div>
+          <button type="button" data-close-form-submissions class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0">${icon('close', 'w-4 h-4')}</button>
+        </div>
+        <div class="p-5 bg-white dark:bg-slate-900 max-h-[75vh] overflow-y-auto space-y-4 text-xs">
+          ${
+            subs.length === 0
+              ? `<p class="py-10 text-center text-slate-500">No submissions received yet.</p>`
+              : subs
+                  .map((sub) => {
+                    const fileEntries = Object.entries(sub.files || {});
+                    const answerEntries = Object.entries(sub.answers || {});
+                    return `<div class="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-3">
+                      <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-700">
+                        <div>
+                          <p class="font-bold text-slate-900 dark:text-white">${esc(sub.userName)} <span class="font-mono text-[11px] text-slate-400">${esc(sub.userId)}</span></p>
+                          <p class="text-[11px] text-slate-500">${esc(sub.className || sub.userRole)}${sub.sectionCode ? ` (${esc(sub.sectionCode)})` : ''} · ${esc(sub.updatedAt || sub.createdAt)}</p>
+                        </div>
+                        <button type="button" data-delete-form-submission="${esc(sub.id)}" class="ui-btn-danger ui-btn-sm">${icon('trash', 'w-3.5 h-3.5')}<span>Remove</span></button>
+                      </div>
+                      ${
+                        answerEntries.length > 0
+                          ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              ${answerEntries
+                                .map(([fid, val]) => `<div class="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+                                  <p class="text-[10px] font-bold uppercase text-slate-400">${esc(fieldById.get(fid)?.label || fid)}</p>
+                                  <p class="text-slate-800 dark:text-slate-100 whitespace-pre-wrap break-words">${esc(val || '—')}</p>
+                                </div>`)
+                                .join('')}
+                            </div>`
+                          : ''
+                      }
+                      ${
+                        fileEntries.length > 0
+                          ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              ${fileEntries
+                                .map(([fid, payload]) => `<div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 flex items-center gap-3">
+                                  ${
+                                    payload.encoding === 'image' && payload.data.startsWith('data:')
+                                      ? `<img src="${esc(payload.data)}" alt="${esc(payload.name)}" class="w-14 h-14 object-cover rounded-lg border border-slate-200 dark:border-slate-700 shrink-0" />`
+                                      : `<div class="w-14 h-14 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 text-[#0a2463] dark:text-amber-300">${icon('file-text', 'w-6 h-6')}</div>`
+                                  }
+                                  <div class="min-w-0 flex-1 space-y-1">
+                                    <p class="font-bold text-slate-800 dark:text-slate-100 truncate">${esc(fieldById.get(fid)?.label || payload.name)}</p>
+                                    <p class="text-[10px] text-slate-500 font-mono truncate">${esc(payload.name)} · ${formatByteSize(payload.originalSize)} → ${formatByteSize(payload.compressedSize)}</p>
+                                    <button type="button" data-download-form-file-sub="${esc(sub.id)}" data-download-form-file-key="${esc(fid)}" class="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white text-[10.5px] font-bold cursor-pointer">
+                                      ${icon('download', 'w-3 h-3')}
+                                      <span>Download Original</span>
+                                    </button>
+                                  </div>
+                                </div>`)
+                                .join('')}
+                            </div>`
+                          : ''
+                      }
+                    </div>`;
+                  })
+                  .join('')
+          }
         </div>
       </div>
     </div>
@@ -2497,11 +2692,18 @@ function renderAnnouncementPopupModal(state: PortalState): string {
               : ''
           }
 
-          <div class="pt-2 flex items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800">
+          <div class="pt-2 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-800">
             <p class="text-[11px] text-slate-500 dark:text-slate-400">Issued by: <strong>${esc(pendingAnn.createdByName)}</strong></p>
-            <button type="button" data-ack-announcement="${esc(pendingAnn.id)}" class="h-11 px-6 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-xs shadow-md cursor-pointer">
-              Acknowledge &amp; Continue
-            </button>
+            <div class="flex items-center gap-2">
+              ${
+                pendingAnn.category === 'form'
+                  ? `<button type="button" data-open-form-modal="${esc(pendingAnn.id)}" data-ack-announcement="${esc(pendingAnn.id)}" class="h-11 px-5 rounded-xl bg-amber-400 hover:bg-amber-300 text-[#071947] font-display font-bold text-xs shadow-md cursor-pointer">Fill &amp; Submit Form →</button>`
+                  : ''
+              }
+              <button type="button" data-ack-announcement="${esc(pendingAnn.id)}" class="h-11 px-6 rounded-xl bg-[#0a2463] hover:bg-[#13368a] text-white font-display font-bold text-xs shadow-md cursor-pointer">
+                Acknowledge &amp; Continue
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -5549,6 +5751,14 @@ export function renderLoginScreen(state: PortalState): string {
                         : ''
                     }
                   </div>`
+                : state.deviceLoginLock?.locked
+                ? `<div data-device-locked class="p-4 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-700 text-xs text-rose-800 dark:text-rose-200 space-y-1.5 animate-enter">
+                    <div class="flex items-center gap-2 font-bold text-rose-900 dark:text-rose-100">
+                      ${icon('lock', 'w-4 h-4 shrink-0')}
+                      <span>Device Locked for Security</span>
+                    </div>
+                    <p class="leading-relaxed">${esc(state.deviceLoginLock.message || 'Too many failed login attempts. Login is disabled on this device for 24 hours.')}</p>
+                  </div>`
                 : state.loginError && state.busyAction !== 'login'
                 ? `<div data-login-error class="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-200 font-medium flex items-center gap-2.5 animate-enter">
                     ${icon('alert', 'w-4 h-4 shrink-0')}
@@ -5595,25 +5805,25 @@ export function renderLoginScreen(state: PortalState): string {
               <form id="login-form" class="space-y-4">
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">User ID</label>
-                  <input name="userId" data-action="login-user-id" value="${esc(state.loginUserId)}" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="User ID" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                  <input name="userId" data-action="login-user-id" value="${esc(state.loginUserId)}" ${state.deviceLoginLock?.locked ? 'disabled' : ''} required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="User ID" class="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
                 </div>
                 <div>
                   <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Password</label>
                   <div class="relative">
-                    <input name="password" data-action="login-password" type="${state.showLoginPassword ? 'text' : 'password'}" value="${esc(state.loginPassword)}" required autocomplete="current-password" placeholder="Enter your password" class="w-full h-11 pl-3.5 pr-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
-                    <button type="button" data-action="toggle-login-password" aria-label="${state.showLoginPassword ? 'Hide password' : 'Show password'}" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer">
+                    <input name="password" data-action="login-password" type="${state.showLoginPassword ? 'text' : 'password'}" value="${esc(state.loginPassword)}" ${state.deviceLoginLock?.locked ? 'disabled' : ''} required autocomplete="current-password" placeholder="Enter your password" class="w-full h-11 pl-3.5 pr-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 text-sm disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-[#0a2463]/30 focus:border-[#0a2463]" />
+                    <button type="button" data-action="toggle-login-password" ${state.deviceLoginLock?.locked ? 'disabled' : ''} aria-label="${state.showLoginPassword ? 'Hide password' : 'Show password'}" class="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 disabled:opacity-40 cursor-pointer">
                       ${icon(state.showLoginPassword ? 'eye-off' : 'eye', 'w-4 h-4')}
                     </button>
                   </div>
                 </div>
                 <div class="flex justify-end -mt-1.5 pb-0.5">
-                  <button type="button" data-action="open-forgot-modal" class="text-xs font-semibold text-[#0a2463] dark:text-amber-400 hover:underline cursor-pointer">Forgot Password?</button>
+                  <button type="button" data-action="open-forgot-modal" ${state.deviceLoginLock?.locked ? 'disabled' : ''} class="text-xs font-semibold text-[#0a2463] dark:text-amber-400 hover:underline disabled:opacity-40 cursor-pointer">Forgot Password?</button>
                 </div>
                 ${
                   state.matchingSchoolsForLogin.length > 0
                     ? `<div>
                         <label class="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">Select Your School</label>
-                        <select name="schoolId" data-action="select-login-school" class="w-full h-11 px-3 rounded-xl border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm">
+                        <select name="schoolId" data-action="select-login-school" ${state.deviceLoginLock?.locked ? 'disabled' : ''} class="w-full h-11 px-3 rounded-xl border border-amber-400 dark:border-amber-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-sm disabled:opacity-50">
                           ${state.matchingSchoolsForLogin
                             .map(
                               (s) =>
@@ -5624,8 +5834,8 @@ export function renderLoginScreen(state: PortalState): string {
                       </div>`
                     : ''
                 }
-                <button type="submit" ${state.busyAction === 'login' ? 'disabled' : ''} class="w-full h-11 rounded-xl bg-[#0a2463] hover:bg-[#13368a] disabled:opacity-75 disabled:cursor-wait text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm">
-                  ${busyBtnContent(state, 'login', `<span>Sign In</span>${icon('chevron-right', 'w-4 h-4 text-amber-400')}`)}
+                <button type="submit" ${state.busyAction === 'login' || state.deviceLoginLock?.locked ? 'disabled' : ''} class="w-full h-11 rounded-xl ${state.deviceLoginLock?.locked ? 'bg-rose-700' : 'bg-[#0a2463] hover:bg-[#13368a]'} disabled:opacity-65 disabled:cursor-not-allowed text-white font-display font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-sm">
+                  ${state.deviceLoginLock?.locked ? `${icon('lock', 'w-4 h-4')}<span>Login Disabled (24h Lock)</span>` : busyBtnContent(state, 'login', `<span>Sign In</span>${icon('chevron-right', 'w-4 h-4 text-amber-400')}`)}
                 </button>
               </form>
             `
@@ -5830,8 +6040,22 @@ function getNavBadge(
       if (n > 0) return { count: n, toneClass: 'bg-sky-400 text-[#071947]', title: `${n} open query/reset request(s)` };
     }
     if (tabId === 'registry') {
-      const n = state.classes.filter((c) => c.status !== 'marked').length;
-      if (n > 0) return { count: n, toneClass: 'bg-amber-400 text-[#071947]', title: `${n} unmarked class(es) today` };
+      const unmarkedClasses = state.classes.filter((c) => c.status !== 'marked').length;
+      const markedTeacherIds = new Set(
+        state.teacherAttendance
+          .filter((r) => r.dateKey === state.selectedDate)
+          .map((r) => r.teacherId.toLowerCase())
+      );
+      const unmarkedTeachers = state.directory.filter(
+        (u) => u.role === 'teacher' && u.isActive !== false && !markedTeacherIds.has(u.id.toLowerCase())
+      ).length;
+      const n = unmarkedClasses + unmarkedTeachers;
+      if (n > 0) {
+        const parts: string[] = [];
+        if (unmarkedClasses > 0) parts.push(`${unmarkedClasses} unmarked class(es)`);
+        if (unmarkedTeachers > 0) parts.push(`${unmarkedTeachers} unmarked teacher(s)`);
+        return { count: n, toneClass: 'bg-amber-400 text-[#071947]', title: parts.join(' · ') };
+      }
     }
     if (tabId === 'exams') {
       const n = (state.examResultSubmissions || []).filter((s) => s.status === 'pending_approval').length;
@@ -6312,23 +6536,53 @@ export function renderAppShell(state: PortalState): string {
               const active = item.id === resolvedNavActive;
               const expandedGroups = state.sidebarExpandedGroups || [];
               const isExpanded = expandedGroups.includes(item.id);
-              const subLinks: Array<{ label: string; attrs: string; isActive: boolean }> = (() => {
+              const subLinks: Array<{
+                label: string;
+                attrs: string;
+                isActive: boolean;
+                badge?: { count: number; toneClass: string; title?: string };
+              }> = (() => {
                 if (role === 'admin') {
                   if (item.id === 'registry') {
+                    const unmarkedClasses = state.classes.filter((c) => c.status !== 'marked').length;
+                    const markedTeacherIds = new Set(
+                      state.teacherAttendance
+                        .filter((r) => r.dateKey === state.selectedDate)
+                        .map((r) => r.teacherId.toLowerCase())
+                    );
+                    const unmarkedTeachers = state.directory.filter(
+                      (u) => u.role === 'teacher' && u.isActive !== false && !markedTeacherIds.has(u.id.toLowerCase())
+                    ).length;
                     return [
-                      { label: "Today's Attendance", attrs: `data-nav-tab="registry"`, isActive: state.adminTab === 'registry' },
-                      { label: 'Teacher Attendance', attrs: `data-open-teacher-att-sub="1"`, isActive: false },
+                      {
+                        label: "Today's Attendance",
+                        attrs: `data-nav-tab="registry"`,
+                        isActive: state.adminTab === 'registry',
+                        badge: unmarkedClasses > 0 ? { count: unmarkedClasses, toneClass: 'bg-amber-400 text-[#071947]', title: `${unmarkedClasses} unmarked class(es)` } : undefined,
+                      },
+                      {
+                        label: 'Teacher Attendance',
+                        attrs: `data-open-teacher-att-sub="1"`,
+                        isActive: false,
+                        badge: unmarkedTeachers > 0 ? { count: unmarkedTeachers, toneClass: 'bg-rose-600 text-white', title: `${unmarkedTeachers} unmarked teacher(s)` } : undefined,
+                      },
                       { label: 'Off Days & Holidays', attrs: `data-open-card-target="working-schedule-card" data-open-card-tab="overview"`, isActive: false },
                       { label: 'Yearly Reports', attrs: `data-nav-tab="analytics"`, isActive: state.adminTab === 'analytics' },
                     ];
                   }
                   if (item.id === 'exams') {
+                    const pendingResults = (state.examResultSubmissions || []).filter((s) => s.status === 'pending_approval').length;
                     return [
                       { label: 'Rooms & Papers', attrs: `data-admin-exam-subtab="rooms"`, isActive: state.adminTab === 'exams' && (state.adminExamSubTab || 'rooms') === 'rooms' },
                       { label: 'Date Sheet', attrs: `data-admin-exam-subtab="scheduler"`, isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'scheduler' },
                       { label: 'Seating Plan', attrs: `data-admin-exam-subtab="seating"`, isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'seating' },
                       { label: 'Test Series', attrs: `data-admin-exam-subtab="test_series"`, isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'test_series' },
-                      { label: 'Results', attrs: `data-admin-exam-subtab="results"`, isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'results' },
+                      {
+                        label: 'Results',
+                        attrs: `data-admin-exam-subtab="results"`,
+                        isActive: state.adminTab === 'exams' && state.adminExamSubTab === 'results',
+                        badge: pendingResults > 0 ? { count: pendingResults, toneClass: 'bg-sky-400 text-[#071947]', title: `${pendingResults} result(s) awaiting approval` } : undefined,
+                      },
                     ];
                   }
                   if (item.id === 'courses') {
@@ -6346,9 +6600,36 @@ export function renderAppShell(state: PortalState): string {
                     ];
                   }
                   if (item.id === 'fees') {
+                    const proofs = state.feeChallans.filter((c) => c.status === 'PendingVerification').length;
+                    const overdue = state.feeChallans.filter((c) => c.status === 'Overdue').length;
+                    const challanCount = proofs + overdue;
+                    const autoSal = state.autoSalaryConfig || DEFAULT_AUTO_SALARY_CONFIG;
+                    const currentMonth = getTodayDateKey().slice(0, 7);
+                    const activeTeachers = state.directory.filter((u) => u.role === 'teacher' && u.isActive !== false);
+                    const paidTeacherIds = new Set(
+                      (state.teacherSalaries || [])
+                        .filter((r) => r.monthKey === currentMonth && r.status === 'paid')
+                        .map((r) => r.teacherId.toLowerCase())
+                    );
+                    const unpaidSalaries = !autoSal.enabled
+                      ? activeTeachers.filter((t) => !paidTeacherIds.has(t.id.toLowerCase())).length
+                      : 0;
+                    const challanParts: string[] = [];
+                    if (proofs > 0) challanParts.push(`${proofs} proof(s)`);
+                    if (overdue > 0) challanParts.push(`${overdue} overdue`);
                     return [
-                      { label: 'Fee Slips (Challans)', attrs: `data-finance-subtab="challans"`, isActive: state.adminTab === 'fees' && (state.financeSubTab || 'challans') === 'challans' },
-                      { label: 'Teacher Salaries', attrs: `data-finance-subtab="salaries"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'salaries' },
+                      {
+                        label: 'Fee Slips (Challans)',
+                        attrs: `data-finance-subtab="challans"`,
+                        isActive: state.adminTab === 'fees' && (state.financeSubTab || 'challans') === 'challans',
+                        badge: challanCount > 0 ? { count: challanCount, toneClass: overdue > 0 ? 'bg-rose-600 text-white' : 'bg-emerald-400 text-[#071947]', title: challanParts.join(' · ') } : undefined,
+                      },
+                      {
+                        label: 'Teacher Salaries',
+                        attrs: `data-finance-subtab="salaries"`,
+                        isActive: state.adminTab === 'fees' && state.financeSubTab === 'salaries',
+                        badge: unpaidSalaries > 0 ? { count: unpaidSalaries, toneClass: 'bg-rose-600 text-white', title: `${unpaidSalaries} pending salary/salaries` } : undefined,
+                      },
                       { label: 'Expenses & Budget', attrs: `data-finance-subtab="expenses"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'expenses' },
                       { label: 'Banks & Auto-Fee', attrs: `data-finance-subtab="setup"`, isActive: state.adminTab === 'fees' && state.financeSubTab === 'setup' },
                     ];
@@ -6360,8 +6641,14 @@ export function renderAppShell(state: PortalState): string {
                     ];
                   }
                   if (item.id === 'reports') {
+                    const pendingLeaves = state.leaveRequests.filter((l) => l.status === 'Pending').length;
                     return [
-                      { label: 'Leaves & Activity Log', attrs: `data-nav-tab="reports"`, isActive: state.adminTab === 'reports' },
+                      {
+                        label: 'Leaves & Activity Log',
+                        attrs: `data-nav-tab="reports"`,
+                        isActive: state.adminTab === 'reports',
+                        badge: pendingLeaves > 0 ? { count: pendingLeaves, toneClass: 'bg-amber-400 text-[#071947]', title: `${pendingLeaves} pending leave(s)` } : undefined,
+                      },
                       { label: 'Notices & Tours', attrs: `data-nav-tab="announcements"`, isActive: state.adminTab === 'announcements' },
                       { label: 'School Settings', attrs: `data-nav-tab="profile"`, isActive: state.adminTab === 'profile' },
                     ];
@@ -6462,11 +6749,15 @@ export function renderAppShell(state: PortalState): string {
                     ? `<div class="sidebar-submenu pl-8 pr-2 py-1 space-y-0.5">
                         ${subLinks
                           .map(
-                            (sl) => `<button type="button" ${sl.attrs} class="w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer truncate block ${
+                            (sl) => `<button type="button" ${sl.attrs} class="w-full flex items-center justify-between gap-2 text-left px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
                               sl.isActive
                                 ? 'text-amber-300 bg-white/10 font-bold'
                                 : 'text-slate-300/85 hover:text-white hover:bg-white/6 font-medium'
-                            }">${esc(sl.label)}</button>`
+                            }"><span class="truncate">${esc(sl.label)}</span>${
+                              sl.badge
+                                ? `<span title="${esc(sl.badge.title || '')}" class="px-1.5 py-0.5 min-w-[18px] text-center rounded-full text-[9.5px] font-extrabold ${sl.badge.toneClass} tabular-nums shrink-0">${sl.badge.count}</span>`
+                                : ''
+                            }</button>`
                           )
                           .join('')}
                       </div>`
@@ -6651,6 +6942,8 @@ export function renderAppShell(state: PortalState): string {
       ${renderInstallApkModal(state)}
       ${renderModuleLaunchPopupModal(state)}
       ${renderTourRegistrationModal(state)}
+      ${renderDataFormModal(state)}
+      ${renderFormSubmissionsModal(state)}
       ${renderDemoAdBlockHardLockOverlay(state)}
       ${renderAudioGuideFloatingBanner()}
 
@@ -8353,10 +8646,19 @@ function renderAdminContent(state: PortalState): string {
     const catLabelMap: Record<AnnouncementCategory, string> = {
       general: 'General Notice',
       tour: 'School Tour / Trip',
+      form: 'Data / Document Form',
       exam: 'Exam Notice',
       holiday: 'Holiday',
       urgent: 'Urgent Alert',
     };
+    const draftFormFields: DataFormField[] =
+      state.announcementDraftFormFields && state.announcementDraftFormFields.length > 0
+        ? state.announcementDraftFormFields
+        : [
+            { id: 'passport_photo', label: 'Passport Size Photo', type: 'photo', required: true },
+            { id: 'cnic_front', label: 'CNIC / B-Form Front Photo', type: 'photo', required: true },
+            { id: 'cnic_number', label: 'CNIC / B-Form Number', type: 'text', required: true },
+          ];
     const audLabel = (a: SchoolAnnouncement) => {
       if (a.targetAudience === 'teachers') return 'Teachers Only';
       if (a.targetAudience === 'students') return 'Students Only';
@@ -8370,15 +8672,15 @@ function renderAdminContent(state: PortalState): string {
       ${state.currentUser.role==="admin"?`
       <div class="ui-subnav">
         <button type="button" data-nav-tab="reports" class="ui-subnav-btn ui-subnav-btn-idle">Leaves &amp; Backup</button>
-        <button type="button" data-nav-tab="announcements" class="ui-subnav-btn ui-subnav-btn-active">Announcements &amp; Tours</button>
+        <button type="button" data-nav-tab="announcements" class="ui-subnav-btn ui-subnav-btn-active">Announcements, Tours &amp; Forms</button>
         <button type="button" data-nav-tab="profile" class="ui-subnav-btn ui-subnav-btn-idle">School Profile &amp; Logo</button>
       </div>
       `:""}
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Announcements &amp; Tour Notices</h2>
-          <p class="ui-help-line mt-0.5">Send clear notices or school tour plans to everyone, one class, or chosen students and teachers.</p>
+          <h2 class="font-display text-xl font-bold text-slate-900 dark:text-white">Announcements, Tours &amp; Forms</h2>
+          <p class="ui-help-line mt-0.5">Send notices, tour plans, or Google-Form-style document requests (CNIC, passport photos, PDFs — auto-compressed &amp; restored cleanly).</p>
         </div>
       </div>
 
@@ -8399,6 +8701,7 @@ function renderAdminContent(state: PortalState): string {
               <label class="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">Notice Type *</label>
               <select name="category" data-action="announcement-category-change" class="ui-input w-full font-medium">
                 <option value="general" ${draftCategory === 'general' ? 'selected' : ''}>General Notice</option>
+                <option value="form" ${draftCategory === 'form' ? 'selected' : ''}>Data / Document Form</option>
                 <option value="tour" ${draftCategory === 'tour' ? 'selected' : ''}>School Tour / Trip</option>
                 <option value="exam" ${draftCategory === 'exam' ? 'selected' : ''}>Exam Notice</option>
                 <option value="holiday" ${draftCategory === 'holiday' ? 'selected' : ''}>Holiday</option>
@@ -8446,6 +8749,61 @@ function renderAdminContent(state: PortalState): string {
                         </div>`
                       : ''
                   }
+                </div>`
+              : draftCategory === 'form'
+              ? `<div class="p-3.5 rounded-xl bg-sky-50/75 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/70 space-y-3 text-xs">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="font-bold text-[#0a2463] dark:text-amber-300">Form Builder (Google-Form Style)</p>
+                    <input name="formDeadline" type="date" value="${esc(state.announcementDraftFormDeadline || '')}" title="Optional Deadline" class="ui-input h-8 px-2 font-mono text-[11px] w-36" />
+                  </div>
+                  <p class="text-[10.5px] text-slate-600 dark:text-slate-300">Tap a preset below to add quickly, or edit, reorder (↑/↓), and delete any field. Photos &amp; PDFs auto-compress on upload and restore to original format on view/download.</p>
+                  <div class="flex flex-wrap gap-1.5">
+                    ${DEFAULT_DATA_FORM_PRESETS.map(
+                      (p, idx) => `<button type="button" data-form-add-preset="${idx}" class="h-7 px-2 rounded-lg bg-white dark:bg-slate-900 border border-sky-300 dark:border-sky-700 hover:bg-sky-100 dark:hover:bg-sky-900/50 text-[10.5px] font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">+ ${esc(p.label.split(' (')[0])}</button>`
+                    ).join('')}
+                    <button type="button" data-form-add-custom="1" class="h-7 px-2.5 rounded-lg bg-[#0a2463] text-white text-[10.5px] font-bold cursor-pointer">+ Custom Field</button>
+                  </div>
+                  <div class="space-y-2">
+                    ${draftFormFields
+                      .map(
+                        (f, idx) => `<div class="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2" data-draft-form-idx="${idx}">
+                          <div class="flex items-center gap-1.5">
+                            <input type="text" data-draft-form-label="${idx}" value="${esc(f.label)}" placeholder="Field question / label" class="ui-input h-8 flex-1 min-w-0 text-[11px]" />
+                            <button type="button" data-draft-form-move-up="${idx}" ${idx === 0 ? 'disabled' : ''} class="w-7 h-8 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-35 text-xs font-bold cursor-pointer" title="Move Up">↑</button>
+                            <button type="button" data-draft-form-move-down="${idx}" ${idx === draftFormFields.length - 1 ? 'disabled' : ''} class="w-7 h-8 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-35 text-xs font-bold cursor-pointer" title="Move Down">↓</button>
+                            <button type="button" data-draft-form-del="${idx}" class="w-7 h-8 rounded-lg border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 text-xs font-bold cursor-pointer" title="Remove">✕</button>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-2">
+                            <select data-draft-form-type="${idx}" class="ui-input h-8 text-[11px] flex-1 min-w-[140px]">
+                              ${(
+                                [
+                                  ['photo', 'Photo (Auto-Compress)'],
+                                  ['file', 'PDF / Document (Auto-Compress)'],
+                                  ['text', 'Short Text'],
+                                  ['textarea', 'Long Text / Address'],
+                                  ['tel', 'Phone Number'],
+                                  ['number', 'Number'],
+                                  ['date', 'Date'],
+                                  ['select', 'Dropdown Choices'],
+                                ] as Array<[FormFieldType, string]>
+                              )
+                                .map(([val, lbl]) => `<option value="${val}" ${f.type === val ? 'selected' : ''}>${lbl}</option>`)
+                                .join('')}
+                            </select>
+                            <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer px-1">
+                              <input type="checkbox" data-draft-form-req="${idx}" ${f.required ? 'checked' : ''} class="rounded" />
+                              <span>Required</span>
+                            </label>
+                          </div>
+                          ${
+                            f.type === 'select'
+                              ? `<input type="text" data-draft-form-opts="${idx}" value="${esc((f.options || []).join(', '))}" placeholder="Options separated by commas (e.g. Yes, No, Maybe)" class="ui-input h-8 w-full text-[11px]" />`
+                              : ''
+                          }
+                        </div>`
+                      )
+                      .join('')}
+                  </div>
                 </div>`
               : ''
           }
@@ -8612,6 +8970,16 @@ function renderAdminContent(state: PortalState): string {
                                   </div>`
                                 )
                                 .join('')}
+                            </div>`;
+                          })()
+                        : a.category === 'form'
+                        ? (() => {
+                            const subs = (state.formSubmissions || []).filter((s) => s.announcementId === a.id);
+                            return `<div class="pt-2 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <span class="text-slate-600 dark:text-slate-300 font-semibold">${(a.formFields || []).length} field(s)${a.formDeadline ? ` · Due ${esc(a.formDeadline)}` : ''} · <strong>${subs.length} submission(s)</strong></span>
+                              <button type="button" data-open-form-submissions="${esc(a.id)}" class="h-8 px-3 rounded-lg bg-[#0a2463] hover:bg-[#13368a] text-white font-bold cursor-pointer">
+                                View &amp; Download Submissions (${subs.length})
+                              </button>
                             </div>`;
                           })()
                         : ''
@@ -11534,6 +11902,16 @@ function renderTeacherContent(state: PortalState): string {
                         ? `<img src="${esc(a.imageUrl)}" alt="Notice" class="w-full max-h-48 object-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />`
                         : ''
                     }
+                    ${
+                      a.category === 'form'
+                        ? (() => {
+                            const mySub = (state.formSubmissions || []).find(
+                              (s) => s.announcementId === a.id && s.userId.toLowerCase() === state.currentUser.id.toLowerCase()
+                            );
+                            return `<div class="pt-1"><button type="button" data-open-form-modal="${esc(a.id)}" class="h-9 px-3.5 rounded-xl ${mySub ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-[#0a2463] hover:bg-[#13368a] text-white'} text-xs font-bold cursor-pointer">${mySub ? 'Submitted ✓ · Edit Form' : 'Fill & Submit Form →'}</button></div>`;
+                          })()
+                        : ''
+                    }
                   </div>`
                   )
                   .join('')}
@@ -12684,6 +13062,16 @@ function renderStudentContent(state: PortalState): string {
                   ${
                     a.imageUrl
                       ? `<img src="${esc(a.imageUrl)}" alt="Notice" class="w-full max-h-48 object-contain rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />`
+                      : ''
+                  }
+                  ${
+                    a.category === 'form'
+                      ? (() => {
+                          const mySub = (state.formSubmissions || []).find(
+                            (s) => s.announcementId === a.id && s.userId.toLowerCase() === state.currentUser.id.toLowerCase()
+                          );
+                          return `<div class="pt-1"><button type="button" data-open-form-modal="${esc(a.id)}" class="h-9 px-3.5 rounded-xl ${mySub ? 'bg-emerald-600 hover:bg-emerald-700 text-white' : 'bg-[#0a2463] hover:bg-[#13368a] text-white'} text-xs font-bold cursor-pointer">${mySub ? 'Submitted ✓ · Edit Form' : 'Fill & Submit Form →'}</button></div>`;
+                        })()
                       : ''
                   }
                 </div>`
@@ -15614,6 +16002,58 @@ function renderSuperAdminEmailOtpControl(state: PortalState): string {
             }
           </div>
         </div>
+        ${(() => {
+          const lockCfg = overview?.loginLockoutConfig || { enabled: true, maxAttempts: 5, lockHours: 24 };
+          const lockedList = overview?.lockedDevices || [];
+          const activeLocks = lockedList.filter((d) => typeof d.lockedUntilMs === 'number' && d.lockedUntilMs > Date.now());
+          return `<div class="lg:col-span-2 card-surface p-4 space-y-3 border-l-4 border-l-rose-600">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 class="font-display text-sm font-bold text-slate-900 dark:text-white">Device Login Protection (${activeLocks.length} Locked)</h3>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400">Auto-lock devices after repeated failed password attempts within ${lockCfg.lockHours} hours.</p>
+              </div>
+              ${
+                lockedList.length > 0
+                  ? `<button type="button" data-action="unlock-all-devices" class="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer shrink-0">Unlock All</button>`
+                  : ''
+              }
+            </div>
+            <form id="superadmin-lockout-config-form" class="flex flex-wrap items-end gap-2.5 text-xs">
+              <label class="inline-flex items-center gap-2 h-9 px-2.5 rounded-lg bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 cursor-pointer">
+                <input name="enabled" type="checkbox" ${lockCfg.enabled ? 'checked' : ''} class="w-4 h-4 rounded" />
+                <span class="font-semibold">Enabled</span>
+              </label>
+              <div>
+                <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Max Attempts</label>
+                <input name="maxAttempts" type="number" min="3" max="20" value="${lockCfg.maxAttempts}" class="ui-input h-9 w-20 font-mono" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Lock Hours</label>
+                <input name="lockHours" type="number" min="1" max="168" value="${lockCfg.lockHours}" class="ui-input h-9 w-20 font-mono" />
+              </div>
+              <button type="submit" class="ui-btn-primary ui-btn-sm">Save Rule</button>
+            </form>
+            ${
+              lockedList.length === 0
+                ? `<p class="text-[11px] text-slate-500">No devices currently locked or flagged.</p>`
+                : `<div class="divide-y divide-slate-100 dark:divide-slate-800 max-h-40 overflow-y-auto pr-1 text-[11px]">
+                    ${lockedList
+                      .map((d) => {
+                        const isLocked = typeof d.lockedUntilMs === 'number' && d.lockedUntilMs > Date.now();
+                        const remHrs = isLocked ? Math.max(1, Math.ceil(((d.lockedUntilMs || 0) - Date.now()) / 3600_000)) : 0;
+                        return `<div class="py-2 flex items-center justify-between gap-2">
+                          <div class="min-w-0">
+                            <p class="font-semibold text-slate-900 dark:text-white truncate">${isLocked ? `<span class="text-rose-600">LOCKED (${remHrs}h left)</span>` : `<span class="text-amber-600">${d.attempts} failed</span>`} · ${esc(d.lastUserId || 'Unknown ID')}</p>
+                            <p class="text-[10px] font-mono text-slate-500 truncate">${esc(d.ipHint || 'Device')} · ${esc(d.deviceKey.slice(0, 18))}</p>
+                          </div>
+                          <button type="button" data-unlock-device="${esc(d.deviceKey)}" class="h-7 px-2.5 rounded-lg border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold shrink-0 cursor-pointer">Unlock</button>
+                        </div>`;
+                      })
+                      .join('')}
+                  </div>`
+            }
+          </div>`;
+        })()}
       </div>
     </div>
   `;

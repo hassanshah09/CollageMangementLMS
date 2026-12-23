@@ -590,7 +590,60 @@ export type AnnouncementAudience =
   | 'specific_students'
   | 'specific_teachers';
 
-export type AnnouncementCategory = 'general' | 'tour' | 'exam' | 'holiday' | 'urgent';
+export type AnnouncementCategory = 'general' | 'tour' | 'form' | 'exam' | 'holiday' | 'urgent';
+
+export type FormFieldType =
+  | 'text'
+  | 'textarea'
+  | 'tel'
+  | 'number'
+  | 'date'
+  | 'select'
+  | 'photo'
+  | 'file';
+
+export interface DataFormField {
+  id: string;
+  label: string;
+  type: FormFieldType;
+  required?: boolean;
+  options?: string[];
+  acceptHint?: string;
+}
+
+export interface CompressedFilePayload {
+  name: string;
+  mime: string;
+  encoding: 'none' | 'gzip' | 'image';
+  data: string; // data URL for image, base64 for gzip/none
+  originalSize: number;
+  compressedSize: number;
+}
+
+export interface FormSubmissionRecord {
+  id: string;
+  announcementId: string;
+  userId: string;
+  userName: string;
+  userRole: 'student' | 'teacher';
+  className?: string;
+  sectionCode?: string;
+  answers: Record<string, string>;
+  files: Record<string, CompressedFilePayload>;
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt?: string;
+}
+
+export const DEFAULT_DATA_FORM_PRESETS: Array<{ label: string; type: FormFieldType; required: boolean; options?: string[]; acceptHint?: string }> = [
+  { label: 'Passport Size Photo', type: 'photo', required: true, acceptHint: 'Auto-compressed JPG' },
+  { label: 'CNIC / B-Form Front Photo', type: 'photo', required: true, acceptHint: 'Auto-compressed JPG' },
+  { label: 'CNIC / B-Form Back Photo', type: 'photo', required: false, acceptHint: 'Auto-compressed JPG' },
+  { label: 'Birth Certificate / Document (PDF or Image)', type: 'file', required: false, acceptHint: 'PDF or Image, auto-compressed' },
+  { label: 'CNIC / B-Form Number', type: 'text', required: true },
+  { label: 'Parent / Guardian Phone', type: 'tel', required: true },
+  { label: 'Home Address', type: 'textarea', required: false },
+];
 
 export interface TourFormField {
   id: string;
@@ -637,6 +690,8 @@ export interface SchoolAnnouncement {
   tourAccountTitle?: string;
   tourAccountNumber?: string;
   tourIban?: string;
+  formFields?: DataFormField[];
+  formDeadline?: string;
   showAsPopup: boolean;
   createdBy: string;
   createdByName: string;
@@ -1035,6 +1090,19 @@ export interface SuperAdminOverviewPayload {
   emailLogs?: DispatchEmailLog[];
   whatsappLogs?: DispatchWhatsAppLog[];
   otpBypassEnabled?: boolean;
+  loginLockoutConfig?: {
+    enabled: boolean;
+    maxAttempts: number;
+    lockHours: number;
+  };
+  lockedDevices?: Array<{
+    deviceKey: string;
+    attempts: number;
+    lastAttemptAtMs: number;
+    lastUserId?: string;
+    lockedUntilMs?: number;
+    ipHint?: string;
+  }>;
   brevoStatus?: {
     configured: boolean;
     maskedApiKey?: string;

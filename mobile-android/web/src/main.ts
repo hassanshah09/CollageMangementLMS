@@ -34,17 +34,25 @@ import './portal/coordination.css';
 import './index.css';
 import './portal/campus.css';
 import {
+  compressFileForForm,
+  downloadCompressedFileOriginal,
+  formatByteSize,
+} from './utils/fileCodec';
+import {
   AnnouncementAudience,
   AnnouncementCategory,
   ASSETS,
   AttendanceStatus,
   calculateSaasSubscriptionQuote,
   CloudDbProvider,
+  CompressedFilePayload,
   CourseMaterialType,
   CoursePdfAccessMode,
   CustomerPaymentMethod,
   CustomerSubscriptionRequest,
+  DataFormField,
   DEFAULT_ANNUAL_LEAVE_LIMIT,
+  DEFAULT_DATA_FORM_PRESETS,
   DEFAULT_SAAS_LANDING_CONFIG,
   DEFAULT_SAAS_PRICING_FORMULA,
   DEFAULT_TEACHER_ANNUAL_LEAVE_LIMIT,
@@ -52,6 +60,7 @@ import {
   ExamMarkRow,
   FEATURE_ONBOARDING_VERSION,
   FeeChallan,
+  FormFieldType,
   formatSchoolUserId,
   formatUserDisplayName,
   getTodayDateKey,
@@ -507,6 +516,7 @@ const state: PortalState = {
   setupAdminName: 'Tariq Mahmood',
   setupAdminPassword: '',
   loginError: null,
+  deviceLoginLock: null,
   schoolLockNotice: null,
   passwordModalUser: null,
   bulkPasswordScope: 'all',
@@ -530,9 +540,20 @@ const state: PortalState = {
   announcementDraftTourAccNumber: '',
   announcementDraftTourIban: '',
   announcementDraftTourFields: [],
+  announcementDraftFormFields: [
+    { id: 'passport_photo', label: 'Passport Size Photo', type: 'photo', required: true },
+    { id: 'cnic_front', label: 'CNIC / B-Form Front Photo', type: 'photo', required: true },
+    { id: 'cnic_number', label: 'CNIC / B-Form Number', type: 'text', required: true },
+  ],
+  announcementDraftFormDeadline: '',
   tourRegistrations: [],
+  formSubmissions: [],
   activeTourModalAnnId: null,
   activeTourModalStep: 1,
+  activeFormModalAnnId: null,
+  activeFormDraftFiles: {},
+  activeFormCompressingField: null,
+  viewFormSubmissionsAnnId: null,
   adminNewUserRole: 'student',
   adminNewUserNumber: '',
   bulkProvisionRole: 'student',
@@ -2852,6 +2873,7 @@ async function api(path: string, opts: RequestInit = {}) {
     ...((opts.headers as Record<string, string>) || {}),
   };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  if (state.deviceId) headers['X-MarkIt-Device-Id'] = state.deviceId;
   try {
     let resp = await fetch(buildApiUrl(path), { ...opts, headers });
     let contentType = (resp.headers.get('content-type') || '').toLowerCase();
@@ -2863,12 +2885,16 @@ async function api(path: string, opts: RequestInit = {}) {
     }
     if (!contentType.includes('application/json')) {
       state.backendUnreachable = true;
+      const friendly =
+        path === '/api/auth/login'
+          ? resp.status === 401
+            ? 'Invalid ID or password.'
+            : 'Unable to sign in right now. Please try again.'
+          : 'Unable to reach the server right now. Please try again.';
       return {
         ok: false,
         status: resp.status,
-        data: {
-          error: `Backend API returned HTTP ${resp.status || 500} instead of JSON.`,
-        },
+        data: { error: friendly },
         networkError: false,
       };
     }
@@ -2890,6 +2916,29 @@ async function api(path: string, opts: RequestInit = {}) {
         rechargePhone: data.rechargePhone,
         rechargeMessage: data.rechargeMessage,
       });
+    }
+    if (!resp.ok && data && typeof data === 'object') {
+      const rawErr = String((data as Record<string, unknown>).error || '').trim();
+      const isLogin = path === '/api/auth/login';
+      const isLockedOrMulti =
+        Boolean((data as Record<string, unknown>).deviceLocked) ||
+        Boolean((data as Record<string, unknown>).requiresSchoolSelection) ||
+        Boolean((data as Record<string, unknown>).schoolLocked) ||
+        Boolean((data as Record<string, unknown>).feeLocked);
+      if (isLogin && !isLockedOrMulti) {
+        if (
+          resp.status === 401 ||
+          !rawErr ||
+          /\bHTTP\s*\d+|invalid credentials|unauthorized|request failed|wrong password/i.test(rawErr)
+        ) {
+          (data as Record<string, unknown>).error = 'Invalid ID or password.';
+        }
+      } else if (/\bHTTP\s*\d+/i.test(rawErr)) {
+        (data as Record<string, unknown>).error =
+          resp.status === 401
+            ? 'Session expired. Please sign in again.'
+            : 'Something went wrong. Please try again.';
+      }
     }
     return { ok: resp.ok, status: resp.status, data, networkError: false };
   } catch {
@@ -2979,6 +3028,7 @@ function applyWorkspace(payload: { user: UserProfile; workspace: Record<string, 
   state.notifications = w.notifications || [];
   state.announcements = w.announcements || [];
   state.tourRegistrations = w.tourRegistrations || [];
+  state.formSubmissions = w.formSubmissions || [];
   state.studentRecentDays = w.studentRecentDays || [];
   state.studentSubjects = w.studentSubjects || [];
   state.courseMaterials = w.courseMaterials || [];
@@ -3909,6 +3959,17 @@ async function handleSignOut() {
   state.announcementDraftTourDate = '';
   state.announcementDraftTourDest = '';
   state.announcementDraftTourFee = '';
+  state.announcementDraftFormFields = [
+    { id: 'passport_photo', label: 'Passport Size Photo', type: 'photo', required: true },
+    { id: 'cnic_front', label: 'CNIC / B-Form Front Photo', type: 'photo', required: true },
+    { id: 'cnic_number', label: 'CNIC / B-Form Number', type: 'text', required: true },
+  ];
+  state.announcementDraftFormDeadline = '';
+  state.formSubmissions = [];
+  state.activeFormModalAnnId = null;
+  state.activeFormDraftFiles = {};
+  state.activeFormCompressingField = null;
+  state.viewFormSubmissionsAnnId = null;
   state.headBranches = [];
   state.mobileDrawerOpen = false;
   state.notifPanelOpen = false;
@@ -4067,6 +4128,7 @@ function bindEvents() {
       localStorage.setItem('markit_onboarding_done', '1');
       alertedNotifIds.clear();
       state.loginError = null;
+      state.deviceLoginLock = null;
       state.schoolLockNotice = null;
       state.feeLockNotice = null;
       state.loginUserId = '';
@@ -4124,13 +4186,28 @@ function bindEvents() {
       state.feeLockNotice = null;
       state.loginError = null;
       render();
+    } else if (res.status === 429 || res.data?.deviceLocked) {
+      state.deviceLoginLock = {
+        locked: true,
+        lockedUntilMs: res.data?.lockedUntilMs,
+        remainingMs: res.data?.remainingMs,
+        message:
+          res.data?.error ||
+          'Too many failed login attempts. This device is locked for 24 hours.',
+      };
+      state.loginError = null;
+      render();
     } else if (res.data?.requiresSchoolSelection) {
       state.matchingSchoolsForLogin = res.data.matchingSchools || [];
       state.selectedLoginSchoolId = state.matchingSchoolsForLogin[0]?.id || '';
       state.loginError = res.data.error || 'Please select your school campus';
       render();
     } else {
-      state.loginError = res.data?.error || 'Invalid credentials';
+      const rawErr = String(res.data?.error || '').trim();
+      state.loginError =
+        !rawErr || /\bHTTP\s*\d+/i.test(rawErr) || /^Invalid credentials$/i.test(rawErr)
+          ? 'Invalid ID or password.'
+          : rawErr;
       render();
     }
   });
@@ -4320,6 +4397,30 @@ function bindEvents() {
     const tourAccountNumber = String(fd.get('tourAccountNumber') || '').trim() || undefined;
     const tourIban = String(fd.get('tourIban') || '').trim() || undefined;
     const showAsPopup = form.querySelector<HTMLInputElement>('input[name="showAsPopup"]')?.checked ?? true;
+    const formDeadline = String(fd.get('formDeadline') || state.announcementDraftFormDeadline || '').trim() || undefined;
+    const sanitizedFormFields: DataFormField[] = (state.announcementDraftFormFields || [])
+      .map((f, idx) => {
+        const label = String(f.label || '').trim();
+        if (!label) return null;
+        const rawId = String(f.id || '').trim() || label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+        const id = rawId || `field_${idx + 1}`;
+        const options =
+          f.type === 'select'
+            ? (f.options || []).map((o) => String(o).trim()).filter(Boolean)
+            : undefined;
+        return {
+          id,
+          label,
+          type: f.type,
+          required: Boolean(f.required),
+          ...(options && options.length > 0 ? { options } : {}),
+        } as DataFormField;
+      })
+      .filter((x): x is DataFormField => Boolean(x));
+    if (category === 'form' && sanitizedFormFields.length === 0) {
+      showToast('Please add at least one field to the form');
+      return;
+    }
     if ((targetAudience === 'specific_students' || targetAudience === 'specific_teachers') && targetUserIds.length === 0) {
       showToast('Please select at least one recipient first');
       return;
@@ -4346,6 +4447,8 @@ function bindEvents() {
         tourAccountTitle: category === 'tour' && tourUseCustomAccount ? tourAccountTitle : undefined,
         tourAccountNumber: category === 'tour' && tourUseCustomAccount ? tourAccountNumber : undefined,
         tourIban: category === 'tour' && tourUseCustomAccount ? tourIban : undefined,
+        formFields: category === 'form' ? sanitizedFormFields : undefined,
+        formDeadline: category === 'form' ? formDeadline : undefined,
         showAsPopup,
       }),
     });
@@ -4364,8 +4467,14 @@ function bindEvents() {
       state.announcementDraftTourAccNumber = '';
       state.announcementDraftTourIban = '';
       state.announcementDraftTourFields = [];
+      state.announcementDraftFormFields = [
+        { id: 'passport_photo', label: 'Passport Size Photo', type: 'photo', required: true },
+        { id: 'cnic_front', label: 'CNIC / B-Form Front Photo', type: 'photo', required: true },
+        { id: 'cnic_number', label: 'CNIC / B-Form Number', type: 'text', required: true },
+      ];
+      state.announcementDraftFormDeadline = '';
       await reloadWorkspace();
-      showToast('Notice sent & push alerts delivered!');
+      showToast(category === 'form' ? 'Form published & sent to recipients!' : 'Notice sent & push alerts delivered!');
     } else {
       render();
       showToast(res.data?.error || 'Could not publish notice');
@@ -4885,6 +4994,60 @@ function bindEvents() {
       const tab = btn.getAttribute('data-demo-gate-tab') === 'login' ? 'login' : 'request';
       state.demoGateTab = tab;
       state.demoStatusBanner = null;
+      render();
+    };
+  });
+
+  document.getElementById('superadmin-lockout-config-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target as HTMLFormElement;
+    const fd = new FormData(form);
+    const enabled = form.querySelector<HTMLInputElement>('input[name="enabled"]')?.checked ?? true;
+    const maxAttempts = Number(fd.get('maxAttempts') || 5);
+    const lockHours = Number(fd.get('lockHours') || 24);
+    const res = await api('/api/superadmin/security', {
+      method: 'POST',
+      body: JSON.stringify({ loginLockoutConfig: { enabled, maxAttempts, lockHours } }),
+    });
+    if (res.ok && res.data?.overview) {
+      state.superAdminOverview = res.data.overview;
+      showToast(`Login lockout updated: ${maxAttempts} attempts → ${lockHours}h lock.`);
+    } else {
+      showToast(res.data?.error || 'Could not update lockout rule.');
+    }
+    render();
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-unlock-device]').forEach((btn) => {
+    btn.onclick = async () => {
+      const unlockDeviceKey = btn.dataset.unlockDevice;
+      if (!unlockDeviceKey) return;
+      const res = await api('/api/superadmin/security', {
+        method: 'POST',
+        body: JSON.stringify({ unlockDeviceKey }),
+      });
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast('Device unlocked!');
+      } else {
+        showToast(res.data?.error || 'Could not unlock device.');
+      }
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-action="unlock-all-devices"]').forEach((btn) => {
+    btn.onclick = async () => {
+      const res = await api('/api/superadmin/security', {
+        method: 'POST',
+        body: JSON.stringify({ unlockAllDevices: true }),
+      });
+      if (res.ok && res.data?.overview) {
+        state.superAdminOverview = res.data.overview;
+        showToast('All locked devices cleared!');
+      } else {
+        showToast(res.data?.error || 'Could not clear locked devices.');
+      }
       render();
     };
   });
@@ -9136,11 +9299,322 @@ function bindEvents() {
     el.onclick = async () => {
       const id = el.dataset.ackAnnouncement;
       if (!id) return;
+      const openFormId = el.dataset.openFormModal;
       state.announcements = state.announcements.map((a) =>
         a.id === id ? { ...a, acknowledgedBy: [...(a.acknowledgedBy || []), state.currentUser.id] } : a
       );
+      if (openFormId) {
+        state.activeFormModalAnnId = openFormId;
+        state.activeFormDraftFiles = {};
+        state.activeFormCompressingField = null;
+      }
       render();
       await api(`/api/announcements/${encodeURIComponent(id)}/ack`, { method: 'POST' });
+    };
+  });
+
+  // Google-Form-style Data / Document Form Builder controls (Admin & Coordinator)
+  const ensureDraftFormFields = (): DataFormField[] => {
+    if (!Array.isArray(state.announcementDraftFormFields)) {
+      state.announcementDraftFormFields = [];
+    }
+    return state.announcementDraftFormFields;
+  };
+
+  document.querySelectorAll<HTMLElement>('[data-form-add-preset]').forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.formAddPreset);
+      const preset = DEFAULT_DATA_FORM_PRESETS[idx];
+      if (!preset) return;
+      const fields = ensureDraftFormFields();
+      const baseSlug =
+        preset.label
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '_')
+          .replace(/^_|_$/g, '') || `field_${fields.length + 1}`;
+      const uniqueSuffix = fields.some((f) => f.id === baseSlug) ? `_${Date.now().toString(36).slice(-4)}` : '';
+      fields.push({
+        label: preset.label,
+        type: preset.type,
+        required: preset.required,
+        id: `${baseSlug}${uniqueSuffix}`,
+        ...(preset.options ? { options: [...preset.options] } : {}),
+        ...(preset.acceptHint ? { acceptHint: preset.acceptHint } : {}),
+      });
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-form-add-custom]').forEach((btn) => {
+    btn.onclick = () => {
+      const fields = ensureDraftFormFields();
+      fields.push({
+        id: `custom_${Date.now().toString(36)}`,
+        label: 'New Field',
+        type: 'text',
+        required: false,
+      });
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-draft-form-label]').forEach((inp) => {
+    inp.oninput = () => {
+      const idx = Number(inp.dataset.draftFormLabel);
+      const fields = ensureDraftFormFields();
+      if (fields[idx]) fields[idx].label = inp.value;
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-draft-form-opts]').forEach((inp) => {
+    inp.oninput = () => {
+      const idx = Number(inp.dataset.draftFormOpts);
+      const fields = ensureDraftFormFields();
+      if (fields[idx]) {
+        fields[idx].options = inp.value
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLSelectElement>('[data-draft-form-type]').forEach((sel) => {
+    sel.onchange = () => {
+      const idx = Number(sel.dataset.draftFormType);
+      const fields = ensureDraftFormFields();
+      if (fields[idx]) {
+        fields[idx].type = sel.value as FormFieldType;
+        if (fields[idx].type === 'select' && (!fields[idx].options || fields[idx].options!.length === 0)) {
+          fields[idx].options = ['Option 1', 'Option 2'];
+        }
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-draft-form-req]').forEach((chk) => {
+    chk.onchange = () => {
+      const idx = Number(chk.dataset.draftFormReq);
+      const fields = ensureDraftFormFields();
+      if (fields[idx]) fields[idx].required = chk.checked;
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-draft-form-move-up]').forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.draftFormMoveUp);
+      const fields = ensureDraftFormFields();
+      if (idx > 0 && idx < fields.length) {
+        const tmp = fields[idx - 1];
+        fields[idx - 1] = fields[idx];
+        fields[idx] = tmp;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-draft-form-move-down]').forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.draftFormMoveDown);
+      const fields = ensureDraftFormFields();
+      if (idx >= 0 && idx < fields.length - 1) {
+        const tmp = fields[idx + 1];
+        fields[idx + 1] = fields[idx];
+        fields[idx] = tmp;
+        render();
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-draft-form-del]').forEach((btn) => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.draftFormDel);
+      const fields = ensureDraftFormFields();
+      if (idx >= 0 && idx < fields.length) {
+        fields.splice(idx, 1);
+        render();
+      }
+    };
+  });
+
+  const formDeadlineInput = document.querySelector<HTMLInputElement>('input[name="formDeadline"]');
+  if (formDeadlineInput) {
+    formDeadlineInput.onchange = () => {
+      state.announcementDraftFormDeadline = formDeadlineInput.value;
+    };
+  }
+
+  // Student & Teacher Data Form Modal
+  document.querySelectorAll<HTMLElement>('[data-open-form-modal]').forEach((btn) => {
+    if (btn.dataset.ackAnnouncement) return;
+    btn.onclick = () => {
+      const annId = btn.dataset.openFormModal || null;
+      if (!annId) return;
+      state.activeFormModalAnnId = annId;
+      state.activeFormDraftFiles = {};
+      state.activeFormCompressingField = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-close-form-modal]').forEach((btn) => {
+    btn.onclick = () => {
+      state.activeFormModalAnnId = null;
+      state.activeFormDraftFiles = {};
+      state.activeFormCompressingField = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLInputElement>('[data-form-file-input]').forEach((input) => {
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      const fieldId = input.dataset.formFileInput || '';
+      const kind = (input.dataset.formFileKind === 'photo' ? 'photo' : 'file') as 'photo' | 'file';
+      if (!file || !fieldId) return;
+      const modalForm = document.getElementById('user-data-form-submit') as HTMLFormElement | null;
+      const preserveValues = new Map<string, string>();
+      const restoreFormValues = () => {
+        const nextForm = document.getElementById('user-data-form-submit') as HTMLFormElement | null;
+        if (!nextForm) return;
+        preserveValues.forEach((val, name) => {
+          const el = nextForm.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+          if (el && el.type !== 'file') el.value = val;
+        });
+      };
+      if (modalForm) {
+        modalForm.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input[name^="df_"], textarea[name^="df_"], select[name^="df_"]').forEach((el) => {
+          preserveValues.set(el.name, el.value);
+        });
+      }
+      state.activeFormCompressingField = fieldId;
+      render();
+      restoreFormValues();
+      try {
+        const payload = await compressFileForForm(file, kind);
+        state.activeFormDraftFiles = {
+          ...(state.activeFormDraftFiles || {}),
+          [fieldId]: payload,
+        };
+        const savedPct =
+          payload.originalSize > 0
+            ? Math.max(0, Math.round((1 - payload.compressedSize / payload.originalSize) * 100))
+            : 0;
+        showToast(
+          `Ready: ${formatByteSize(payload.originalSize)} → ${formatByteSize(payload.compressedSize)}${savedPct > 0 ? ` (${savedPct}% smaller)` : ''}`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not process file');
+      } finally {
+        state.activeFormCompressingField = null;
+        input.value = '';
+        render();
+        restoreFormValues();
+      }
+    };
+  });
+
+  document.getElementById('user-data-form-submit')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (state.busyAction === 'submit-data-form') return;
+    const form = e.target as HTMLFormElement;
+    const annId = form.dataset.formAnnId || state.activeFormModalAnnId;
+    if (!annId) return;
+    const ann = (state.announcements || []).find((a) => a.id === annId);
+    if (!ann) return;
+    const existing = (state.formSubmissions || []).find(
+      (s) =>
+        s.announcementId === annId &&
+        s.userId.toLowerCase() === (state.currentUser?.id || '').toLowerCase()
+    );
+    const fd = new FormData(form);
+    const answers: Record<string, string> = {};
+    const files: Record<string, CompressedFilePayload> = {
+      ...(existing?.files || {}),
+      ...(state.activeFormDraftFiles || {}),
+    };
+    for (const field of ann.formFields || []) {
+      if (field.type === 'photo' || field.type === 'file') {
+        if (field.required && !files[field.id]) {
+          showToast(`Please upload "${field.label}"`);
+          return;
+        }
+      } else {
+        const val = String(fd.get(`df_${field.id}`) || '').trim();
+        if (field.required && !val) {
+          showToast(`Please fill "${field.label}"`);
+          return;
+        }
+        answers[field.id] = val;
+      }
+    }
+    state.busyAction = 'submit-data-form';
+    render();
+    const res = await api(`/api/forms/${encodeURIComponent(annId)}/submit`, {
+      method: 'POST',
+      body: JSON.stringify({ answers, files }),
+    });
+    state.busyAction = null;
+    if (res.ok) {
+      state.activeFormModalAnnId = null;
+      state.activeFormDraftFiles = {};
+      state.activeFormCompressingField = null;
+      await reloadWorkspace();
+      showToast('Form submitted successfully!');
+    } else {
+      render();
+      showToast(res.data?.error || 'Could not submit form');
+    }
+  });
+
+  // Admin & Coordinator Submissions Viewer Modal
+  document.querySelectorAll<HTMLElement>('[data-open-form-submissions]').forEach((btn) => {
+    btn.onclick = () => {
+      state.viewFormSubmissionsAnnId = btn.dataset.openFormSubmissions || null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-close-form-submissions]').forEach((btn) => {
+    btn.onclick = () => {
+      state.viewFormSubmissionsAnnId = null;
+      render();
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-download-form-file-sub]').forEach((btn) => {
+    btn.onclick = async () => {
+      const subId = btn.dataset.downloadFormFileSub || '';
+      const fieldKey = btn.dataset.downloadFormFileKey || '';
+      const sub = (state.formSubmissions || []).find((s) => s.id === subId);
+      const payload = sub?.files?.[fieldKey];
+      if (!payload) {
+        showToast('File not found');
+        return;
+      }
+      try {
+        await downloadCompressedFileOriginal(payload);
+        showToast(`Restored original file: ${payload.name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not restore file');
+      }
+    };
+  });
+
+  document.querySelectorAll<HTMLElement>('[data-delete-form-submission]').forEach((btn) => {
+    btn.onclick = async () => {
+      const subId = btn.dataset.deleteFormSubmission || '';
+      if (!subId) return;
+      const res = await api(`/api/admin/forms/submissions/${encodeURIComponent(subId)}`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        await reloadWorkspace();
+        showToast('Submission removed');
+      } else {
+        showToast(res.data?.error || 'Could not remove submission');
+      }
     };
   });
 
@@ -15381,4 +15855,26 @@ function openHxAIQuickChatPopup() {
   });
 }
 
-void bootstrap();
+async function checkDeviceLockStatus() {
+  if (state.isAuthenticated || state.isDemoMode) return;
+  try {
+    const q = state.deviceId ? `?deviceId=${encodeURIComponent(state.deviceId)}` : '';
+    const res = await api(`/api/auth/device-lock-status${q}`);
+    if (res.ok && res.data?.locked) {
+      const hrs = Math.max(1, Math.ceil((Number(res.data.remainingMs) || 3600_000) / 3600_000));
+      state.deviceLoginLock = {
+        locked: true,
+        lockedUntilMs: res.data.lockedUntilMs,
+        remainingMs: res.data.remainingMs,
+        message: `Too many failed login attempts. This device is locked for ${res.data.lockHours || 24} hours (try again in about ${hrs}h).`,
+      };
+      render();
+    }
+  } catch {
+    // Non-blocking check
+  }
+}
+
+void bootstrap().then(() => {
+  void checkDeviceLockStatus();
+});
