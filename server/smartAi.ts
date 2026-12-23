@@ -688,3 +688,76 @@ export async function analyzeAssignmentForChecking(
     };
   }
 }
+
+let cachedAudioAi: GoogleGenAI | null = null;
+let cachedAudioApiKey = '';
+
+function getAudioGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (!cachedAudioAi || cachedAudioApiKey !== apiKey) {
+    cachedAudioApiKey = apiKey;
+    cachedAudioAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedAudioAi;
+}
+
+export async function transcribeVoiceAudio(params: {
+  audioDataUrl: string;
+  mode: SmartLanguageMode;
+  subjectName?: string;
+  className?: string;
+}): Promise<{ ok: boolean; transcript: string; needsKey?: boolean; error?: string }> {
+  const m = /^data:(audio\/[a-zA-Z0-9.+-]+)(?:;codecs=[^;,]+)?;base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+    String(params.audioDataUrl || '').trim(),
+  );
+  if (!m) {
+    return { ok: false, transcript: '', error: 'Unsupported or empty audio recording.' };
+  }
+  const mimeType = m[1].toLowerCase();
+  const base64Data = m[2].replace(/\s+/g, '');
+  if (!base64Data || base64Data.length > 8_000_000) {
+    return { ok: false, transcript: '', error: 'Audio clip too large or empty.' };
+  }
+  const audioAi = getAudioGeminiClient();
+  if (!audioAi) {
+    return { ok: false, transcript: '', needsKey: true, error: 'Voice transcription AI key unavailable.' };
+  }
+  const langPrompt =
+    params.mode === 'urdu'
+      ? 'Transcribe this teacher classroom audio accurately into Urdu script (or clean Urdu/English terms spoken, preserving any cue like "Today\'s diary" or "آج کی ڈائری" verbatim). Return ONLY the spoken transcript text with no extra commentary.'
+      : 'Transcribe this teacher classroom audio accurately into clean English (or translate any Roman Urdu / Urdu spoken clearly into English while keeping any cue like "Today\'s Diary:" or "Homework:" intact). Return ONLY the transcript text with no extra commentary.';
+  try {
+    const interaction = await audioAi.interactions.create({
+      model: 'gemini-3.5-transcribe',
+      input: [
+        {
+          type: 'audio',
+          data: base64Data,
+          mime_type: mimeType,
+        },
+        {
+          type: 'text',
+          text: `${langPrompt}${params.subjectName ? ` Subject context: ${params.subjectName}.` : ''}${params.className ? ` Class: ${params.className}.` : ''}`,
+        },
+      ],
+      store: false,
+    });
+    const transcript = (interaction.output_text || '').trim();
+    if (!transcript) {
+      return { ok: false, transcript: '', error: 'No speech detected in audio recording.' };
+    }
+    return { ok: true, transcript };
+  } catch (err) {
+    return {
+      ok: false,
+      transcript: '',
+      error: err instanceof Error ? err.message : 'Audio transcription failed.',
+    };
+  }
+}
+

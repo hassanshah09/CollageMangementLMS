@@ -64,6 +64,7 @@ import {
 import {
   analyzeAssignmentForChecking,
   processSmartVoiceAndText,
+  transcribeVoiceAudio,
 } from './smartAi.ts';
 import { MarkItStore, type PersistedSession, type StoredUserRecord } from './store.ts';
 import {
@@ -3967,27 +3968,66 @@ async function runMarkItApi(req: Request, ctx: ApiContext): Promise<Response | n
       return jsonResponse({ error: result.error }, 400, cors);
     }
 
-    const pushTitle = result.item.materialType === 'diary'
-      ? `Today's Diary · ${result.item.subjectName}`
-      : result.item.hasDiary
-      ? `New ${result.item.subjectName} Lesson & Diary`
-      : `New ${result.item.subjectName} Course`;
+    const item = result.item;
+    const lessonSummary =
+      item.voiceBullets?.[0] ||
+      (!item.hasDiary ? item.textContent?.split(/\r?\n/)[0]?.replace(/^[•\-\*]\s*/, '') : '') ||
+      item.title;
+    const diarySummary = item.diaryBullets?.[0] || item.diaryText?.split(/\r?\n/)[0]?.replace(/^[•\-\*]\s*/, '') || '';
+    const hasLessonPart = item.materialType !== 'diary' && (Boolean(item.voiceBullets?.length) || !item.hasDiary);
+
+    const pushTitle =
+      item.materialType === 'diary'
+        ? `Today's Diary · ${item.subjectName} (${item.className})`
+        : item.hasDiary && hasLessonPart
+        ? `Course & Today's Diary · ${item.subjectName} (${item.className})`
+        : item.hasDiary
+        ? `Today's Diary · ${item.subjectName} (${item.className})`
+        : `Class Course Update · ${item.subjectName} (${item.className})`;
+
+    const pushBody =
+      item.materialType === 'diary'
+        ? `Today's Diary: ${String(diarySummary || item.title).slice(0, 120)} · Uploaded by ${result.teacherName}.`
+        : item.hasDiary && hasLessonPart
+        ? `Studied in class today: ${String(lessonSummary).slice(0, 75)}. Today's Diary: ${String(diarySummary).slice(0, 75)} (${result.teacherName}).`
+        : `Studied in class today: ${String(lessonSummary || item.title).slice(0, 120)} · Uploaded by ${result.teacherName}.`;
 
     broadcastForSchool(
       auth.tenant.id,
       auth.store,
       {
         kind: 'course:uploaded',
-        message: `${result.teacherName} uploaded ${result.item.subjectName} (${result.item.className}): ${result.item.title}`,
+        message: `${result.teacherName} uploaded ${item.subjectName} (${item.className}): ${item.title}`,
       },
       {
         title: pushTitle,
-        body: `${result.teacherName} uploaded "${result.item.title}" for ${result.item.className}.`,
+        body: pushBody,
         targetUserIds: ['admin', ...result.recipientStudentIds],
       }
     );
 
     return jsonResponse({ ok: true, item: result.item }, 200, cors);
+  }
+
+  if (method === 'POST' && path === '/api/voice/transcribe') {
+    const auth = authenticateRequest(req, manager, cors);
+    if (auth instanceof Response) return auth;
+    const body = await readJsonBody<{
+      audioDataUrl?: string;
+      lang?: string;
+      mode?: string;
+      subjectName?: string;
+      className?: string;
+    }>(req);
+    const mode =
+      body.mode === 'urdu' || body.lang === 'ur-PK' || body.lang === 'ur' ? 'urdu' : 'english';
+    const result = await transcribeVoiceAudio({
+      audioDataUrl: String(body.audioDataUrl || ''),
+      mode,
+      subjectName: typeof body.subjectName === 'string' ? body.subjectName : undefined,
+      className: typeof body.className === 'string' ? body.className : undefined,
+    });
+    return jsonResponse(result, result.ok ? 200 : result.needsKey ? 503 : 422, cors);
   }
 
   if (method === 'POST' && path === '/api/voice/process') {

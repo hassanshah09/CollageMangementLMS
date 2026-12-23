@@ -1988,15 +1988,23 @@ export async function handleDemoApiRequest(
     const enrolledStudents = demo.users.filter(
       (u) => u.role === 'student' && (!u.className || u.className === subj.className)
     );
+    const lessonSummary = finalLessonBullets[0] || (!mat.hasDiary ? mat.title : '');
+    const diarySummary = mat.diaryBullets?.[0] || mat.title;
+    const hasLessonPart = finalMatType !== 'diary' && (finalLessonBullets.length > 0 || !mat.hasDiary);
     const notifTitle =
       finalMatType === 'assignment'
         ? `New Assignment: ${subj.subjectName}`
-        : mat.hasDiary
-        ? `Today's Diary: ${subj.subjectName}`
-        : `New Course Upload: ${subj.subjectName}`;
-    const notifMsg = mat.hasDiary && mat.diaryBullets?.[0]
-      ? `${me.name} uploaded ${subj.subjectName} — Diary: ${mat.diaryBullets[0]}`
-      : `${me.name} uploaded "${mat.title}" for ${subj.className} (${subj.subjectName}).`;
+        : finalMatType === 'diary'
+        ? `Today's Diary · ${subj.subjectName} (${subj.className})`
+        : mat.hasDiary && hasLessonPart
+        ? `Course & Today's Diary · ${subj.subjectName}`
+        : `Class Course Update · ${subj.subjectName}`;
+    const notifMsg =
+      finalMatType === 'diary'
+        ? `Today's Diary (${subj.subjectName}): ${diarySummary}. Uploaded by ${me.name} for parents & students.`
+        : mat.hasDiary && hasLessonPart
+        ? `Studied in class today: ${lessonSummary}. Today's Diary: ${diarySummary}. Uploaded by ${me.name}.`
+        : `Studied in class today (${subj.subjectName}): ${lessonSummary || mat.title}. Uploaded by ${me.name}.`;
     for (const stu of enrolledStudents) {
       demo.notifications.unshift({
         id: `dn-crs-${Date.now()}-${stu.id}`,
@@ -2009,7 +2017,7 @@ export async function handleDemoApiRequest(
       });
     }
 
-    return okResp({ ok: true, material: mat });
+    return okResp({ ok: true, material: mat, item: mat });
   }
 
   if (pathname.startsWith('/api/courses/') && pathname.endsWith('/submissions') && method === 'POST') {

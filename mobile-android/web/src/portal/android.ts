@@ -203,7 +203,27 @@ export function syncAndroidAdMobConfig(
   });
 }
 
+if (typeof window !== 'undefined') {
+  Object.assign(window, {
+    voiceResult: (text: string) => {
+      const done = callback;
+      callback = undefined;
+      done?.(text);
+    },
+  });
+}
+
 export function startAndroidVoice(lang: string, done: (text: string) => void) {
+  const win = typeof window !== 'undefined' ? (window as any) : null;
+  if (typeof win?.AndroidAlertsBridge?.startVoice === 'function') {
+    try {
+      callback = done;
+      win.AndroidAlertsBridge.startVoice(lang || 'en-US');
+      return true;
+    } catch {
+      callback = undefined;
+    }
+  }
   if (!port) return false;
   callback = done;
   port.postMessage(JSON.stringify({ type: 'voice', lang }));
@@ -286,13 +306,6 @@ window.addEventListener('message', (event) => {
   if (event.data !== 'campus-port' || event.source || !event.ports.length || port || window.top !== window)
     return;
   port = event.ports[0];
-  Object.assign(window, {
-    voiceResult: (text: string) => {
-      const done = callback;
-      callback = undefined;
-      done?.(text);
-    },
-  });
   const send = (data: object) => port?.postMessage(JSON.stringify(data));
   // Flush any bind call that ran before the WebMessagePort handshake completed
   if (pendingBind) {

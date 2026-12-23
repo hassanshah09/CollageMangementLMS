@@ -81,10 +81,10 @@ export interface ExtractedDiaryResult {
 }
 
 const DIARY_INLINE_CUE_RE =
-  /(?:^|[\s،,.!؟۔\-•:])(?:today['’]?s?\s+diary|today\s+diary|daily\s+diary|class\s+diary|home\s*work|hw|diary|aaj\s+ki\s+diary|aj\s+ki\s+diary|aaj\s+ka\s+kaam|ghar\s+ka\s+kaam|آج\s+کی\s+ڈائری|ڈائری|آج\s+کا\s+کام|ہوم\s+ورک|گھر\s+کا\s+کام)\b\s*[:\-–،.]*\s*/i;
+  /(?:^|[\s،,.!؟۔\-•:])(?:today['’]?s?\s+diar(?:y|ies)|todays\s+diar(?:y|ies)|daily\s+diar(?:y|ies)|class\s+diar(?:y|ies)|diar(?:y|ies)\s+(?:for|of)\s+today|home\s*work|hw|diar(?:y|ies)|aaj\s+ki\s+diar(?:y|ies)|aj\s+ki\s+diar(?:y|ies)|aaj\s+ka\s+kaam|aj\s+ka\s+kaam|ghar\s+ka\s+kaam|آج\s+کی\s+ڈائری(?:ز)?|ڈائری(?:ز)?|آج\s+کا\s+کام|ہوم\s+ورک|گھر\s+کا\s+کام)\b\s*[:\-–،.]*\s*/i;
 
 const DIARY_MARKER_LINE_RE =
-  /^(?:today['’]?s?\s+diary|today\s+diary|daily\s+diary|class\s+diary|home\s*work|hw|diary|aaj\s+ki\s+diary|aj\s+ki\s+diary|aaj\s+ka\s+kaam|ghar\s+ka\s+kaam|آج\s+کی\s+ڈائری|ڈائری|آج\s+کا\s+کام|ہوم\s+ورک|گھر\s+کا\s+کام)\s*[:\-–،.]*\s*(.*)$/i;
+  /^(?:today['’]?s?\s+diar(?:y|ies)|todays\s+diar(?:y|ies)|daily\s+diar(?:y|ies)|class\s+diar(?:y|ies)|diar(?:y|ies)\s+(?:for|of)\s+today|home\s*work|hw|diar(?:y|ies)|aaj\s+ki\s+diar(?:y|ies)|aj\s+ki\s+diar(?:y|ies)|aaj\s+ka\s+kaam|aj\s+ka\s+kaam|ghar\s+ka\s+kaam|آج\s+کی\s+ڈائری(?:ز)?|ڈائری(?:ز)?|آج\s+کا\s+کام|ہوم\s+ورک|گھر\s+کا\s+کام)\s*[:\-–،.]*\s*(.*)$/i;
 
 const LESSON_TAUGHT_LEAD_RE =
   /^(?:aaj\s+hum(?:ne)?\s+(?:parh|padh|parha|padha|parhaya|padhaya)|today\s+we\s+(?:studied|learned|covered|taught)|آج\s+ہم\s+نے\s+(?:پڑھا|پڑھایا|سیکھا))/i;
@@ -135,7 +135,13 @@ export function extractDiaryFromLessonContent(
     const cueMatch = DIARY_INLINE_CUE_RE.exec(line);
     if (cueMatch && typeof cueMatch.index === 'number') {
       inDiarySection = true;
-      const before = line.slice(0, cueMatch.index).trim().replace(/[،,;:\-–]+$/, '').trim();
+      const before = line
+        .slice(0, cueMatch.index)
+        .trim()
+        .replace(/[،,;:\-–]+$/, '')
+        .replace(/\b(?:and|aur|or|phir|plus|that|is)\s*$/i, '')
+        .replace(/(?:اور|پھر)\s*$/, '')
+        .trim();
       const after = line.slice(cueMatch.index + cueMatch[0].length).trim();
       if (before && LESSON_TAUGHT_LEAD_RE.test(before)) {
         lessonBullets.push(before);

@@ -5457,6 +5457,13 @@ export class MarkItStore {
       });
     }
 
+    const lessonSnippet =
+      derivedBullets[0]?.slice(0, 70) ||
+      (!hasDiary ? cleanTextContent?.split(/\r?\n/)[0]?.replace(/^[•\-\*]\s*/, '').slice(0, 70) : '') ||
+      cleanTitle;
+    const diarySnippet = diaryBullets[0]?.slice(0, 70) || cleanTitle;
+    const hasLessonPart = materialType !== 'diary' && (derivedBullets.length > 0 || !hasDiary);
+
     for (const st of matchingStudents) {
       this.state.notifications.unshift({
         id: `NTF-${Date.now()}-CRS-${st.id}`,
@@ -5468,15 +5475,17 @@ export class MarkItStore {
         title: activeSub
           ? `Substitution Course · ${sc.subjectName}`
           : materialType === 'diary'
-          ? `Today's Diary · ${sc.subjectName}`
-          : hasDiary
-          ? `New ${sc.subjectName} Lesson & Diary`
-          : `New ${sc.subjectName} Course Material`,
+          ? `Today's Diary · ${sc.subjectName} (${sc.className})`
+          : hasDiary && hasLessonPart
+          ? `Course & Today's Diary · ${sc.subjectName}`
+          : `Class Course Update · ${sc.subjectName}`,
         message: activeSub
-          ? `Today's substitute teacher ${teacherName} uploaded "${cleanTitle}" for ${sc.className}.`
-          : hasDiary
-          ? `${teacherName} posted ${sc.subjectName} Diary (${diaryBullets[0]?.slice(0, 60) || cleanTitle}). Tap to open Courses.`
-          : `${teacherName} uploaded "${cleanTitle}" for ${sc.className}. Tap to open Courses.`,
+          ? `Today's substitute teacher ${teacherName} taught "${lessonSnippet}" in ${sc.className}${hasDiary ? ` · Today's Diary: ${diarySnippet}` : ''}.`
+          : materialType === 'diary'
+          ? `Today's Diary (${sc.subjectName}): ${diarySnippet}. Uploaded by ${teacherName} for parents & students.`
+          : hasDiary && hasLessonPart
+          ? `Studied in class today: ${lessonSnippet}. Today's Diary: ${diarySnippet}. Uploaded by ${teacherName}.`
+          : `Studied in class today (${sc.subjectName}): ${lessonSnippet}. Uploaded by ${teacherName}.`,
         createdAt: `${nowTime} · Today`,
         read: false,
       });

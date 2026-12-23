@@ -678,10 +678,12 @@ let voiceRecognition: {
   interimResults: boolean;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
   onresult: ((ev: any) => void) | null;
   onerror: ((ev: any) => void) | null;
   onend: (() => void) | null;
 } | null = null;
+let activeCourseVoiceStop: (() => void) | null = null;
 let ws: WebSocket | null = null;
 let devicePollTimer: number | null = null;
 let demoAdTimerId: number | null = null;
@@ -11531,97 +11533,371 @@ function bindEvents() {
 
   document.querySelectorAll<HTMLElement>('[data-action="toggle-course-voice"]').forEach((btn) => {
     btn.onclick = () => {
-      if (state.voiceLogRecording && voiceRecognition) {
-        try {
-          voiceRecognition.stop();
-        } catch {
-          // ignore
+      // STOP immediately whenever recording is active (SpeechRecognition, MediaRecorder, or Android Voice)
+      if (state.voiceLogRecording || activeCourseVoiceStop || voiceRecognition) {
+        state.voiceLogRecording = false;
+        const stopper = activeCourseVoiceStop;
+        activeCourseVoiceStop = null;
+        if (stopper) {
+          stopper();
+          return;
         }
-        // Wait for the recognizer's final transcript before translating.
+        if (voiceRecognition) {
+          const recRef = voiceRecognition;
+          voiceRecognition = null;
+          try {
+            recRef.stop();
+          } catch {
+            try {
+              recRef.abort?.();
+            } catch {
+              // ignore
+            }
+          }
+        }
+        cancelAndroidVoice();
+        render();
         return;
       }
 
-      if(startAndroidVoice(micLang,text=>{
-        state.voiceLogRecording=false;
-        if(!text || !document.querySelector('[data-voice-transcript]')){render();return}
-        state.voiceLogTranscript=splitSpokenTextToBulletsLocal(state.voiceLogTranscript+'\n'+text).map(p=>'• '+p).join('\n');
-        void formatVoiceToBullets(state.voiceLogTranscript);
-      })){
-        state.voiceLogRecording=true;render();return;
-      }
+      const selectedSub = state.subjectClasses.find((s) => s.id === state.courseSelectedSubjectId);
+
+      const triggerAndroidVoiceFallback = (): boolean => {
+        if (
+          startAndroidVoice(micLang, (text) => {
+            activeCourseVoiceStop = null;
+            state.voiceLogRecording = false;
+            if (!text || !document.querySelector('[data-voice-transcript]')) {
+              render();
+              return;
+            }
+            state.voiceLogTranscript = splitSpokenTextToBulletsLocal(
+              state.voiceLogTranscript + '\n' + text
+            )
+              .map((p) => '• ' + p)
+              .join('\n');
+            void formatVoiceToBullets(state.voiceLogTranscript);
+          })
+        ) {
+          state.voiceLogRecording = true;
+          activeCourseVoiceStop = () => {
+            cancelAndroidVoice();
+            state.voiceLogRecording = false;
+            render();
+          };
+          render();
+          return true;
+        }
+        return false;
+      };
+
+      const startAudioClipRecorder = async (): Promise<boolean> => {
+        if (
+          typeof navigator === 'undefined' ||
+          !navigator.mediaDevices?.getUserMedia ||
+          typeof MediaRecorder === 'undefined'
+        ) {
+          return false;
+        }
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const mimeCandidates = [
+            'audio/webm;codecs=opus',
+            'audio/webm',
+            'audio/mp4',
+            'audio/ogg;codecs=opus',
+            'audio/ogg',
+          ];
+          const chosenMime = mimeCandidates.find(
+            (m) => typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(m)
+          );
+          const recorder = chosenMime
+            ? new MediaRecorder(stream, { mimeType: chosenMime })
+            : new MediaRecorder(stream);
+          const chunks: Blob[] = [];
+          let cancelled = false;
+
+          recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+          };
+
+          recorder.onstop = async () => {
+            stream.getTracks().forEach((t) => {
+              try {
+                t.stop();
+              } catch {
+                // ignore
+              }
+            });
+            activeCourseVoiceStop = null;
+            state.voiceLogRecording = false;
+            if (cancelled || chunks.length === 0) {
+              render();
+              return;
+            }
+            const blob = new Blob(chunks, { type: recorder.mimeType || chosenMime || 'audio/webm' });
+            if (blob.size < 250) {
+              render();
+              showToast('No audio captured. Tap Speak and speak closer to the mic.');
+              return;
+            }
+            state.busyAction = 'voice-bullets';
+            render();
+            try {
+              const dataUrl = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.onerror = () => reject(new Error('Could not read audio clip'));
+                reader.readAsDataURL(blob);
+              });
+              const tr = await api('/api/voice/transcribe', {
+                method: 'POST',
+                body: JSON.stringify({
+                  audioDataUrl: dataUrl,
+                  lang: micLang,
+                  mode: state.voiceLogLang === 'ur-PK' ? 'urdu' : 'english',
+                  subjectName: selectedSub?.subjectName,
+                  className: selectedSub?.className,
+                }),
+              });
+              state.busyAction = null;
+              if (tr.ok && tr.data?.transcript) {
+                const spoken = String(tr.data.transcript).trim();
+                const merged = [state.voiceLogTranscript.trim(), spoken].filter(Boolean).join('\n');
+                state.voiceLogTranscript = splitSpokenTextToBulletsLocal(merged)
+                  .map((p) => '• ' + p)
+                  .join('\n');
+                await formatVoiceToBullets(state.voiceLogTranscript);
+              } else if (tr.data?.needsKey && isAndroidApp() && triggerAndroidVoiceFallback()) {
+                return;
+              } else {
+                render();
+                showToast(
+                  tr.data?.error ||
+                    'Could not transcribe voice recording. You can type your points below.'
+                );
+              }
+            } catch {
+              state.busyAction = null;
+              render();
+              showToast('Could not process audio recording.');
+            }
+          };
+
+          activeCourseVoiceStop = () => {
+            try {
+              if (recorder.state !== 'inactive') {
+                recorder.stop();
+              } else {
+                cancelled = true;
+                stream.getTracks().forEach((t) => t.stop());
+                state.voiceLogRecording = false;
+                render();
+              }
+            } catch {
+              cancelled = true;
+              stream.getTracks().forEach((t) => t.stop());
+              state.voiceLogRecording = false;
+              render();
+            }
+          };
+
+          state.voiceLogRecording = true;
+          recorder.start(400);
+          render();
+          showToast('🎙️ Listening... Speak now, then tap ⏹ Stop when finished.');
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
       const SpeechRec =
         (window as unknown as { SpeechRecognition?: any; webkitSpeechRecognition?: any }).SpeechRecognition ||
         (window as unknown as { webkitSpeechRecognition?: any }).webkitSpeechRecognition;
 
-      if (!SpeechRec) {
-        showToast('Voice mic is unavailable in this browser — type your points and tap Format Bullets.');
+      // On Android APK WebView or browsers without SpeechRecognition, prefer in-page MediaRecorder -> Gemini Transcribe, then native Android Speech Intent fallback
+      if (!SpeechRec || isAndroidApp()) {
+        void (async () => {
+          const startedRecorder = await startAudioClipRecorder();
+          if (startedRecorder) return;
+
+          if (triggerAndroidVoiceFallback()) {
+            return;
+          }
+          showToast('Microphone permission denied or unavailable. Please allow mic access or type notes.');
+        })();
         return;
       }
 
       try {
         const rec = new SpeechRec();
-        rec.lang=micLang;
+        rec.lang = micLang;
         rec.continuous = true;
         rec.interimResults = true;
         let baseText = state.voiceLogTranscript.trim();
-        let stopped=false;
-        const stop=rec.stop.bind(rec);
-        rec.stop=()=>{stopped=true;stop()};
-        let lastSpeech=0;
+        let stopped = false;
+        let stopSafetyTimer: number | null = null;
+        let lastSpeech = 0;
         let previous = '';
         const pauseOffsets = new Set<number>();
-        rec.onresult = (ev:any) => {
-          if (voiceRecognition !== rec || !state.voiceLogRecording) return;
-          let speech = '';
-          for (let i=0;i<ev.results.length;i++){
-            const text = ev.results[i][0]?.transcript?.trim();
-            if(text) speech += (speech?' ':'') + text;
+
+        const finalizeStop = () => {
+          if (stopSafetyTimer !== null) {
+            window.clearTimeout(stopSafetyTimer);
+            stopSafetyTimer = null;
           }
-          if(lastSpeech && Date.now()-lastSpeech>=1000 && previous && speech.startsWith(previous+' ')){
-            pauseOffsets.add(previous.length);
-          }
-          if(previous!==speech)lastSpeech=Date.now();
-          previous=speech;
-          for(const offset of Array.from(pauseOffsets).reverse()){
-            if(speech[offset]===' ') speech=speech.slice(0,offset)+'\n'+speech.slice(offset+1);
-            else pauseOffsets.delete(offset);
-          }
-          const combined=splitSpokenTextToBulletsLocal(baseText+'\n'+speech).map(p=>'• '+p).join('\n');
-          state.voiceLogTranscript=combined;
-          const ta = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
-          if(ta)ta.value=lessonPoints(splitSpokenTextToBulletsLocal(combined),state.voiceLogLang==='en-US')?.map(p=>'• '+p).join('\n')||combined;
-        };
-        rec.onerror = () => {
-          if(voiceRecognition!==rec)return;
+          stopped = true;
           state.voiceLogRecording = false;
-          voiceRecognition = null;
-          render();
-          showToast('Microphone stopped or permission denied.');
-        };
-        rec.onend = () => {
-          if(voiceRecognition!==rec)return;
-          if(!stopped&&state.voiceLogRecording&&document.querySelector('[data-voice-transcript]')&&state.voiceLogTranscript.trim()!==baseText){
-            baseText=state.voiceLogTranscript.trim();pauseOffsets.clear();lastSpeech=0;previous='';
-            try{rec.start();return}catch{/* Some recognizers cannot restart. */}
+          if (voiceRecognition === rec) voiceRecognition = null;
+          activeCourseVoiceStop = null;
+          try {
+            rec.stop();
+          } catch {
+            try {
+              rec.abort?.();
+            } catch {
+              // ignore
+            }
           }
-          const wasRecording = state.voiceLogRecording;
-          state.voiceLogRecording = false;
-          voiceRecognition = null;
-          if (wasRecording && state.voiceLogTranscript.trim()) {
+          if (state.voiceLogTranscript.trim() && state.voiceLogTranscript.trim() !== baseText) {
             void formatVoiceToBullets(state.voiceLogTranscript);
           } else {
             render();
           }
         };
+
+        activeCourseVoiceStop = () => {
+          stopped = true;
+          state.voiceLogRecording = false;
+          try {
+            rec.stop();
+          } catch {
+            try {
+              rec.abort?.();
+            } catch {
+              // ignore
+            }
+          }
+          stopSafetyTimer = window.setTimeout(() => {
+            if (voiceRecognition === rec || activeCourseVoiceStop) {
+              finalizeStop();
+            }
+          }, 350);
+          render();
+        };
+
+        rec.onresult = (ev: any) => {
+          if (voiceRecognition !== rec) return;
+          let speech = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            const text = ev.results[i][0]?.transcript?.trim();
+            if (text) speech += (speech ? ' ' : '') + text;
+          }
+          if (!speech) return;
+          if (lastSpeech && Date.now() - lastSpeech >= 1000 && previous && speech.startsWith(previous + ' ')) {
+            pauseOffsets.add(previous.length);
+          }
+          if (previous !== speech) lastSpeech = Date.now();
+          previous = speech;
+          let segmented = speech;
+          for (const offset of Array.from(pauseOffsets).reverse()) {
+            if (segmented[offset] === ' ') {
+              segmented = segmented.slice(0, offset) + '\n' + segmented.slice(offset + 1);
+            } else {
+              pauseOffsets.delete(offset);
+            }
+          }
+          const combined = splitSpokenTextToBulletsLocal([baseText, segmented].filter(Boolean).join('\n'))
+            .map((p) => '• ' + p)
+            .join('\n');
+          state.voiceLogTranscript = combined;
+          const ta = document.querySelector<HTMLTextAreaElement>('[data-voice-transcript]');
+          if (ta) ta.value = combined;
+        };
+
+        rec.onerror = (ev: any) => {
+          if (voiceRecognition !== rec) return;
+          const errCode = String(ev?.error || '');
+          // Ignore harmless silence/abort errors so mic doesn't die before user speaks or stops
+          if (errCode === 'no-speech' || errCode === 'aborted') {
+            return;
+          }
+          // Network or blocked browser SpeechRecognition -> fall back seamlessly to MediaRecorder
+          if (errCode === 'network' || errCode === 'service-not-allowed') {
+            stopped = true;
+            voiceRecognition = null;
+            activeCourseVoiceStop = null;
+            state.voiceLogRecording = false;
+            try {
+              rec.abort?.();
+            } catch {
+              // ignore
+            }
+            void (async () => {
+              const okRec = await startAudioClipRecorder();
+              if (!okRec) {
+                render();
+                showToast('Microphone service unavailable in this browser. Type notes below.');
+              }
+            })();
+            return;
+          }
+          stopped = true;
+          state.voiceLogRecording = false;
+          voiceRecognition = null;
+          activeCourseVoiceStop = null;
+          render();
+          showToast('Microphone permission denied or unavailable.');
+        };
+
+        rec.onend = () => {
+          if (stopSafetyTimer !== null) {
+            window.clearTimeout(stopSafetyTimer);
+            stopSafetyTimer = null;
+          }
+          if (voiceRecognition !== rec) return;
+          if (!stopped && state.voiceLogRecording && document.querySelector('[data-voice-transcript]')) {
+            if (state.voiceLogTranscript.trim() !== baseText) {
+              baseText = state.voiceLogTranscript.trim();
+            }
+            pauseOffsets.clear();
+            lastSpeech = 0;
+            previous = '';
+            try {
+              rec.start();
+              return;
+            } catch {
+              // fall through to finish cleanly
+            }
+          }
+          const wasRecording = state.voiceLogRecording;
+          state.voiceLogRecording = false;
+          voiceRecognition = null;
+          activeCourseVoiceStop = null;
+          if ((wasRecording || stopped) && state.voiceLogTranscript.trim()) {
+            void formatVoiceToBullets(state.voiceLogTranscript);
+          } else {
+            render();
+          }
+        };
+
         voiceRecognition = rec;
         state.voiceLogRecording = true;
         rec.start();
         render();
-        showToast('Listening · Pause one second or say next for a new point');
+        showToast('🎙️ Listening... Speak your lesson or Today’s Diary, then tap ⏹ Stop.');
       } catch {
+        voiceRecognition = null;
+        activeCourseVoiceStop = null;
         state.voiceLogRecording = false;
-        showToast('Could not start microphone.');
-        render();
+        void (async () => {
+          const okRec = await startAudioClipRecorder();
+          if (!okRec) {
+            showToast('Could not start microphone.');
+            render();
+          }
+        })();
       }
     };
   });
@@ -11726,7 +12002,15 @@ function bindEvents() {
     const rawVoiceTranscript = String(fd.get('voiceTranscript') || state.voiceLogTranscript || '').trim();
     if(state.voiceLogRecording||state.busyAction==='voice-bullets'){showToast('Finish recording and formatting first.');return}
     if(rawVoiceTranscript&&formattedDiary!==state.voiceLogLang+rawVoiceTranscript){
-      if(!await formatVoiceToBullets(rawVoiceTranscript))return;
+      const formattedOk = await formatVoiceToBullets(rawVoiceTranscript);
+      if(!formattedOk){
+        const fallbackBullets = splitSpokenTextToBulletsLocal(rawVoiceTranscript);
+        if(fallbackBullets.length===0||fallbackBullets.length>20||rawVoiceTranscript.length>4000){
+          return;
+        }
+        state.voiceLogTranscript = fallbackBullets.map((p) => '• ' + p).join('\n');
+        formattedDiary = state.voiceLogLang + state.voiceLogTranscript;
+      }
     }
     const voiceBullets=splitSpokenTextToBulletsLocal(state.voiceLogTranscript);
     if(voiceBullets.length>20||state.voiceLogTranscript.length>4000){showToast('Use up to 20 points and 4,000 characters.');return;}
@@ -11788,11 +12072,17 @@ function bindEvents() {
       state.voiceLogBulletsText = '';
       courseDraftMimeType = '';
       courseDraftPhotoMeta = null;
+      const savedItem = res.data?.item || res.data?.material;
+      if (savedItem?.materialType === 'diary') {
+        state.teacherCourseSubTab = 'diary';
+      }
       await reloadWorkspace();
       showToast(
-        isDiaryTab || diaryExtract.hasDiary
-          ? "Today's Diary & homework shared with enrolled students!"
-          : 'Lesson points shared & enrolled students notified!'
+        savedItem?.materialType === 'diary'
+          ? "Saved in Today's Diary & parents/students notified!"
+          : savedItem?.hasDiary || diaryExtract.hasDiary
+          ? "Lesson saved & Today's Diary separated into Diary section — Parents & students notified!"
+          : 'Course lesson published & parents/students notified!'
       );
     } else {
       render();
@@ -11992,6 +12282,8 @@ function bindEvents() {
       const nextSub =
         el.dataset.studentCourseSubtab === 'diary'
           ? 'diary'
+          : el.dataset.studentCourseSubtab === 'syllabus'
+          ? 'syllabus'
           : el.dataset.studentCourseSubtab === 'assignments'
           ? 'assignments'
           : 'all';

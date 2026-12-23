@@ -1,6 +1,6 @@
 {
   "name": "MarkIt — APS Attendance & Roster Portal",
   "description": "Role-based institutional attendance, leave management, and class roster portal for Army Public School & College System (APS-5421).",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

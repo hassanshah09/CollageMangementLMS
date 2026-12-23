@@ -499,7 +499,7 @@ export interface PortalState {
   voiceLogTranscript: string;
   voiceLogBulletsText: string;
   teacherCourseSubTab: 'syllabus' | 'diary' | 'assignments';
-  studentCourseSubTab?: 'all' | 'diary' | 'assignments';
+  studentCourseSubTab?: 'all' | 'syllabus' | 'diary' | 'assignments';
   assignmentModalMaterial: CourseMaterial | null;
   studentSubmittingMaterial: CourseMaterial | null;
   customProfileFields: CustomProfileField[];
@@ -645,14 +645,17 @@ export function formatCourseBytes(bytes?: number): string {
   return `${(b / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function renderMaterialBulletsHtml(m: CourseMaterial): string {
+function renderMaterialBulletsHtml(
+  m: CourseMaterial,
+  viewMode: 'all' | 'diary-only' = 'all'
+): string {
   const bullets = Array.isArray(m.voiceBullets) ? m.voiceBullets.filter(Boolean) : [];
   const diaryBullets = Array.isArray(m.diaryBullets) ? m.diaryBullets.filter(Boolean) : [];
   const diarySet = new Set(diaryBullets.map((d) => d.trim().toLowerCase()));
   const lessonOnly = diaryBullets.length > 0 ? bullets.filter((b) => !diarySet.has(b.trim().toLowerCase())) : bullets;
 
   const lessonHtml =
-    lessonOnly.length > 0
+    viewMode !== 'diary-only' && lessonOnly.length > 0
       ? `<div class="p-3 rounded-xl bg-emerald-50/75 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-1.5">
     <p class="text-[10px] font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-300">Lesson Covered (${lessonOnly.length} Point${lessonOnly.length === 1 ? '' : 's'})</p>
     <ul class="list-disc pl-4 space-y-1 text-xs text-slate-800 dark:text-slate-100 leading-relaxed">
@@ -11625,7 +11628,7 @@ function renderTeacherContent(state: PortalState): string {
                                         </div>
                                         <h4 class="font-display text-sm font-bold text-slate-900 dark:text-white">${esc(m.chapterOrTopic || m.title)}</h4>
                                         ${m.description ? `<p class="text-[11px] text-slate-600 dark:text-slate-300">${esc(m.description)}</p>` : ''}
-                                        ${renderMaterialBulletsHtml(m)}
+                                        ${renderMaterialBulletsHtml(m, isDiaryMode ? 'diary-only' : 'all')}
                                         ${!m.voiceBullets?.length && !m.diaryBullets?.length && m.textContent ? `<div class="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
                                         <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Sub for ${esc(m.substituteForTeacherName)})` : ''}</p>
                                       </div>
@@ -12331,12 +12334,14 @@ function renderStudentContent(state: PortalState): string {
     const myClass = state.currentUser.className || 'My Class';
     const mySubjects = state.subjectClasses || [];
     const subMode = state.studentCourseSubTab || 'all';
+    const syllabusCount = (state.courseMaterials || []).filter((m) => !m.isAssignment && m.materialType !== 'diary').length;
     const diaryCount = (state.courseMaterials || []).filter((m) => m.hasDiary || m.materialType === 'diary').length;
     const assignCount = (state.courseMaterials || []).filter((m) => !!m.isAssignment).length;
     const myMaterials = (state.courseMaterials || []).filter((m) => {
       if (state.courseClassFilter !== 'All' && m.subjectClassId !== state.courseClassFilter && m.subjectName !== state.courseClassFilter) {
         return false;
       }
+      if (subMode === 'syllabus') return Boolean(!m.isAssignment && m.materialType !== 'diary');
       if (subMode === 'diary') return Boolean(m.hasDiary || m.materialType === 'diary');
       if (subMode === 'assignments') return Boolean(m.isAssignment);
       return true;
@@ -12363,6 +12368,7 @@ function renderStudentContent(state: PortalState): string {
 
       <div class="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
         <button type="button" data-student-course-subtab="all" class="min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-all ${subMode === 'all' ? 'bg-[#0a2463] text-white shadow-xs' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'}">All Materials (${(state.courseMaterials || []).length})</button>
+        <button type="button" data-student-course-subtab="syllabus" class="min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-all ${subMode === 'syllabus' ? 'bg-[#0a2463] text-white shadow-xs' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'}">Lessons &amp; Notes (${syllabusCount})</button>
         <button type="button" data-student-course-subtab="diary" class="min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-all ${subMode === 'diary' ? 'bg-amber-400 text-[#071947] shadow-xs' : 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800'}">Today&apos;s Diary (${diaryCount})</button>
         <button type="button" data-student-course-subtab="assignments" class="min-h-[44px] px-4 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-all ${subMode === 'assignments' ? 'bg-[#0a2463] text-white shadow-xs' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'}">Assignments (${assignCount})</button>
       </div>
@@ -12527,7 +12533,7 @@ function renderStudentContent(state: PortalState): string {
                               : ''
                           }
                           ${m.description ? `<p class="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">${esc(m.description)}</p>` : ''}
-                          ${renderMaterialBulletsHtml(m)}
+                          ${renderMaterialBulletsHtml(m, subMode === 'diary' ? 'diary-only' : 'all')}
                           ${!m.voiceBullets?.length && !m.diaryBullets?.length && m.textContent ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 text-xs text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">${esc(m.textContent)}</div>` : ''}
                           <p class="text-[11px] text-slate-500">Teacher: <strong>${esc(m.teacherName)}</strong>${m.isSubstitution && m.substituteForTeacherName ? ` (Substitute for ${esc(m.substituteForTeacherName)})` : ''}</p>
                         </div>

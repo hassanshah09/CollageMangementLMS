@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
     private String pendingLegacyName,pendingLegacyMime;
     private ByteArrayOutputStream jsSaveBuffer;
     private String jsSaveName,jsSaveMime;
+    private PermissionRequest pendingWebPermission;
     private static final String BASE=Alerts.BASE;
     private String admobAppId="",admobBannerId="",admobAppOpenId="";
     private boolean admobEnabled=false,admobBlockAdult=true;
@@ -197,6 +198,16 @@ public class MainActivity extends Activity {
                         String activeUser=Alerts.prefs(appCtx).getString("user","");
                         Alerts.show(appCtx,activeUser,tag,title,body,logoUrl);
                     }catch(Throwable ignored){}
+                });
+            }
+            @JavascriptInterface
+            public void startVoice(String lang){
+                final String targetLang=(lang==null||lang.trim().isEmpty())?"en-US":lang.trim();
+                runOnUiThread(()->{
+                    Intent speech=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        .putExtra(RecognizerIntent.EXTRA_LANGUAGE,targetLang);
+                    try{startActivityForResult(speech,12);}catch(Exception e){voice("");note("Speech recognition unavailable");}
                 });
             }
         },"AndroidAlertsBridge");
@@ -352,6 +363,22 @@ public class MainActivity extends Activity {
                     android.util.Log.w("MarkIt",failureCode);
                 }
                 return true;
+            }
+            public void onPermissionRequest(PermissionRequest request){
+                if(request==null)return;
+                runOnUiThread(()->{
+                    String[] res=request.getResources();
+                    boolean wantsAudio=false;
+                    if(res!=null)for(String r:res)if(PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)){wantsAudio=true;break;}
+                    if(!wantsAudio){request.deny();return;}
+                    if(checkSelfPermission("android.permission.RECORD_AUDIO")==0){
+                        request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                    }else{
+                        if(pendingWebPermission!=null)try{pendingWebPermission.deny();}catch(Throwable ignored){}
+                        pendingWebPermission=request;
+                        requestPermissions(new String[]{"android.permission.RECORD_AUDIO"},43);
+                    }
+                });
             }
             public boolean onShowFileChooser(WebView w,ValueCallback<Uri[]> cb,FileChooserParams params){
                 if(picker!=null)picker.onReceiveValue(null);
@@ -595,6 +622,14 @@ public class MainActivity extends Activity {
                 }).start();
             }else{
                 openCreateDocumentFallback(bytes,fName,fMime);
+            }
+        }else if(code==43&&pendingWebPermission!=null){
+            PermissionRequest req=pendingWebPermission;
+            pendingWebPermission=null;
+            if(grants.length>0&&grants[0]==0){
+                try{req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});}catch(Throwable ignored){}
+            }else{
+                try{req.deny();}catch(Throwable ignored){}
             }
         }
     }
